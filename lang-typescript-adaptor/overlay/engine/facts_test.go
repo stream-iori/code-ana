@@ -7,22 +7,21 @@ import (
 	"path/filepath"
 	"testing"
 
-	g "github.com/microsoft/typescript-go/codeana/graphpb"
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 	"google.golang.org/protobuf/proto"
 )
 
-func readGraphRows(t *testing.T, root string, archive *pb.Archive) []*g.Row {
+func readFactRows(t *testing.T, root string, archive *pb.Archive) []*pb.Fact {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(root, archive.Path))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(data) < 4 || string(data[:4]) != "GRA1" {
+	if len(data) < 4 || string(data[:4]) != factMagic {
 		t.Fatal("graph magic")
 	}
 	data = data[4:]
-	var rows []*g.Row
+	var rows []*pb.Fact
 	for len(data) > 0 {
 		if len(data) < 4 {
 			t.Fatal("short frame")
@@ -32,7 +31,7 @@ func readGraphRows(t *testing.T, root string, archive *pb.Archive) []*g.Row {
 		if n > len(data) {
 			t.Fatal("truncated row")
 		}
-		row := &g.Row{}
+		row := &pb.Fact{}
 		if err := proto.Unmarshal(data[:n], row); err != nil {
 			t.Fatal(err)
 		}
@@ -44,7 +43,7 @@ func readGraphRows(t *testing.T, root string, archive *pb.Archive) []*g.Row {
 	}
 	return rows
 }
-func TestPublicProjectionContainsDeclarationsAndExactCrossTagCallEndpoints(t *testing.T) {
+func TestFactArchiveContainsDeclarationsAndExactCrossTagCallEndpoints(t *testing.T) {
 	program, meter := semanticFixture(t, map[string]string{"a.ts": "export function greet(value: number) { return value + 1; }", "b.js": "import {greet} from './a'; greet(1); greet(2);"}, nil)
 	facts, err := program.Semantics(context.Background())
 	if err != nil {
@@ -55,7 +54,7 @@ func TestPublicProjectionContainsDeclarationsAndExactCrossTagCallEndpoints(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&projection{writer: writer, meter: meter}).facts(facts); err != nil {
+	if err := writeFacts(facts, writer); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := writer.Seal()
@@ -65,43 +64,27 @@ func TestPublicProjectionContainsDeclarationsAndExactCrossTagCallEndpoints(t *te
 	if err := writer.Close(); err != nil {
 		t.Fatal(err)
 	}
-	rows := readGraphRows(t, root, archive)
-	nodes := map[string]*g.Row{}
-	declarations := 0
-	calls := 0
+	rows := readFactRows(t, root, archive)
+	nodes := map[string]*pb.DeclarationFact{}
 	greet := ""
 	for _, row := range rows {
-		switch row.Table {
-		case g.Table_NODE:
-			if len(row.Cells) != 24 {
-				t.Fatal("node columns", len(row.Cells))
+		if d := row.GetDeclaration(); d != nil {
+			nodes[d.Id] = d
+			if d.Name == "greet" && d.Kind == "function" {
+				greet = d.Id
 			}
-			nodes[row.Cells[0].GetText()] = row
-			if row.Cells[7].GetText() == "greet" && row.Cells[8].GetText() == "function" {
-				greet = row.Cells[0].GetText()
-			}
-		case g.Table_DECLARATION:
-			if len(row.Cells) != 30 {
-				t.Fatal("declaration columns", len(row.Cells))
-			}
-			declarations++
 		}
 	}
+	calls := 0
 	for _, row := range rows {
-		if row.Table != g.Table_EDGE {
-			continue
-		}
-		if len(row.Cells) != 34 {
-			t.Fatal("edge columns", len(row.Cells))
-		}
-		if row.Cells[6].GetText() == "CALLS" {
+		if c := row.GetCall(); c != nil {
 			calls++
-			if row.Cells[1].GetText() != greet || row.Cells[9].GetText() != "javascript" || row.Cells[13].GetText() != "exact" || nodes[row.Cells[0].GetText()] == nil {
-				t.Fatal("call binding projection", row)
+			if c.Target != greet || c.File != "b.js" || c.TargetKind != "implementation" || nodes[c.Caller] == nil {
+				t.Fatal("call binding fact", c)
 			}
 		}
 	}
-	if greet == "" || calls != 2 || declarations != len(nodes) || len(nodes) < 4 {
-		t.Fatal(greet, calls, declarations, len(nodes))
+	if greet == "" || calls != 2 || len(nodes) < 4 {
+		t.Fatal(greet, calls, len(nodes))
 	}
 }

@@ -13,7 +13,7 @@ import threading
 import time
 import unittest
 from acceptance_support import identities,sha256
-from graph_product_support import canonical_graph
+from graph_product_support import canonical_graph, graph_json
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -23,7 +23,10 @@ def main():
     parser.add_argument('--evidence',type=Path,required=True)
     args=parser.parse_args();package=args.package.resolve();output=args.evidence.resolve()
     # A repository-wide sentinel prevents accidental retries or picking a best run.
-    sentinel=ROOT/'target/typescript-c-abi/performance-once.json'
+    manifest=json.loads((package/'manifest.json').read_text())
+    if manifest['typescript']['runtime']['analysis_request']!=4:
+        parser.error('analysis 4 package required')
+    sentinel=ROOT/'target/typescript-c-abi/performance-once-analysis4.json'
     with sentinel.open('x') as stream:json.dump({'evidence':str(output),'started_utc':time.time()},stream)
     output.mkdir(parents=True,exist_ok=False);project=output/'project';project.mkdir();home=output/'home';home.mkdir(mode=0o700)
     subprocess.run(['git','init','--quiet'],cwd=project,check=True)
@@ -57,19 +60,19 @@ def main():
                 members=[{'pid':int(r[0]),'ppid':int(r[1]),'rss_bytes':int(r[2])*1024,'command':r[3]} for r in values if len(r)==4 and int(r[0]) in selected]
                 samples.append({'seconds':time.monotonic(),'rss_bytes':sum(r['rss_bytes'] for r in members),'processes':members})
                 if archive is None and list((home/'candidates').glob('*/facts.db')):
-                    for path in home.glob('analysis-index-*/u*/engine/graph.rows'):
+                    for path in home.glob('analysis-index-*/u*/engine/facts.rows'):
                         try:
                             data=path.read_bytes()
-                            if len(data)<4 or data[:4]!=b'GRA1':continue
+                            if len(data)<4 or data[:4]!=b'TSF1':continue
                             offset=4;count=0
-                            while offset<len(data):
+                            while offset+4<=len(data):
                                 size=struct.unpack_from('>I',data,offset)[0];offset+=4+size;count+=1
                             if offset!=len(data):continue
-                            saved=output/'graph.rows';saved.write_bytes(data)
-                            archive={'bytes':len(data),'rows':count,'sha256':sha256(saved),'capture':'after candidate Begin, after Go sealed its archive'}
+                            saved=output/'facts.rows';saved.write_bytes(data)
+                            archive={'bytes':len(data),'rows':count,'sha256':sha256(saved),'capture':'after candidate Begin, after Go sealed the facts'}
                             break
                         except (OSError,ValueError,struct.error):pass
-            except (OSError,ValueError,KeyError):pass
+            except (OSError,ValueError,KeyError,struct.error):pass
             stop.wait(.02)
     monitor=threading.Thread(target=sample,daemon=True);monitor.start()
     def run(name,arguments):
@@ -90,7 +93,7 @@ def main():
     try:
         indexed,index_seconds=run('index',['index','--prepare','--full'])
         revision=indexed['result']['revision'];assert indexed['result']['publication']=='published'
-        queried,query_seconds=run('query',['calls','exercise','--direction','out','--max-records','2000','--max-output-bytes','10485760'])
+        queried,query_seconds=run('query',['calls','exercise','--direction','out','--max-records','2000','--max-output-bytes','8388608'])
         assert queried['records']
         database=home/'revisions'/revision/'facts.db'
         with sqlite3.connect(database) as db:
@@ -99,7 +102,7 @@ def main():
         check=unittest.TestCase();check.home=home;canonical=canonical_graph(check,revision)
         report.update(status='passed',index_seconds=index_seconds,query_seconds=query_seconds,revision=revision,
                       query_records=len(queried['records']),call_sites=calls,graph_database_bytes=database.stat().st_size,
-                      semantic_sha256=hashlib.sha256(json.dumps(canonical,sort_keys=True,ensure_ascii=False).encode()).hexdigest())
+                      semantic_sha256=hashlib.sha256(graph_json(canonical,sort_keys=True,ensure_ascii=False).encode()).hexdigest())
     except Exception as error:
         report.update(failure=str(error),failure_type=type(error).__name__);raise
     finally:
@@ -108,7 +111,7 @@ def main():
         (output/'daemon-stop.log').write_bytes(stopped.stdout+stopped.stderr)
         (output/'rss-samples.json').write_text(json.dumps(samples,indent=2)+'\n')
         report['same_snapshot_peak']=max(samples,key=lambda s:s['rss_bytes']) if samples else None
-        report['gra1']=archive
+        report['fact_archive']=archive
         report['performance_complete']=report['status']=='passed' and archive is not None
         (output/'receipt.json').write_text(json.dumps(report,indent=2)+'\n')
     print(json.dumps({k:report[k] for k in ('status','performance_complete','index_seconds','query_seconds','graph_database_bytes')}))

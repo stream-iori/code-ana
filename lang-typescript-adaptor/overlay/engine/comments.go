@@ -1,19 +1,14 @@
 package engine
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"math/bits"
 	"sort"
-	"strconv"
 	"strings"
 
 	"github.com/microsoft/typescript-go/internal/ast"
 	"github.com/microsoft/typescript-go/internal/parser"
 	"github.com/microsoft/typescript-go/internal/scanner"
 )
-
-const commentRule = "typescript-go-comments-v1"
 
 type CommentSegment struct {
 	BodyStart   int `json:"body_start"`
@@ -22,56 +17,13 @@ type CommentSegment struct {
 	SourceEnd   int `json:"source_end"`
 }
 type SemanticComment struct {
-	ID, File, Hash, Module, Scope, World, Language, Kind, Body string
-	Span                                                       SourceSpan
-	BodyMap                                                    []CommentSegment
-	Documents                                                  []string
-	EnclosingCallable                                          string
+	File, Kind, Body  string
+	Span              SourceSpan
+	BodyMap           []CommentSegment
+	Documents         []string
+	EnclosingCallable string
 }
 type lexicalRange struct{ start, end int }
-
-// Comment IDs use model::key's JSON string-array digest, not the independent
-// length-prefixed TS declaration key. Encode UTF-8 exactly as serde_json does,
-// including raw non-ASCII and HTML characters and escaped ASCII controls.
-func publicKey(namespace string, parts ...string) string {
-	var value strings.Builder
-	value.WriteByte('[')
-	for i, part := range parts {
-		if i != 0 {
-			value.WriteByte(',')
-		}
-		value.WriteByte('"')
-		for _, c := range part {
-			switch c {
-			case '\\', '"':
-				value.WriteByte('\\')
-				value.WriteRune(c)
-			case '\b':
-				value.WriteString(`\b`)
-			case '\f':
-				value.WriteString(`\f`)
-			case '\n':
-				value.WriteString(`\n`)
-			case '\r':
-				value.WriteString(`\r`)
-			case '\t':
-				value.WriteString(`\t`)
-			default:
-				if c < 32 {
-					value.WriteString(`\u00`)
-					value.WriteByte("0123456789abcdef"[c>>4])
-					value.WriteByte("0123456789abcdef"[c&15])
-				} else {
-					value.WriteRune(c)
-				}
-			}
-		}
-		value.WriteByte('"')
-	}
-	value.WriteByte(']')
-	digest := sha256.Sum256([]byte(value.String()))
-	return namespace + "_" + hex.EncodeToString(digest[:])
-}
 
 func commentBody(text string, start, end int, kind string) (string, []CommentSegment) {
 	a, z := start+2, end
@@ -260,9 +212,7 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 			}
 		}
 		body, bodyMap := commentBody(text, start, end, name)
-		d := file.identity
-		comment := SemanticComment{File: file.logical, Hash: d.Sha256, Module: d.Module, Scope: d.Scope, World: d.World, Language: languageName(d.Language), Kind: name, Span: span, Body: body, BodyMap: bodyMap, Documents: documents[start]}
-		comment.ID = publicKey("comment", producer, comment.Language, comment.Module, comment.Scope, comment.World, comment.File, comment.Hash, strconv.Itoa(start), strconv.Itoa(end), name)
+		comment := SemanticComment{File: file.logical, Kind: name, Span: span, Body: body, BodyMap: bodyMap, Documents: documents[start]}
 		size := len(text) + 1
 		for _, owner := range callables {
 			if owner.span.start <= start && end <= owner.span.end && owner.span.end-owner.span.start < size {

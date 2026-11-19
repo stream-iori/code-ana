@@ -10,7 +10,7 @@
 
 当前使用固定基线、归属替换、私有 candidate 和 CAS；语言失效在 adapter，引用/交付/发布校验在 Rust，关联 D05/D07/D09/D11。
 
-索引核心只接收 `IndexCommand`。IndexPlan 固定基线、单元身份及静态资源份额；公共 index_execution 准备 RunningUnit、选择逐单元意图、验证原始交付并暂存一个候选，再经过质量门禁和一次 CAS。删除 ExecutionPolicy、JavaAttempt/RustAttempt 及 Java/Rust/Python/prepared 组合执行函数。任务事件/预算/发布控制通过 TaskContext，基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告与维护；确认失败记录 warning，继续处理其他实例，不撤销提交。
+索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份；公共 index_execution 准备 RunningUnit、选择逐单元意图、验证原始交付并暂存一个候选，再经过质量门禁和一次 CAS。删除 ExecutionPolicy、JavaAttempt/RustAttempt 及 Java/Rust/Python/prepared 组合执行函数。任务事件/预算/发布控制通过 TaskContext，基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告与维护；确认失败记录 warning，继续处理其他实例，不撤销提交。
 
 Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只使自己的单元 Full。Java bundle/捕获输入/工具链、Rust frozen inputs、Python 描述符均由对应 RunningUnit 持有。临时目录、会话与候选的生命周期覆盖最终消费者，失败清理等待进程回收。
 
@@ -162,7 +162,7 @@ PlannedUnit 明确 Ready/FilesOnly/Removed。FilesOnly 和从基线归属清单�
 
 每个新 revision 持久化 unit_ownership v2。Ready 记录发布语言、模块/world/scope、语义/输入身份、完整输入及各自辅助角色和完整非辅助发布来源，包括零输出；FilesOnly 没有语义发布来源。辅助依赖不取得发布 world。清单与图经同一候选/CAS 提交；删除依据取自旧清单。缺清单或仅有 v1 的旧基线需要 index --full，失败保旧 head。该元数据不改变已有公开 ID。公共执行器已接管任意单元 Full/Delta/Reuse，并在同一候选处理 Removed/FilesOnly；真实五模式 fixture 与 Full 对照一致。
 
-计划分别表达资源参与和实际执行：删除/空模块仍保留预算份额，缺少冻结 Rust/Python 输入时不因此启动对应 worker；实际混合参与语言由计划确定。
+计划分别表达资源参与和实际执行：删除或空模块的 worker 用量为零。显式累计硬限额模式仍为这些单元保留份额。实际混合参与语言由计划确定。
 
 Java 输入准备统一经 prepare_java_unit 进入受限 blocking 工作，使用 daemon 冻结的用户配置及 home；单语言、混合、prepared 共享入口。prepared 输入工厂按已规划语言委派现有 Java/Rust/Python 准备器，保留各语言 scratch 与 Python 入口校验策略。
 

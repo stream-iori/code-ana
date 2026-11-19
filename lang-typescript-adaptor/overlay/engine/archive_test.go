@@ -9,7 +9,6 @@ import (
 	"path/filepath"
 	"testing"
 
-	g "github.com/microsoft/typescript-go/codeana/graphpb"
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 	w "github.com/microsoft/typescript-go/codeana/workerpb"
 	"google.golang.org/protobuf/proto"
@@ -36,7 +35,7 @@ func archiveFixture(t *testing.T, rows uint64) (*ArchiveWriter, string) {
 
 func TestSealedArchiveMatchesOriginalFramedProtobufBytes(t *testing.T) {
 	writer, root := archiveFixture(t, 10)
-	row := &g.Row{Table: g.Table_PROVIDER, World: "main", Cells: []*g.Cell{{Value: &g.Cell_Text{Text: "typescript"}}, {}}}
+	row := &pb.Fact{Record: &pb.Fact_Call{Call: &pb.CallFact{File: "entry.ts", Caller: "main"}}}
 	if err := writer.Write(row); err != nil {
 		t.Fatal(err)
 	}
@@ -49,11 +48,11 @@ func TestSealedArchiveMatchesOriginalFramedProtobufBytes(t *testing.T) {
 		t.Fatal(err)
 	}
 	digest := sha256.Sum256(data)
-	if string(data[:4]) != "GRA1" || uint64(len(data)) != descriptor.Bytes || descriptor.Count != 1 || hex.EncodeToString(digest[:]) != descriptor.Sha256 {
+	if string(data[:4]) != factMagic || uint64(len(data)) != descriptor.Bytes || descriptor.Count != 1 || hex.EncodeToString(digest[:]) != descriptor.Sha256 {
 		t.Fatal(descriptor)
 	}
 	size := int(binary.BigEndian.Uint32(data[4:8]))
-	decoded := &g.Row{}
+	decoded := &pb.Fact{}
 	if size != len(data)-8 || proto.Unmarshal(data[8:], decoded) != nil || !proto.Equal(row, decoded) {
 		t.Fatal("original framing or protobuf columns changed")
 	}
@@ -62,9 +61,9 @@ func TestSealedArchiveMatchesOriginalFramedProtobufBytes(t *testing.T) {
 	}
 }
 
-func TestOutputRefusalCannotBeTurnedIntoASealedPartialGraph(t *testing.T) {
+func TestOutputRefusalCannotBeTurnedIntoASealedPartialFacts(t *testing.T) {
 	writer, _ := archiveFixture(t, 1)
-	row := &g.Row{Table: g.Table_PROVIDER}
+	row := &pb.Fact{Record: &pb.Fact_Diagnostic{Diagnostic: &pb.DiagnosticFact{Code: "TS0000"}}}
 	if err := writer.Write(row); err != nil {
 		t.Fatal(err)
 	}

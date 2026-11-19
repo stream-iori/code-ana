@@ -115,6 +115,7 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
     let (_directory, store, before, template) = fixture(&ids)?;
     let host = AnalysisContext::new(AnalysisLimits::default(), None).unwrap();
     let initial_context = GraphStagingContext {
+        shared_host: None,
         hosts: BTreeMap::from([(AnalysisBackend::Java, host.clone())]),
         source: Arc::new(|_, _| {
             Err(DomainError::new(
@@ -253,6 +254,7 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
     )
     .unwrap();
     let context = GraphStagingContext {
+        shared_host: None,
         hosts: BTreeMap::from([(AnalysisBackend::Java, limited.clone())]),
         source: Arc::new(|_, _| {
             Err(DomainError::new(

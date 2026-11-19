@@ -220,6 +220,8 @@ class PreparedPythonBudget(prepared.PreparedInputs):
 
 
     def test_python_units_share_one_static_language_pool(self):
+        self.config += '\n[resources.index.analysis]\nmax_payload_bytes=536870912\n'
+        self.write_config()
         _, result = self.cli('index', '--prepare', '--full', timeout=180)
         old = result['revision']
         with self.db(old) as db:
@@ -235,7 +237,7 @@ class PreparedPythonBudget(prepared.PreparedInputs):
         try:
             for source in self.project.rglob('*.py'):
                 source.write_text(source.read_text()+'\ndef added_for_budget():\n'+'    pass\n'*10000)
-            self.config = original + '\n[resources.index.analysis]\nmax_work='+str(backend_work_limit('prepared_python'))+'\n'
+            self.config = original + 'max_work='+str(backend_work_limit('prepared_python'))+'\n'
             self.write_config()
             _, failed = self.cli('index', '--prepare', '--full', code=1, timeout=180)
             self.assertEqual(failed['code'], 'ANALYSIS_RESOURCE_LIMIT')
@@ -363,12 +365,15 @@ class PreparedRustBudget(prepared.PreparedHarness):
             graph=db.execute('SELECT * FROM nodes ORDER BY id').fetchall()
             self.assertGreater(len(graph),80)
             self.assertEqual({r[0] for r in db.execute("SELECT DISTINCT module FROM nodes WHERE language='rust'")},{'rust-a','rust-b'})
-        report=self.cli('report',result['report'])[0][0]['analysis_resources']['coordinator']
+        resources=self.cli('report',result['report'])[0][0]['analysis_resources']
+        self.assertEqual(resources['mode'],'meter_only')
+        report=resources['coordinator']
         slot=next(s for s in report['languages'] if s['allocation']['language']=='rust')
         self.assertEqual(len(slot['workers']),2)
         self.assertTrue(all(w['state']=='complete' for w in slot['workers']))
         for field in ('max_work','max_nodes','max_payload_bytes'):
-            self.assertEqual(sum(w['grant']['limits'][field] for w in slot['workers']),slot['allocation']['worker'][field])
+            self.assertTrue(all(w['grant']['limits'][field]==slot['allocation']['worker'][field]
+                                for w in slot['workers']))
         original=self.config
         try:
             self.config=original+'\n[resources.index.analysis]\nmax_work=256\n';self.write_config()

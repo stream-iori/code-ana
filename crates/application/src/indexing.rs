@@ -65,10 +65,12 @@ impl IndexTask {
     }
 
     pub(super) fn staging_context(&self, _id: &str) -> Option<GraphStagingContext> {
-        let coordinator = self.task.analysis.coordinator.lock().unwrap().clone()?;
         let sources = self.task.analysis.staging_sources.lock().unwrap().clone()?;
+        let coordinator = self.task.analysis.coordinator.lock().unwrap().clone()?;
+        let coordinator = coordinator.lock().unwrap();
         Some(GraphStagingContext {
-            hosts: coordinator.lock().unwrap().hosts(),
+            hosts: coordinator.hosts(),
+            shared_host: coordinator.shared_host(),
             source: Arc::new(move |hash, size| {
                 let blob = sources.get(hash).ok_or_else(|| {
                     DomainError::new(ErrorCode::SourceHashMismatch, "captured source missing")
@@ -179,20 +181,19 @@ impl IndexTask {
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         // Admit the frozen input before selecting any language or reuse path.
-        // This ledger admits frozen inputs and the plan; the coordinator assigns the
-        // remaining shared account to language hosts and workers.
+        // This ledger covers frozen inputs and the plan before worker accounts exist.
         if !self.workers.is_mock() {
             let user = codeana_config::load_user(self.index.home())?;
-            let limits = c
+            let (mode, limits) = c
                 .effective
                 .config
                 .resources
                 .index
                 .analysis
-                .resolve(&user.resources.index.analysis)?;
+                .index_accounting(&user.resources.index.analysis)?;
             let deadline = *self.task.control.deadline.lock().unwrap();
             let budget = AnalysisContext::new(limits, deadline)?;
-            *self.task.analysis.admission.lock().unwrap() = Some((limits, budget.clone()));
+            *self.task.analysis.admission.lock().unwrap() = Some((mode, limits, budget.clone()));
             let admit = || -> Result<()> {
                 budget.charge(1, 0, 0)?;
                 for file in &c.manifest.files {
@@ -231,7 +232,7 @@ impl IndexTask {
             let admission = self.task.analysis.admission.lock().unwrap().clone();
             let (revision, pin) = self
                 .index
-                .pin_baseline(&baseline_head, admission.as_ref().map(|(_, b)| b))?;
+                .pin_baseline(&baseline_head, admission.as_ref().map(|(_, _, b)| b))?;
             (Some(revision), Some(pin))
         };
         if let Some(old) = baseline.as_ref().filter(|_| !self.workers.is_mock()) {
@@ -253,7 +254,7 @@ impl IndexTask {
                     .as_ref()
                     .and_then(|r| r.unit_ownership.as_ref())
                     .filter(|l| l.version == UNIT_OWNERSHIP_VERSION),
-                admission.as_ref().map(|(_, budget)| budget),
+                admission.as_ref().map(|(_, _, budget)| budget),
             )?
         };
         plan.baseline = baseline_head;
@@ -287,26 +288,25 @@ impl IndexTask {
         }
         if !self.workers.is_mock() {
             let participants = &plan.participants;
-            if !participants.is_empty() {
-                {
-                    let admission = self.task.analysis.admission.lock().unwrap();
-                    if let Some((limits, budget)) = admission.as_ref() {
-                        let mut coordinator = AnalysisCoordinator::new(
-                            id,
-                            *limits,
-                            budget.usage(),
-                            participants,
-                            *self.task.control.deadline.lock().unwrap(),
-                        )
-                        .map_err(|failure| {
-                            budget.fail(failure.clone());
-                            DomainError::analysis(failure)
-                        })?;
-                        plan.configure(&mut coordinator)?;
-                        *self.task.analysis.coordinator.lock().unwrap() =
-                            Some(Arc::new(Mutex::new(coordinator)));
-                    }
-                }
+            let admission = self.task.analysis.admission.lock().unwrap();
+            if let Some((mode, limits, budget)) = admission.as_ref()
+                && (!participants.is_empty() || *mode == IndexAccountingMode::MeterOnly)
+            {
+                let mut coordinator = AnalysisCoordinator::with_mode(
+                    id,
+                    *mode,
+                    *limits,
+                    budget.usage(),
+                    participants,
+                    *self.task.control.deadline.lock().unwrap(),
+                )
+                .map_err(|failure| {
+                    budget.fail(failure.clone());
+                    DomainError::analysis(failure)
+                })?;
+                plan.configure(&mut coordinator)?;
+                *self.task.analysis.coordinator.lock().unwrap() =
+                    Some(Arc::new(Mutex::new(coordinator)));
             }
         }
         if self.workers.is_mock() {

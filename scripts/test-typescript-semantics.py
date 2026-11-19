@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build locked Go fixtures and require every detached semantic truth test.
 
-This gate tests GRA1 row projection but does not create an SDK or claim storage/product integration.
+This gate tests the sealed fact file but does not create an SDK or claim storage/product integration.
 """
 from __future__ import annotations
 
@@ -25,17 +25,14 @@ REQUIRED = {
     'TestJSDocTypedefAndParameterTypeReferencesKeepOriginalJavaScriptSpans',
     'TestJSDocImportKeepsTypeOnlyModuleAliasAndReferenceEvidence',
     'TestJSDocCallbackRemainsADeclarationTargetWithOriginalParameterName',
-    'TestQualitySeparatesContextBindingAndCompleteCommentEvidence',
-    'TestQualityCompleteRequiresActualProgramAndKnownAmbientTypes',
     'TestCompilerDiagnosticsKeepResolutionAndTypeErrorsWithoutPoisoningValidCalls',
     'TestSyntaxRecoveryAtCallEndNeverBecomesAnExactImplementation',
     'TestCompilerModuleExportsKeepDefaultReexportAndCommonJSProvenance',
     'TestSemanticMembersConstructorsAndImmutableCallables',
     'TestSemanticHeritageAndJSXKeepCompilerEndpointsWithoutRuntimeCalls',
-    'TestCommentPublicIdentityMatchesModelJSONUTF8',
     'TestSemanticCommentsUseKernelTokensJSDocOwnershipAndRawMappings',
     'TestSemanticDeclarationTablePreservesMergedSpacesAndOverloadProvenance',
-    'TestPublicProjectionContainsDeclarationsAndExactCrossTagCallEndpoints',
+    'TestFactArchiveContainsDeclarationsAndExactCrossTagCallEndpoints',
     'TestSemanticCallsSeparateJSBindingSignaturesExternalAndUnknown',
     'TestAuxiliaryImplementationBodiesCannotBecomePublishedEndpoints',
     'TestSemanticStandardLibraryTargetsRemainExternalAndVersioned',
@@ -48,9 +45,8 @@ REQUIRED = {
     'TestAccessorReferencesAndJSXNamesKeepTheirOwnRoles',
     'TestSemanticSideEffectImportsAndReexportsKeepModuleEvidence',
     'TestTypeAndNamespaceMeaningsDoNotBecomeValueReads',
-    'TestSourceCoordinatesUseRawUTF8AndUTF16Columns',
-    'TestSourceIndexFundsAllocationAndLookupBeforeWork',
-    'TestCoordinateLookupCannotRunAfterItsWorkAllowanceIsConsumed',
+    'TestSourceRangesUseRawUTF8',
+    'TestByteRangeCannotRunAfterItsWorkAllowanceIsConsumed',
 }
 
 
@@ -91,7 +87,7 @@ def main() -> int:
         'source_files': receipt['source_files'], 'go_tests_sha256': sha(log),
         'build_receipt_sha256': sha(evidence/'receipt.json'),
         'gate_sha256': sha(Path(__file__)), 'T4_complete': False,
-        'public_graph_projection': True, 'storage_query': False, 'product_indexing': False,
+        'sealed_fact_transport': True, 'storage_query': False, 'product_indexing': False,
         'sdk_created': False, 'native_accepted': False,
         'release_accepted': False, 'performance_accepted': False,
     }

@@ -213,11 +213,11 @@ func TestSemanticIdentitiesAndCoordinatesIgnoreCaptureRootAndScratch(t *testing.
 		t.Fatal("machine path or compiler ID leaked into facts", first, second)
 	}
 	greet := declarationsNamed(first, "greet")
-	if len(greet) != 1 || greet[0].NameSpan.Start.Line != 2 || greet[0].NameSpan.Start.Column != 17 || greet[0].NameSpan.Start.Byte != uint64(strings.Index(source, "greet")) {
+	if len(greet) != 1 || greet[0].NameSpan.Start.Byte != uint64(strings.Index(source, "greet")) {
 		t.Fatal(greet)
 	}
 	parameter := declarationsNamed(first, "名")
-	if len(parameter) != 1 || parameter[0].NameSpan.Start.Column != 23 || parameter[0].NameSpan.End.Column != 24 {
+	if len(parameter) != 1 || parameter[0].NameSpan.Start.Byte != uint64(strings.Index(source, "名")) || parameter[0].NameSpan.End.Byte != uint64(strings.Index(source, "名")+len("名")) {
 		t.Fatal(parameter)
 	}
 	if len(first.Calls) != 2 || first.Calls[0].ID == first.Calls[1].ID || first.Calls[0].Ordinal != 0 || first.Calls[1].Ordinal != 1 {

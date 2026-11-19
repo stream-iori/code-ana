@@ -22,7 +22,7 @@ def fault_sdk(source, destination, home, mode):
     command=['clang','-dynamiclib','-O0','-Wall','-Wextra','-Werror',
              '-I',str(destination),'-DFAULT_MODE='+json.dumps(mode),
              '-DENGINE_LIBRARY='+json.dumps(str(engine)),
-             '-DGRAPH_PATTERN='+json.dumps(str(home/'analysis-index-*'/'u*'/'engine'/'graph.rows')),
+             '-DFACT_PATTERN='+json.dumps(str(home/'analysis-index-*'/'u*'/'engine'/'facts.rows')),
              '-DBARRIER_PATH='+json.dumps(str(destination/'entered')),
              '-DSCRATCH_PATTERN='+json.dumps(str(home/'analysis-index-*'/'u*'/'engine')),
              str(ROOT/'tests/fixtures/typescript/native-fault.c'),'-o',str(library)]

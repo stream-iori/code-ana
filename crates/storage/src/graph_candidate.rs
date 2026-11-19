@@ -47,7 +47,7 @@ fn validate_reused_baseline(
     let equal = match (&before.unit_ownership, &after.unit_ownership) {
         (Some(_), Some(_)) => {
             if let Some(context) = context {
-                UnitMergePlan::all_reused_with_budget(before, after, &context.hosts)?;
+                UnitMergePlan::all_reused_with_budget(before, after, context)?;
                 true
             } else {
                 UnitMergePlan::all_reused(before, after).is_ok()
@@ -103,7 +103,7 @@ impl Store {
         };
         let before = old.as_ref().map(|r| &r.revision).unwrap_or(&empty);
         let plan = if let Some(context) = context {
-            UnitMergePlan::new_with_budget(before, &revision, updates, &context.hosts)?
+            UnitMergePlan::new_with_budget(before, &revision, updates, context)?
         } else {
             UnitMergePlan::new(before, &revision, updates)
                 .map_err(|e| DomainError::new(ErrorCode::ResultIdentityMismatch, e))?
@@ -505,7 +505,7 @@ impl Store {
                         );
                         graph_store::unit_nodes::admit(
                             &row,
-                            context.and_then(|c| c.hosts.values().next()),
+                            context.and_then(GraphStagingContext::common_host),
                         )?;
                         0
                     }

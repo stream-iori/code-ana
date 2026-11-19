@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	g "github.com/microsoft/typescript-go/codeana/graphpb"
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 	"testing"
 )
@@ -42,7 +41,7 @@ new Empty(); new Explicit(1);
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := (&projection{writer: writer, meter: meter}).facts(facts); err != nil {
+	if err := writeFacts(facts, writer); err != nil {
 		t.Fatal(err)
 	}
 	archive, err := writer.Seal()
@@ -53,9 +52,9 @@ new Empty(); new Explicit(1);
 		t.Fatal(err)
 	}
 	found := false
-	for _, row := range readGraphRows(t, root, archive) {
-		if row.Table == g.Table_EDGE && row.Cells[6].GetText() == "CALLS" && row.Cells[1].GetText() == empty[0].ID {
-			if row.Cells[7].GetText() != "declaration" {
+	for _, row := range readFactRows(t, root, archive) {
+		if call := row.GetCall(); call != nil && call.Target == empty[0].ID {
+			if call.TargetKind != "declaration" {
 				t.Fatal(row)
 			}
 			found = true

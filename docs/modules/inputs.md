@@ -274,6 +274,6 @@ Java 单元还保留项目根模块的 XML 资源输入规则：启用 Spring XM
 
 TypeScript 的单元冻结视图可生成 FrozenInputs schema 2：每个原生文件都有实际捕获内容引用，发布标记来自当前过滤结果。source 是 VFS 身份，input 是 task-owned spool 内容对象；spool 位置不参与语义摘要。worker 校验实例、SDK、大小和 SHA 后组装只读 VFS，调用方持续持有捕获租约。真实交接由 test-typescript-handoff 验证，公开语义与普通/prepared 产品已接入。
 
-TypeScript inputs5 允许带 references 的空根 solution。CLI 按编译器返回的配置路径逐上下文准备，最多 256 个上下文，菱形引用只准备一次、循环引用拒绝；solution 自身作为零发布单元保留配置/观察。仅当选择的入口为空根 solution 时展开引用闭包，普通消费者仍只发布自身来源；外部引用源码需单独项目配置，当前跨项目只消费显式依赖声明。catalog 3 的同一 TS 入口可覆盖多个独立单元，其他后端仍要求一份归属；缺配置失败后不切换活动清单。旧 inputs4 SDK 必须重建，TS ABI 1 / analysis 2 / 输入清单 1。公开语义与普通/prepared 产品已接入。
+TypeScript inputs5 允许带 references 的空根 solution。CLI 按编译器返回的配置路径逐上下文准备，最多 256 个上下文，菱形引用只准备一次、循环引用拒绝；solution 自身作为零发布单元保留配置/观察。仅当选择的入口为空根 solution 时展开引用闭包，普通消费者仍只发布自身来源；外部引用源码需单独项目配置，当前跨项目只消费显式依赖声明。catalog 3 的同一 TS 入口可覆盖多个独立单元，其他后端仍要求一份归属；缺配置失败后不切换活动清单。当前为 TS ABI 1 / analysis 4 / 输入清单 1。公开语义与普通/prepared 产品已接入。
 
 跨入口的同 ID TS 上下文须经完整 semantic_digest、发布标签和模式核对才合并，入口/root 归属合并后去重；每份原配置和清单仍认证。不同上下文冲突及全局超过 256 个单元，在切换活动 catalog 前失败。

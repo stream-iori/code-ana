@@ -8,18 +8,17 @@ import (
 	"errors"
 	"hash"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 
-	g "github.com/microsoft/typescript-go/codeana/graphpb"
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 	"google.golang.org/protobuf/proto"
 )
 
-const graphRecordLimit = 8 << 20
+const factMagic = "TSF1"
 
-// Go is a graph producer. Rust's shared graph-io remains the archive verifier
-// and IPC encoder; this writer emits the existing GRA1 protobuf row format.
+// ArchiveWriter seals facts for the Rust projection without holding a second copy.
 type ArchiveWriter struct {
 	root    *os.Root
 	file    *os.File
@@ -65,21 +64,21 @@ func NewArchive(scratch string, limits *pb.OutputLimits, meter *Meter) (*Archive
 	if len(entries) != 0 {
 		return nil, invalid("engine scratch must be empty and private")
 	}
-	file, err := root.OpenFile("graph.rows", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+	file, err := root.OpenFile("facts.rows", os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
 	if err != nil {
 		return nil, err
 	}
 	writer := &ArchiveWriter{root: root, file: file, buffer: bufio.NewWriterSize(file, 65536), digest: sha256.New(), meter: meter, limits: limits, bytes: 4}
-	if _, err := writer.buffer.WriteString("GRA1"); err != nil {
+	if _, err := writer.buffer.WriteString(factMagic); err != nil {
 		file.Close()
 		return nil, err
 	}
-	writer.digest.Write([]byte("GRA1"))
+	writer.digest.Write([]byte(factMagic))
 	closed = true
 	return writer, nil
 }
 
-func (w *ArchiveWriter) Write(row *g.Row) (failure error) {
+func (w *ArchiveWriter) Write(row *pb.Fact) (failure error) {
 	defer func() {
 		if w.failure == nil {
 			w.failure = failure
@@ -88,15 +87,15 @@ func (w *ArchiveWriter) Write(row *g.Row) (failure error) {
 	if w.failure != nil {
 		return w.failure
 	}
-	if w.sealed || w.file == nil || row == nil || row.Table == g.Table_TABLE_UNSPECIFIED {
+	if w.sealed || w.file == nil || row == nil || row.Record == nil {
 		return invalid("invalid archive row or writer state")
 	}
 	size := uint64(proto.Size(row))
-	if size == 0 || size > graphRecordLimit || w.count >= w.limits.Rows ||
-		size+4 > w.limits.ArchiveBytes-w.bytes || w.bytes > w.limits.ScratchBytes || size+4 > w.limits.ScratchBytes-w.bytes {
-		return &Fault{Code: pb.FailureCode_OUTPUT_LIMIT, Message: "graph output limit"}
+	if size == 0 || size > math.MaxUint32 || w.count >= w.limits.Rows ||
+		w.bytes > w.limits.ScratchBytes || size+4 > w.limits.ScratchBytes-w.bytes {
+		return &Fault{Code: pb.FailureCode_OUTPUT_LIMIT, Message: "fact output limit"}
 	}
-	if err := w.meter.Charge(1, 0, size+4); err != nil {
+	if err := w.meter.Charge(1, 1, size+132); err != nil {
 		return err
 	}
 	encoded, err := (proto.MarshalOptions{Deterministic: true}).Marshal(row)
@@ -142,7 +141,7 @@ func (w *ArchiveWriter) Seal() (_ *pb.Archive, failure error) {
 	}
 	w.file = nil
 	w.sealed = true
-	return &pb.Archive{Path: "graph.rows", Bytes: w.bytes, Count: w.count, Sha256: hex.EncodeToString(w.digest.Sum(nil))}, nil
+	return &pb.Archive{Path: "facts.rows", Bytes: w.bytes, Count: w.count, Sha256: hex.EncodeToString(w.digest.Sum(nil))}, nil
 }
 
 func (w *ArchiveWriter) Close() error {

@@ -293,7 +293,7 @@ impl IndexTask {
                 &revision,
                 req.full || capture.effective.config.index.mode == "full",
                 &[AnalysisBackend::Java, AnalysisBackend::Rust],
-                staging_context.as_ref().map(|c| &c.hosts),
+                staging_context.as_ref(),
             )?;
             let mut updates: BTreeMap<_, _> =
                 updates.into_iter().map(|u| (u.unit.clone(), u)).collect();
@@ -302,7 +302,7 @@ impl IndexTask {
                 plan,
                 staging_context
                     .as_ref()
-                    .and_then(|c| c.hosts.values().next()),
+                    .and_then(GraphStagingContext::common_host),
             )?;
             for update in updates.values() {
                 self.task.event(
@@ -332,7 +332,7 @@ impl IndexTask {
                 .with_analysis(
                     staging_context
                         .as_ref()
-                        .and_then(|c| c.hosts.values().next())
+                        .and_then(GraphStagingContext::common_host)
                         .cloned(),
                 ),
             ];
@@ -745,6 +745,7 @@ impl IndexTask {
         let mut context = self.staging_context(id);
         if let Some(context) = &mut context {
             context.hosts.retain(|language, _| *language == backend);
+            context.shared_host = None;
         }
         let budget = context
             .as_ref()

@@ -7,6 +7,7 @@ fn accounts(limits: AnalysisLimits) -> Result<(AnalysisContext, GraphStagingCont
     Ok((
         host.clone(),
         GraphStagingContext {
+            shared_host: None,
             hosts: BTreeMap::from([(AnalysisBackend::Rust, host)]),
             source: Arc::new(|_, _| {
                 Err(DomainError::new(

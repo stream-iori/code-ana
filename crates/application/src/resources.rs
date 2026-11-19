@@ -1,12 +1,9 @@
 //! Language-independent scratch accounting; callers select their diagnostic identity.
 use anyhow::{Context, Result, ensure};
 use std::{
-    collections::{HashMap, HashSet},
+    collections::HashMap,
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::{Arc, Mutex},
     time::SystemTime,
 };
 
@@ -21,7 +18,7 @@ pub struct DiskBudget {
     directory_entries: Arc<Mutex<DirectoryEntries>>,
     budget_name: &'static str,
     analysis: Option<codeana_model::AnalysisContext>,
-    scan_buffer: Arc<AtomicBool>,
+    scan: Arc<Mutex<ScanWorkspace>>,
 }
 impl std::fmt::Debug for DiskBudget {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -68,9 +65,42 @@ impl DirectoryStamp {
         })
     }
 }
+type ScanFrame = (Arc<Vec<PathBuf>>, usize);
+
+#[derive(Default)]
+struct ScanWorkspace {
+    pending: Vec<ScanFrame>,
+    iterator_funded: bool,
+}
+
+impl ScanWorkspace {
+    fn push(
+        &mut self,
+        paths: Arc<Vec<PathBuf>>,
+        budget: Option<&codeana_model::AnalysisContext>,
+    ) -> Result<()> {
+        let growth = if self.pending.len() == self.pending.capacity() {
+            self.pending.capacity().max(1)
+        } else {
+            0
+        };
+        admit_scan(
+            budget,
+            1,
+            (growth * std::mem::size_of::<ScanFrame>()) as u64,
+        )?;
+        if growth != 0 {
+            self.pending.try_reserve_exact(growth)?;
+        }
+        self.pending.push((paths, 0));
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 struct DirectoryListing {
     stamp: DirectoryStamp,
+    seen: u64,
     paths: Arc<Vec<PathBuf>>,
     bytes: usize,
 }
@@ -79,6 +109,7 @@ struct DirectoryEntries {
     listings: HashMap<PathBuf, DirectoryListing>,
     paths: usize,
     bytes: usize,
+    epoch: u64,
     #[cfg(test)]
     reads: usize,
 }
@@ -89,18 +120,37 @@ impl DirectoryEntries {
             self.bytes -= old.bytes;
         }
     }
+    fn prune(
+        &mut self,
+        root: &Path,
+        budget: Option<&codeana_model::AnalysisContext>,
+    ) -> Result<()> {
+        admit_scan(budget, self.listings.len() as u64, 0)?;
+        let epoch = self.epoch;
+        let (paths, bytes) = (&mut self.paths, &mut self.bytes);
+        self.listings.retain(|path, listing| {
+            if listing.seen == epoch || !path.starts_with(root) {
+                return true;
+            }
+            *paths -= listing.paths.len();
+            *bytes -= listing.bytes;
+            false
+        });
+        Ok(())
+    }
     fn paths(
         &mut self,
         path: &Path,
         metadata: &std::fs::Metadata,
         budget: Option<&codeana_model::AnalysisContext>,
-        scan_buffer: &AtomicBool,
+        iterator_funded: &mut bool,
     ) -> Result<Arc<Vec<PathBuf>>> {
         let stamp = DirectoryStamp::of(metadata);
         if let Some(current) = &stamp
-            && let Some(cached) = self.listings.get(path)
+            && let Some(cached) = self.listings.get_mut(path)
             && &cached.stamp == current
         {
+            cached.seen = self.epoch;
             return Ok(cached.paths.clone());
         }
         self.remove(path);
@@ -108,11 +158,11 @@ impl DirectoryEntries {
         {
             self.reads += 1;
         }
-        if !scan_buffer.load(Ordering::Relaxed) {
+        if !*iterator_funded {
             // Scans are serialized; each iterator closes before the next opens.
             // Keep its funded workspace capacity instead of returning quota.
             admit_scan(budget, 1, 64 << 10)?;
-            scan_buffer.store(true, Ordering::Relaxed);
+            *iterator_funded = true;
         }
         admit_scan(budget, 1, 256 + 2 * path.as_os_str().len() as u64)?;
         let directory = match std::fs::read_dir(path) {
@@ -148,6 +198,7 @@ impl DirectoryEntries {
                 path.to_path_buf(),
                 DirectoryListing {
                     stamp,
+                    seen: self.epoch,
                     paths: paths.clone(),
                     bytes,
                 },
@@ -173,13 +224,13 @@ impl DiskBudget {
             directory_entries: Arc::default(),
             budget_name,
             analysis: None,
-            scan_buffer: Arc::default(),
+            scan: Arc::default(),
         }
     }
     pub fn with_analysis(mut self, budget: Option<codeana_model::AnalysisContext>) -> Self {
         self.analysis = budget;
         // A different account must fund its own buffer, even on a warm listing cache.
-        self.scan_buffer = Arc::default();
+        self.scan = Arc::default();
         self
     }
     /// Reserve copied inputs before writing; the input subtree is excluded from live scans.
@@ -194,81 +245,78 @@ impl DiskBudget {
         self.check()
     }
 
-    fn directory_bytes(&self, root: &Path, skip: Option<&Path>) -> Result<u64> {
-        let mut total = 0u64;
-        admit_scan(
-            self.analysis.as_ref(),
-            1,
-            256 + 2 * root.as_os_str().len() as u64,
-        )?;
-        let mut pending = vec![(Arc::new(vec![root.to_path_buf()]), 0usize)];
-        let mut visited = HashSet::new();
+    fn directory_bytes(&self, root: &Path, skip_input: bool) -> Result<u64> {
+        let budget = self.analysis.as_ref();
+        let mut workspace = self.scan.lock().unwrap();
+        let scan = &mut *workspace;
         let mut entries = self.directory_entries.lock().unwrap();
-        while let Some((paths, index)) = pending.last_mut() {
-            if *index == paths.len() {
-                pending.pop();
-                continue;
-            }
-            let path = &paths[*index];
-            *index += 1;
-            admit_scan(self.analysis.as_ref(), 1, 0)?;
-            if skip == Some(path.as_path()) {
-                continue;
-            }
-            let metadata = match std::fs::symlink_metadata(path) {
-                Ok(value) => value,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    entries.remove(path);
+        entries.epoch = entries
+            .epoch
+            .checked_add(1)
+            .context("SCRATCH_SCAN_EPOCH_OVERFLOW")?;
+        let result = (|| {
+            let mut total = 0u64;
+            let mut first = Some(root);
+            loop {
+                let path = if let Some(root) = first.take() {
+                    root
+                } else {
+                    while scan
+                        .pending
+                        .last()
+                        .is_some_and(|(paths, index)| *index == paths.len())
+                    {
+                        scan.pending.pop();
+                    }
+                    let Some((paths, index)) = scan.pending.last_mut() else {
+                        break;
+                    };
+                    let path = paths[*index].as_path();
+                    *index += 1;
+                    path
+                };
+                admit_scan(budget, 1, 0)?;
+                if skip_input
+                    && path.parent() == Some(root)
+                    && path.file_name() == Some(std::ffi::OsStr::new("input"))
+                {
                     continue;
                 }
-                Err(error) => return Err(error.into()),
-            };
-            if metadata.file_type().is_symlink() {
-                anyhow::bail!(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::TaskScratchSymlink,
-                    ""
-                ));
-            }
-            if metadata.is_file() {
-                entries.remove(path);
-                total =
-                    total
-                        .checked_add(metadata.len())
-                        .context(codeana_model::DomainError::new(
+                let metadata = match std::fs::symlink_metadata(path) {
+                    Ok(value) => value,
+                    Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                        entries.remove(path);
+                        continue;
+                    }
+                    Err(error) => return Err(error.into()),
+                };
+                if metadata.file_type().is_symlink() {
+                    anyhow::bail!(codeana_model::DomainError::new(
+                        codeana_model::ErrorCode::TaskScratchSymlink,
+                        "",
+                    ));
+                }
+                if metadata.is_file() {
+                    entries.remove(path);
+                    total = total.checked_add(metadata.len()).context(
+                        codeana_model::DomainError::new(
                             codeana_model::ErrorCode::TaskScratchOverflow,
                             "",
-                        ))?;
-            } else if metadata.is_dir() {
-                admit_scan(
-                    self.analysis.as_ref(),
-                    1,
-                    256 + 2 * path.as_os_str().len() as u64,
-                )?;
-                visited.insert(path.clone());
-                let paths =
-                    entries.paths(path, &metadata, self.analysis.as_ref(), &self.scan_buffer)?;
-                // Borrow cached full paths through one Arc per directory. File
-                // stats allocate no new path strings on each VFS quota check.
-                admit_scan(self.analysis.as_ref(), 1, 128)?;
-                pending.push((paths, 0));
+                        ),
+                    )?;
+                } else if metadata.is_dir() {
+                    // Borrow the current path from its parent frame. The borrow
+                    // ends before the stack can grow.
+                    let paths =
+                        entries.paths(path, &metadata, budget, &mut scan.iterator_funded)?;
+                    scan.push(paths, budget)?;
+                }
             }
-        }
-        let mut stale = Vec::new();
-        for path in entries.listings.keys() {
-            admit_scan(self.analysis.as_ref(), 1, 0)?;
-            if path.starts_with(root) && !visited.contains(path) {
-                admit_scan(
-                    self.analysis.as_ref(),
-                    1,
-                    256 + 2 * path.as_os_str().len() as u64,
-                )?;
-                stale.push(path.clone());
-            }
-        }
-        for path in stale {
-            entries.remove(&path);
-        }
-        Ok(total)
+            entries.prune(root, budget)?;
+            Ok(total)
+        })();
+        scan.pending.clear();
+        result
     }
     pub fn check(&self) -> Result<()> {
         self.check_candidate(None)
@@ -279,10 +327,9 @@ impl DiskBudget {
     /// SQLite owns anonymous/unlinked files outside directory traversal, and
     /// reserves named-file growth before xWrite changes the visible file size.
     pub fn check_candidate_with_extra(&self, candidate: Option<&Path>, extra: u64) -> Result<()> {
-        let input = self.root.join("input");
-        let dynamic = self.directory_bytes(&self.root, Some(&input))?;
+        let dynamic = self.directory_bytes(&self.root, true)?;
         let staged = candidate
-            .map(|path| self.directory_bytes(path, None))
+            .map(|path| self.directory_bytes(path, false))
             .transpose()?
             .unwrap_or(0);
         let total = self
@@ -326,11 +373,18 @@ mod tests {
         )?;
         let disk = DiskBudget::new(root.path().into(), 400, 0, 0, "HOST_SCRATCH_BUDGET")
             .with_analysis(Some(host.clone()));
+        disk.check()?;
+        let warm = host.usage();
         for _ in 0..50 {
             disk.check()?;
         }
         assert!(host.usage().failure.is_none());
-        assert!(host.usage().payload_bytes < 2 << 20);
+        assert_eq!(host.usage().payload_bytes, warm.payload_bytes);
+        assert!(host.usage().work > warm.work);
+        let other = AnalysisContext::new(AnalysisLimits::default(), None)?;
+        disk.clone().with_analysis(Some(other.clone())).check()?;
+        assert!(other.usage().payload_bytes > 0);
+        assert_eq!(host.usage().payload_bytes, warm.payload_bytes);
         assert_eq!(disk.directory_entries.lock().unwrap().reads, 1);
         std::fs::write(root.path().join("0"), vec![b'x'; 256])?;
         let error = disk.check().unwrap_err();
@@ -385,7 +439,7 @@ mod tests {
             directory_entries: Arc::default(),
             budget_name: "JAVA_SCRATCH_BUDGET",
             analysis: None,
-            scan_buffer: Arc::default(),
+            scan: Arc::default(),
         };
         for index in 0..4112 {
             std::fs::create_dir(root.path().join(format!("dir-{index}"))).unwrap();
@@ -428,7 +482,7 @@ mod tests {
             directory_entries: Arc::default(),
             budget_name: "JAVA_SCRATCH_BUDGET",
             analysis: None,
-            scan_buffer: Arc::default(),
+            scan: Arc::default(),
         };
         let nested = root.path().join("nested");
         std::fs::create_dir(&nested).unwrap();
@@ -508,7 +562,7 @@ mod tests {
             directory_entries: Arc::default(),
             budget_name: "JAVA_SCRATCH_BUDGET",
             analysis: None,
-            scan_buffer: Arc::default(),
+            scan: Arc::default(),
         };
         std::fs::File::create(root.path().join("result"))
             .unwrap()
@@ -567,7 +621,7 @@ mod tests {
             directory_entries: Arc::default(),
             budget_name: "JAVA_SCRATCH_BUDGET",
             analysis: None,
-            scan_buffer: Arc::default(),
+            scan: Arc::default(),
         };
         budget.check().unwrap();
         std::fs::File::create(candidate.path().join("facts.db"))

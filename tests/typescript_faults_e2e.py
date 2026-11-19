@@ -59,7 +59,10 @@ class TypeScriptFaults(TypeScriptHarness):
         self.assertFalse(list(self.home.glob('analysis-index-*')),'task scratch leaked')
 
     def unknown(self,result):
-        account=self.cli('report',result['report'])[0][0]['analysis_resources']['coordinator']
+        resources=self.cli('report',result['report'])[0][0]['analysis_resources']
+        self.assertEqual(resources['mode'],'meter_only')
+        account=resources['coordinator']
+        self.assertFalse(account['complete'])
         workers=[w for slot in account['languages'] for w in slot['workers']]
         self.assertEqual(len(workers),1)
         self.assertEqual(workers[0]['state'],'unknown')
@@ -173,7 +176,7 @@ class TypeScriptFaults(TypeScriptHarness):
             self.unknown(failed)
             self.retained()
 
-    def test_real_go_archive_truncation_append_and_checksum_corruption_never_commit(self):
+    def test_real_fact_archive_truncation_append_and_checksum_corruption_never_commit(self):
         for mode in ('truncate','append','corrupt'):
             with self.subTest(mode=mode),self.inject(mode) as sdk:
                 _,failed=self.index('--full',code=1)

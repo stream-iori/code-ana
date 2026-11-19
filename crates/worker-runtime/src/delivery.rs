@@ -1,7 +1,7 @@
 //! Host-side graph response state: envelope identity and phase complement graph-io's byte proof.
 use anyhow::{Result, bail, ensure};
 use codeana_contracts::{graph_delivery::OutputLimits, worker as w};
-use codeana_graph_io::delivery::{Projection, VerifiedEnd, Verifier};
+use codeana_graph_io::delivery::{Projection, VerifiedEnd};
 use codeana_graph_io::scope::Scope;
 use codeana_model::{AnalysisContext, AnalysisHeader, DomainError, ErrorCode, Manifest};
 pub struct RequestBinding<'a> {
@@ -26,9 +26,7 @@ pub struct Receiver<'a> {
     producer: String,
     full: bool,
     phase: Phase,
-    verifier: Option<Verifier>,
     projection: Option<Projection>,
-    budget: Option<AnalysisContext>,
     scope: Scope<'a>,
 }
 impl<'a> Receiver<'a> {
@@ -45,9 +43,7 @@ impl<'a> Receiver<'a> {
             full: binding.full,
             scope: binding.scope,
             phase: Phase::Begin,
-            verifier: Some(Verifier::new(limits, budget.clone())),
-            projection: Some(Projection::new(limits, budget.clone())),
-            budget,
+            projection: Some(Projection::new(limits, budget)),
         }
     }
     pub fn begin(&mut self, begin: w::Begin) -> Result<AnalysisHeader> {
@@ -96,34 +92,18 @@ impl<'a> Receiver<'a> {
                 !chunk.rows.is_empty() && chunk.rows.len() <= 64,
                 DomainError::new(ErrorCode::FactChunkBudget, "")
             );
-            let verifier = self
-                .verifier
-                .as_mut()
-                .ok_or_else(|| anyhow::anyhow!("GRAPH_DELIVERY_CLOSED"))?;
-            ensure!(
-                chunk.seq == verifier.chunks(),
-                DomainError::new(ErrorCode::ChunkSequenceMismatch, "")
-            );
             let projection = self
                 .projection
                 .as_mut()
                 .ok_or_else(|| anyhow::anyhow!("GRAPH_DELIVERY_CLOSED"))?;
+            ensure!(
+                chunk.seq == projection.chunks(),
+                DomainError::new(ErrorCode::ChunkSequenceMismatch, "")
+            );
             for row in &mut chunk.rows {
                 let world = self.scope.source_world(row)?;
-                verifier.push(row)?;
-                if row.world.is_empty()
-                    && let Some(world) = world
-                {
-                    if let Some(budget) = &self.budget {
-                        budget
-                            .charge(1, 0, 64 + 3 * world.len() as u64)
-                            .map_err(DomainError::analysis)?;
-                    }
-                    row.world = world.into();
-                }
-                projection.push(row)?;
+                projection.push(row, world)?;
             }
-            verifier.record_chunk();
             projection.record_chunk();
             Ok(chunk.rows)
         })();
@@ -137,17 +117,11 @@ impl<'a> Receiver<'a> {
             self.phase = Phase::Failed;
             bail!("GRAPH_DELIVERY_STATE");
         }
-        let result = (|| {
-            let source = self
-                .verifier
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("GRAPH_DELIVERY_CLOSED"))?
-                .verify_end(end.chunks, end.count, &end.checksum)?;
-            self.projection
-                .take()
-                .ok_or_else(|| anyhow::anyhow!("GRAPH_DELIVERY_CLOSED"))?
-                .finish(&source)
-        })();
+        let result = self
+            .projection
+            .take()
+            .ok_or_else(|| anyhow::anyhow!("GRAPH_DELIVERY_CLOSED"))
+            .and_then(|projection| projection.finish(end.chunks, end.count, &end.checksum));
         self.phase = if result.is_ok() {
             Phase::Ended
         } else {

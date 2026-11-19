@@ -275,7 +275,7 @@ test-typescript-spelling sdk evidence:
     cargo build -p codeana-typescript-worker --locked
     python3 tests/typescript_spelling_e2e.py --sdk '{{sdk}}' --evidence '{{evidence}}'
 
-# Actual public capture -> frozen VFS -> Go ABI -> verified GRA1.
+# Actual public capture -> frozen Go VFS -> verified facts -> Rust graph rows.
 test-typescript-handoff sdk evidence:
     cargo build -p codeana-typescript-worker --locked
     python3 tests/typescript_inputs_e2e.py --sdk '{{sdk}}' --evidence '{{evidence}}' --handoff

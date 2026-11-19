@@ -50,7 +50,7 @@ type semanticFile struct {
 	source   *ast.SourceFile
 	identity *pb.FileIdentity
 	logical  string
-	index    *sourceIndex
+	index    sourceIndex
 }
 type semanticBuilder struct {
 	program    *Program
@@ -509,10 +509,7 @@ func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
 		if logical == identity.Path {
 			return nil, invalid("published source outside context root")
 		}
-		index, err := newSourceIndex(source.Text(), p.meter)
-		if err != nil {
-			return nil, err
-		}
+		index := sourceIndex{text: source.Text(), meter: p.meter}
 		b.files = append(b.files, &semanticFile{source, identity, logical, index})
 	}
 	if err := p.meter.Charge(uint64(len(b.files))*(uint64(bits.Len(uint(len(b.files))))+1), 0, 0); err != nil {

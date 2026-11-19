@@ -14,7 +14,7 @@
   ],
   "protoc": {
     "version": "libprotoc 34.1",
-    "sha256": "59001d00d60e6ed0e6c49e2ae6591b58882cec5bf45402f937b22566be893d4e"
+    "sha256": "5c51efe5d53bb87ffb4de8beb43611757b13c98361ce1008ae590e5261f02ee2"
   },
   "generator": {
     "module": "google.golang.org/protobuf/cmd/protoc-gen-go",

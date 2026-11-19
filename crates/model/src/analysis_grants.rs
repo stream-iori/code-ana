@@ -1,10 +1,32 @@
-//! Coordinator-owned static reservations and cumulative remote-usage reconciliation.
+//! Task-owned cumulative accounts and remote-usage reconciliation.
 use crate::{
     AnalysisAllocation, AnalysisBackend, AnalysisContext, AnalysisFailure, AnalysisLimits,
     AnalysisUsage, allocate_analysis,
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, time::Instant};
+
+#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IndexAccountingMode {
+    #[default]
+    Enforced,
+    MeterOnly,
+}
+impl IndexAccountingMode {
+    pub fn counter_limits(self, limits: AnalysisLimits) -> AnalysisLimits {
+        match self {
+            Self::Enforced => limits,
+            Self::MeterOnly => AnalysisLimits {
+                // Java's existing wire contract uses signed 64-bit counters.
+                max_work: i64::MAX as u64,
+                max_nodes: i64::MAX as u64,
+                max_payload_bytes: i64::MAX as u64,
+                max_depth: limits.max_depth,
+            },
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct AnalysisGrant {
@@ -81,6 +103,7 @@ struct LanguageReservation {
 pub struct AnalysisCoordinator {
     limits: AnalysisLimits,
     admission: AnalysisUsage,
+    shared_host: Option<AnalysisContext>,
     languages: BTreeMap<AnalysisBackend, LanguageReservation>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +111,10 @@ pub struct AnalysisCoordinatorSnapshot {
     pub limits: AnalysisLimits,
     pub admission: AnalysisUsage,
     pub known_usage: AnalysisUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_host_usage: Option<AnalysisUsage>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub counters_saturated: bool,
     pub languages: Vec<AnalysisBackendSnapshot>,
     pub complete: bool,
 }
@@ -105,10 +132,55 @@ impl AnalysisCoordinator {
         languages: &[AnalysisBackend],
         deadline: Option<Instant>,
     ) -> Result<Self, AnalysisFailure> {
+        Self::with_mode(
+            task_id,
+            IndexAccountingMode::Enforced,
+            limits,
+            admission,
+            languages,
+            deadline,
+        )
+    }
+    pub fn with_mode(
+        task_id: &str,
+        mode: IndexAccountingMode,
+        limits: AnalysisLimits,
+        admission: AnalysisUsage,
+        languages: &[AnalysisBackend],
+        deadline: Option<Instant>,
+    ) -> Result<Self, AnalysisFailure> {
         if task_id.is_empty() {
             return Err(AnalysisFailure::InvalidUsage);
         }
-        let plan = allocate_analysis(limits, &admission, languages)?;
+        limits.validate()?;
+        let limits = mode.counter_limits(limits);
+        let (plan, shared_host) = match mode {
+            IndexAccountingMode::Enforced => {
+                (allocate_analysis(limits, &admission, languages)?, None)
+            }
+            IndexAccountingMode::MeterOnly => {
+                validate_usage(&admission, limits)?;
+                if let Some(failure) = &admission.failure {
+                    return Err(failure.clone());
+                }
+                let unique: std::collections::BTreeSet<_> = languages.iter().copied().collect();
+                if unique.len() != languages.len() {
+                    return Err(AnalysisFailure::InvalidUsage);
+                }
+                (
+                    unique
+                        .into_iter()
+                        .map(|language| AnalysisAllocation {
+                            language,
+                            total: limits,
+                            host: limits,
+                            worker: limits,
+                        })
+                        .collect(),
+                    Some(AnalysisContext::new(limits, deadline)?),
+                )
+            }
+        };
         let mut slots = BTreeMap::new();
         for allocation in plan {
             let language = allocation.language;
@@ -138,8 +210,12 @@ impl AnalysisCoordinator {
         Ok(Self {
             limits,
             admission,
+            shared_host,
             languages: slots,
         })
+    }
+    pub fn shared_host(&self) -> Option<AnalysisContext> {
+        self.shared_host.clone()
     }
     pub fn host(&self, language: AnalysisBackend) -> Result<AnalysisContext, AnalysisFailure> {
         self.languages
@@ -176,20 +252,23 @@ impl AnalysisCoordinator {
         }
         let count = ids.len() as u64;
         let total = slot.allocation.worker;
-        for (resource, limit) in [
-            ("work", total.max_work),
-            ("nodes", total.max_nodes),
-            ("payload_bytes", total.max_payload_bytes),
-        ] {
-            if limit < count {
-                let failure = AnalysisFailure::Limit {
-                    resource: resource.into(),
-                    limit,
-                    used: 0,
-                    requested: count,
-                };
-                slot.host.fail(failure.clone());
-                return Err(failure);
+        let meter_only = self.shared_host.is_some();
+        if !meter_only {
+            for (resource, limit) in [
+                ("work", total.max_work),
+                ("nodes", total.max_nodes),
+                ("payload_bytes", total.max_payload_bytes),
+            ] {
+                if limit < count {
+                    let failure = AnalysisFailure::Limit {
+                        resource: resource.into(),
+                        limit,
+                        used: 0,
+                        requested: count,
+                    };
+                    slot.host.fail(failure.clone());
+                    return Err(failure);
+                }
             }
         }
         let base = &slot.workers.values().next().unwrap().grant.id;
@@ -203,7 +282,13 @@ impl AnalysisCoordinator {
         if ordered.len() != ids.len() || ordered.iter().any(|id| id.is_empty()) {
             return Err(AnalysisFailure::InvalidUsage);
         }
-        let part = |n: u64, i: u64| n / count + u64::from(i < n % count);
+        let part = |n: u64, i: u64| {
+            if meter_only {
+                n
+            } else {
+                n / count + u64::from(i < n % count)
+            }
+        };
         let mut workers = BTreeMap::new();
         for (i, id) in ordered.into_iter().enumerate() {
             let limits = AnalysisLimits {
@@ -373,6 +458,9 @@ impl AnalysisCoordinator {
         Ok(())
     }
     pub fn cancel(&self) {
+        if let Some(host) = &self.shared_host {
+            host.cancel();
+        }
         for slot in self.languages.values() {
             slot.host.cancel();
         }
@@ -381,14 +469,20 @@ impl AnalysisCoordinator {
     pub fn snapshot(&self) -> AnalysisCoordinatorSnapshot {
         let mut total = self.admission.clone();
         let mut complete = total.failure.is_none();
+        let mut counters_saturated = false;
+        let shared_host_usage = self.shared_host.as_ref().map(AnalysisContext::usage);
+        if let Some(shared) = &shared_host_usage {
+            counters_saturated |= add_usage(&mut total, shared);
+            complete &= shared.failure.is_none();
+        }
         let mut languages = Vec::new();
         for slot in self.languages.values() {
             let host = slot.host.usage();
-            add_usage(&mut total, &host);
+            counters_saturated |= add_usage(&mut total, &host);
             let workers = slot.workers.values().cloned().collect::<Vec<_>>();
             for worker in &workers {
                 if let Some(remote) = &worker.usage {
-                    add_usage(&mut total, remote);
+                    counters_saturated |= add_usage(&mut total, remote);
                 }
                 complete &= worker.state == GrantState::Complete;
             }
@@ -403,6 +497,8 @@ impl AnalysisCoordinator {
             limits: self.limits,
             admission: self.admission.clone(),
             known_usage: total,
+            shared_host_usage,
+            counters_saturated,
             languages,
             complete,
         }
@@ -422,15 +518,24 @@ pub fn valid_analysis_phase(phase: &str) -> bool {
             | "receiver"
     )
 }
-fn add_usage(total: &mut AnalysisUsage, value: &AnalysisUsage) {
-    // All components occupy disjoint validated reservations within i64::MAX.
-    total.work += value.work;
-    total.nodes += value.nodes;
-    total.payload_bytes += value.payload_bytes;
+fn add_usage(total: &mut AnalysisUsage, value: &AnalysisUsage) -> bool {
+    // Metered accounts each fit in the wire counter range, while their sum may not.
+    let mut saturated = false;
+    for (counter, added) in [
+        (&mut total.work, value.work),
+        (&mut total.nodes, value.nodes),
+        (&mut total.payload_bytes, value.payload_bytes),
+    ] {
+        *counter = counter.checked_add(added).unwrap_or_else(|| {
+            saturated = true;
+            u64::MAX
+        });
+    }
     total.max_depth = total.max_depth.max(value.max_depth);
     if total.failure.is_none() {
         total.failure = value.failure.clone();
     }
+    saturated
 }
 pub(crate) fn validate_usage(
     usage: &AnalysisUsage,
@@ -472,6 +577,67 @@ pub(crate) fn validate_usage(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn metered_accounts_keep_their_counters_without_partitions_or_duplicate_usage() {
+        let java = AnalysisBackend::Java;
+        let script = AnalysisBackend::TypeScript;
+        let limits = AnalysisLimits::default();
+        let payload = |payload_bytes| AnalysisUsage {
+            payload_bytes,
+            ..Default::default()
+        };
+        let mut coordinator = AnalysisCoordinator::with_mode(
+            "task",
+            IndexAccountingMode::MeterOnly,
+            limits,
+            payload(12),
+            &[java, script],
+            None,
+        )
+        .unwrap();
+        coordinator
+            .configure_instances(script, &["a".into(), "b".into()])
+            .unwrap();
+        let first = coordinator.issue_instance(script, "a").unwrap();
+        let second = coordinator.issue_instance(script, "b").unwrap();
+        let java_worker = coordinator.issue(java).unwrap();
+        assert_eq!(first.limits, second.limits);
+        assert_eq!(first.limits, java_worker.limits);
+        assert_eq!(first.limits.max_depth, limits.max_depth);
+        assert_eq!(first.limits.max_payload_bytes, i64::MAX as u64);
+
+        let old_ceiling = limits.max_payload_bytes;
+        let shared = coordinator.shared_host().unwrap();
+        shared.charge(1, 0, old_ceiling).unwrap();
+        let receiver = coordinator.host(java).unwrap();
+        let already_charged = receiver.usage().payload_bytes;
+        receiver.charge(1, 0, old_ceiling).unwrap();
+        coordinator
+            .reconcile(&first, payload(old_ceiling), true)
+            .unwrap();
+        coordinator
+            .reconcile(&first, payload(old_ceiling), true)
+            .unwrap();
+        coordinator.reconcile(&second, payload(15), false).unwrap();
+        coordinator.lost_grant(&second).unwrap();
+        coordinator
+            .reconcile(&java_worker, payload(17), true)
+            .unwrap();
+        let snapshot = coordinator.snapshot();
+        assert_eq!(snapshot.shared_host_usage.unwrap(), shared.usage());
+        let worker_setup = coordinator.host(script).unwrap().usage().payload_bytes;
+        assert_eq!(
+            snapshot.known_usage.payload_bytes,
+            old_ceiling * 3 + 12 + 15 + 17 + already_charged + worker_setup
+        );
+        assert!(!snapshot.complete);
+        assert_eq!(snapshot.languages[1].workers[1].state, GrantState::Unknown);
+        coordinator.cancel();
+        assert!(matches!(
+            shared.checkpoint(),
+            Err(AnalysisFailure::Cancelled)
+        ));
+    }
     fn coordinator() -> AnalysisCoordinator {
         AnalysisCoordinator::new(
             "task",

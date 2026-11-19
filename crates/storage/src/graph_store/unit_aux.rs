@@ -15,7 +15,7 @@ pub(crate) fn setup(
     context: Option<&GraphStagingContext>,
 ) -> Result<()> {
     for source in &revision.manifest.files {
-        if let Some(host) = context.and_then(|c| c.hosts.values().next()) {
+        if let Some(host) = context.and_then(GraphStagingContext::common_host) {
             host.charge(
                 1,
                 0,

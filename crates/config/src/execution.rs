@@ -9,7 +9,8 @@ pub fn analysis_limits(root: &Path, home: &Path) -> Result<codeana_model::Analys
         .as_ref()
         .map(|p| &p.resources.index.analysis)
         .unwrap_or(&AnalysisResources::default())
-        .resolve(&user.resources.index.analysis)?)
+        .index_accounting(&user.resources.index.analysis)?
+        .1)
 }
 fn execution_project(root: &Path) -> Result<Option<ProjectConfig>> {
     let path = root.join(".code-ana/config.toml");

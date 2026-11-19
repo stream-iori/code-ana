@@ -40,3 +40,5 @@ SDK 装载、IPC 会话状态、进程监督和数据库发布不属于本 crate
 重复边与注解的 hash/ordinal 先按稳定 backend/unit ID 排序，再保留单元内出现次序。混合暂存中 Reuse 先载入，不得改变未变输入的 occurrence 归属或派生元注解 ID；私有 unit_pk、插入次序不参与业务排序。
 
 worker 的分析请求使用逐单元 semantic_profile，项目候选使用汇总 profile；交付策略 6 同时进入两者，避免复用旧请求 profile 绑定的 provider 观察。
+
+原样交付共用一份验证摘要。主机首次为行补隐式 world 时复制已验证前缀，分别计算原始流和投影流的终态。之后仍一致的行共享单次编码与 wire 准入，第二份摘要只计哈希工作量；改写行独立应用投影上限。原 End 核对通过才认证投影。

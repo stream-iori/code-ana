@@ -336,6 +336,29 @@ pub struct AnalysisResources {
     pub max_depth: Option<u32>,
 }
 impl AnalysisResources {
+    pub fn index_accounting(
+        &self,
+        user: &Self,
+    ) -> Result<
+        (
+            codeana_model::IndexAccountingMode,
+            codeana_model::AnalysisLimits,
+        ),
+        codeana_model::AnalysisFailure,
+    > {
+        use codeana_model::IndexAccountingMode;
+        let limits = self.resolve(user)?;
+        let mode = if [self, user].iter().any(|config| {
+            config.max_work.is_some()
+                || config.max_nodes.is_some()
+                || config.max_payload_bytes.is_some()
+        }) {
+            IndexAccountingMode::Enforced
+        } else {
+            IndexAccountingMode::MeterOnly
+        };
+        Ok((mode, mode.counter_limits(limits)))
+    }
     pub fn resolve(
         &self,
         user: &Self,
@@ -370,6 +393,33 @@ impl AnalysisResources {
 #[cfg(test)]
 mod analysis_resource_tests {
     use super::*;
+    #[test]
+    fn index_accounting_requires_an_explicit_cumulative_limit() {
+        use codeana_model::IndexAccountingMode;
+        let empty = AnalysisResources::default();
+        let depth_only = AnalysisResources {
+            max_depth: Some(17),
+            ..Default::default()
+        };
+        let (mode, limits) = depth_only.index_accounting(&empty).unwrap();
+        assert_eq!(mode, IndexAccountingMode::MeterOnly);
+        assert_eq!(limits.max_depth, 17);
+        assert_eq!(limits.max_payload_bytes, i64::MAX as u64);
+
+        let user = AnalysisResources {
+            max_payload_bytes: Some(500),
+            max_depth: Some(31),
+            ..Default::default()
+        };
+        let (mode, limits) = depth_only.index_accounting(&user).unwrap();
+        assert_eq!(mode, IndexAccountingMode::Enforced);
+        assert_eq!(limits.max_payload_bytes, 500);
+        assert_eq!(limits.max_depth, 17);
+        assert_eq!(
+            limits.max_work,
+            codeana_model::AnalysisLimits::default().max_work
+        );
+    }
     #[test]
     fn analysis_fields_inherit_and_validate_independently() {
         let user = AnalysisResources {

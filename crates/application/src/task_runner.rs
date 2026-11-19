@@ -391,7 +391,7 @@ impl TaskRunner {
             _ = job.control.token.cancelled() => ErrorCode::Cancelled,
         };
         job.control.cancel();
-        if let Some((_, budget)) = job.analysis.admission.lock().unwrap().as_ref() {
+        if let Some((_, _, budget)) = job.analysis.admission.lock().unwrap().as_ref() {
             budget.cancel();
         }
         if let Some(coordinator) = job.analysis.coordinator.lock().unwrap().as_ref() {
@@ -412,7 +412,7 @@ impl AnalysisTaskState {
         &self,
     ) -> Option<crate::reports::AnalysisAdmissionReport> {
         let ledger = self.admission.lock().unwrap();
-        ledger.as_ref().map(|(limits, context)| {
+        ledger.as_ref().map(|(mode, limits, context)| {
             let coordinator = self
                 .coordinator
                 .lock()
@@ -425,6 +425,7 @@ impl AnalysisTaskState {
                     .any(|l| l.workers.iter().any(|w| w.usage.is_some()))
             });
             crate::reports::AnalysisAdmissionReport {
+                mode: *mode,
                 coverage: if has_worker_usage {
                     "input_admission_and_worker_usage"
                 } else {
@@ -446,7 +447,7 @@ impl AnalysisTaskState {
 pub(super) struct AnalysisTaskState {
     pub staging_sources: Mutex<Option<Arc<BTreeMap<String, codeana_config::CapturedBlob>>>>,
     pub coordinator: Mutex<Option<Arc<Mutex<AnalysisCoordinator>>>>,
-    pub admission: Mutex<Option<(AnalysisLimits, AnalysisContext)>>,
+    pub admission: Mutex<Option<(IndexAccountingMode, AnalysisLimits, AnalysisContext)>>,
 }
 /// Only this task's resources and publication control; no job registry or scheduler.
 pub(super) struct TaskContext {

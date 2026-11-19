@@ -1404,6 +1404,7 @@ fn reuse_ledger_ignores_only_integrity_generation_and_config_presentation_bytes(
     )
     .map_err(DomainError::analysis)?;
     let limited = GraphStagingContext {
+        shared_host: None,
         hosts: BTreeMap::from([(AnalysisBackend::Java, host.clone())]),
         source: std::sync::Arc::new(|_, _| panic!("reuse validation must not read source bodies")),
     };

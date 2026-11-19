@@ -6,8 +6,8 @@ JS/TS 使用独立 Rust worker 装载固定 typescript-go 共享库。普通与 
 CLI / daemon → 单元 capture / supervisor → Rust TypeScript worker
                                                 │ C ABI
                                         Go Program / Checker
-                                                │ 封存 GRA1
-                         candidate ← 公共行交付 ← 原始归档校验
+                                                │ 封存 TSF1 事实
+                         candidate ← 公共行交付 ← Rust 校验、算坐标和组图
                              │
                          一次 catalog CAS → Ack → close / 退出
 ```
@@ -17,7 +17,7 @@ CLI / daemon → 单元 capture / supervisor → Rust TypeScript worker
 | 公共协议 | daemon 7、worker 25、model 7、物理/逻辑 schema 18/37；SDK manifest 4 |
 | TS SDK | 最小适配器 inputs7；固定 upstream.lock.json 与 production.lock.json；普通 Cargo 不调用 Go |
 | C ABI | 1；整数句柄、调用方缓冲、一次非阻塞完成通知后 EOF，不返回 Go 指针 |
-| 私有分析 | protobuf 2；Go/Rust 从同源生成；Analyze 必填 publication_root |
+| 私有分析 | protobuf 4；Go/Rust 从同源生成；Analyze 必填 publication_root |
 | 原生输入 / 冻结描述符 | Inputs schema 1 / FrozenInputs schema 2；后者包含整个项目的 publication_root |
 | SDK 身份 | worker/graph、ABI/analysis、上游与 TS 提交、Go、标准库、库/header/两份 proto SHA 严格核对；fixture SDK 不进入产品模式 |
 
@@ -41,22 +41,22 @@ BuildContext 的 adapter 字段封入完整 CompilerIdentity 摘要。主机独�
 | 注释 | AST/JSDoc 与内核 token 共同确定归属；正文映射保留原 UTF-8；BOM、CRLF、emoji、U+2028/U+2029 使用 JS/TS UTF-16 坐标规则 |
 | 质量 | SOURCE_DEFS / REFERENCES / CALLS / COMMENTS / AGGREGATE 分别按 Program、诊断和缺口判定；普通类型错误不使注释不可用；tagged template 等明确不支持项保持 partial |
 
-Go 写封存 GRA1，Rust 的 graph-io 独立验证路径、大小、EOF、count、SHA 与行准入，再用唯一公共 Encoder 交付。原始校验失败不认证 End，候选不能提交；任一单元或 strict 质量失败保留原 head。旧 revision 的源码、注释和续页使用捕获内容。
+Go 封存 TSF1，文件由魔数和带四字节大端长度的类型化 protobuf 事实组成。C ABI 回传小描述符和预算回执。Rust 核实文件、EOF、条数、SHA 和发布来源，使用捕获源码将 UTF-8 字节范围转为 UTF-16 行列，并由已验证的来源与范围生成公开注释 ID，由类型化图行构造器组图，再通过公共 Encoder 交付。事实校验和图行交付分别认证，失败保留原 head。组件 GRA1 导出使用同一 Rust 转换器，旧 revision 的源码、注释和续页使用捕获内容。
 
 资源使用公共 grant/usage/receipt 与 BudgetHandoff：HostOwned → EngineOwned → HostOwned 或 Unknown。编译器工作空间按实际读取文件预付，不一次预收全部内嵌标准库；失败水位粘滞，拒绝后不继续读取。输出资源为 typescript_result_bytes（默认 64 MiB）、typescript_fact_limit（默认 100000）、typescript_scratch_bytes（默认 512 MiB）。scratch/RSS/硬截止时间继续由 supervisor 监督；逻辑额度不代表 RSS。
 
 | 验证入口 | 范围 |
 |---|---|
-| build-typescript-native | 固定来源、标准库、同源绑定、当前 66 项 Go 测试、c-shared、header/符号/SHA |
-| test-typescript-semantics | 强制核对当前 35 项语义/资源/隔离真值；SDK 构建同轮日志可核对执行名单，不算第二次执行 |
+| build-typescript-native | 固定来源、标准库、同源绑定、当前 62 项 Go 测试、c-shared、header/符号/SHA |
+| test-typescript-semantics | 强制核对当前 31 项 Go 语义/资源/隔离真值，坐标与覆盖率由 Rust 回归覆盖；SDK 构建同轮日志可核对执行名单，不算第二次执行 |
 | test-typescript-core | Rust 聚焦检查、实际普通/fixture ABI、取消/生命周期组件 |
-| test-typescript-inputs / handoff | 公共 capture；删除活输入后真实 Go 重放 |
+| test-typescript-inputs / handoff | 公共 capture；删除活输入后真实 Go 重放并由 Rust 组图 |
 | test-typescript-prepare / provider / resolution / spelling | 准备、普通/prepared 产品、多上下文与解析观察 |
-| test-typescript-graph | 独立实际 SDK 归档通过 Store/query；不能替代 CLI 产品门禁 |
+| test-typescript-graph | 独立实际 SDK 事实经 Rust 转换后通过 Store/query；不能替代 CLI 产品门禁 |
 | test-typescript-product | 真实 CLI 子目录/JS↔TS 调用、源码/注释、历史/续页、strict、复用、删除 |
 | tests/multilang_analysis_e2e.py | TS 与 Java/Rust/Python 的实际组合；公共单候选/一次 CAS，与最后全量对照 |
 
-本机阶段证据见 [当前实现](../current-state.md)。任务故障/资源与控制断连已取得本机证据；实际包多语言、安装和分发已通过本机门禁；固定 fixture 单轮测量因 payload 上限失败，未获得完整性能指标；组件、build-only、历史回执不代表当前正式 Native、跨平台或性能放行。
+本机阶段证据见 [当前实现](../current-state.md)。任务故障/资源与控制断连已取得本机证据；实际包多语言、安装和分发已通过本机门禁；analysis 2 的固定 fixture 单轮测量因 payload 上限失败；analysis 4 的切换以当前实现回执为准；组件、build-only、历史回执不代表当前正式 Native、跨平台或性能放行。
 
 
 宿主预算错误、Go 结构化 OUTPUT_LIMIT 和 supervisor 磁盘限额保留各自错误身份。资源门禁还验证实际 AST 深度、8 MiB 源码/单行边界，以及编码输入超限在读取内容前拒绝。取消、RSS/scratch、控制断连与提交后 Ack 失败使用隔离原生 proxy；正常语义和协作取消仍运行真实 Go 内核。安装与包入口见 [JS/TS 分发](../typescript-package.md)。

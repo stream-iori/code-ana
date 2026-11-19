@@ -16,22 +16,16 @@ func indexMeter(t *testing.T) *Meter {
 	}
 	return meter
 }
-func TestSourceCoordinatesUseRawUTF8AndUTF16Columns(t *testing.T) {
-	index, err := newSourceIndex("\ufeff中😀x\r\nβ\ry\nz\u2028q\u2029", indexMeter(t))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, test := range []struct {
-		offset       int
-		line, column uint64
-	}{{0, 1, 1}, {3, 1, 2}, {6, 1, 3}, {10, 1, 5}, {13, 2, 1}, {15, 2, 2}, {16, 3, 1}, {18, 4, 1}, {22, 5, 1}, {26, 6, 1}} {
-		point, err := index.point(test.offset)
-		if err != nil || point.Line != test.line || point.Column != test.column {
-			t.Fatal(test, point, err)
+func TestSourceRangesUseRawUTF8(t *testing.T) {
+	index := sourceIndex{text: "\ufeff中😀x\r\nβ\ry\nz\u2028q\u2029", meter: indexMeter(t)}
+	for _, offset := range []int{0, 3, 6, 10, 13, 15, 16, 18, 22, 26} {
+		span, err := index.span(offset, offset)
+		if err != nil || span.Start.Byte != uint64(offset) {
+			t.Fatal(offset, span, err)
 		}
 	}
 	for _, offset := range []int{-1, 1, 2, 4, 7, 8, 9, 27} {
-		if _, err := index.point(offset); err == nil {
+		if _, err := index.span(offset, offset); err == nil {
 			t.Fatal("invalid byte boundary accepted", offset)
 		}
 	}
@@ -39,24 +33,11 @@ func TestSourceCoordinatesUseRawUTF8AndUTF16Columns(t *testing.T) {
 		t.Fatal("reversed range accepted")
 	}
 }
-func TestSourceIndexFundsAllocationAndLookupBeforeWork(t *testing.T) {
-	meter, err := NewMeter(context.Background(), &w.AnalysisBudgetGrant{Id: "coordinates", Language: "typescript", Limits: &w.AnalysisBudgetLimits{MaxWork: 5, MaxNodes: 100, MaxPayloadBytes: 1 << 20, MaxDepth: 64}}, &w.AnalysisBudgetUsage{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := newSourceIndex("longer than budget", meter); err == nil {
-		t.Fatal("unfunded index accepted")
-	}
-	first := meter.Check()
-	if first == nil || meter.Charge(1, 0, 0) != first {
-		t.Fatal("first limit failure changed")
-	}
-}
 
-func TestCoordinateLookupCannotRunAfterItsWorkAllowanceIsConsumed(t *testing.T) {
+func TestByteRangeCannotRunAfterItsWorkAllowanceIsConsumed(t *testing.T) {
 	meter := indexMeter(t)
-	index, err := newSourceIndex("中😀\r\nx", meter)
-	if err != nil {
+	index := sourceIndex{text: "中😀\r\nx", meter: meter}
+	if _, err := index.span(0, 0); err != nil {
 		t.Fatal(err)
 	}
 	seed := meter.Receipt("extract", true).Usage
@@ -67,7 +48,7 @@ func TestCoordinateLookupCannotRunAfterItsWorkAllowanceIsConsumed(t *testing.T) 
 		t.Fatal(err)
 	}
 	index.meter = tight
-	if _, err := index.point(0); err == nil || err != tight.Check() {
+	if _, err := index.span(0, 0); err == nil || err != tight.Check() {
 		t.Fatal("unfunded coordinate lookup accepted", err)
 	}
 }

@@ -148,7 +148,7 @@ class OrdinaryMatrix(PythonHarness):
         self.include_python = 'python' in required_backends(self)
         super().setUp()
 
-    def run_backends(self, backends, expect_shared_limit=False):
+    def run_backends(self, backends, enforce_shared_limit=False):
         if 'java' in backends:
             self.add_java()
         if 'rust' in backends:
@@ -158,10 +158,9 @@ class OrdinaryMatrix(PythonHarness):
         config = self.project/'.code-ana/config.toml'
         if 'python' not in backends:
             config.write_text(config.read_text().replace('[languages.python]\nenabled=true', '[languages.python]\nenabled=false'))
-        if len(backends) == 4 and not expect_shared_limit:
-            # The matrix uses an explicit 1 GiB logical budget. Default 512 MiB
-            # shared-host exhaustion has its own retained-head regression below.
-            config.write_text(config.read_text()+'\n[resources.index.analysis]\nmax_payload_bytes=1073741824\n')
+        if enforce_shared_limit:
+            user_config = self.home/'config.toml'
+            user_config.write_text(user_config.read_text()+'\n[resources.index.analysis]\nmax_payload_bytes=536870912\n')
         if self.include_python:
             self.export()
         first_result = self.publish_once('index', '--full', timeout=180)[1]
@@ -174,6 +173,18 @@ class OrdinaryMatrix(PythonHarness):
         reused = self.publish_once('index', timeout=180)[1]
         self.assertEqual(canonical_graph(self, reused['revision']), historical)
         self.assert_modes(reused, {backend:'reuse' for backend in backends})
+        resources = self.cli('report', first_result['report'])[0][0]['analysis_resources']
+        self.assertEqual(resources['mode'], 'enforced' if enforce_shared_limit else 'meter_only')
+        if not enforce_shared_limit:
+            coordinator = resources['coordinator']
+            shared = coordinator['shared_host_usage']
+            self.assertGreater(shared['payload_bytes'], 0)
+            self.assertTrue(coordinator['complete'])
+            for field in ('work', 'nodes', 'payload_bytes'):
+                actual = shared[field] + coordinator['admission'][field]
+                for slot in coordinator['languages']:
+                    actual += slot['host_usage'][field] + sum(w['usage'][field] for w in slot['workers'])
+                self.assertEqual(coordinator['known_usage'][field], actual)
 
         if 'python' in backends:
             source = self.project/'main.py'
@@ -194,7 +205,7 @@ class OrdinaryMatrix(PythonHarness):
             self.prepare_typescript()
         if self.include_python:
             self.export()
-        if expect_shared_limit:
+        if enforce_shared_limit:
             with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
                 before = {row[0] for row in db.execute('SELECT id FROM revisions')}
             _, failed = self.cli('index', code=1, timeout=180)
@@ -214,6 +225,11 @@ class OrdinaryMatrix(PythonHarness):
         expected = canonical_graph(self, changed['revision'])
         full = self.publish_once('index', '--full', timeout=180)[1]['revision']
         self.assertEqual(canonical_graph(self, full), expected)
+        if 'typescript' in backends:
+            results = [self.cli('search-code', 'matrixTypescript', '--revision', rev)[0]
+                       for rev in (changed['revision'], full)]
+            self.assertTrue(results[0])
+            self.assertEqual(results[0], results[1])
         self.assertEqual(canonical_graph(self, first), historical)
         if 'python' in backends:
             (self.project/'main.py').rename(self.project/'matrix_renamed.py')
@@ -229,8 +245,8 @@ class OrdinaryMatrix(PythonHarness):
         self.assertFalse(list(self.project.rglob('*.class')), 'index cannot emit target Java bytecode')
 
     @requires_backends('java','rust','python','typescript')
-    def test_four_backend_default_quota_retains_head(self):
-        self.run_backends(('java','rust','python','typescript'),expect_shared_limit=True)
+    def test_four_backend_inherited_quota_retains_head(self):
+        self.run_backends(('java','rust','python','typescript'),enforce_shared_limit=True)
 
     def add_typescript(self):
         (self.project/'matrix.ts').write_text('/** 库存 TypeScript */\nexport function matrixTypescript(value: number) { return value + 1; }\nmatrixTypescript(1);\n')
@@ -289,7 +305,6 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         js.write_text('import {stock} from "./a"; stock(1);\n')
         (self.project/'script/tsconfig.json').write_text(json.dumps({'compilerOptions':{'noLib':True,'allowJs':True,'module':'ESNext','moduleResolution':'bundler'},'include':['*.ts','*.js']}))
         self.config = ('schema_version=1\nkind="project"\n[resources.index]\nworker_memory_bytes=3221225472\n'
-            '[resources.index.analysis]\nmax_payload_bytes=1073741824\n'
             '[languages.java]\nenabled=true\n[languages.java.analysis]\nsource_version="8"\ntoolchain="java8"\nclasspath="existing"\nvm_classpath=true\n'
             + ''.join('[languages.'+name+']\nenabled=true\n' for name in ('rust','python','javascript','typescript'))+'[inputs]\n')
         for name,language in [('java','java'),('rust','rust'),('python','python'),('script','typescript')]:
@@ -306,6 +321,8 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         # Start the isolated daemon and catalog before counting publications.
         self.cli('hello')
         first = publish('--prepare','--full')
+        account = self.cli('report', first['report'])[0][0]['analysis_resources']
+        self.assertEqual(account['mode'], 'meter_only')
         self.assertEqual({u['backend'] for u in self.catalog()['units']},{'java','rust','python','typescript'})
         self.assertEqual(len(self.catalog()['units']),4)
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())

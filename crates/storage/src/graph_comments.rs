@@ -344,6 +344,7 @@ mod tests {
             .collect(),
         };
         let context = GraphStagingContext {
+            shared_host: None,
             hosts: BTreeMap::from([
                 (
                     AnalysisBackend::Java,
@@ -493,6 +494,7 @@ mod tests {
         .into_row("main");
         let bytes = source.as_bytes().to_vec();
         let context = GraphStagingContext {
+            shared_host: None,
             hosts: BTreeMap::from([(
                 AnalysisBackend::Java,
                 AnalysisContext::new(Default::default(), None).unwrap(),
@@ -930,6 +932,7 @@ mod tests {
         )));
         let bytes = source.into_bytes();
         let context = GraphStagingContext {
+            shared_host: None,
             hosts: BTreeMap::from([(
                 AnalysisBackend::Java,
                 AnalysisContext::new(

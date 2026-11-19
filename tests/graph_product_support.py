@@ -6,6 +6,14 @@ import sqlite3
 TABLES=('nodes','edges','annotations','annotation_meta_owned',
         'file_dependencies','symbol_dependencies','analysis_coverage','index_diagnostics','index_providers')
 
+def graph_json(graph, **options):
+    def encode_blob(value):
+        if not isinstance(value, bytes):
+            raise TypeError(type(value).__name__)
+        return {"blob_hex": value.hex()}
+    return json.dumps(graph, default=encode_blob, **options)
+
+
 def canonical_graph(self,revision):
     with contextlib.closing(sqlite3.connect(self.home/'revisions'/revision/'facts.db')) as db:
         self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0],'ok')

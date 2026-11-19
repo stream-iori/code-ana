@@ -41,6 +41,7 @@ class BudgetCases:
                 self.assertEqual(self.cli('overview')[1]['revision'], revision)
                 self.assertEqual(self.graph(revision), graph)
                 report = self.cli('report', failed['report'])[0][0]
+                self.assertEqual(report['analysis_resources']['mode'], 'meter_only' if field == 'max_depth' else 'enforced')
                 usage = report['analysis_resources']['usage']
                 self.assertIsNotNone(usage['failure'])
                 self.assertEqual(usage['failure']['Limit']['resource'], {'max_work': 'work', 'max_nodes': 'nodes', 'max_payload_bytes': 'payload_bytes', 'max_depth': 'depth'}[field])
@@ -56,9 +57,16 @@ class BudgetCases:
         self.assertEqual(self.graph(revision), graph)
 
     def test_remaining_capacity_allocations(self):
-        _, result = self.cli('index', '--full', timeout=180)
+        config = self.project / '.code-ana/config.toml'
+        original = config.read_text()
+        try:
+            config.write_text(original + '\n[resources.index.analysis]\nmax_payload_bytes=536870912\n')
+            _, result = self.cli('index', '--full', timeout=180)
+        finally:
+            config.write_text(original)
         self.graph(result['revision'])
         report = self.cli('report', result['report'])[0][0]
+        self.assertEqual(report['analysis_resources']['mode'], 'enforced')
         coordinator = report['analysis_resources']['coordinator']
         slots = coordinator['languages']
         self.assertTrue(slots)

@@ -209,9 +209,11 @@ Python 当前输入 schema 3，仅接受 3；新增根 module、模块元数据�
 
 ### 分析截止时间与 Python 累计回执（已接入）
 
+daemon 默认以只记账模式建库，覆盖 Java、Rust、Python 和 JS/TS。`Hello`、`Discover`、`Analyze` 继续使用现有 `grant` 和回执。只记账模式采用现有协议支持的计数范围，显式设置累计上限时沿用原分配规则。报告 schema 5 的 `analysis_resources.mode` 取 `meter_only` 或 `enforced`，历史报告缺字段时按 `enforced` 读取。`coordinator.shared_host_usage` 记录只记账模式下共同的合并、写库和临时文件检查用量，汇总时计一次。深度、局部防护、回执校验和发布屏障继续生效。
+
 任务排队、分析和发布共享同一单调截止时间；Hello.deadline_ms、Discover.deadline_ms 与 Analyze.deadline_ms 显式发送剩余时长；三者均用optional字段区分缺失与明确0（无任务截止时间），缺失拒绝。Rust/Python 使用公共 AnalysisTaskMeter 保留 grant、用量和首个截止时间，后续 attempt 不能延长或清除截止时间。TIMEOUT、CANCELLED、ANALYSIS_RESOURCE_LIMIT 维持独立身份。PublicationFence 在提交准入前原子检查截止时间；一旦进入提交，后续取消/超时不能撤销已准入的提交。
 
-Python 普通/组合/prepared 入口加入 analysis-resources-v1，End/Failure 回传累计用量；host 与同语言多实例严格使用各自分片。当前严格使用worker25/Java13；生产Hello/Discover/Analyze拒绝缺失或语言错误的grant，Java生产请求还要求累计seed和deadline。公共 IPC 帧已在分配/解码前准入；语言内部投影与 codec 仍按各自审计边界验收。
+Python 普通/组合/prepared 入口加入 analysis-resources-v1，End/Failure 回传累计用量；显式累计硬限额下，host 与同语言多实例使用各自分片。当前严格使用worker25/Java13；生产Hello/Discover/Analyze拒绝缺失或语言错误的grant，Java生产请求还要求累计seed和deadline。公共 IPC 帧已在分配/解码前准入；语言内部投影与 codec 仍按各自审计边界验收。
 
 ### Java 同账户累计回执（已接入）
 
@@ -290,10 +292,10 @@ R3 的语义 profile 使用核实后的上下文 semantic_digest，Java toolchai
 
 revision 的主机元数据新增 `unit_ownership.version=2`：稳定实例、后端、Ready/FilesOnly、发布语言、模块/world/scope、producer、独立语义 profile/输入摘要、完整发布来源与完整输入及其辅助角色。范围从冻结输入取得，包含零输出单元/来源；辅助输入参与输入摘要，但不能取得发布归属。同一 world/path 的发布来源不能归两个单元。storage 在创建私有候选前校验清单，随 revision.json、catalog 和同一次 CAS 持久化；不改变公开 ID、GRA1 列、图库物理 schema 或 worker 协议。旧 revision 缺清单或只有 v1 仍可读取原事实，语义增量返回 `UNIT_OWNERSHIP_REBUILD_REQUIRED`，必须 `index --full` 建立新清单后切 head。
 
-PlannedUnit 保留 Ready/FilesOnly/Removed；Removed 取自旧清单，不从当前行或 producer 推导。所有单元先静态分片，FilesOnly/Removed 由主机将未发出的 grant 封为可信零用量；份额不借出、不再领取。普通单元也使用显式后端实例 ID。没有 Ready 单元时不启动兜底 Java；禁用全部语言可在已有基线上清除旧归属，首次语义索引仍要求显式语言。普通/prepared 共用逐单元 Full/Delta/Reuse/Removed/FilesOnly 执行及一次候选/CAS；TypeScript 启动工厂仍待生产接入。
+PlannedUnit 保留 Ready/FilesOnly/Removed；Removed 取自旧清单，不从当前行或 producer 推导。所有单元先静态分片，FilesOnly/Removed 由主机将未发出的 grant 封为可信零用量；份额不借出、不再领取。普通单元也使用显式后端实例 ID。没有 Ready 单元时不启动兜底 Java；禁用全部语言可在已有基线上清除旧归属，首次语义索引仍要求显式语言。普通/prepared 共用逐单元 Full/Delta/Reuse/Removed/FilesOnly 执行及一次候选/CAS；TypeScript 启动由同一执行器驱动。
 
 
-主机 LaunchSpec 必须携带任务 InputLease。Process 在启动协议前取得文件/spool/scratch 所有权，回收失败或任务 future/runtime 退出时由独立回收登记继续保有。停止确认包含所属进程组全部非僵尸成员退出及 leader 回收，不能仅以发送 SIGKILL 当作完成。有效 Acked 允许健康进程解除任务租约；错误 ACK 不解除。此为主机生命周期实现，不改变 worker 25 / Java ABI 4 或图 schema。现行三语言的 LaunchSpec 装配和 Java rediscover 已集中到 WorkerService 工厂，只能由公共单元 owner 调用；三语言任意单元合并由公共执行器驱动；TypeScript 执行装配仍待生产接入。
+主机 LaunchSpec 必须携带任务 InputLease。Process 在启动协议前取得文件/spool/scratch 所有权，回收失败或任务 future/runtime 退出时由独立回收登记继续保有。停止确认包含所属进程组全部非僵尸成员退出及 leader 回收，不能仅以发送 SIGKILL 当作完成。有效 Acked 允许健康进程解除任务租约；错误 ACK 不解除。此为主机生命周期实现，不改变 worker 25 / Java ABI 4 或图 schema。现行三语言的 LaunchSpec 装配和 Java rediscover 已集中到 WorkerService 工厂，只能由公共单元 owner 调用；三语言任意单元合并由公共执行器驱动；TypeScript 执行也通过该工厂。
 
 主机按任务固定一次 baseline 并持有 GC 元数据租约；显式全量迁移无需打开旧图。Receiver 绑定单元冻结 manifest 和 v2 的历史输入：替换 owner 的 kind、producer、world/path 必须匹配，图行的 source、world、module/scope 和语言必须落在当前单元范围内。越界返回 `ANALYSIS_UNIT_SCOPE`，接收状态粘性失败，不能获得 VerifiedEnd；原始传输 SHA 先按原行验证；主机随后只将唯一绑定的隐式 world 显式化，投影另算 SHA，只有原始 End 校验成功且投影计数一致才给出投影的 VerifiedEnd。旧 v1 缺少完整历史输入，必须全量重建，不能推测缺失的辅助来源。
 
@@ -304,18 +306,18 @@ PlannedUnit 保留 Ready/FilesOnly/Removed；Removed 取自旧清单，不从当
 原生 Java/Rust/Python 描述符在普通和 prepared 捕获中统一登记为 PREPARATION；实际构建控制文件仍为 CONTROL。完整性 SHA 校验保持，规范化语义 profile 决定复用。显式原生视图与等价 prepared 输入不因描述符角色不同而重做全量。
 
 
-TypeScript 私有引擎协议 1 由 `proto/codeana/typescript/v1/analysis.proto` 同源生成 Go/Rust 绑定；C ABI 1 使用 `codeana_ts_` 前缀，与 Java ABI 4 分离。结果只有有界描述符/失败和累计回执，GRA1 仍由 graph-io 验原始字节。Rust 在 prost 解码前拒绝重复 outcome/receipt、未知字段及非法布尔认证；无可信回执不归还账户，保留 seed 并标 Unknown。fixture SDK 显式标记并默认拒绝，不作为产品/分发 SDK。当前组件只交付 partial 绑定诊断，真实 TS 声明/调用图和 worker 产品握手仍待后续接入。
+TypeScript 私有引擎协议 3 由 `proto/codeana/typescript/v1/analysis.proto` 同源生成 Go/Rust 绑定，C ABI 1 使用 `codeana_ts_`。Prepare 返回清单描述符，Analyze 返回 TSF1 事实描述符。Rust 在解码前核对结构和资源，验证事实文件原始长度、条数、EOF 与 SHA，再用冻结源码计算坐标并组装公共图行。主机仅凭可信的累计回执归还账户；回执缺失或无效时保留 seed 并标记 Unknown。
 
 TypeScript 私有输入视图必须显式携带 case_sensitive；Directory 的 listing_complete 区分存在观察和完整枚举。旧组件 SDK 因 analysis proto SHA 不符而拒绝，需重建；版本 1 尚未发布为产品 SDK。Prepare 的 protobuf inventory 只交付身份和观察，不代替 Rust 公共 capture 的内容封存。
 
-TypeScript 准备结果在 worker 内经 inventory wire 准入和显式映射进入 `model::typescript::Inputs`，config 不依赖引擎 protobuf。原生清单 schema 1 与私有 analysis 1 各自版本化；清单要求显式大小写/目录完整性，内容和上下文分开校验。库、header、标准库及 proto SHA 进入语义身份，SDK 安装位置和准备 generation 不进入身份。CLI prepare provider 和公共 capture 已接入；公开语义与产品 worker IPC 仍待接入。
+TypeScript 准备结果在 worker 内经 inventory wire 准入和显式映射进入 `model::typescript::Inputs`，config 不依赖引擎 protobuf。原生清单 schema 1 与私有 analysis 4 各自版本化；清单要求显式大小写/目录完整性，内容和上下文分开校验。库、header、标准库及 proto SHA 进入语义身份，SDK 安装位置和准备 generation 不进入身份。CLI prepare provider 与产品 worker 复用公共 capture。
 
-公共 capture 的 Entry 观察保存路径的实际 file/directory/other/缺失类型，封存时复核；Directory 仍专门表示完整枚举。TypeScript 原生上下文分别形成冻结单元，输入正文与发布角色分开，过滤仅影响发布。该捕获端口扩展没有改变 worker wire、Java ABI 或图库 schema；CLI TS prepare provider 和产品执行尚待接入。
+公共 capture 的 Entry 观察保存路径的实际 file/directory/other/缺失类型，封存时复核；Directory 仍专门表示完整枚举。TypeScript 原生上下文分别形成冻结单元，输入正文与发布角色分开，过滤仅影响发布。CLI TS prepare provider 和产品执行使用同一捕获端口。
 
 prepared schema 3 的每个单元必须给出 `backend` 与非空、去重的 `source_languages`，不再使用单一 language 字段。JS/TS 一个 compiler context 共用 TypeScript 后端及预算，禁用标签不能发布。准备摘要 schema 2、索引报告 schema 5 使用同一单元形状；旧格式明确拒绝，重新 prepare/full 后才发布新 revision。
 
 
-TypeScript 当前最小 adapter 输入策略为 `inputs7`。有序 project references 与封存 compiler 配置核对，引用源码/声明产物为辅助输入，不能由消费者发布；缺声明产物保留失败查找与 unknown，不进行源码重定向。此前 inputs2 SDK 在装载前拒绝；独立 TS ABI 1、analysis 2、原生输入 schema 1。
+TypeScript 当前最小 adapter 输入策略为 `inputs7`。有序 project references 与封存 compiler 配置核对，引用源码/声明产物为辅助输入，不能由消费者发布；缺声明产物保留失败查找与 unknown，不进行源码重定向。此前 inputs2 SDK 在装载前拒绝；独立 TS ABI 1、analysis 4、原生输入 schema 1。
 
 多份 prepared TypeScript 配置可引用完全相同的脚本 module 策略，公共配置只登记一次；每份 compiler context 的稳定 unit/world、原生输入及冻结视图仍独立。相同 module ID 的不同策略、跨后端重复仍拒绝。普通单元按 ID 选择其封存 context，多 context 时不允许仅按后端猜选。捕获后的资源分配使用当前共享任务策略，不从封存 context 的旧副本恢复预算。该主机内修正不改变 wire/SDK/图库版本。
 
@@ -323,11 +325,11 @@ JS/TS 旧式配置可给出多个位置的语义等价原生清单，或由一�
 
 inputs4 在 Darwin 准备阶段通过只读 FD 保存文件与链接实际拼写，以同一编译器 canonical 规则核对；不同物理条目不能占用同一 canonical 路径。Rust 捕获验证目录条目的精确拼写并封存观察，同字节大小写改名也需重新准备。该策略独立升级 adapter，C ABI / 内部分析 / 输入清单仍为 1。非 Darwin 的不区分大小写路径捕获明确 unsupported，不能从本机验证推定支持。
 
-TypeScript FrozenInputs schema 2 独立于语义 Inputs schema 1：一个已封存单元、完整内容对象引用及实际发布选择。spool 位置不进入语义身份，SDK/实例在读取前核对，缺失内容不从来源路径补读。过滤源在 Go VFS 中降为辅助并清空发布 owner；控制文件保持控制角色。调用方须保留 capture 租约直到 worker 停止；publication_root 明确项目公开路径根；TS ABI 1 / analysis 2。
+TypeScript FrozenInputs schema 2 独立于语义 Inputs schema 1：一个已封存单元、完整内容对象引用及实际发布选择。spool 位置不进入语义身份，SDK/实例在读取前核对，缺失内容不从来源路径补读。过滤源在 Go VFS 中降为辅助并清空发布 owner；控制文件保持控制角色。调用方须保留 capture 租约直到 worker 停止；publication_root 明确项目公开路径根；TS ABI 1 / analysis 4。
 
 CLI TypeScript prepare 在原生发现后按文件匹配显式 module/source_roots 和当前 MAIN/TEST scope；最长路径前缀决定 owner，同深度多模块返回 TYPESCRIPT_MODULE_OWNER_CONFLICT。未覆盖文件保留辅助角色并清空 module/scope/world。模块语言选择共享后端，不把 JS/TS Program 拆成两个执行实例；world 仍由 context/module/scope 生成。此为主机清单归一，不改变 SDK、ABI 或 wire。
 
-TypeScript inputs5 允许带 references 的空根 solution。CLI 按编译器返回的配置路径逐上下文准备，最多 256 个上下文，菱形引用只准备一次、循环引用拒绝；solution 自身作为零发布单元保留配置/观察。仅当选择的入口为空根 solution 时展开引用闭包，普通消费者仍只发布自身来源；外部引用源码需单独项目配置，当前跨项目只消费显式依赖声明。catalog 3 的同一 TS 入口可覆盖多个独立单元，其他后端仍要求一份归属；缺配置失败后不切换活动清单。旧 inputs4 SDK 必须重建，TS ABI 1 / analysis 2 / 输入清单 1。公开语义与普通/prepared 产品已接入公共执行器。
+TypeScript inputs5 允许带 references 的空根 solution。CLI 按编译器返回的配置路径逐上下文准备，最多 256 个上下文，菱形引用只准备一次、循环引用拒绝；solution 自身作为零发布单元保留配置/观察。仅当选择的入口为空根 solution 时展开引用闭包，普通消费者仍只发布自身来源；外部引用源码需单独项目配置，当前跨项目只消费显式依赖声明。catalog 3 的同一 TS 入口可覆盖多个独立单元，其他后端仍要求一份归属；缺配置失败后不切换活动清单。旧 inputs4 SDK 必须重建，TS ABI 1 / analysis 4 / 输入清单 1。公开语义与普通/prepared 产品已接入公共执行器。
 
 跨入口的同 ID TS 上下文须经完整 semantic_digest、发布标签和模式核对才合并，入口/root 归属合并后去重；每份原配置和清单仍认证。不同上下文冲突及全局超过 256 个单元，在切换活动 catalog 前失败。
 
@@ -336,4 +338,4 @@ JS/TS 公开声明 vocabulary 位于 model::typescript::semantics：21 种声明
 
 TypeScript Analyze 现在只走 semanticGraph：先声明表，再 CONTAINS、引用/导入导出和静态 CALLS。参数/接口签名与实现、辅助外部目标、unknown 分开，selected_declaration 保留重载依据；隐式构造器不补源码实现。两种语言静态查询由显式 LanguagePolicy 选择，CHA/runtime implementations 拒绝，跨标签绑定不裁掉。成员、JSX、注释与诊断按各能力的实际证据生成质量；不支持构造显式 partial。生产 worker 使用公共会话、预算交接、图交付与一次 CAS。
 
-TypeScript 私有 analysis 2 的 Analyze 必须给出规范绝对 publication_root；它是整个 capture 项目根，与 compiler context.root 分开。公开 source 路径相对此根；FrozenInputs 2 同时封存该约定。BuildContext.adapter 为适配器名称加完整 CompilerIdentity 摘要，主机逐字段核对冻结身份；单元 ID 安全字符上限 128 字节。旧 analysis/FrozenInputs 不补默认值。
+TypeScript 私有 analysis 4 的 Analyze 必须给出规范绝对 publication_root；它是整个 capture 项目根，与 compiler context.root 分开。公开 source 路径相对此根；FrozenInputs 2 同时封存该约定。BuildContext.adapter 为适配器名称加完整 CompilerIdentity 摘要，主机逐字段核对冻结身份；单元 ID 安全字符上限 128 字节。旧 analysis/FrozenInputs 不补默认值。

@@ -475,16 +475,18 @@ async fn analyze(
         }
         _ => bail!("TYPESCRIPT_ANALYSIS_REQUIRED"),
     };
-    let archive = value.graph.context("TYPESCRIPT_GRAPH_REQUIRED")?;
-    ensure!(safe_path(&archive.path), "TYPESCRIPT_GRAPH_PATH");
-    let descriptor = codeana_contracts::graph_delivery::Descriptor {
-        format: "GRA1".into(),
-        path: selected.config.scratch.join(archive.path),
-        count: archive.count,
-        bytes: archive.bytes,
-        sha256: archive.sha256,
+    let descriptor = value.facts.context("TYPESCRIPT_FACTS_REQUIRED")?;
+    let Some(p::request::Operation::Analyze(p::Analyze {
+        project: Some(project),
+        publication_root,
+        semantic_profile,
+        ..
+    })) = request.operation.take()
+    else {
+        bail!("TYPESCRIPT_FROZEN_PROJECT_REQUIRED");
     };
     let root = selected.config.scratch.clone();
+    let scratch_bytes = selected.config.scratch_bytes;
     let limits = codeana_contracts::graph_delivery::OutputLimits {
         bytes: selected.config.result_bytes,
         facts: selected.config.fact_limit,
@@ -494,32 +496,30 @@ async fn analyze(
     let stopped = Arc::new(AtomicBool::new(false));
     let check_stopped = stopped.clone();
     let work = tokio::task::spawn_blocking(move || {
+        let check = || {
+            ensure!(!check_stopped.load(Ordering::Relaxed), "CANCELLED");
+            meter.checkpoint()?;
+            Ok(())
+        };
         codeana_graph_io::producer::produce_with_budget(
             &sender,
             limits.bytes,
             limits.facts,
-            &|| {
-                ensure!(!check_stopped.load(Ordering::Relaxed), "CANCELLED");
-                meter.checkpoint()?;
-                Ok(())
-            },
+            &check,
             Some(&meter),
             |push| {
-                codeana_graph_io::reader::read_descriptor(
-                    &descriptor,
+                crate::facts::Input {
+                    root: &root,
+                    descriptor: &descriptor,
+                    project: &project,
+                    publication_root: &publication_root,
+                    profile: &semantic_profile,
+                    compiler_version: &runtime.compiler_version,
                     limits,
-                    &root,
-                    false,
-                    Some(&meter),
-                    || Ok(()),
-                    push,
-                    || {
-                        ensure!(!check_stopped.load(Ordering::Relaxed), "CANCELLED");
-                        meter.checkpoint()?;
-                        Ok(())
-                    },
-                )?;
-                Ok(())
+                    scratch_bytes,
+                    budget: &meter,
+                }
+                .emit(&check, push)
             },
         )
     });

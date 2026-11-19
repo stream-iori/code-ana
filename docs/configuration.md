@@ -420,6 +420,10 @@ max_payload_bytes = 67108864
 
 ## 索引分析累计预算
 
+默认建库累计记录 work、nodes 和 payload_bytes。Java、Rust、Python 和 JS/TS 使用同一策略，共用的合并和写库记入任务的宿主用量。报告以 `analysis_resources.mode = "meter_only"` 标明此模式。worker 内存、临时磁盘、后端结果、帧大小、深度、并发和超时继续各自生效。CLI 输入准备和查询各用自己的策略。
+
+在项目或用户配置中显式设置任一累计上限，会启用原有硬限额模式 `enforced`。单独设置 `max_depth` 仍采用只记账模式，并执行配置的深度上限。
+
 ```toml
 [resources.index.analysis]
 max_work = 10000000
@@ -428,11 +432,11 @@ max_payload_bytes = 536870912
 max_depth = 256
 ```
 
-逐字段按项目、用户、内置默认值继承；前三项为1..=i64::MAX，深度为1..=4096。节点与载荷覆盖分析中的描述、模型、事实及保留副本，不等于最终图节点数或进程RSS。释放不退额度，重试不重新领额度；预算属于执行策略，不改变语义指纹。
+硬限额模式逐字段按项目、用户、内置值继承。前三项为 1..=i64::MAX，深度为 1..=4096。节点与载荷覆盖分析中的描述、模型、事实及保留副本。每次任务累计，执行策略独立于语义指纹。
 
-扣除冻结输入准入用量后，按实际后端 Java/Rust/Python/TypeScript 平均静态分片（JS/TS 共一个后端），余数顺序固定；每语言host取向上取整的1/4，其余worker额度再按稳定实例ID拆分，不借用其他语言或实例的余量。索引硬超限返回ANALYSIS_RESOURCE_LIMIT、整次不发布，旧head可读；超时与取消分别保留TIMEOUT/CANCELLED。
+硬限额模式扣除冻结输入准入用量后，按实际后端 Java/Rust/Python/TypeScript 平均静态分片（JS/TS 共一个后端），余数顺序固定；每语言host取向上取整的1/4，其余worker额度再按稳定实例ID拆分，不借用其他语言或实例的余量。索引硬超限返回ANALYSIS_RESOURCE_LIMIT、整次不发布，旧head可读；超时与取消分别保留TIMEOUT/CANCELLED。
 
-三语言主要执行入口已接入累计回执；Java平台限制可比任务限额更严格，回执会记录实际局部拒绝，不能提高平台限额来让任务通过。Discover、未变复用与Java局部作用域已接入；当前严格worker24/Java13；帧分配前准入、codec 与本机 fixture 分发验证已完成对应轮次，证据及正式边界以 current-state 为准，不能扩大为所有内部运算或跨平台正式验收。
+回执包括 Discover、复用及分析终态。只记账模式沿用 worker 25 的账本报文，报文中的累计上界用于计数器表示。工作进程失联时，报告保留最后核实的累计用量并标记未知。Java 作用域等后端局部限制继续生效。
 
 
 注释检索不再读取或输出源码窗口。删除 `[query.comments]`、`--context-before` 和 `--context-after`；旧配置／参数报错，通用文本检索的 `--context` 保持。检索后以 symbol 和同一 revision 调用 source 读取完整声明。prepared 输入只接受原始 config_sha256 精确匹配，配置字节变化后需重新 index --prepare。

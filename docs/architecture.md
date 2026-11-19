@@ -165,7 +165,7 @@ adapter v2 可在导出阶段显式读取 pyproject 静态元数据；没有该�
 
 ### 分析计费与截止时间的执行边界
 
-Java/Rust/Python worker 共用 model::AnalysisTaskMeter 管理进程内任务账本，worker 仅适配协议。父任务将一个截止时间贯穿排队、host、worker 和发布准入；worker 重试不能重置账本或续期。Python 的 frozen/context、AST/type/QName 提取和输出预留复用 AnalysisContext；prepared 多实例沿语言池静态拆分，host 分片共享，实例之间不借用。
+Java/Rust/Python worker 共用 model::AnalysisTaskMeter 管理进程内任务账本，worker 仅适配协议。父任务将一个截止时间贯穿排队、host、worker 和发布准入；worker 重试不能重置账本或续期。Python 的 frozen/context、AST/type/QName 提取和输出预留复用 AnalysisContext；默认建库按任务和实例记录用量，共用的合并和写库计入任务宿主用量。显式累计硬限额模式下，prepared 多实例沿语言池静态拆分。
 
 Java主要入口已接入共享任务上下文、局部作用域和累计FFI回执；三语言在Discover前签发grant，BuildContext回传核实水位，未变复用通过Reuse/Reused结束账户。当前严格 worker 25 / Java analysis 13，必填回执及已知/未知水位共用host策略；帧/codec与内部DTO继续实行分配前准入，worker 25 混合/分发门禁按本轮产物验收；正式跨平台和容量/性能范围另列。实际验证范围见当前实现文档，不以单语言回执替代全计划验收。
 
@@ -179,7 +179,7 @@ Java的两个JSON facade共用Jackson流边界，传输与领域各自保留数�
 
 Lombok与扩展不可变元数据复制前沿用同一账户；内部DTO通过contracts的serde结构准入后再复制/解码。根池按语言及稳定实例ID静态拆分，host保留1/4；失败、取消、超时都不能切换head。Java合并JAR先逐类核对reactor产物，避免重复shade引入旧依赖。本机fixture验收及正式边界见当前实现。
 
-公共 scratch 预算位于 application::resources，缓存目录清单而逐次检查实际文件大小；Java 调用方保留 JAVA_SCRATCH_BUDGET 错误身份。普通/prepared Python 输入共用 python_inputs，保留各入口原有预算错误。三语言注释领域模型、归一化、CommentReader、GRA1 交付、持久化、配置及公开查询已接通；Java 主 javac token 和 v51 脱离模型提供语言侧关联。编译器内部类型只出现在 Java 8 worker 源集，不进入 Java 25 核心模型或 Native ABI。
+公共 scratch 预算位于 application::resources，缓存目录清单、按账户复用遍历栈，并逐次检查实际文件大小；Java 调用方保留 JAVA_SCRATCH_BUDGET 错误身份。普通/prepared Python 输入共用 python_inputs，保留各入口原有预算错误。三语言注释领域模型、归一化、CommentReader、GRA1 交付、持久化、配置及公开查询已接通；Java 主 javac token 和 v51 脱离模型提供语言侧关联。编译器内部类型只出现在 Java 8 worker 源集，不进入 Java 25 核心模型或 Native ABI。
 
 ## 架构依赖门禁
 
@@ -194,8 +194,8 @@ CLI 交互边界（daemon 协议 6）：命令输入契约由应用层组合查�
 候选及单元基线 SQL 连接由 storage 内任务 scope 管理，使用私有 VFS 和原 host 账户；共享合并使用固定顺序首个 host。应用只提供取消检查及带额外字节的磁盘准入回调。架构门禁递归拒绝候选通过新文件或连接别名绕过 scope；catalog、不可变读者、查询 spool 和文本搜索保留各自边界。详细计量及限制见 [存储](modules/storage.md#任务内-sql-与基线准入)。
 
 
-TypeScript 的 T2b 组件在 `crates/typescript-worker` 装载独立 Go SDK，Go runtime 只存在于该 worker 进程。共享 Owner 约束 Rust 控制入口，Go 自行管理 goroutine/取消/句柄，library 固定到进程退出；Java 通知保持单 token，Go 的关闭式通知额外要求 EOF。普通 Cargo 构建不调用 Go。当前具有 CLI/独立 worker 准备入口、公共 capture、partial 组件绑定诊断与传输验证；CLI/daemon 的 TypeScript 工厂和公开图语义仍待接入，不能当作 TS 产品支持。
+TypeScript 后端在 `crates/typescript-worker` 装载独立 Go SDK，Go runtime 只存在于该 worker 进程。共享 Owner 约束 Rust 控制入口，Go 自行管理 goroutine/取消/句柄，library 固定到进程退出；Java 通知保持单 token，Go 的关闭式通知额外要求 EOF。普通 Cargo 构建不调用 Go。CLI 准备入口、公共 capture 和普通/prepared 索引共享同一个 TypeScript worker。
 
 ## JS/TS 位置与质量
 
-当前 inputs7 的 Go 事实通过公共 graph-io/storage/query，五类能力质量按 Program/诊断/未解析事实单独判定。Rust 统一的位置正反转换、注释校验和高亮按源语言选择换行策略；Java/Rust/Python 与 JS/TS 的 Unicode 分隔符规则独立，位置缓存含策略。TS 产品 IPC 已接入；任务故障与实际分发仍继续验证，详见当前实现。
+当前 inputs7 的 Go 适配器输出 TSF1 语义事实，Rust 计算坐标与覆盖率、组装图行，再通过公共 graph-io/storage/query。五类能力质量按 Program、诊断和未解析事实单独判定。Rust 统一的位置正反转换、注释校验和高亮按源语言选择换行策略；Java/Rust/Python 与 JS/TS 的 Unicode 分隔符规则独立，位置缓存含策略。任务故障和实际分发的验证记录见当前实现。

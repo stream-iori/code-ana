@@ -146,7 +146,97 @@ message Archive {
   string sha256 = 4; // Original sealed bytes; never a re-encoded checksum.
 }
 message AnalysisResult {
-  Archive graph = 1;
+  reserved 1;
+  Archive facts = 2;
+}
+
+// Analysis facts are framed in a TSF1 file. One record per big-endian u32
+// length prefix. Paths are publication-root relative and ranges are half-open
+// offsets into the original UTF-8 bytes from FrozenProject.
+message ByteRange {
+  uint64 start = 1;
+  uint64 end = 2;
+}
+message DeclarationFact {
+  string file = 1;
+  string id = 2;
+  string symbol_group = 3;
+  string parent = 4;
+  string name = 5;
+  string qualified_name = 6;
+  string kind = 7;
+  string visibility = 8;
+  ByteRange span = 9;
+  ByteRange name_span = 10;
+  bool value_space = 11;
+  bool type_space = 12;
+  bool namespace_space = 13;
+  bool implementation = 14;
+  bool declaration_file = 15;
+  bool synthetic = 16;
+  bool resolved = 17;
+  bool parameter_property = 18;
+  uint32 depth = 19;
+}
+message ReferenceFact {
+  string file = 1;
+  string id = 2;
+  string source = 3;
+  string caller = 4;
+  string role = 5;
+  string resolution = 6;
+  ByteRange span = 7;
+  repeated string targets = 8;
+  repeated string external = 9;
+  string name = 10;
+}
+message CallFact {
+  string file = 1;
+  string id = 2;
+  string caller = 3;
+  string syntax_kind = 4;
+  ByteRange span = 5;
+  string target = 6;
+  string selected_declaration = 7;
+  string target_kind = 8;
+  string reason = 9;
+  string external = 10;
+  uint64 ordinal = 11;
+}
+message CommentSegment {
+  uint64 body_start = 1;
+  uint64 body_end = 2;
+  uint64 source_start = 3;
+  uint64 source_end = 4;
+}
+message CommentFact {
+  reserved 2;
+  reserved "id";
+  string file = 1;
+  string kind = 3;
+  string body = 4;
+  ByteRange span = 5;
+  repeated CommentSegment body_map = 6;
+  repeated string documents = 7;
+  string enclosing_callable = 8;
+}
+message DiagnosticFact {
+  string file = 1;
+  string severity = 2;
+  string code = 3;
+  string phase = 4;
+  string reason = 5;
+  string message = 6;
+  ByteRange span = 7;
+}
+message Fact {
+  oneof record {
+    DeclarationFact declaration = 1;
+    ReferenceFact reference = 2;
+    CallFact call = 3;
+    CommentFact comment = 4;
+    DiagnosticFact diagnostic = 5;
+  }
 }
 // PreparationInventory protobuf file; no full project bytes in the result.
 // Rust validates and captures its declared inputs before building FrozenProject.

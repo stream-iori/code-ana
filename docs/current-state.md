@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期：2026-11-18。源码为准，历史回执按其提交和产物解释。
+对齐日期：2026-11-19。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -14,6 +14,46 @@
 | 配置 | 显式启用 Java；plain 显式源码根，Maven auto 需已导出的 inputs_manifest；仅解析字段另标注 | `crates/config/src/lib.rs` |
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
+| JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
+
+## 建库默认只记账（2026-11-19）
+
+| 项目 | 本机结果 |
+|---|---|
+| 默认模式 | Java、Rust、Python、JS/TS 共用只记账策略。各 worker 独立记录实际用量，共用合并及 SQLite 写入计入任务宿主。显式累计限额保留原分片，深度、RSS、临时磁盘和结果边界独立生效。 |
+| 默认与显式限额 | 真实四后端矩阵 16 项通过。默认四后端增量成功发布，图库及公开查询和全量一致。用户显式设 512 MiB 时，原超限用例保留旧 revision。 |
+| SDK | worker 25、Java Native 13 和 TypeScript analysis 4 继续使用现有协议。Java 用同一隔离产物通过改造前后的运行时检查，TS 继续使用原 SDK。共核对 127 个文件摘要。 |
+| 回归 | `just test-java` 730 项，Native Java 17 产品 3 项，`just test-rust`（含 Cargo 557 项），通用资源及历史报告 30 项，TS 资源 11、故障 9、输入接入 16 项通过。 |
+
+证据目录为 `target/build-meter/` 和 `target/typescript-c-abi/build-meter-provider/`。本机原 Java 产物仍为旧协议，本轮使用未修改的 Java 源码构建匹配的隔离 SDK。首轮 macOS 启动 SIGKILL 与 Maven 测试启动超时保留在各自日志中。
+
+## TypeScript analysis 4 与宿主计费（2026-11-19）
+
+| 项目 | 本机结果 |
+|---|---|
+| 私有边界 | TS ABI 1、analysis 4、Inputs 1、FrozenInputs 2。Go 交付注释范围及关联，Rust 按公共规则生成注释 ID。源码 SHA、UTF-8 和字节边界继续校验。analysis 3 和 4 的 worker/SDK 交叉混装均明确拒绝。升级后运行 `index --prepare --full`。 |
+| 宿主验图 | 相同图行只编码和验证一次。填充隐式 world 时，对变更行分别验证并维护两个校验和。临时目录巡检复用工作区，每次继续读取文件大小并计入遍历工作。 |
+| 300 函数，601 调用点 | 宿主累计 payload 从 113,215,551 降至 71,275,994 字节（37.0%）。图行编码 8,456 → 4,228 次，巡检扣费 29,214,468 → 201,780 字节。300 条注释、300 条关联及公开查询记录一致。 |
+| 420 函数，1,261 调用点 | analysis 3 在已用 134,190,684 字节时超限并保留原 head。analysis 4 用 105,704,142 字节完成发布，图库复核 1,261 个调用点。 |
+| 本机回归 | `just test-java` 730 项通过。`just test-rust` 555 项通过，6 项独立环境门禁显式忽略。Go 62 项构建测试及 31 项强制语义通过。ABI 12 场景/20 检查、冻结输入交接、产品 3、provider 16、解析 5、资源 11、故障 9、安装 9、实际分发 35 条命令通过。 |
+| 原预算单轮 | 与 analysis 3 的 4 个输入 SHA 和索引预算逐项相同。实际分发包在空应用状态发布 revision，宿主 payload 107,471,474 / 134,194,952 字节。索引 2.17 秒，查询 0.46 秒、500 条结果，图库复核 1,001 个调用点。TSF1 封存 4,509 条事实、1,516,461 字节。 |
+| 默认安装 | `target/lib/typescript/current` 已原子指向 `520d272c514b0fe5240eaad5fa245fd4001a8d1594ae88526e9f05ba1a55e7f8`。默认 CLI 入口用独立 fixture 验证了 prepare、发布和注释查询。 |
+
+诊断输入与逐点扣费见 `target/host-accounting-audit/` 的 `detailed`、`limit`、`analysis4-detailed-verified`、`analysis4-limit-verified` 和 `analysis4-comparison-verified`。本机回归与分发证据见 `target/typescript-c-abi/analysis4/`。
+
+单轮、索引账本及产物 SHA 见 `target/typescript-c-abi/analysis4-verified/performance-once/`。查询使用 CLI 接受的 8 MiB 输出上限。采样峰值是同一快照的进程 RSS 求和 144,015,360 字节，共享映射可能重复计算。这一轮验证本机固定 fixture，跨平台、正式 Native 与容量稳定性仍需独立验证。
+
+## TypeScript analysis 3 事实交付（2026-11-18）
+
+| 项目 | 本机结果 |
+|---|---|
+| 实现 | Go 封存 TSF1 事实和字节范围；Rust 复用坐标、类型化图行和公共交付。TS ABI 1，analysis 3，Inputs 1，FrozenInputs 2。升级后重新 `index --prepare --full`。 |
+| 对照 | 基线 `2a23fa897127`。固定编译器及同一自建混合 JS/TS fixture，普通与 prepared 的规范化图库和公开查询逐字节一致；SDK 相关 profile hash 单独排除。旧版和新版重建都使用上游发布的 macOS ARM64 protoc 34.1 二进制摘要。 |
+| 本机回归 | `just test-rust`、63 项 Go 构建测试（32 项强制语义）、真实 ABI 12 场景/20 检查、冻结输入交接、组件归档入库、产品 3、provider 16、解析 5、资源 11、故障 9、安装 9、分发 35 条命令通过。 |
+| 原预算单轮 | 实际分发包、原 T8 输入和预算、空应用状态。Go 已封存 4,509 条事实、1,553,461 字节。索引在宿主 payload 分片上限 134,194,952 处失败，已用 134,192,392，下一笔 2,890。未发布 revision，查询和 1,001 调用点核验未执行。 |
+| 默认安装 | 原预算门槛未过，analysis 3 未切换为默认 SDK。 |
+
+回执位于 `target/typescript-c-abi/analysis3-verified/`；单轮原始失败与封存事实位于其 `performance-once/`。更早的 T8 单轮结果仍按各自产物解释。
 
 ## TypeScript T7 故障与资源（2026-11-18）
 

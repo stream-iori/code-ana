@@ -15,10 +15,10 @@ pub(crate) const READ_BYTES: u64 = SQL_WORKSPACE_BYTES + PAGER_ADMISSION_BYTES +
 // A host work unit admits up to 128 SQLite VM operations, including prepare.
 const VM_OPS: i32 = 128;
 
-/// Shared transformations use the first already-issued host account. Values are
-/// inspected by reference before strings, maps, groups or JSON are allocated.
+/// Shared transformations use the task's common host account. Values are inspected
+/// by reference before strings, maps, groups or JSON are allocated.
 pub(crate) fn admit(context: Option<&GraphStagingContext>, work: u64, bytes: u64) -> Result<()> {
-    if let Some(host) = context.and_then(|c| c.hosts.values().next()) {
+    if let Some(host) = context.and_then(GraphStagingContext::common_host) {
         host.charge(work, 0, bytes).map_err(DomainError::analysis)?;
     }
     Ok(())
@@ -247,7 +247,7 @@ impl<'a> Scope<'a> {
         cancellation: &'a dyn Fn() -> Result<()>,
         disk: &'a dyn Fn(&Path, u64) -> Result<()>,
     ) -> Result<Self> {
-        let budget = context.and_then(|c| c.hosts.values().next()).cloned();
+        let budget = context.and_then(GraphStagingContext::common_host).cloned();
         if let Some(budget) = &budget {
             budget.charge(1, 0, 4096).map_err(DomainError::analysis)?;
         }

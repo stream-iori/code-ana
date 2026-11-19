@@ -8,7 +8,6 @@ import (
 	"time"
 	"unicode/utf8"
 
-	g "github.com/microsoft/typescript-go/codeana/graphpb"
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 	w "github.com/microsoft/typescript-go/codeana/workerpb"
 	"google.golang.org/protobuf/proto"
@@ -96,9 +95,9 @@ func Execute(parent context.Context, created time.Time, input []byte, resultLimi
 	if err = meter.Charge(nodes+1, 16, resultLimit*4+8192); err == nil {
 		if analyze := request.GetAnalyze(); analyze != nil {
 			var archive *pb.Archive
-			archive, err = semanticGraph(ctx, analyze, meter)
+			archive, err = writeSemanticFacts(ctx, analyze, meter)
 			if err == nil {
-				result := &pb.Result{Version: RequestVersion, RequestId: request.RequestId, Runtime: RuntimeIdentity(), Receipt: meter.Receipt("archive", true), Outcome: &pb.Result_Analysis{Analysis: &pb.AnalysisResult{Graph: archive}}}
+				result := &pb.Result{Version: RequestVersion, RequestId: request.RequestId, Runtime: RuntimeIdentity(), Receipt: meter.Receipt("archive", true), Outcome: &pb.Result_Analysis{Analysis: &pb.AnalysisResult{Facts: archive}}}
 				data, encodeErr := proto.Marshal(result)
 				if encodeErr != nil {
 					err = encodeErr
@@ -131,7 +130,3 @@ func Execute(parent context.Context, created time.Time, input []byte, resultLimi
 	}
 	return failureResult(request, meter, code, err.Error(), true)
 }
-
-func textCell(value string) *g.Cell { return &g.Cell{Value: &g.Cell_Text{Text: value}} }
-func intCell(value int64) *g.Cell   { return &g.Cell{Value: &g.Cell_Integer{Integer: value}} }
-func nullCell() *g.Cell             { return &g.Cell{} }

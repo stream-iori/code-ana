@@ -6,13 +6,6 @@ import (
 	"testing"
 )
 
-func TestCommentPublicIdentityMatchesModelJSONUTF8(t *testing.T) {
-	got := publicKey("comment", "<>&", "中文😀", "\u2028\u2029", "\b\f\n\r\t\x01", "\"\\")
-	if got != "comment_19db4a85159ce9fdad2901b397d31a971c5275b1d873b2190100d09cdfc38b1c" {
-		t.Fatal(got)
-	}
-}
-
 func TestSemanticCommentsUseKernelTokensJSDocOwnershipAndRawMappings(t *testing.T) {
 	source := "\ufeff" + `/** 中文😀 文档
  * 第二行 needle
@@ -57,7 +50,7 @@ function undocumented() {}
 			}
 		}
 		if strings.Contains(raw, "中文") {
-			if comment.Kind != "doc" || comment.Span.Start.Byte != 3 || comment.Span.Start.Line != 1 || comment.Span.Start.Column != 2 || len(comment.Documents) != 1 || ids[comment.Documents[0]].Name != "outer" || comment.EnclosingCallable != "" || strings.Contains(comment.Body, "* 第二行") {
+			if comment.Kind != "doc" || comment.Span.Start.Byte != 3 || len(comment.Documents) != 1 || ids[comment.Documents[0]].Name != "outer" || comment.EnclosingCallable != "" || strings.Contains(comment.Body, "* 第二行") {
 				t.Fatal("JSDoc ownership or raw BOM/UTF16 range", comment)
 			}
 		} else if raw == "/** local variable doc */" {

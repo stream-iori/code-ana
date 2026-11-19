@@ -43,10 +43,10 @@ impl UnitMergePlan {
         after: &Revision,
         force_full: bool,
         incremental: &[AnalysisBackend],
-        hosts: Option<&BTreeMap<AnalysisBackend, AnalysisContext>>,
+        context: Option<&GraphStagingContext>,
     ) -> Result<Vec<UnitUpdate>, DomainError> {
-        if let Some(hosts) = hosts {
-            Self::reserve_validation(before, after, hosts)?;
+        if let Some(context) = context {
+            Self::reserve_validation(before, after, context)?;
         }
         let select = || -> Result<Vec<UnitUpdate>, String> {
             if before.project != after.project
@@ -132,9 +132,9 @@ impl UnitMergePlan {
     pub fn all_reused_with_budget(
         before: &Revision,
         after: &Revision,
-        hosts: &BTreeMap<AnalysisBackend, AnalysisContext>,
+        context: &GraphStagingContext,
     ) -> Result<Self, DomainError> {
-        Self::reserve_validation(before, after, hosts)?;
+        Self::reserve_validation(before, after, context)?;
         Self::all_reused(before, after)
             .map_err(|e| DomainError::new(ErrorCode::ResultIdentityMismatch, e))
     }
@@ -143,9 +143,9 @@ impl UnitMergePlan {
         before: &Revision,
         after: &Revision,
         updates: Vec<UnitUpdate>,
-        hosts: &BTreeMap<AnalysisBackend, AnalysisContext>,
+        context: &GraphStagingContext,
     ) -> Result<Self, DomainError> {
-        Self::reserve_validation(before, after, hosts)?;
+        Self::reserve_validation(before, after, context)?;
         // Each side permits 10,000 units; disjoint removal/addition uses their union.
         if updates.len() > 20_000 {
             return Err(DomainError::new(
@@ -164,7 +164,8 @@ impl UnitMergePlan {
             let backend = owners.get(&update.unit).ok_or_else(|| {
                 DomainError::new(ErrorCode::ResultIdentityMismatch, "UNIT_MERGE_MEMBERSHIP")
             })?;
-            let host = hosts
+            let host = context
+                .hosts
                 .get(backend)
                 .ok_or_else(|| DomainError::analysis(AnalysisFailure::InvalidUsage))?;
             let bytes =
@@ -194,7 +195,7 @@ impl UnitMergePlan {
     fn reserve_validation(
         before: &Revision,
         after: &Revision,
-        hosts: &BTreeMap<AnalysisBackend, AnalysisContext>,
+        context: &GraphStagingContext,
     ) -> Result<(), DomainError> {
         for revision in [before, after] {
             let ledger = revision.unit_ownership.as_ref().ok_or_else(|| {
@@ -209,11 +210,8 @@ impl UnitMergePlan {
                     "UNIT_MERGE_LEDGER_VERSION_OR_BUDGET",
                 ));
             }
-            // Shared manifest lookup tables use the first participating host in
-            // the same fixed backend order as all other task reservations.
-            let host = hosts
-                .values()
-                .next()
+            let host = context
+                .common_host()
                 .ok_or_else(|| DomainError::analysis(AnalysisFailure::InvalidUsage))?;
             host.charge(
                 (revision.manifest.files.len() as u64).saturating_mul(32),
@@ -222,7 +220,8 @@ impl UnitMergePlan {
             )
             .map_err(DomainError::analysis)?;
             for unit in &ledger.units {
-                let host = hosts
+                let host = context
+                    .hosts
                     .get(&unit.backend)
                     .ok_or_else(|| DomainError::analysis(AnalysisFailure::InvalidUsage))?;
                 let bytes = retained_size(unit).map_err(|e| {
@@ -854,11 +853,15 @@ mod tests {
     fn reuse_uses_existing_host_accounts_and_keeps_budget_failure_identity() {
         let revision = revision(vec![unit("a")]);
         let host = AnalysisContext::new(AnalysisLimits::default(), None).unwrap();
-        let hosts = BTreeMap::from([(AnalysisBackend::Java, host.clone())]);
-        UnitMergePlan::all_reused_with_budget(&revision, &revision, &hosts).unwrap();
+        let mut context = GraphStagingContext {
+            hosts: BTreeMap::from([(AnalysisBackend::Java, host.clone())]),
+            shared_host: None,
+            source: std::sync::Arc::new(|_, _| unreachable!()),
+        };
+        UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).unwrap();
         let first = host.usage();
         assert!(first.work > 0 && first.payload_bytes > 0);
-        UnitMergePlan::all_reused_with_budget(&revision, &revision, &hosts).unwrap();
+        UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).unwrap();
         assert_eq!(host.usage().work, first.work * 2);
         assert_eq!(host.usage().payload_bytes, first.payload_bytes * 2);
         let limited = AnalysisContext::new(
@@ -869,14 +872,14 @@ mod tests {
             None,
         )
         .unwrap();
-        let hosts = BTreeMap::from([(AnalysisBackend::Java, limited.clone())]);
+        context.hosts.insert(AnalysisBackend::Java, limited.clone());
         let error =
-            UnitMergePlan::all_reused_with_budget(&revision, &revision, &hosts).unwrap_err();
+            UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).unwrap_err();
         assert_eq!(
             error.code,
             DomainError::analysis(limited.usage().failure.unwrap()).code
         );
         assert_ne!(error.code, ErrorCode::ResultIdentityMismatch);
-        assert!(UnitMergePlan::all_reused_with_budget(&revision, &revision, &hosts).is_err());
+        assert!(UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).is_err());
     }
 }

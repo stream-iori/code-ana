@@ -304,7 +304,7 @@ impl Store {
         self.read_metered(id, Some(budget), None)
     }
     fn read_staging(&self, id: &str, context: Option<&GraphStagingContext>) -> Result<ReadContext> {
-        let analysis = context.and_then(|c| c.hosts.values().next()).cloned();
+        let analysis = context.and_then(GraphStagingContext::common_host).cloned();
         let result = self.read_metered(id, None, analysis.clone());
         if result.is_err()
             && let Some(budget) = &analysis

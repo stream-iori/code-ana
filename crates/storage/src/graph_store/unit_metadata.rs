@@ -124,7 +124,7 @@ fn summarize_providers(db: &Connection, context: Option<&GraphStagingContext>) -
         if let Some(context) = context {
             let backend = row.get_ref(7)?.as_str()?;
             let host = if backend.is_empty() {
-                context.hosts.values().next()
+                context.common_host()
             } else {
                 context
                     .hosts
@@ -169,7 +169,7 @@ fn summarize_providers(db: &Connection, context: Option<&GraphStagingContext>) -
 }
 fn check(context: Option<&GraphStagingContext>) -> Result<()> {
     if let Some(context) = context {
-        for host in context.hosts.values() {
+        for host in context.hosts.values().chain(&context.shared_host) {
             host.charge(0, 0, 0).map_err(DomainError::analysis)?;
         }
     }
@@ -517,6 +517,7 @@ mod tests {
             None,
         )?;
         let context = GraphStagingContext {
+            shared_host: None,
             hosts: BTreeMap::from([(codeana_model::AnalysisBackend::Python, host.clone())]),
             source: std::sync::Arc::new(|_, _| panic!("metadata does not read source")),
         };

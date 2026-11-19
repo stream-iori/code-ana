@@ -102,41 +102,44 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
     let Some(p::result::Outcome::Analysis(analysis)) = result.outcome else {
         anyhow::bail!("HANDOFF_ANALYSIS_FAILED: {:?}", result.outcome)
     };
-    let graph = analysis.graph.context("HANDOFF_GRAPH")?;
-    let descriptor = codeana_contracts::graph_delivery::Descriptor {
-        format: "GRA1".into(),
-        path: scratch.join(&graph.path),
-        count: graph.count,
-        bytes: graph.bytes,
-        sha256: graph.sha256,
+    let descriptor = analysis.facts.context("HANDOFF_FACTS")?;
+    let Some(p::request::Operation::Analyze(p::Analyze {
+        project: Some(project),
+        publication_root,
+        semantic_profile,
+        ..
+    })) = request.operation.as_ref()
+    else {
+        anyhow::bail!("HANDOFF_FROZEN_PROJECT_REQUIRED");
     };
     let mut semantics = codeana_typescript_worker::evidence::SemanticEvidence::default();
-    let verified = codeana_graph_io::reader::read_descriptor(
-        &descriptor,
-        codeana_contracts::graph_delivery::OutputLimits {
+    let mut verified = 0;
+    codeana_typescript_worker::facts::Input {
+        root: &scratch,
+        descriptor: &descriptor,
+        project,
+        publication_root,
+        profile: semantic_profile,
+        compiler_version: &runtime.compiler_version,
+        limits: codeana_contracts::graph_delivery::OutputLimits {
             bytes: 1 << 20,
             facts: 1000,
         },
-        &scratch,
-        false,
-        Some(&budget),
-        || Ok(()),
-        |row| {
-            semantics.record(&row, &budget)?;
-            Ok(())
-        },
-        || {
-            budget.checkpoint()?;
-            Ok(())
-        },
-    )?;
+        scratch_bytes: 1 << 20,
+        budget: &budget,
+    }
+    .emit(&|| Ok(budget.checkpoint()?), |row| {
+        semantics.record(&row, &budget)?;
+        verified += 1;
+        Ok(())
+    })?;
     semantics.verify_greet_fixture()?;
     owner.call(Native::close).await?;
     owner.shutdown().await?;
     std::fs::write(
         evidence.join("capture-proof.json"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"real_go_inventory":true,"public_capture":true,"live_inputs_deleted":true,"captured_bodies_verified":snapshot.files.len(),"published_sources":2,"units":1,"real_c_abi_handoff":true,"verified_rows":verified.count(),"semantic_declarations":semantics.declarations,"semantic_calls":semantics.calls,"compiler":compiler,"component_only":true,"public_semantic_rows":true,"product_indexing":false,"analysis_usage":budget.usage()}),
+            &serde_json::json!({"real_go_inventory":true,"public_capture":true,"live_inputs_deleted":true,"captured_bodies_verified":snapshot.files.len(),"published_sources":2,"units":1,"real_c_abi_handoff":true,"verified_rows":verified,"semantic_declarations":semantics.declarations,"semantic_calls":semantics.calls,"compiler":compiler,"component_only":true,"public_semantic_rows":true,"product_indexing":false,"analysis_usage":budget.usage()}),
         )?,
     )?;
     Ok(())

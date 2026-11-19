@@ -363,40 +363,52 @@ async fn main() -> Result<()> {
             receipt.usage_known == Some(true) && budget.usage().failure.is_none(),
             "TYPESCRIPT_SUCCESS_USAGE"
         );
-        let graph = analysis
-            .graph
+        let descriptor = analysis
+            .facts
             .as_ref()
-            .context("TYPESCRIPT_GRAPH_REQUIRED")?;
-        ensure!(
-            codeana_model::safe_path(&graph.path),
-            "TYPESCRIPT_GRAPH_PATH"
-        );
-        let descriptor = codeana_contracts::graph_delivery::Descriptor {
-            format: "GRA1".into(),
-            path: scratch.join(&graph.path),
-            count: graph.count,
-            bytes: graph.bytes,
-            sha256: graph.sha256.clone(),
+            .context("TYPESCRIPT_FACTS_REQUIRED")?;
+        let Some(p::request::Operation::Analyze(p::Analyze {
+            project: Some(project),
+            publication_root,
+            semantic_profile,
+            ..
+        })) = request.operation.as_ref()
+        else {
+            anyhow::bail!("TYPESCRIPT_FROZEN_PROJECT_REQUIRED");
         };
+        let limits = codeana_contracts::graph_delivery::OutputLimits {
+            bytes: 1 << 20,
+            facts: 1000,
+        };
+        let graph = codeana_typescript_worker::facts::Input {
+            root: &scratch,
+            descriptor,
+            project,
+            publication_root,
+            profile: semantic_profile,
+            compiler_version: &runtime.compiler_version,
+            limits,
+            scratch_bytes: 1 << 20,
+            budget: &budget,
+        }
+        .archive()?;
         let proof = codeana_graph_io::reader::read_descriptor(
-            &descriptor,
-            codeana_contracts::graph_delivery::OutputLimits {
-                bytes: 1 << 20,
-                facts: 1000,
+            &codeana_contracts::graph_delivery::Descriptor {
+                format: "GRA1".into(),
+                path: graph.path().to_path_buf(),
+                count: graph.count,
+                bytes: graph.bytes,
+                sha256: graph.checksum.clone(),
             },
+            limits,
             &scratch,
             false,
             Some(&budget),
             || Ok(()),
-            |row| {
-                semantics.record(&row, &budget)?;
-                Ok(())
-            },
-            || {
-                budget.checkpoint()?;
-                Ok(())
-            },
+            |row| semantics.record(&row, &budget),
+            || Ok(budget.checkpoint()?),
         )?;
+        std::fs::copy(graph.path(), scratch.join("graph.rows"))?;
         verified = Some(
             serde_json::json!({"count":proof.count(),"bytes":proof.bytes(),"sha256":proof.checksum()}),
         );

@@ -38,6 +38,12 @@ struct OwnedFile {
     name: CString,
     file: File,
 }
+
+/// Open an input file below the owned task directory without following links.
+pub fn open_owned_file(root: &Path, path: &Path) -> Result<File> {
+    ensure!(path.as_os_str().len() <= 16 * 1024, "ARCHIVE_PATH_LIMIT");
+    Ok(OwnedFile::open(root, path)?.file)
+}
 impl OwnedFile {
     fn open(root: &Path, path: &Path) -> Result<Self> {
         let physical_root = root.canonicalize()?;

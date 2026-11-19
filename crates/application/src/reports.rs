@@ -125,6 +125,8 @@ struct ReportComparison<'a> {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct AnalysisAdmissionReport {
+    #[serde(default)]
+    pub mode: IndexAccountingMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub coordinator: Option<AnalysisCoordinatorSnapshot>,
     pub coverage: String,
@@ -447,17 +449,25 @@ pub fn report_markdown(value: serde_json::Value) -> Result<String> {
 
 fn analysis_resources_markdown(resources: &AnalysisAdmissionReport) -> String {
     let clean = |text: &str| text.replace(['\n', '\r', '|'], " ");
+    let cumulative_limit = |limit: u64| match resources.mode {
+        IndexAccountingMode::Enforced => limit.to_string(),
+        IndexAccountingMode::MeterOnly => "—".into(),
+    };
+    let mode = match resources.mode {
+        IndexAccountingMode::Enforced => "enforced",
+        IndexAccountingMode::MeterOnly => "meter only",
+    };
     let usage = &resources.usage;
     let limits = resources.limits;
     let mut out = format!(
-        "Analysis resources: {}. Counters include verified consumption only.\n\n| Resource | Known used | Task limit |\n|---|---:|---:|\n| Work | {} | {} |\n| Nodes | {} | {} |\n| Payload bytes | {} | {} |\n| Depth | {} | {} |\n\n",
+        "Analysis resources: {} ({mode}). Counters include verified consumption only.\n\n| Resource | Known used | Task limit |\n|---|---:|---:|\n| Work | {} | {} |\n| Nodes | {} | {} |\n| Payload bytes | {} | {} |\n| Depth | {} | {} |\n\n",
         clean(&resources.coverage),
         usage.work,
-        limits.max_work,
+        cumulative_limit(limits.max_work),
         usage.nodes,
-        limits.max_nodes,
+        cumulative_limit(limits.max_nodes),
         usage.payload_bytes,
-        limits.max_payload_bytes,
+        cumulative_limit(limits.max_payload_bytes),
         usage.max_depth,
         limits.max_depth
     );
@@ -468,37 +478,49 @@ fn analysis_resources_markdown(resources: &AnalysisAdmissionReport) -> String {
         ));
     }
     if let Some(coordinator) = &resources.coordinator {
+        if coordinator.counters_saturated {
+            out.push_str("An aggregate counter exceeded its representable range.\n\n");
+        }
         out.push_str(if coordinator.complete {
             "All issued analysis instances returned complete usage.\n\n"
         } else {
             "Usage is incomplete; unreported or unknown consumption is not zero.\n\n"
         });
         out.push_str("| Language / account | State | Phase | Work used / grant | Nodes used / grant | Payload used / grant | Depth used / limit |\n|---|---|---|---:|---:|---:|---:|\n");
+        let counters = |usage: Option<&AnalysisUsage>, quota: AnalysisLimits| {
+            let known = |value: fn(&AnalysisUsage) -> u64| {
+                usage.map_or_else(|| "unreported".into(), |usage| value(usage).to_string())
+            };
+            format!(
+                "{} / {} | {} / {} | {} / {} | {} / {}",
+                known(|u| u.work),
+                cumulative_limit(quota.max_work),
+                known(|u| u.nodes),
+                cumulative_limit(quota.max_nodes),
+                known(|u| u.payload_bytes),
+                cumulative_limit(quota.max_payload_bytes),
+                known(|u| u.max_depth.into()),
+                quota.max_depth,
+            )
+        };
+        if let Some(shared) = &coordinator.shared_host_usage {
+            let used = counters(Some(shared), limits);
+            out.push_str(&format!("| task / host | measured | staging | {used} |\n"));
+        }
         for language in &coordinator.languages {
             let name = format!("{:?}", language.allocation.language).to_lowercase();
-            let host = &language.host_usage;
-            let quota = language.allocation.host;
+            let used = counters(Some(&language.host_usage), language.allocation.host);
             out.push_str(&format!(
-                "| {name} / host | measured | receiver | {} / {} | {} / {} | {} / {} | {} / {} |\n",
-                host.work,
-                quota.max_work,
-                host.nodes,
-                quota.max_nodes,
-                host.payload_bytes,
-                quota.max_payload_bytes,
-                host.max_depth,
-                quota.max_depth
+                "| {name} / host | measured | receiver | {used} |\n"
             ));
             for worker in &language.workers {
                 let state = format!("{:?}", worker.state).to_lowercase();
-                let quota = worker.grant.limits;
                 let phase = worker.phase.as_deref().unwrap_or("unreported");
                 let account = clean(&worker.grant.id);
-                if let Some(usage) = &worker.usage {
-                    out.push_str(&format!("| {name} / {account} | {state} | {phase} | {} / {} | {} / {} | {} / {} | {} / {} |\n", usage.work, quota.max_work, usage.nodes, quota.max_nodes, usage.payload_bytes, quota.max_payload_bytes, usage.max_depth, quota.max_depth));
-                } else {
-                    out.push_str(&format!("| {name} / {account} | {state} | {phase} | unreported / {} | unreported / {} | unreported / {} | unreported / {} |\n", quota.max_work, quota.max_nodes, quota.max_payload_bytes, quota.max_depth));
-                }
+                let used = counters(worker.usage.as_ref(), worker.grant.limits);
+                out.push_str(&format!(
+                    "| {name} / {account} | {state} | {phase} | {used} |\n"
+                ));
             }
         }
         out.push('\n');
@@ -520,11 +542,16 @@ mod analysis_presentation_tests {
         )
         .unwrap();
         let make_report = |coordinator: &AnalysisCoordinator| AnalysisAdmissionReport {
+            mode: IndexAccountingMode::Enforced,
             limits: AnalysisLimits::default(),
             usage: coordinator.snapshot().known_usage,
             coverage: "input_admission_only".into(),
             coordinator: Some(coordinator.snapshot()),
         };
+        let mut older = serde_json::to_value(make_report(&coordinator)).unwrap();
+        older.as_object_mut().unwrap().remove("mode");
+        let older: AnalysisAdmissionReport = serde_json::from_value(older).unwrap();
+        assert_eq!(older.mode, IndexAccountingMode::Enforced);
         let reserved = analysis_resources_markdown(&make_report(&coordinator));
         assert!(reserved.contains("unreported /"));
         assert!(reserved.contains("Usage is incomplete"));

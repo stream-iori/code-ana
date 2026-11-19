@@ -58,12 +58,10 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
         String::from_utf8_lossy(&execution.stderr)
     );
     let receipt: Value = serde_json::from_slice(&std::fs::read(output.join("receipt.json"))?)?;
-    let graph = &receipt["outcome"]["Analysis"]["graph"];
+    let graph = &receipt["verified_graph"];
     let descriptor = Descriptor {
         format: "GRA1".into(),
-        path: output
-            .join("engine")
-            .join(graph["path"].as_str().context("GRAPH_PATH")?),
+        path: output.join("engine/graph.rows"),
         count: graph["count"].as_u64().context("GRAPH_COUNT")?,
         bytes: graph["bytes"].as_u64().context("GRAPH_BYTES")?,
         sha256: graph["sha256"].as_str().context("GRAPH_SHA")?.into(),
@@ -148,6 +146,7 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     let before_count = rows.len();
     let source_store = store.clone();
     let staging = GraphStagingContext {
+        shared_host: None,
         hosts: BTreeMap::from([(
             AnalysisBackend::TypeScript,
             AnalysisContext::new(AnalysisLimits::default(), None)?,

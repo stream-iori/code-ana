@@ -7,8 +7,10 @@ import json
 import os
 from pathlib import Path
 import shutil
+import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -17,6 +19,29 @@ from graph_product_support import canonical_graph
 
 ROOT=Path(__file__).resolve().parents[1]
 NAMES=('codeana-cli','codeana-daemon','codeana-java-worker','codeana-rust-worker','codeana-python-worker','codeana-typescript-worker')
+REJECTIONS = {
+    'missing-worker': 'WORKER_NOT_INSTALLED',
+    'missing-sdk': 'TYPESCRIPT_SDK_REQUIRED',
+    'digest': 'SDK_HASH_MISMATCH',
+    'analysis': 'SDK_TYPESCRIPT_PROTOCOL_MISMATCH',
+    'platform': 'SDK_PLATFORM_MISMATCH',
+}
+
+
+def check_copied_executable(path, environment, report):
+    if sys.platform != 'darwin':
+        return
+    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', path], check=True)
+    attempts = []
+    report.setdefault('copied_executable_starts', {})[str(path)] = attempts
+    # AMFI can reject the first execution of a new copy. Keep that result
+    # separate from the SDK error that the copied runtime must report.
+    for _ in range(3):
+        result = subprocess.run([path, '--help'], env=environment, capture_output=True, timeout=10)
+        attempts.append(result.returncode)
+        if result.returncode != -signal.SIGKILL:
+            break
+    result.check_returncode()
 
 
 @contextlib.contextmanager
@@ -139,22 +164,24 @@ def main():
                     assert run('historical-js-source','source',js_target['id'],'--revision',first)[0]
                     assert run('doctor','doctor')[0][0]['typescript_worker']['binary_present']
                     stop(cli,home)
-                    for mode in ('missing-worker','missing-sdk','digest','analysis','platform'):
+                    for mode, expected in REJECTIONS.items():
                         runtime=output/('reject-'+mode);(runtime/'bin').mkdir(parents=True)
                         for name in ('codeana-cli','codeana-daemon','codeana-typescript-worker'):
                             if mode=='missing-worker' and name.endswith('typescript-worker'):continue
-                            shutil.copy2(package/'bin'/name,runtime/'bin'/name)
+                            copied = shutil.copy2(package/'bin'/name,runtime/'bin'/name)
+                            check_copied_executable(copied, environment, report)
                         if mode!='missing-sdk':
                             sdk=runtime/'lib/typescript/current';shutil.copytree(current.resolve(),sdk)
                             path=sdk/'manifest.json';data=json.loads(path.read_text())
                             if mode=='digest':
                                 with (sdk/'libcodeana_typescript.dylib').open('ab') as stream:stream.write(b'broken')
-                            if mode=='analysis':data['backend']['analysis_request']=1
+                            if mode=='analysis':data['backend']['analysis_request']=3
                             if mode=='platform':data.update(os='Linux',arch='x86_64')
                             path.write_text(json.dumps(data))
                         damaged=runtime/'bin/codeana-cli'
                         try:
-                            run('reject-'+mode,'index','--full',code=1,binary=damaged)
+                            _, terminal = run('reject-'+mode,'index','--full',code=1,binary=damaged)
+                            assert expected in terminal['message'], terminal
                             assert run('retained-'+mode,'overview',binary=damaged)[1]['revision']==deleted
                         finally:stop(damaged,home)
                     run('recovery','index','--full')

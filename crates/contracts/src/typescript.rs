@@ -85,7 +85,8 @@ pub fn decode_result(bytes: &[u8]) -> Result<p::Result> {
                 scalars(value, &[(4, 1)])?;
             }
             10 | 11 => {
-                fields(value, mask(&[1]), |_, archive| {
+                let descriptor = if tag == 10 { 2 } else { 1 };
+                fields(value, mask(&[descriptor]), |_, archive| {
                     fields(archive, mask(&[1, 2, 3, 4]), |_, _| Ok(()))?;
                     Ok(())
                 })?;

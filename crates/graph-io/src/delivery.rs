@@ -60,15 +60,14 @@ impl Verifier {
         self.chunks += 1;
     }
     pub fn push(&mut self, row: &Row) -> Result<usize> {
-        let result = self.push_inner(row);
+        let result = self.push_encoded(row).map(|encoded| encoded.len());
         if result.is_err() {
             self.failed = true;
         }
         result
     }
-    fn push_inner(&mut self, row: &Row) -> Result<usize> {
+    fn admit_size(&self, size: usize) -> Result<()> {
         ensure!(!self.failed, "GRAPH_DELIVERY_FAILED");
-        let size = row.encoded_len();
         ensure!(
             size > 0 && size.checked_add(128).is_some_and(|n| n <= MAX_FRAME),
             "GRAPH_RECORD_BUDGET"
@@ -80,6 +79,11 @@ impl Verifier {
                     .is_some_and(|n| n <= self.limits.bytes.saturating_sub(self.bytes)),
             DomainError::new(ErrorCode::GraphArchiveBudget, "")
         );
+        Ok(())
+    }
+    fn push_encoded(&mut self, row: &Row) -> Result<Vec<u8>> {
+        let size = row.encoded_len();
+        self.admit_size(size)?;
         if let Some(budget) = &self.budget {
             budget
                 .charge(
@@ -93,10 +97,24 @@ impl Verifier {
         }
         let encoded = row.encode_to_vec();
         codeana_contracts::validate_graph_row_wire(&encoded)?;
-        archive::update_digest(&mut self.digest, &encoded);
+        self.append(&encoded);
+        Ok(encoded)
+    }
+    fn append(&mut self, encoded: &[u8]) {
+        archive::update_digest(&mut self.digest, encoded);
         self.count += 1;
-        self.bytes += size as u64 + 4;
-        Ok(size)
+        self.bytes += encoded.len() as u64 + 4;
+    }
+    fn copy_prefix(&self) -> Self {
+        Self {
+            digest: self.digest.clone(),
+            count: self.count,
+            chunks: self.chunks,
+            bytes: self.bytes,
+            limits: self.limits,
+            budget: self.budget.clone(),
+            failed: self.failed,
+        }
     }
     fn seal(self) -> Result<VerifiedEnd> {
         ensure!(!self.failed, "GRAPH_DELIVERY_FAILED");
@@ -122,30 +140,76 @@ impl Verifier {
         Ok(end)
     }
 }
-/// A deterministic host projection has its own checksum. It cannot seal until
-/// the original transport stream has a valid End, including the original SHA.
+/// Authenticate worker rows and the rows delivered after filling implicit worlds.
 pub struct Projection {
-    verifier: Verifier,
+    original: Verifier,
+    projected: Option<Verifier>,
 }
 impl Projection {
     pub fn new(limits: OutputLimits, budget: Option<AnalysisContext>) -> Self {
         Self {
-            verifier: Verifier::new(limits, budget),
+            original: Verifier::new(limits, budget),
+            projected: None,
         }
     }
-    pub fn push(&mut self, row: &Row) -> Result<()> {
-        self.verifier.push(row).map(|_| ())
+    pub fn chunks(&self) -> u64 {
+        self.original.chunks()
+    }
+    pub fn push(&mut self, row: &mut Row, world: Option<&str>) -> Result<()> {
+        let result = self.push_inner(row, world);
+        if result.is_err() {
+            self.original.failed = true;
+        }
+        result
+    }
+    fn push_inner(&mut self, row: &mut Row, world: Option<&str>) -> Result<()> {
+        if let Some(world) = world.filter(|world| row.world.is_empty() && !world.is_empty()) {
+            // Fork before authenticating the first changed row so both histories
+            // include exactly the same prefix, including prior chunks.
+            if self.projected.is_none() {
+                self.projected = Some(self.original.copy_prefix());
+            }
+            self.original.push(row)?;
+            if let Some(budget) = &self.original.budget {
+                budget
+                    .charge(1, 0, 64 + 3 * world.len() as u64)
+                    .map_err(DomainError::analysis)?;
+            }
+            row.world.push_str(world);
+            self.projected
+                .as_mut()
+                .expect("projection forked before world fill")
+                .push(row)?;
+        } else if let Some(projected) = &mut self.projected {
+            let encoded = self.original.push_encoded(row)?;
+            projected.admit_size(encoded.len())?;
+            if let Some(budget) = &projected.budget {
+                budget.charge(1, 0, 0).map_err(DomainError::analysis)?;
+            }
+            projected.append(&encoded);
+        } else {
+            self.original.push(row)?;
+        }
+        Ok(())
     }
     pub fn record_chunk(&mut self) {
-        self.verifier.record_chunk();
+        self.original.record_chunk();
+        if let Some(projected) = &mut self.projected {
+            projected.record_chunk();
+        }
     }
-    pub fn finish(self, source: &VerifiedEnd) -> Result<VerifiedEnd> {
-        let projected = self.verifier.seal()?;
-        ensure!(
-            projected.count == source.count && projected.chunks == source.chunks,
-            DomainError::new(ErrorCode::ResultChecksumMismatch, "projection cardinality")
-        );
-        Ok(projected)
+    pub fn finish(self, chunks: u64, count: u64, checksum: &str) -> Result<VerifiedEnd> {
+        let source = self.original.verify_end(chunks, count, checksum)?;
+        if let Some(projected) = self.projected {
+            let projected = projected.seal()?;
+            ensure!(
+                projected.count == source.count && projected.chunks == source.chunks,
+                DomainError::new(ErrorCode::ResultChecksumMismatch, "projection cardinality")
+            );
+            Ok(projected)
+        } else {
+            Ok(source)
+        }
     }
 }
 pub struct Encoder {
@@ -201,19 +265,66 @@ mod tests {
     use crate::stream::GraphStream;
     #[test]
     fn projection_cannot_seal_with_a_dropped_or_extra_row() {
-        let empty = codeana_model::hash(crate::archive::MAGIC);
-        let source = Verifier::new(OutputLimits::default(), None)
-            .verify_end(0, 0, &empty)
-            .unwrap();
+        let empty = codeana_model::hash(archive::MAGIC);
         let mut projection = Projection::new(OutputLimits::default(), None);
         projection
-            .push(&Row {
-                table: crate::graph::Table::ProjectMeta as i32,
-                world: String::new(),
-                cells: vec![],
-            })
+            .push(
+                &mut Row {
+                    table: crate::graph::Table::ProjectMeta as i32,
+                    world: String::new(),
+                    cells: vec![],
+                },
+                None,
+            )
             .unwrap();
-        assert!(projection.finish(&source).is_err());
+        assert!(projection.finish(0, 0, &empty).is_err());
+    }
+    #[test]
+    fn implicit_world_forks_at_the_changed_row_and_reuses_later_encodings() -> Result<()> {
+        use codeana_contracts::graph_rows::{GraphRow, ProjectMetaRow};
+        let row = ProjectMetaRow {
+            key: Some("name".into()),
+            value: Some("value".into()),
+        }
+        .into_row("");
+        let limits = OutputLimits::default();
+        let budget = AnalysisContext::new(Default::default(), None)?;
+        let mut verifier = Verifier::new(limits, Some(budget.clone()));
+        verifier.push(&row)?;
+        let row_payload = budget.usage().payload_bytes;
+        let budget = AnalysisContext::new(Default::default(), None)?;
+        let mut projection = Projection::new(limits, Some(budget.clone()));
+
+        let mut unchanged = row.clone();
+        projection.push(&mut unchanged, None)?;
+        assert_eq!(budget.usage().payload_bytes, row_payload);
+        assert!(projection.projected.is_none());
+        projection.record_chunk();
+
+        let mut changed = row.clone();
+        projection.push(&mut changed, Some("context-a"))?;
+        assert_eq!(changed.world, "context-a");
+        let before = budget.usage();
+        projection.push(&mut unchanged, None)?;
+        let after = budget.usage();
+        assert_eq!(after.payload_bytes - before.payload_bytes, row_payload);
+        assert_eq!(after.nodes - before.nodes, 1);
+        assert_eq!(after.work - before.work, 2);
+        projection.record_chunk();
+
+        let mut original = Verifier::new(limits, None);
+        let mut projected = Verifier::new(limits, None);
+        for (original_row, projected_row) in [(&row, &row), (&row, &changed), (&row, &row)] {
+            original.push(original_row)?;
+            projected.push(projected_row)?;
+        }
+        let original = original.seal()?;
+        let expected = projected.seal()?;
+        let end = projection.finish(2, 3, original.checksum())?;
+        assert_eq!(end.checksum(), expected.checksum());
+        assert_ne!(end.checksum(), original.checksum());
+        assert_eq!(end.chunks(), 2);
+        Ok(())
     }
     #[test]
     fn wrong_receipts_and_ignored_push_errors_never_produce_a_verified_end() {

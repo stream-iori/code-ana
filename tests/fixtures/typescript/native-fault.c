@@ -18,8 +18,8 @@
 #ifndef ENGINE_LIBRARY
 #error explicit ENGINE_LIBRARY required
 #endif
-#ifndef GRAPH_PATTERN
-#error explicit GRAPH_PATTERN required
+#ifndef FACT_PATTERN
+#error explicit FACT_PATTERN required
 #endif
 static void *engine;
 static void *symbol(const char *name) {
@@ -86,7 +86,7 @@ static int changed;
 int32_t codeana_ts_read_result_chunk(uint64_t s,uint64_t o,uint8_t *d,uint32_t c,uint32_t *w) {
     if (!changed && o == 0) {
         glob_t paths = {0};
-        if (!glob(GRAPH_PATTERN,0,NULL,&paths)) {
+        if (!glob(FACT_PATTERN,0,NULL,&paths)) {
             for (size_t i=0;i<paths.gl_pathc;i++) {
                 int fd = open(paths.gl_pathv[i],O_RDWR | O_NOFOLLOW);
                 struct stat info;
