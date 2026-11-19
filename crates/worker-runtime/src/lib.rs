@@ -6,4 +6,5 @@ pub use ipc::{
     FrameReader, read_frame, read_frame_with_budget, write_frame, write_frame_with_budget,
 };
 pub mod delivery;
+pub mod diagnostics;
 pub mod session;

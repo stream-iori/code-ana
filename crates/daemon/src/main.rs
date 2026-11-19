@@ -1,8 +1,17 @@
+mod diagnostic_log;
+mod worker_diagnostics;
+
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
 use codeana_application::{Endpoint, Engine, Event, default_home, private_home};
-use codeana_contracts::{map, terminal, v1::*};
-use std::{os::fd::AsRawFd, path::PathBuf, sync::Arc, time::Duration};
+use codeana_contracts::{
+    diagnostics::{self, Clock, Trace},
+    map, terminal,
+    v1::*,
+};
+use diagnostic_log::LogWriter;
+use serde_json::json;
+use std::{os::fd::AsRawFd, path::PathBuf, sync::Arc};
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status, transport::Server};
 #[derive(Parser)]
@@ -24,6 +33,35 @@ impl hello_service_server::HelloService for Hello {
 }
 #[derive(Clone)]
 struct Service(Arc<Engine>);
+fn request_trace<T>(request: &Request<T>, operation: &str, request_id: &str) -> Trace {
+    Trace::incoming(
+        request
+            .metadata()
+            .get(diagnostics::TRACE_HEADER)
+            .and_then(|h| h.to_str().ok()),
+        operation,
+        request_id,
+    )
+}
+
+struct Observation {
+    trace: Trace,
+    clock: Clock,
+    delivered: bool,
+}
+impl Drop for Observation {
+    fn drop(&mut self) {
+        if diagnostics::detailed() {
+            self.trace.event(
+                "observation_end",
+                None,
+                self.clock,
+                json!({"delivered": self.delivered}),
+            );
+        }
+    }
+}
+
 fn failure(e: impl std::fmt::Display) -> Status {
     Status::failed_precondition(e.to_string())
 }
@@ -57,6 +95,7 @@ impl task_service_server::TaskService for Service {
                 "command-input-v2".into(),
                 "cursor-request-v3".into(),
                 "query-resources-v1".into(),
+                codeana_contracts::QUERY_BATCH_CAPABILITY.into(),
                 "call-recursion-v1".into(),
                 "text-search-options-v1".into(),
                 "comment-search-v2".into(),
@@ -82,21 +121,126 @@ impl task_service_server::TaskService for Service {
         }))
     }
     async fn submit_task(&self, r: Request<TaskRequest>) -> Result<Response<TaskAccepted>, Status> {
-        let request = map(&r.into_inner()).map_err(failure)?;
+        let clock = Clock::start();
+        let trace = request_trace(&r, "submit", &r.get_ref().request_id);
+        let result = trace
+            .clone()
+            .scope(async {
+                let request: codeana_model::Request = map(&r.into_inner())?;
+                ensure!(
+                    request.background
+                        || !codeana_application::is_query_operation(request.operation),
+                    "FOREGROUND_QUERY_REQUIRED"
+                );
+                self.0.submit(request).await
+            })
+            .await;
+        match result {
+            Ok(task_id) => {
+                trace.task(&task_id).phase("rpc_submit", clock);
+                Ok(Response::new(TaskAccepted { task_id }))
+            }
+            Err(error) => {
+                trace.event(
+                    "rpc_rejected",
+                    Some("submit"),
+                    clock,
+                    json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}),
+                );
+                Err(failure(error))
+            }
+        }
+    }
+    type QueryStream = ReceiverStream<Result<QueryFrame, Status>>;
+    async fn query(
+        &self,
+        request: Request<TaskRequest>,
+    ) -> Result<Response<Self::QueryStream>, Status> {
+        let trace = request_trace(
+            &request,
+            &request.get_ref().operation,
+            &request.get_ref().request_id,
+        );
+        let req: codeana_model::Request = map(&request.into_inner()).map_err(failure)?;
         let engine = self.0.clone();
-        let task_id = tokio::task::spawn_blocking(move || engine.submit(request))
-            .await
-            .map_err(failure)?
-            .map_err(failure)?;
-        Ok(Response::new(TaskAccepted { task_id }))
+        let cancel = engine.query_token();
+        let shutdown = engine.shutdown_token();
+        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        tokio::spawn(async move {
+            let _cancel = cancel.clone().drop_guard();
+            let work = trace.clone().scope(engine.query(req, cancel.clone()));
+            tokio::pin!(work);
+            let result = tokio::select! {
+                result = &mut work => result,
+                _ = tx.closed() => {
+                    cancel.cancel();
+                    let _ = work.await;
+                    return;
+                }
+            };
+            let delivery =
+                async {
+                    match result {
+                        Ok(query) => {
+                            for record in query.records {
+                                let Some(task_event::Event::Record(record)) =
+                                    record.wire(String::new(), 0).event
+                                else {
+                                    return;
+                                };
+                                if tx
+                                    .send(Ok(QueryFrame {
+                                        body: Some(query_frame::Body::Record(record)),
+                                    }))
+                                    .await
+                                    .is_err()
+                                {
+                                    return;
+                                }
+                            }
+                            let _ = tx
+                                .send(Ok(QueryFrame {
+                                    body: Some(query_frame::Body::Terminal(terminal(
+                                        &query.result,
+                                    ))),
+                                }))
+                                .await;
+                        }
+                        Err(error) => {
+                            trace.event("rpc_rejected", Some("query"), Clock::start(),
+                            json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}));
+                            let _ = tx.send(Err(failure(error))).await;
+                        }
+                    }
+                };
+            tokio::select! {
+                _ = tokio::time::timeout(std::time::Duration::from_secs(10), delivery) => {},
+                _ = shutdown.cancelled() => {},
+            }
+        });
+        Ok(Response::new(ReceiverStream::new(rx)))
     }
     type WatchTaskStream = ReceiverStream<Result<TaskEvent, Status>>;
     async fn watch_task(
         &self,
         r: Request<WatchRequest>,
     ) -> Result<Response<Self::WatchTaskStream>, Status> {
+        let trace = request_trace(&r, "watch", "").task(&r.get_ref().task_id);
+        let observation = Observation {
+            trace,
+            clock: Clock::start(),
+            delivered: false,
+        };
         let r = r.into_inner();
-        let status = self.status(&r.task_id)?;
+        // Subscribe before checking durable state. Any intervening commit is
+        // represented either in the first replay or in the watch generation.
+        let engine = self.0.clone();
+        let mut watch = engine.watch_task(&r.task_id);
+        let initial = self.clone();
+        let id = r.task_id.clone();
+        let status = tokio::task::spawn_blocking(move || initial.status(&id))
+            .await
+            .map_err(failure)??;
         if status.state == "expired" {
             return Err(Status::failed_precondition("TASK_EVENTS_EXPIRED"));
         }
@@ -104,41 +248,71 @@ impl task_service_server::TaskService for Service {
             return Err(Status::invalid_argument("EVENT_CURSOR_AHEAD"));
         }
         let (tx, rx) = tokio::sync::mpsc::channel(8);
-        let engine = self.0.clone();
-        let watch = engine.watch_task(&r.task_id);
         tokio::spawn(async move {
-            let _watch = watch;
+            let mut observation = observation;
             let mut seq = r.after_seq;
             loop {
                 if tx.is_closed() {
                     break;
                 }
-                let events = match engine.task_events(&r.task_id, seq) {
-                    Ok(v) => v,
-                    Err(e) => {
-                        let _ = tx.send(Err(failure(e))).await;
+                let finished = watch.as_mut().is_none_or(|watch| watch.finished());
+                let reader = engine.clone();
+                let id = r.task_id.clone();
+                let events =
+                    match tokio::task::spawn_blocking(move || reader.task_events(&id, seq)).await {
+                        Ok(Ok(events)) => events,
+                        Ok(Err(error)) => {
+                            let _ = tx.send(Err(failure(error))).await;
+                            break;
+                        }
+                        Err(error) => {
+                            let _ = tx.send(Err(failure(error))).await;
+                            break;
+                        }
+                    };
+                let had_events = !events.is_empty();
+                for (number, event) in events {
+                    seq = number;
+                    let terminal = matches!(event, Event::Result(_));
+                    if tx
+                        .send(Ok(event.wire(r.task_id.clone(), number)))
+                        .await
+                        .is_err()
+                    {
+                        return;
+                    }
+                    if terminal {
+                        observation.delivered = true;
+                        return;
+                    }
+                }
+                // Continue replay immediately until the existing backlog is exhausted.
+                if had_events {
+                    continue;
+                }
+                if finished {
+                    if status.state == "terminal" && seq == status.last_seq {
                         break;
                     }
-                };
-                let mut terminal_seen = false;
-                for (n, e) in events {
-                    terminal_seen = matches!(e, Event::Result(_));
-                    seq = n;
-                    if tx.send(Ok(e.wire(r.task_id.clone(), n))).await.is_err() {
-                        terminal_seen = true;
-                        break;
+                    let reader = engine.clone();
+                    let id = r.task_id.clone();
+                    match tokio::task::spawn_blocking(move || reader.task(&id)).await {
+                        Ok(Ok(snapshot))
+                            if snapshot.state.as_str() == "terminal"
+                                && seq == snapshot.last_seq => {}
+                        _ => {
+                            let _ = tx
+                                .send(Err(Status::failed_precondition(
+                                    "TASK_TERMINAL_UNAVAILABLE",
+                                )))
+                                .await;
+                        }
                     }
-                }
-                if terminal_seen {
                     break;
                 }
-                if let Ok(snapshot) = engine.task(&r.task_id)
-                    && snapshot.state.as_str() == "terminal"
-                    && seq >= snapshot.last_seq
-                {
-                    break;
+                if let Some(watch) = &mut watch {
+                    tokio::select! { _ = tx.closed() => break, _ = watch.changed() => {} }
                 }
-                tokio::select! {_=tx.closed()=>break,_=tokio::time::sleep(Duration::from_millis(30))=>{}}
             }
         });
         Ok(Response::new(ReceiverStream::new(rx)))
@@ -146,6 +320,34 @@ impl task_service_server::TaskService for Service {
     async fn get_task(&self, r: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         self.0.touch();
         Ok(Response::new(self.status(&r.into_inner().task_id)?))
+    }
+    async fn query_batch(
+        &self,
+        request: Request<QueryBatchRequest>,
+    ) -> Result<Response<QueryBatchReply>, Status> {
+        let clock = Clock::start();
+        let trace = request_trace(&request, "query-batch", &request.get_ref().request_id);
+        let request = request.into_inner();
+        if let Err(error) = codeana_application::preflight_query_batch(&request) {
+            trace.event(
+                "rpc_rejected",
+                Some("query_batch"),
+                clock,
+                json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}),
+            );
+            return Err(Status::invalid_argument(error.to_string()));
+        }
+        let result = trace.clone().scope(self.0.query_batch(request)).await;
+        if let Err(error) = &result {
+            trace.event(
+                "rpc_error",
+                Some("query_batch"),
+                clock,
+                json!({"code": diagnostics::safe_id(diagnostics::error_code(error))}),
+            );
+        }
+        let json = result.map_err(failure)?;
+        Ok(Response::new(QueryBatchReply { json }))
     }
     async fn cancel_task(&self, r: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         let id = r.into_inner().task_id;
@@ -224,7 +426,26 @@ async fn main() -> Result<()> {
     } else {
         codeana_storage::durable_write(&mode_path, mode.as_bytes())?;
     }
-    let engine = Engine::new(&home, fixture)?;
+    let generation = codeana_model::new_id("generation");
+    let logger = LogWriter::start(&home, &generation);
+    let daemon = Trace::default();
+    let startup = Clock::start();
+    daemon.event(
+        "daemon_start",
+        None,
+        startup,
+        json!({"detailed": diagnostics::detailed(), "mode": mode}),
+    );
+    let (worker_logs, worker_connections) = tokio::sync::mpsc::channel(64);
+    let engine = Engine::with_worker_diagnostics(&home, fixture, generation, Some(worker_logs))
+        .inspect_err(|error| {
+            daemon.event(
+                "daemon_start_failed",
+                None,
+                startup,
+                json!({"code": diagnostics::safe_id(diagnostics::error_code(error))}),
+            );
+        })?;
     engine.maintenance();
     let port = std::env::var("CODEANA_PORT")
         .ok()
@@ -264,21 +485,51 @@ async fn main() -> Result<()> {
             Ok(request)
         },
     );
+    daemon.event("daemon_ready", None, startup, json!({"mode": mode}));
     eprintln!("codeana daemon ready: {} mode={mode}", endpoint.address);
     let shutdown = engine.shutdown_token();
+    let worker_shutdown = shutdown.clone();
+    let diagnostic_home = home.clone();
+    let worker_receiver = tokio::spawn(async move {
+        let started = async {
+            codeana_storage::test_fault(&diagnostic_home, "worker_diagnostic_receiver")?;
+            worker_diagnostics::serve(worker_connections, worker_shutdown).await
+        };
+        if let Err(error) = started.await {
+            Trace::default().event(
+                "worker_diagnostic_unavailable",
+                None,
+                Clock::start(),
+                json!({"reason":"server", "code": diagnostics::error_code(&error)}),
+            );
+        }
+    });
     let stop = engine.clone();
     tokio::spawn(async move {
         let mut terminate =
             tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
                 .expect("signal handler");
         tokio::select! {_=tokio::signal::ctrl_c()=>{},_=terminate.recv()=>{}}
-        stop.cancel_all();
+        stop.stop_on_signal();
     });
     let served = Server::builder()
         .add_service(service)
         .add_service(hello_service_server::HelloServiceServer::new(Hello))
         .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown.cancelled())
         .await;
+    if !shutdown.is_cancelled() {
+        engine.cancel_all();
+        shutdown.cancelled().await;
+    }
+    engine.close_resident_resources().await;
+    let _ = worker_receiver.await;
+    daemon.event(
+        "daemon_exit",
+        None,
+        startup,
+        json!({"server_error": served.is_err(), "reason": engine.shutdown_reason()}),
+    );
+    drop(logger);
     if let Ok(bytes) = std::fs::read(home.join("endpoint.json"))
         && serde_json::from_slice::<Endpoint>(&bytes)
             .is_ok_and(|e| e.generation == engine.generation())

@@ -2,7 +2,7 @@
 
 > 对齐 2026-10-15。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
 
-当前调用与声明遍历按相邻 ID 分批查询 SQLite，最多保留 10,000 条查询记录并报告工作/深度截断。search-code 按公开 ID 递增、每批 512 条定向读取，完整结果流入 SQLite 冻结页库；不受上述遍历记录上限截断。续页以固定 page ID/offset 读取有界记录，参数与 revision 固定，页大小可变；引用和 TTL 随 catalog 管理。其他操作仍先计算有界结果，再冻结到同一页库。dispatch 从已发布的 call-target/overrides 事实扩展静态可能目标，披露开放世界；完整 Java 正确性仍待门禁。本轮不扩展 diff 查询。
+调用与声明遍历按相邻 ID 分批查询 SQLite，最多保留 10,000 条查询记录并披露工作／深度截断。完整结果能放入一页时直接交付，任务事件仍可重放。search-code 按公开 ID 每批读取 512 条，search-text 按文件和行顺序输出，两者先保留有界记录，超出后写入私有 SQLite spool。只有实际发出 cursor 才持久化冻结页和 revision 引用。续页固定原 page ID、参数和 revision，页大小可调。
 
 **查询从固定版本取事实，输出关系及其证据边界。下游成功不能洗掉上游缺口。**
 
@@ -10,7 +10,7 @@
 
 `QueryRequest` 与 `Record` 是核心参数/结果；pipeline 使用枚举端点取输入，转移上阶段记录集，不复制完整向量或按 JSON 键取字段。`Record` 区分事实、调用、派发、路径、源码、文本和聚合。稳定属性由 `FactAttributes` 表达，Map 保留索引/分组用途；历史页兼容见 [公共契约](../contracts.md)。
 
-读能力分为 `SourceContext`、`GraphAccess`、`SourceLocator`、`AnnotationReader`、`OverviewReader` 和 `DependencyReader`。CommentReader、类型化注释事实、上下文归一化及存储/CLI/RPC/pipeline 路由已在 C1 源码接入，当前产品验收状态见文末和当前实现。扫描方法必须显式实现，生产读取使用有界 SQL；FILES 文本/源码只需 `SourceContext`，不实现语义图能力。
+读能力分为 `SourceContext`、`GraphAccess`、`AnnotationReader`、`OverviewReader` 和 `DependencyReader`。CommentReader、类型化注释事实、上下文归一化及存储/CLI/RPC/pipeline 路由已在 C1 源码接入，当前产品验收状态见文末和当前实现。扫描方法必须显式实现，生产读取使用有界 SQL；FILES 文本/源码只需 `SourceContext`，不实现语义图能力。
 
 C1 的共享内核位于 `crates/comment-search`，固定 jieba-rs 0.11.0、内置词典 SHA-256 和规则摘要；索引用 search、查询用 default，HMM 开启。英文标识符保留全词并拆分驼峰、缩写、下划线及数字，统一 Unicode 小写；查询词去重且全部匹配，空词查询明确报错。调用方必须接入既有账本/取消回调，在分词临时分配前准入，不另建账户。正文复核使用原 UTF-8 字节位置；body_map 校验完整、顺序与字符边界，转义段整体映射，去除标记的间隙不高亮。公开行列从捕获源码一次顺序扫描计算 UTF-16 坐标。词典是进程内只读固定状态，无运行时替换入口；具体来源见该 crate 的 `provenance.json`。三语言生产查询、独立注释表/FTS、CLI/RPC/pipeline、历史与冻结分页已接通；C4 证据见当前实现。
 
@@ -87,6 +87,30 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 | source | 调用点/声明对应源码 | `--owner` 与目标方法体读取不同 |
 | overview | 聚合视图 | 样例不是全部关系；项目摘要不支持否定结论 |
 | search-text | 配置范围文本搜索 | 独立能力，不自动补语义索引或扩张历史捕获 |
+
+## Agent 批量查询
+
+```json
+{
+  "scope": "MAIN",
+  "branches": [
+    {"name": "relations", "operation": "calls", "selector": "greet", "direction": "in"},
+    {"name": "sites", "operation": "call-sites", "selector": "greet", "direction": "in"}
+  ],
+  "join": {"calls": "relations", "call_sites": "sites"}
+}
+```
+
+运行 `codeana-cli --project . query-batch plan.json`。也可在计划中填 `project`。使用 `revision` 固定具体 revision 或 `snapshot:NAME`，省略时在批次开始只读一次 head。有多个分析 world 时，在计划里指定 `world`，也可以用共享 `scope`、`module` 缩小到唯一 world。
+
+| 项目 | 约束 |
+|---|---|
+| 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、历史 `source`。单批最多两个分支并发，共享全局查询槽、截止时间和预分配的 work／payload。 |
+| 交付 | JSON 包含 revision、world、按声明顺序排列的 branches 和 links。每个分支保留标准 records、result、evidence、delivery。单分支超时、失败或受限时，保留其他已完成分支并标记 partial。 |
+| 组合 | links 按公开调用点 ID 关联调用关系和实际交付的调用点。同一关系的不同源码位置各有一条链接。链接身份由 from、to、kind、site_id 组成。 |
+| 限额 | `max_records` 默认且最多每分支 100 条。整体 `max_output_bytes` 默认 32 KiB，包含终态和 links。超限按分支声明顺序保留可交付前缀，`delivery_limit` 区分记录数与字节限制。批次无 cursor，按相同 revision 重发细化查询。 |
+
+批次不创建可重连任务。客户端断连会取消在途分支。依赖上一步查询结果的场景继续使用下面的 typed pipeline。
 
 ## 4. pipeline 与证据
 
@@ -186,6 +210,9 @@ prepared 输入降为 files_only 时，纯注释查询也必须披露 `comment_i
 查询输入字段契约由本 crate 声明，应用输入契约将其与执行/交付参数组合；CLI help 与本地拒绝使用同一字段集合。pipeline 文件改为每行一个文本阶段，内部 Stage 仍类型化。
 
 调用关系批量补充现场的源码范围，现场 ID/次数保留；call-sites 附带同 world 的既有绑定事实，未知不猜目标，不额外执行 CHA。原文按 UTF-8 边界分块，公开范围为 UTF-16 行列，text 合并连续块，不逐行加编号。预算考虑控制字符的 JSON 转义上界，最终页仍由所选编码器精确计量。分页本身不再将 enumeration 改成 false。
+
+
+`source` 在一次读取中完成原文哈希校验、位置换算和片段输出。当前工作区先校验路径边界，历史 revision、快照和批次读取冻结源码。单次查询或单个批次分支可复用最近一份已校验源码及位置表，原文缓存最多 8 MiB。旧 revision 的位置检查点缺失或损坏时，查询按预算扫描原文。命中缓存也要检查来源和取消状态，并为位置查找和输出计费。
 
 
 JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/实现、calls 的 in/out 方向、逐次 call-sites、源码、注释与历史查询。实现、声明、外部和 unknown 保留各自证据；JS↔TS 关系不按标签裁掉。JSX 组件引用不表示运行时调用，CHA/runtime implementations 明确不支持；质量按单元实际 coverage 披露。

@@ -1,0 +1,208 @@
+#!/usr/bin/env python3
+"""Read-only batch behavior through the normal CLI and authenticated gRPC service."""
+import json
+import os
+import shutil
+import sqlite3
+import subprocess
+import time
+import unittest
+from unittest.mock import patch
+
+from product_support import BIN, FIX, MockProductHarness
+
+
+class QueryBatch(MockProductHarness):
+    def request(self, plan):
+        path = self.root / 'batch.json'
+        path.write_text(json.dumps(plan))
+        return [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
+                'query-batch', str(path)]
+
+    def batch(self, plan, code=0):
+        process = subprocess.run(self.request(plan), capture_output=True, timeout=15)
+        self.assertEqual(process.returncode, code, (process.stderr, self.daemon_log()))
+        return json.loads(process.stdout) if code == 0 else process.stderr.decode()
+
+    def resolve_plan(self, **options):
+        return dict(branches=[
+            dict(name='first', operation='resolve', selector='greet'),
+            dict(name='second', operation='source', selector='greet'),
+        ], **options)
+
+    def batch_in_progress(self, plan):
+        self.require_debug_faults()
+        self.stop()
+        self.start('pause:query_batch_bound')
+        process = subprocess.Popen(self.request(plan), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        self.addCleanup(self.close_process, process)
+        reached = self.home / 'test-fault-reached'
+        until = time.monotonic() + 5
+        while not reached.exists():
+            self.assertIsNone(process.poll())
+            self.assertLess(time.monotonic(), until, self.daemon_log())
+            time.sleep(.02)
+        self.assertEqual(reached.read_text(), 'query_batch_bound')
+        return process
+
+    def close_process(self, process):
+        if process.poll() is None:
+            (self.home / 'test-fault-release').write_text('release')
+            process.kill()
+            process.communicate(timeout=10)
+
+    def test_batch_orders_branches_joins_sites_and_leaves_no_tasks_or_pages(self):
+        first = self.cli('index')[1]['revision']
+        plan = dict(revision=first, branches=[
+            dict(name='relations', operation='calls', selector='main', direction='out'),
+            dict(name='occurrences', operation='call-sites', selector='main', direction='out'),
+        ], join=dict(calls='relations', call_sites='occurrences'), request_id='join-fixture')
+        result = self.batch(plan)
+        self.assertEqual(result, self.batch(plan))
+        self.assertEqual(result['revision'], first)
+        self.assertEqual([b['name'] for b in result['branches']], ['relations', 'occurrences'])
+        for branch in result['branches']:
+            self.assertEqual(branch['result']['revision'], first)
+            self.assertTrue(branch['evidence']['enumeration'])
+        relation, sites = [b['records'] for b in result['branches']]
+        self.assertEqual(len(relation), 1)
+        self.assertEqual({link['site_id'] for link in result['links']}, set(relation[0]['sites']))
+        self.assertEqual(len(result['links']), len(sites))
+        self.assertGreater(len(sites), 0)
+        with sqlite3.connect(self.home / 'catalog.db') as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT count(*) FROM objects WHERE kind='page'").fetchone()[0], 0)
+        plan['max_records'] = 1
+        limited = self.batch(plan)
+        self.assertTrue(limited['partial'])
+        self.assertEqual(limited['branches'][1]['delivery']['state'], 'partial')
+        self.assertEqual(limited['branches'][1]['delivery_limit'], 'records')
+        self.assertEqual(len(limited['links']), 1)
+        plan.pop('max_records')
+        plan['max_output_bytes'] = 2450
+        limited = self.batch(plan)
+        self.assertTrue(limited['partial'])
+        self.assertIn('bytes', {branch.get('delivery_limit') for branch in limited['branches']})
+        delivered = {site['id'] for site in limited['branches'][1]['records']}
+        self.assertTrue(all(link['site_id'] in delivered for link in limited['links']))
+        plan['branches'][1]['name'] = 'relations'
+        self.assertIn('BATCH_INVALID_PLAN', self.batch(plan, code=2))
+
+    def test_diagnostics_records_batch_branches_and_background_windows(self):
+        self.stop()
+        with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root / 'timings')):
+            self.start()
+            revision = self.cli('index')[1]['revision']
+            self.batch(self.resolve_plan(revision=revision, request_id='batch-trace'))
+            self.cli('gc', '--execute')
+        path = self.home / 'logs/daemon.jsonl'
+        until = time.monotonic() + 3
+        while True:
+            events = [json.loads(line) for line in path.read_text().splitlines()]
+            batch = [e for e in events if e.get('request_id') == 'batch-trace']
+            if any(e['event'] == 'request_end' for e in batch) and any(
+                e['event'] == 'gc' and e.get('operation') == 'gc' for e in events
+            ):
+                break
+            self.assertLess(time.monotonic(), until, events[-12:])
+            time.sleep(.02)
+        branches = [e for e in batch if e['event'] == 'branch_end']
+        self.assertEqual({e['branch'] for e in branches}, {'first', 'second'})
+        self.assertEqual({e['revision'] for e in branches}, {revision})
+        self.assertTrue(all(e['start_ns'] <= e['end_ns'] for e in branches))
+        publication = next(e for e in events if e['event'] == 'publication' and e['revision'] == revision)
+        self.assertTrue(publication['data']['published'])
+        self.assertLessEqual(publication['data']['acquired_ns'], publication['data']['commit_ns'])
+        self.assertIn('capture', {e.get('phase') for e in events})
+        self.assertNotIn('greet', json.dumps(batch))
+
+    def test_runtime_uses_pinned_revision_across_publication_and_gc(self):
+        def keep_one():
+            path = self.project / '.code-ana/config.toml'
+            with path.open('a') as config:
+                config.write('\n[versions.gc]\nkeep=1\n')
+        old = self.cli('index')[1]['revision']
+        process = self.batch_in_progress(self.resolve_plan())
+        self.state('edited')
+        new = self.cli('index', '--full')[1]['revision']
+        self.assertNotEqual(old, new)
+        keep_one()
+        self.cli('gc', '--execute')
+        self.assertTrue((self.home / 'revisions' / old / 'facts.db').is_file())
+        (self.home / 'test-fault-release').write_text('release')
+        stdout, stderr = process.communicate(timeout=12)
+        self.assertEqual(process.returncode, 0, stderr)
+        result = json.loads(stdout)
+        self.assertEqual(result['revision'], old)
+        self.assertTrue(all(branch['result']['revision'] == old for branch in result['branches']))
+        self.assertIn('hello', result['branches'][1]['records'][0]['text'])
+        self.assertEqual(self.batch(self.resolve_plan())['revision'], new)
+
+    def test_expired_batch_records_timeout_for_each_unstarted_branch(self):
+        old = self.cli('index')[1]['revision']
+        process = self.batch_in_progress(self.resolve_plan(revision=old, deadline_seconds=1,
+                                                           request_id='batch-timeout'))
+        time.sleep(1.05)
+        (self.home / 'test-fault-release').write_text('release')
+        stdout, stderr = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0, stderr)
+        result = json.loads(stdout)
+        self.assertTrue(result['partial'])
+        self.assertEqual([b['result']['code'] for b in result['branches']], ['TIMEOUT', 'TIMEOUT'])
+        self.stop()
+        events = [json.loads(line) for line in (self.home / 'logs/daemon.jsonl').read_text().splitlines()]
+        terminal = next(e for e in events if e['event'] == 'request_end' and e.get('request_id') == 'batch-timeout')
+        self.assertEqual(terminal['data']['outcome'], 'timeout')
+        self.assertEqual(terminal['data']['result']['failed_branches'], 2)
+
+    def test_caller_disconnect_releases_batch_without_persisting_events(self):
+        old = self.cli('index')[1]['revision']
+        process = self.batch_in_progress(self.resolve_plan(revision=old))
+        process.terminate()
+        process.communicate(timeout=10)
+        (self.home / 'test-fault-release').write_text('release')
+        until = time.monotonic() + 5
+        while self.cli_record('daemon', 'status')['active_tasks']:
+            self.assertLess(time.monotonic(), until, self.daemon_log())
+        self.assertEqual(self.batch(self.resolve_plan())['revision'], old)
+        with sqlite3.connect(self.home / 'catalog.db') as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
+
+    def test_limited_branch_keeps_the_other_branches_and_evidence(self):
+        revision = self.cli('index')[1]['revision']
+        with (self.project / '.code-ana/config.toml').open('a') as config:
+            config.write('\n[resources.query]\nmax_work=160\n')
+        plan = self.resolve_plan(revision=revision, request_id='branch-budget')
+        plan['branches'][1]['selector'] = 'src/App.java'
+        result = self.batch(plan)
+        first, second = result['branches']
+        self.assertEqual(first['result']['code'], 'OK')
+        self.assertEqual(len(first['records']), 1)
+        self.assertEqual(second['result']['code'], 'COMPUTATION_LIMIT')
+        self.assertFalse(second['evidence']['enumeration'])
+        self.assertIsNone(second['delivery']['total'])
+        self.assertLessEqual(second['evidence']['resource_usage']['limits']['max_work'], 80)
+
+    def test_default_index_slot_is_shared_by_projects_and_batch_reads_remain_available(self):
+        revision = self.cli('index')[1]['revision']
+        second = self.root / 'another-project'
+        shutil.copytree(FIX / 'java/base', second)
+        self.state('hang')
+        first = self.cli_record('index', '--background')['task']
+        try:
+            self.wait_task(first)
+            started = subprocess.run([
+                str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(second),
+                'index', '--background', '--format', 'json',
+            ], capture_output=True, timeout=8)
+            self.assertEqual(started.returncode, 0, started.stderr)
+            queued = json.loads(started.stdout)['records'][0]['task']
+            self.assertEqual(self.task(queued)['state'], 'queued')
+            self.assertEqual(self.batch(self.resolve_plan(revision=revision))['revision'], revision)
+        finally:
+            self.cli('task', 'cancel', first)
+        self.assertEqual(self.wait_task(queued, 'terminal')['terminal']['publication'], 'published')
+
+
+if __name__ == '__main__':
+    unittest.main()

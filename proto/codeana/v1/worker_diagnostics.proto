@@ -1,0 +1,32 @@
+syntax = "proto3";
+package codeana.diagnostics.v1;
+
+service WorkerDiagnostics {
+  rpc Report(stream WorkerDiagnosticEvent) returns (stream WorkerDiagnosticControl);
+}
+
+enum WorkerDiagnosticStage {
+  STAGE_UNSPECIFIED = 0;
+  HELLO = 1;
+  DISCOVER = 2;
+  ANALYZE = 3;
+  RESULT = 4;
+  FAILURE = 5;
+  REPLAN = 6;
+  CANCEL = 7;
+  ACK = 8;
+  REUSE = 9;
+  LOSS = 10;
+}
+
+message WorkerDiagnosticEvent {
+  string attempt = 1;
+  WorkerDiagnosticStage stage = 2;
+  uint64 start_ns = 3;
+  uint64 end_ns = 4;
+  uint64 rows = 5;
+  string code = 6;
+  uint64 dropped = 7;
+}
+
+message WorkerDiagnosticControl { bool detailed = 1; }

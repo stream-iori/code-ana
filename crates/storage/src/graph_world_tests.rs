@@ -981,7 +981,7 @@ fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revisio
     header.baseline.clear();
     header.replacements.clear();
     let full_candidate = store.stage_graph_records(
-        reader.revision.clone(),
+        reader.revision().clone(),
         &header,
         full_rows.into_iter().map(Ok),
         &second.id,

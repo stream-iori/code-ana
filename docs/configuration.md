@@ -49,11 +49,11 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 
 | 用户配置键 | 类型与语义 |
 |---|---|
-| `daemon.idle_timeout_seconds` | 整数秒；默认 600，0 关闭空闲退出；仅无活动任务/读者时退出 |
+| `daemon.idle_timeout_seconds` | 整数秒，默认 600。0 关闭空闲退出。预检、待执行任务及在途批次均计为活动。 |
 | `daemon.java_warm_workers` | 布尔值，默认 true；仅复用已确认发布且身份匹配的单个空闲 Java worker，60 秒过期 |
 | `daemon.java_signature_cache` | 布尔值，默认 true；启用安全子集的 NoCode 签名缓存，缺失/损坏自动回退完整源码分析 |
-| `limits.max_query_tasks` | 1–8，默认 2；只读查询和不要求写锁的运维任务并发，与分析槽位隔离 |
-| `limits.max_workers` | 1–8，默认 2；全部项目合计的顶层 worker 槽位；每槽允许的编译器子进程数另由执行策略固定，不能无限派生 |
+| `limits.max_query_tasks` | 1–8，默认 2。控制查询执行槽和只读图库连接池的总容量，至少有两槽时留一槽给短查询。 |
+| `limits.max_workers` | 1–8，默认 1；全部项目合计的分析任务槽位。同一任务可持有多个语言单元的独立 worker |
 | `limits.max_worker_memory_bytes` | 正整数字节；每 worker 进程树的最大可申请预算（Java host/原生库与目标 JDK 子进程合计） |
 | `limits.max_total_worker_memory_bytes` | 正整数字节；worker 合计预算，默认 4 GiB，调度时按任务预约；不包含 daemon 自身 RSS |
 | `toolchains.<alias>.language` | 已知语言 ID，别名匹配时检查语言一致 |
@@ -391,7 +391,7 @@ Rust 项目 `resources.index.worker_memory_bytes` 默认 268435456（256 MiB）�
 
 ## 任务准入与提交裁决
 
-分析、只读查询、维护写入各有 8 个在途名额；执行并发分别为 `max_workers`、`max_query_tasks` 和 1。分析饱和不占用其他通道。每项目分析和同目标写入约束继续生效。重复 request ID 先按规范化参数查重，已有任务不占新名额；参数不一致拒绝。
+分析、只读查询、维护写入各有 8 个在途名额，执行并发分别为 `max_workers`、`max_query_tasks` 和 1。重查询最多 4 个在途，提交采集一次一项。分析饱和不占用其他通道。每项目分析和同目标写入约束继续生效。持久任务按 request ID 和规范化参数查重。前台查询的 request ID 用于诊断关联。
 
 取消和 deadline 停止未开始的工作。发布进入 catalog 提交屏障后等待真实结果；任务仍占用执行许可，直到后台存储操作结束。此时 deadline 不能使任务提前宣告未发布。
 

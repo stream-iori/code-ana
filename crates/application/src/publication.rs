@@ -15,14 +15,17 @@ impl PublicationCoordinator {
         cancel: CancellationToken,
         fence: Arc<PublicationFence>,
     ) -> Result<Revision> {
+        let trace = codeana_contracts::diagnostics::current();
         tokio::task::spawn_blocking(move || {
-            let diagnostics = codeana_contracts::performance::Report::new("publish-detail");
-            diagnostics.capture.sync(|| {
-                ensure!(
-                    !cancel.is_cancelled(),
-                    DomainError::new(ErrorCode::Cancelled, "")
-                );
-                repository.persist_and_publish(candidate, &task, blobs, &cancel, &fence)
+            trace.sync(|| {
+                let diagnostics = codeana_contracts::performance::Report::new("publish-detail");
+                diagnostics.capture.sync(|| {
+                    ensure!(
+                        !cancel.is_cancelled(),
+                        DomainError::new(ErrorCode::Cancelled, "")
+                    );
+                    repository.persist_and_publish(candidate, &task, blobs, &cancel, &fence)
+                })
             })
         })
         .await?

@@ -22,12 +22,19 @@ impl PageSpool {
     pub fn count(&self) -> usize {
         self.count
     }
+    pub fn first_records(&self, limit: usize) -> Result<Vec<Record>> {
+        let connection = self
+            .connection
+            .as_ref()
+            .context(DomainError::new(ErrorCode::PageSpoolClosed, ""))?;
+        page_rows(connection, 0, limit)
+    }
     pub fn append(&mut self, records: &[Record]) -> Result<()> {
         ensure!(
             records.len() <= 1024,
             codeana_model::DomainError::new(codeana_model::ErrorCode::PageBatchBudget, "")
         );
-        let _guard = self.coord.lock().unwrap();
+        // The registered candidate pin already excludes recovery/GC.
         let transaction = self
             .connection
             .as_mut()
@@ -62,16 +69,19 @@ impl Store {
             ))?
             .to_string_lossy()
             .into_owned();
-        let connection = Connection::open(file.path())?;
-        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; CREATE TABLE records(sequence INTEGER PRIMARY KEY,body TEXT NOT NULL);")?;
         guard.staged_candidates.insert(token.clone());
-        Ok(PageSpool {
+        drop(guard);
+        let mut spool = PageSpool {
             file: Some(file),
-            connection: Some(connection),
+            connection: None,
             count: 0,
             coord: self.coord.clone(),
             token,
-        })
+        };
+        let connection = Connection::open(spool.file.as_ref().expect("new spool file").path())?;
+        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF; CREATE TABLE records(sequence INTEGER PRIMARY KEY,body TEXT NOT NULL);")?;
+        spool.connection = Some(connection);
+        Ok(spool)
     }
     fn page_path(&self, id: &str) -> Result<PathBuf> {
         ensure!(
@@ -153,15 +163,7 @@ impl Store {
             self.page_path(id)?,
             rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        let mut statement = connection
-            .prepare("SELECT body FROM records WHERE sequence>=? ORDER BY sequence LIMIT ?")?;
-        let mut output = Vec::new();
-        for row in statement.query_map(params![offset as i64, limit as i64], |row| {
-            row.get::<_, String>(0)
-        })? {
-            output.push(serde_json::from_str(&row?)?);
-        }
-        Ok(output)
+        page_rows(&connection, offset, limit)
     }
     pub(crate) fn remove_page(&self, id: &str) -> Result<()> {
         let path = self.page_path(id)?;
@@ -187,4 +189,16 @@ impl Store {
         }
         Ok(())
     }
+}
+
+fn page_rows(connection: &Connection, offset: usize, limit: usize) -> Result<Vec<Record>> {
+    let mut statement = connection
+        .prepare("SELECT body FROM records WHERE sequence>=? ORDER BY sequence LIMIT ?")?;
+    let mut output = Vec::new();
+    for row in statement.query_map(params![offset as i64, limit as i64], |row| {
+        row.get::<_, String>(0)
+    })? {
+        output.push(serde_json::from_str(&row?)?);
+    }
+    Ok(output)
 }

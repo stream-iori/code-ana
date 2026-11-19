@@ -2,13 +2,17 @@
 
 > CLI 重构对齐 2026-11-09。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
 
-当前 daemon 把提交时捕获、定向查询、Git 读取和发布存储工作放入阻塞线程；每项目一项分析、同目标写入串行，只读查询可并发。取消在查询选择器和源码读取边界生效；单条正在执行的 SQLite 语句、硬 RSS 隔离与严格项目间公平性仍需规模化验证。
+daemon 是跨 CLI 命令复用的本机常驻进程。单实例锁以用户应用 home 为单位。CLI 连接、执行并退出，后续命令复用运行中的 daemon。每次重新启动产生独立 generation。空闲退出由[用户配置](../configuration.md)控制。
+
+daemon 在有界入口内调度采集、查询、Git 读取和发布。索引默认每用户同时分析／发布一项，提交采集也单独限为一项。输入封存后返回 TaskAccepted，排队任务无需等待前一个索引完成才可观察或取消。短请求保留执行容量，取消可中断图库 SQLite 语句。
+
+进程内共享调度器、任务登记、存储协调状态、只读图库连接池及符合条件的空闲 Java worker。查询和批次分支分别独占借用一个连接，读上下文释放后归还。批次共享固定 revision 与 GC 引用。预算、取消、游标和事务状态随各自请求管理。
 
 文本搜索仅在工作区首页捕获当前配置和源码。显式 revision/snapshot 搜索读取冻结版本的源码 blobs；续页读取冻结分页对象，不重新捕获当前工作区。当前配置损坏或源码变化不得影响历史结果。
 
 **CLI 只表达任务；daemon 管执行、版本句柄和资源。**
 
-D01/D02 已落地：每用户一个 daemon，tonic gRPC/HTTP/2 + protobuf，handshake 7；有界调度与进程树 RSS 采样。协议见 [contracts](../contracts.md)，正式容量阈值仍待验收。
+D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf，handshake 8。有界调度和进程树 RSS 采样的覆盖范围见 [当前实现](../current-state.md)。协议见 [公共契约](../contracts.md)。
 
 接入 `Request` 经显式映射成为 `TaskCommand`，调度依据命令判断分析与写入许可。任务登记、事件、终态和提交恢复通过 `TaskRepository`；该端口不暴露 SQL 或连接。状态及错误使用枚举，错误分类读取类型化 cause，不拆分错误文案。
 
@@ -27,11 +31,11 @@ D01/D02 已落地：每用户一个 daemon，tonic gRPC/HTTP/2 + protobuf，hand
 | WorkerSupervisor | 分析计划、worker 描述 | 启动、握手、取消、退出状态、资源计量；Java 场景启动装载共享库的 Rust host |
 | ResourceManager | 读者、连接、缓存、任务引用 | 预算执行、缓存淘汰、关闭与回收 |
 
-用户已确认每用户一个 daemon，内部以 ProjectKey/CheckoutKey/IndexTarget 隔离。不同项目共享调度器，不共享可变查询状态、连接事务或无身份缓存。
+同一应用 home 内以 ProjectKey/CheckoutKey/IndexTarget 隔离。各项目共享调度器和总查询容量，每个请求独占自己的查询状态、连接事务和预算。
 
 当前通过本机 loopback TCP 承载 gRPC/HTTP/2，绑定端口由 daemon 登记到用户级运行目录；发现记录包括 endpoint、进程启动身份与协议版本。仅监听本机，随机 token 校验、0700 home 与 flock 单实例共同限制访问；端口发现不等于访问授权。Unix domain socket 可作为同一 gRPC 服务的本地承载优化，须验证库与平台支持，不能发展出另一套业务消息协议。
 
-CLI 持有可复用的 gRPC channel；daemon 的连接生命周期与任务生命周期独立。RPC 定义、protobuf presence、业务状态与传输状态分离详见 [公共契约的进程协议](../contracts.md#3-cli-daemon-与-worker)。
+CLI 在建连时验证 daemon generation 并取得该连接的能力列表。命令和 pipeline 阶段通过该列表统一检查，重连后以新握手结果为准。daemon 的连接生命周期与任务生命周期独立。RPC 定义、protobuf presence、业务状态与传输状态分离详见 [公共契约的进程协议](../contracts.md#3-cli-daemon-与-worker)。
 
 Java 分析进程内部为 `Rust host -> C ABI/FFI -> GraalVM Java shared library`；daemon 不装载该库。host 负责 isolate/线程和缓冲生命周期，supervisor 负责进程级取消兜底与崩溃恢复。host 与库的内存共同计入一个进程 RSS。D17 已接入目标 Java 8／17 javac 子进程：host/原生库拥有内部协议与上下文，supervisor 登记进程启动身份、归属及退出状态；顶层 worker 退出时必须回收所属子进程。整个进程树计入该 worker 预算，不能把 -Xmx 当 RSS 上限。
 默认使用 Native/G1；显式 JVM 用于开发/诊断：`Rust host -> JVM runner -> 目标 JDK javac`。JVM runner 单独验证 bundle manifest 与各文件 SHA；任务请求、结果及取消标记放在私有目录，Java 消费同一捕获输入/bridge。JVM host 与 javac 的 RSS 均计入 worker 进程树；JVM 堆上限复用 java_native_heap_bytes。后端显式选择，无 JVM/native 自动回退。显式 JVM 的宿主 JDK 25 由 daemon 与 worker 共用路径选择，bin/lib/release 内容摘要进入语义身份，发布前重新验证；路径搬迁不改变内容身份，宿主字节变化阻止旧基线复用。
@@ -57,7 +61,13 @@ daemon: starting -> ready -> draining -> stopped
 worker: starting -> ready -> analyzing -> frozen -> dumping -> idle / stopped
 ```
 
-退出 drain 时停止接收新工作，等待或取消未提交任务；已提交状态先持久化再退出。空闲超时可释放 worker、连接和 daemon，具体时间在 D12 固定。握手不兼容时返回明确升级提示；协调排空旧服务后才能接替用户级 endpoint，不能顺手杀旧 daemon。升级是否自动协调在 D02 决定。
+| 退出触发 | 处理 |
+|---|---|
+| 空闲 | 默认 600 秒，配置为 0 时持续驻留。活动计数与进入退出状态在同一个临界区判定。计数覆盖预检、登记、排队、捕获、运行、批次和终态落盘。 |
+| `drain` / `restart` | 停止新工作准入，等在途工作收尾。已有任务可查询状态或重接观察。 |
+| `stop` / 终止信号 | 停止新工作准入，请求取消，看最终提交状态，再等待任务落盘或批次读者归还。 |
+
+工作归零后，gRPC 结束已开始的响应，daemon 关闭空闲 SQLite 连接和 Java worker，记录退出原因并尝试在一秒内刷完诊断队列，最后清理自己 generation 的 `endpoint.json` 并释放单实例锁。强制退出后的任务由下一 generation 按持久化记录恢复。握手不兼容时返回升级提示。
 
 ## 3. 并发与预算
 
@@ -65,11 +75,11 @@ worker: starting -> ready -> analyzing -> frozen -> dumping -> idle / stopped
 |---|---|---|
 | 同一 IndexTarget 构建 | 串行；发布仍校验 expected revision | 排队或返回冲突，不覆盖较新入口 |
 | 仓库维护 / GC | 与版本捕获和引用变更协调 | 等待并重新检查引用 |
-| 查询 | 独立连接和 ReadContext，可并发读取不可变库 | deadline/工作量耗尽，按契约披露 |
+| 查询 | 单查询或批次分支使用独立 ReadContext，连接池总容量与 `max_query_tasks` 相同，默认 2 | deadline/工作量耗尽，按契约披露 |
 | 项目间分析 | 全局预算 + 每项目配额 | 公平排队，不允许单项目无限占槽 |
 | CPU 密集解析、遍历、SQLite I/O | 使用受限执行池或 worker | 不阻塞接入和取消控制路径 |
 | 缓存 | key 含 project/revision/profile/world/query policy；字节有界 | LRU/TTL 淘汰，只影响性能 |
-| 输出连接 | 有背压和慢消费者超时 | 关闭并记录未完整交付，不伪造完整响应 |
+| 输出连接 | 每条观察流有 8 项发送队列。客户端关闭流后释放观察者。 | 观察流长时间背压可拖延 gRPC 结束。CLI 等待原进程退出超时后返回 124，任务事件可按 `after_seq` 续接。 |
 | gRPC | 有界消息、流数量、发送队列和 RPC deadline | 不把 HTTP/2 流控视为完整内存限制 |
 
 资源预算需要覆盖 daemon 空闲、索引暂存、查询中间记录、Java/Rust RSS、传输缓冲、磁盘候选和结果缓存；不能只统计 Rust 堆。
@@ -115,7 +125,11 @@ Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复
 
 ## 任务所有权与调度隔离（2026-10-16）
 
-`Engine` 装配 TaskService 与操作入口；TaskService 拥有 Scheduler，索引通过 PublicationCoordinator 发布。TaskRunner 持有任务 future，取消后继续 join 可能写存储的 blocking 操作，再持久化终态、释放许可。Scheduler 将分析、只读和维护写入分成三个有界通道（在途各 8）；并发依次为 max_workers、max_query_tasks（默认 2）和 1。项目分析与写锁可取消地等待。
+`Engine` 装配 TaskService 与操作入口。分析、只读与维护写入的在途额度各为 8。查询槽由 `max_query_tasks` 设置，至少有两槽时保留一槽给短查询。宽搜、深图遍历、较大的交付和后台读任务合计最多 4 个在途。批量请求占一个读准入名额，只有分支领取执行槽。候选库工作在有短查询时定期让出执行，catalog 提交保持原子。
+
+`WatchTask` 从 catalog 补读已提交事件，通过任务通知等待后续提交。结果和终态在同一事务落盘，慢消费者通过有界通道背压。断线后用 `after_seq` 续接。
+
+前台查询使用 `Query` 流直接交付类型化记录与终态。查询在捕获、执行、编码和传送期间计入活动，断连传播取消。传送最长等待 10 秒。查询预算、冻结页及历史项目绑定与显式后台查询共用。前台查询的摘要经诊断写入器异步保存。
 
 `PublicationFence` 用原子状态在取消和开始提交之间裁决。存储在复制/同步后、catalog 写入前检查屏障；提交开始后的取消不能撤销 revision。提交出错后的 durable commit 检查发生在 join 完成之后。幂等查重先于队列准入；拒绝新请求不会登记 queued 任务。
 

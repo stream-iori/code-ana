@@ -1,7 +1,13 @@
 //! Rust-only frozen input preparation; host execution owns language fan-out.
-use super::*;
+use crate::indexing::IndexTask;
+use anyhow::{Context, Result, ensure};
+use codeana_config::Capture;
 use codeana_contracts::worker::RustConfig;
 use codeana_model::rust::{AnalysisConfig, FrozenFile};
+use codeana_model::{
+    AnalysisBackend, DomainError, ErrorCode, MAX_FACTS, MAX_RESULT, Manifest, hash,
+};
+use std::{collections::BTreeMap, sync::Arc};
 #[derive(serde::Serialize)]
 struct InputSummary {
     crates: usize,
@@ -19,11 +25,7 @@ pub(super) struct RustInput {
     pub(super) manifest: Manifest,
 }
 impl IndexTask {
-    pub(super) async fn prepare_rust_inputs(
-        &self,
-        id: &str,
-        capture: &Capture,
-    ) -> Result<RustInput> {
+    pub(super) async fn prepare_rust_inputs(&self, capture: &Capture) -> Result<RustInput> {
         let selected = capture.backend_capture(AnalysisBackend::Rust)?;
         let capture = &selected;
         let scratch = tempfile::Builder::new()
@@ -122,13 +124,8 @@ impl IndexTask {
             ))
         })
         .await??;
-        self.task.event(
-            &TaskId::from(id),
-            &Event::Progress(format!(
-                "rust_input_summary {}",
-                serde_json::to_string(&summary)?
-            )),
-        )?;
+        self.task
+            .diagnostic("rust_input_summary", serde_json::json!(summary));
         let memory = capture
             .effective
             .config

@@ -282,7 +282,6 @@ impl RunningUnits {
 
 /// A frozen unit preparation request; each backend retains its scratch allocation policy.
 pub(super) struct Preparation<'a> {
-    pub task: &'a str,
     pub instance: &'a str,
     pub language: codeana_model::AnalysisBackend,
     pub capture: &'a codeana_config::Capture,

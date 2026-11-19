@@ -162,7 +162,7 @@ Java plain 使用已有显式模块根，不运行 Maven，仍需正确的 Java 
 
 无 inputs 配置时保持旧入口；新公共清单与启用语言的旧 inputs_manifest 互斥。原导出器、java-inputs export 保留，Python 原脚本默认不读 pyproject，显式 --pyproject 不变。独立导出器可只准备、不索引。
 
-当前版本为 worker 25、daemon 7、Java ABI 4、graph 6、物理 schema 17。准备与索引不是跨进程事务，报告以实际捕获和提交为准。分析 worker 和 Java SDK 仍须按安装说明具备。
+报告以实际捕获和提交为准。分析 worker 和 Java SDK 按安装说明准备。协议和图库版本见 [现行契约](../contracts.md#现行版本)。
 
 验证入口为 `tests/prepared_inputs_e2e.py --backends java,rust,python --evidence /absolute/new/evidence`，显式执行全部 19 项，包括 Native 三语言及两个独立 Maven reactor；Rust/Python 分发声明 `--backends rust,python`，明确列出四项 Java 范围排除。已选后端缺失或测试 skip 均判失败。
 

@@ -89,6 +89,41 @@ struct Page<T = Output> {
     created: u64,
     total: usize,
 }
+/// Bounded in-memory prefix for streams. Spill when the record or memory cap is reached.
+#[derive(Default)]
+struct PageRecords {
+    records: Vec<Record>,
+    bytes: u64,
+    spool: Option<codeana_storage::PageSpool>,
+}
+impl PageRecords {
+    fn append(&mut self, store: &Store, limit: usize, batch: Vec<Record>) -> Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        if let Some(spool) = &mut self.spool {
+            return timings::query_phase("spool", || spool.append(&batch));
+        }
+        if self.records.len() + batch.len() <= limit {
+            for record in &batch {
+                self.bytes = self.bytes.saturating_add(retained_size(record)?);
+            }
+            if self.bytes <= MAX_RESULT as u64 {
+                self.records.extend(batch);
+                return Ok(());
+            }
+        }
+        timings::query_phase("spool", || {
+            let mut spool = store.page_spool()?;
+            spool.append(&self.records)?;
+            spool.append(&batch)?;
+            self.records.clear();
+            self.spool = Some(spool);
+            Ok(())
+        })
+    }
+}
+
 fn option_request(req: &Request) -> Request {
     let mut r = req.clone();
     r.request_id.clear();
@@ -645,15 +680,50 @@ impl HistoryService {
         &self,
         req: &Request,
         project: &str,
-        mut output: Output,
+        output: Output,
         refs: Vec<String>,
     ) -> Result<TaskResult> {
-        let mut spool = self.store.page_spool()?;
-        for batch in output.records.chunks(1024) {
-            spool.append(batch)?;
+        let limit = page_record_limit(req)?;
+        let bytes_limit = page_byte_limit(req)?;
+        let mut result = TaskResult::success(output);
+        let count = result.output.records.len();
+        if count <= limit {
+            set_delivery_page(&mut result, "", 0, count);
+            crate::output::prepare(req, &mut result);
+            if timings::query_phase("encode", || crate::presentation::encode(req, &result))?.len()
+                <= bytes_limit
+            {
+                return Ok(result);
+            }
+            ensure!(
+                count > 0,
+                DomainError::new(ErrorCode::TerminalOutputBudget, "")
+            );
         }
-        output.records.clear();
-        self.freeze_page(req, project, output, refs, spool)
+        let spool = timings::query_phase("spool", || -> Result<_> {
+            let mut spool = self.store.page_spool()?;
+            for batch in result.output.records.chunks(1024) {
+                spool.append(batch)?;
+            }
+            Ok(spool)
+        })?;
+        result.output.records.clear();
+        self.freeze_page(req, project, result.output, refs, spool)
+    }
+    fn stream_page(
+        &self,
+        req: &Request,
+        project: &str,
+        mut output: Output,
+        refs: Vec<String>,
+        records: PageRecords,
+    ) -> Result<TaskResult> {
+        if let Some(spool) = records.spool {
+            self.freeze_page(req, project, output, refs, spool)
+        } else {
+            output.records = records.records;
+            self.page(req, project, output, refs)
+        }
     }
     pub(crate) fn search_page(
         &self,
@@ -663,19 +733,20 @@ impl HistoryService {
         refs: Vec<String>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
-        let mut spool = self.store.page_spool()?;
+        let mut records = PageRecords::default();
+        let limit = page_record_limit(req)?;
         let output = codeana_query::stream_search(reader, req, &mut |batch| {
             ensure!(
                 !cancel.is_cancelled(),
                 codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
             );
-            spool.append(&batch)
+            records.append(&self.store, limit, batch)
         })?;
         ensure!(
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
-        self.freeze_page(req, project, output, refs, spool)
+        self.stream_page(req, project, output, refs, records)
     }
     pub(crate) fn text_page(
         &self,
@@ -752,7 +823,8 @@ impl HistoryService {
         } else {
             None
         };
-        let mut spool = self.store.page_spool()?;
+        let mut records = PageRecords::default();
+        let limit = page_record_limit(req)?;
         let output = codeana_query::stream_text_candidates(
             reader,
             req,
@@ -763,18 +835,14 @@ impl HistoryService {
                     !cancel.is_cancelled(),
                     codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
                 );
-                if batch.is_empty() {
-                    Ok(())
-                } else {
-                    spool.append(&batch)
-                }
+                records.append(&self.store, limit, batch)
             },
         )?;
         ensure!(
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
-        self.freeze_page(req, &reader.revision().project, output, refs, spool)
+        self.stream_page(req, &reader.revision().project, output, refs, records)
     }
     fn freeze_page(
         &self,
@@ -801,8 +869,14 @@ impl HistoryService {
             created: now(),
             total: spool.count(),
         };
-        self.store.freeze_page(&id, project, &page, &refs, spool)?;
-        self.slice_page(req, project, &id, page, 0)
+        let records = spool.first_records(page_record_limit(req)?)?;
+        let result = slice_page(req, &id, page.output.clone(), page.total, 0, records)?;
+        if !result.output.cursor.is_empty() {
+            timings::query_phase("freeze_page", || {
+                self.store.freeze_page(&id, project, &page, &refs, spool)
+            })?;
+        }
+        Ok(result)
     }
     pub(crate) fn restore_request(&self, incoming: &Request) -> Result<Request> {
         if incoming.cursor.is_empty() {
@@ -938,82 +1012,96 @@ impl HistoryService {
             now().saturating_sub(page.created) < 86400,
             codeana_model::DomainError::new(codeana_model::ErrorCode::CursorExpired, "")
         );
-        self.slice_page(req, project, id, page, offset.parse()?)
-    }
-    fn slice_page(
-        &self,
-        req: &Request,
-        project: &str,
-        id: &str,
-        page: Page,
-        offset: usize,
-    ) -> Result<TaskResult> {
-        let mut output = page.output;
-        let total = page.total;
-        ensure!(
-            offset <= total,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidCursorOffset, "")
-        );
-        let limit = if req.max_records == 0 {
-            100
-        } else {
-            req.max_records as usize
-        };
-        ensure!(
-            (1..=10000).contains(&limit),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::RecordBudget, "")
-        );
-        output.records = self.store.page_records(id, project, offset, limit)?;
-        ensure!(
-            output.records.len() == (total - offset).min(limit),
-            DomainError::new(ErrorCode::IncompleteFrozenPage, "")
-        );
-        let bytes_limit = if req.max_output_bytes == 0 {
-            32768
-        } else {
-            req.max_output_bytes as usize
-        };
-        ensure!(
-            bytes_limit >= 2048,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::OutputBudgetTooSmall, "")
-        );
-        let count = output.records.len();
-        let mut result = TaskResult::success(output);
-        set_delivery_page(&mut result, id, offset, total);
-        crate::output::prepare(req, &mut result);
-        let fits_all = crate::presentation::encode(req, &result)?.len() <= bytes_limit;
-        let mut low = if fits_all { count } else { 0 };
-        let mut high = count;
-        while low < high {
-            let middle = low + (high - low).div_ceil(2);
-            let tail = result.output.records.split_off(middle);
-            set_delivery_page(&mut result, id, offset, total);
-            crate::output::prepare(req, &mut result);
-            let size = crate::presentation::encode(req, &result)?.len();
-            result.output.records.extend(tail);
-            if size <= bytes_limit {
-                low = middle;
-            } else {
-                high = middle - 1;
-            }
-        }
-        ensure!(
-            low > 0 || offset == total,
-            DomainError::new(
-                ErrorCode::RecordExceedsOutputBudget,
-                "a complete public record and required status do not fit"
-            )
-        );
-        result.output.records.truncate(low);
-        set_delivery_page(&mut result, id, offset, total);
-        crate::output::prepare(req, &mut result);
-        ensure!(
-            crate::presentation::encode(req, &result)?.len() <= bytes_limit,
-            DomainError::new(ErrorCode::TerminalOutputBudget, "")
-        );
-        Ok(result)
+        let offset = offset.parse()?;
+        let records = self
+            .store
+            .page_records(id, project, offset, page_record_limit(req)?)?;
+        slice_page(req, id, page.output, page.total, offset, records)
     }
 }
+
+fn slice_page(
+    req: &Request,
+    id: &str,
+    mut output: Output,
+    total: usize,
+    offset: usize,
+    records: Vec<Record>,
+) -> Result<TaskResult> {
+    ensure!(
+        offset <= total,
+        codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidCursorOffset, "")
+    );
+    let limit = page_record_limit(req)?;
+    output.records = records;
+    ensure!(
+        output.records.len() == (total - offset).min(limit),
+        DomainError::new(ErrorCode::IncompleteFrozenPage, "")
+    );
+    let bytes_limit = page_byte_limit(req)?;
+    let count = output.records.len();
+    let mut result = TaskResult::success(output);
+    set_delivery_page(&mut result, id, offset, total);
+    crate::output::prepare(req, &mut result);
+    let fits_all = crate::presentation::encode(req, &result)?.len() <= bytes_limit;
+    let mut low = if fits_all { count } else { 0 };
+    let mut high = count;
+    while low < high {
+        let middle = low + (high - low).div_ceil(2);
+        let tail = result.output.records.split_off(middle);
+        set_delivery_page(&mut result, id, offset, total);
+        crate::output::prepare(req, &mut result);
+        let size = crate::presentation::encode(req, &result)?.len();
+        result.output.records.extend(tail);
+        if size <= bytes_limit {
+            low = middle;
+        } else {
+            high = middle - 1;
+        }
+    }
+    ensure!(
+        low > 0 || offset == total,
+        DomainError::new(
+            ErrorCode::RecordExceedsOutputBudget,
+            "a complete public record and required status do not fit"
+        )
+    );
+    result.output.records.truncate(low);
+    set_delivery_page(&mut result, id, offset, total);
+    crate::output::prepare(req, &mut result);
+    ensure!(
+        crate::presentation::encode(req, &result)?.len() <= bytes_limit,
+        DomainError::new(ErrorCode::TerminalOutputBudget, "")
+    );
+    Ok(result)
+}
+
+fn page_record_limit(req: &Request) -> Result<usize> {
+    let limit = if req.max_records == 0 {
+        100
+    } else {
+        req.max_records as usize
+    };
+    ensure!(
+        (1..=10000).contains(&limit),
+        DomainError::new(ErrorCode::RecordBudget, "")
+    );
+    Ok(limit)
+}
+
+fn page_byte_limit(req: &Request) -> Result<usize> {
+    let limit = if req.max_output_bytes == 0 {
+        32768
+    } else {
+        req.max_output_bytes as usize
+    };
+    ensure!(
+        limit >= 2048,
+        DomainError::new(ErrorCode::OutputBudgetTooSmall, "")
+    );
+    Ok(limit)
+}
+
 fn set_delivery_page(result: &mut TaskResult, id: &str, offset: usize, total: usize) {
     let returned = result.output.records.len();
     let end = offset + returned;

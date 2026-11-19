@@ -25,7 +25,9 @@ cp tests/fixtures/mock.json "$package_dir/fixtures/"
 cp -R tests/fixtures/java "$package_dir/fixtures/"
 cp scripts/export-rust-inputs.py "$package_dir/bin/codeana-export-rust-inputs"
 cp -R fixtures/rust "$package_dir/fixtures/rust"
-cp docs/rust-first.md "$package_dir/README.md"
+cp -R docs "$package_dir/docs"
+sed -e 's#](current-state.md)#](docs/current-state.md)#g' \
+    -e 's#](modules/#](docs/modules/#g' docs/rust-first.md > "$package_dir/README.md"
 cp docs/modules/rust-worker.md "$package_dir/modules/"
 cp docs/modules/inputs.md "$package_dir/modules/"
 python3 - "$repo_root" "$package_dir" "$(uname -s)" "$(uname -m)" <<'PY_MANIFEST'

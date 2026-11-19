@@ -1,29 +1,28 @@
 # Java 适配器与 worker
 
-> worker 25 正在迁移：Discover 使用互斥配置并在解码前拒绝重复变体。此前 worker 24 的产品、Native 与分发回执不代表本次协议验收；当前进度见 [当前实现](../current-state.md)。
-
-对齐 2026-10-14。默认 Native/G1，javac 唯一后端，目标 Java 8／17；版本见 [当前实现](../current-state.md)，接口见 [公共契约](../contracts.md)。
+默认 Native/G1，通过 javac 分析目标 Java 8／17。版本见 [公共契约](../contracts.md#现行版本)，验收见 [当前实现](../current-state.md)。
 
 ```text
-daemon ── worker protocol 24 ──► Rust Java worker（独立进程）
-                                      │ C ABI 4 / FFI
+daemon ── worker IPC ──► Rust Java worker（独立进程）
+                                      │ C ABI / FFI
                                       ▼
                                GraalVM Java 25 / G1
                                  ├─ 独立 Java 模型 / 框架 / 失效
                                  ├─ GRA1 protobuf Row 归档
-                                 └─ batch 2 ──► Java 8／17 javac 子进程
-                                                javac-model-v51
+                                 └─ compiler batch ──► Java 8／17 javac 子进程
 ```
 
-显式 JVM 后端供开发/诊断，使用同一模型和行交付；无自动 fallback。Java 8 桥字节码与 Java 25 共享库分开构建，禁止 JNI、JavaParser/SymbolSolver、注解处理器和业务字节码生成。
+显式 JVM 后端供开发/诊断，使用同一模型和行交付；无自动 fallback。目标 Java 8／17 的桥字节码与 Java 25 共享库分开构建，禁止 JNI、JavaParser/SymbolSolver、注解处理器和业务字节码生成。
 
 C1 当前已接通内部注释模型：主 javac 扫描器记录原始 comment token，按编译器的声明归属表建立 documents，空 Javadoc 也通过 token 身份关联；不按名称或最近声明猜测。原始范围、去标记正文、UTF-16 body_map 和声明语法身份经 v51 帧进入 JavaUnit。核心模型不依赖 javac 类型；最近 callable、lambda/初始化块隔离及声明关联在语言侧完成。只产生 documents/enclosing_callable，依据为 language_rule；不计算相邻语句关系。文件末尾行注释仅对主扫描器最后 token/comment 之后的尾段补充同一 javac 词法扫描，不向主 AST 插入哨兵。
 
 请求在现有累计账户中预付有界词法范围；流式保守扫描估算可能的注释区间，任何 Unicode 转义按整文件上界处理。无可能注释的源文件不创建录制器，大文件的短文档头不为整文件预付正文映射。子进程只消费已分配范围，宿主解码沿用原预算；NoCode 依赖视图不携带正文，普通扩展及 Lombok overlay 保留原注释。声明契约仍忽略普通注释，源码 hash 随注释变化。
 
-JavaCommentEvidence 在模型关闭前将位置与正文映射冻结为原始 UTF-8 范围，交付独立 GRA1 注释/关联行；图库 schema 14/逻辑 36 和公开查询已接通。此前 v51 G1 开发 Native SDK 与 JVM SDK 的 C1/C2 回执按其原产物解释；当前 SDK schema 4 的重建和实际验证见 current-state，不继承旧 SDK 的通过状态。
+JavaCommentEvidence 在模型关闭前将位置与正文映射冻结为原始 UTF-8 范围，交付独立 GRA1 注释/关联行；图库保存注释行并提供公开查询。此前 v51 G1 开发 Native SDK 与 JVM SDK 的 C1/C2 回执按其原产物解释；当前 SDK schema 4 的重建和实际验证见 current-state，不继承旧 SDK 的通过状态。
 
 FFI 整数状态在边界解码为 `RunState`。Java engine request、bundle manifest、baseline 和 graph descriptor 使用明确 DTO；JVM 重定位只修改已知路径字段，外部输入保持原路径。Maven export 直接构造 `JavaInputs`，计时使用 `PhaseTiming`。sealed descriptor 的诊断副本读取当前 `graph_archive` / GRA1 并复制为 `graph.rows`。
+
+Rust `WorkerSession` 持有连接、引擎和运行中的任务。外层循环通过公共 `Session` 裁决控制帧，Discover、Analyze、Ack 和 Reuse 各有处理入口。Analyze 负责 FFI 账本交接和归档交付，Ack／Reuse 清理本轮状态后再接受下一任务。
 
 ## 1. 输入与模型
 

@@ -43,10 +43,15 @@ impl TaskPhase {
 pub trait TaskRepository: Send + Sync {
     fn find(&self, request: &Request) -> Result<Option<TaskId>>;
     fn register(&self, id: &TaskId, request: &Request) -> Result<(TaskId, bool)>;
-    fn running(&self, id: &TaskId) -> Result<()>;
+    fn running(&self, id: &TaskId, event: &Event) -> Result<()>;
     fn event(&self, id: &TaskId, event: &Event) -> Result<u64>;
-    fn event_batch(&self, id: &TaskId, events: &[Event]) -> Result<Option<u64>>;
-    fn finish(&self, id: &TaskId, result: &TaskResult, event: &Event) -> Result<()>;
+    fn finish(
+        &self,
+        id: &TaskId,
+        result: &TaskResult,
+        records: &[Event],
+        event: &Event,
+    ) -> Result<()>;
     fn committed(&self, id: &TaskId) -> Result<Option<RevisionId>>;
     fn unfinished(&self) -> Result<Vec<(TaskId, Option<RevisionId>)>>;
     fn get(&self, id: &TaskId) -> Result<TaskSnapshot>;
@@ -352,17 +357,20 @@ pub(super) mod storage {
             let (id, new) = self.register_task(id, request)?;
             Ok((id.into(), new))
         }
-        fn running(&self, id: &TaskId) -> Result<()> {
-            Store::running(self, id)
+        fn running(&self, id: &TaskId, event: &Event) -> Result<()> {
+            Store::running(self, id, event)
         }
         fn event(&self, id: &TaskId, event: &Event) -> Result<u64> {
             Store::event(self, id, event)
         }
-        fn event_batch(&self, id: &TaskId, events: &[Event]) -> Result<Option<u64>> {
-            Store::event_batch(self, id, events.iter())
-        }
-        fn finish(&self, id: &TaskId, result: &TaskResult, event: &Event) -> Result<()> {
-            Store::finish(self, id, result, event)
+        fn finish(
+            &self,
+            id: &TaskId,
+            result: &TaskResult,
+            records: &[Event],
+            event: &Event,
+        ) -> Result<()> {
+            Store::finish_with_events(self, id, result, records, event)
         }
         fn committed(&self, id: &TaskId) -> Result<Option<RevisionId>> {
             Ok(Store::committed(self, id)?.map(Into::into))

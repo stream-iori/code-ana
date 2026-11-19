@@ -5,7 +5,7 @@ worker IPC → FrameReader（保留半帧进度）→ contracts wire 准入
                       │
            Session：Hello → Discover → Analyze → Ack / Reuse
                       │
-   Java / Rust / Python 引擎 → graph-io Encoder → IPC
+   Java / Rust / Python / JS·TS 引擎 → graph-io Encoder → IPC
                       │
    daemon Receiver：身份 / 阶段 / 序号 → graph-io Verifier
                       │
@@ -15,7 +15,7 @@ worker IPC → FrameReader（保留半帧进度）→ contracts wire 准入
 | 模块 | 职责 |
 |---|---|
 | ipc | 帧读写、控制额度、半帧恢复、取消后的有界 drain；帧布局与预解码规则仍在 contracts |
-| session | 三语言共用请求状态机，核对 attempt、合法阶段、一次 Replan、发布确认及复用策略 |
+| session | 四种后端共用请求状态机，核对 attempt、合法阶段、一次 Replan、发布确认及复用策略 |
 | analysis | Hello/Discover 额度策略，失败/取消回执、累计用量核对；纯 DTO 转换留在 contracts |
 | delivery | daemon 接收状态机，核对冻结 manifest/profile/baseline/producer，拒绝乱序和重复终态 |
 | ffi | 有界专用 owner 线程、完成通知、唯一累计账本交接凭证；不装载 SDK 或解释引擎对象 |
@@ -40,3 +40,7 @@ application/supervisor 持有真实 child 与输入租约；回收线程独立�
 Receiver 的 RequestBinding 包含单元 Scope；Begin 校验 replacement，Chunk 在交给临时候选前逐行校验范围。任一范围错误进入 Failed，忽略错误后继续发送正确 Chunk/End 也不能恢复成功。范围不替代候选的列形状、引用、coverage 或发布 CAS 校验。
 
 Receiver 同时持有原始 Verifier 和主机 Projection：范围校验取自本单元冻结输入；原始行先参与原 SHA，唯一隐式 world 的填入再参与投影 SHA。发送给候选的行和 VerifiedEnd 属于同一投影，原始坏 SHA 仍失败，不能凭主机投影校验替代 worker End。投影的解码/编码/字符串分配继续原 host 预算，输出上限分别约束原流和投影。
+
+## Worker 诊断流
+
+supervisor 启动 worker 时交付独立的私有 Unix socket，worker 主动建立 `WorkerDiagnostics.Report` gRPC 双向流。daemon 从受管连接识别 worker，从业务 IPC 绑定 attempt。首个控制帧下发采集级别，worker 上报阶段、结果和计数。迟到或不合法的记录计入诊断缺口。业务控制与 GRA1 继续走原 IPC，诊断连接和队列独立关闭。

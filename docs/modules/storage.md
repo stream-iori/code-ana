@@ -76,6 +76,14 @@ Q 继续读 r10；新读者取 r11；Q 释放前 GC 不删 r10。
 
 blob 批次使用共享上限 2 的文件 I/O，复制时计算 hash、同步和重命名，整批同步 blobs 目录；复用已有 blob 同样保持目录同步屏障。只在私有 candidate 写，已发布图永不修改。delta 使用 SQLite backup API，不能复制正在写入的数据库文件冒充一致快照。
 
+### 只读图库连接
+
+daemon 按已发布 revision 借出 `facts.db` 的只读连接。全 home 的空闲、借出及正在打开或淘汰的连接共同受 `limits.max_query_tasks` 约束，默认 2。首次打开物理连接时校验 schema 和 revision，单连接的 SQLite 页缓存目标为 1 MiB。revision 目录只由发布和回收维护。
+
+请求持有独立读句柄与取消检查。归还时清除 SQLite 进度回调，未结束的事务尝试回滚，异常状态关闭连接。按 revision 共享已解析元数据和源码路径索引，查询仍按相同额度计费。空闲连接按最近归还顺序淘汰，元数据与路径索引的保留成本按 64 MiB 估算预算约束。超过预算归还时直接关闭。
+
+GC 在协调锁内检查活动引用，删除 revision 前淘汰对应空闲连接。`catalog.db` 的读写、索引基线和坐标侧库走各自存储路径。
+
 ## 5. 失败、升级与回收
 
 | 情况 | 处理 |
@@ -96,7 +104,7 @@ blob 批次使用共享上限 2 的文件 I/O，复制时计算 hash、同步和
 
 ## 注释物理布局（C1 已交付）
 
-当前源码 schema 17 / 逻辑 36 保留 graph_comments、graph_comment_links 与 comment_terms FTS5；逻辑视图 comments/comment_links 只输出公开身份。暂存层使用任务原有语言 host 预算和冻结源码读取器，验证 hash、字节/UTF-16 范围、body_map、显式 world 及声明引用。所有语言使用同一个分词实现；tokenizer 身份写入保留元数据，查询不匹配时要求全量重建。关联只接受 documents/enclosing_callable，basis 只接受 language_rule。FTS 与候选同一事务完成后才允许 CAS。失败保留旧 head；C1 Native/JVM 公开查询和 ABI 验证已通过；三语言生命周期与实际分发已由 C2—C4 覆盖，A7 验证最终重构产物。
+紧凑图库保留 graph_comments、graph_comment_links 与 comment_terms FTS5；逻辑视图 comments/comment_links 只输出公开身份。暂存层使用任务原有语言 host 预算和冻结源码读取器，验证 hash、字节/UTF-16 范围、body_map、显式 world 及声明引用。所有语言使用同一个分词实现；tokenizer 身份写入保留元数据，查询不匹配时要求全量重建。关联只接受 documents/enclosing_callable，basis 只接受 language_rule。FTS 与候选同一事务完成后才允许 CAS。失败保留旧 head；C1 Native/JVM 公开查询和 ABI 验证已通过；三语言生命周期与实际分发已由 C2—C4 覆盖，A7 验证最终重构产物。
 
 ### 显式语言补全
 
@@ -134,6 +142,10 @@ R4 的混合暂存组件 `stage_mixed_graph_records_with_context` 接受逐单�
 元注解查询展开的全局 FQN 目录尚待按直接注解所属单元隔离；当前逐单元持久化及依赖补全通过，不代表该查询闭包已完成隔离。
 
 元注解查询以真实直接 occurrence 为锚定位 unit，拒绝伪造 hash/ordinal 或来源归属，再读取该 unit 的原始元注解观察；查询缓存使用稳定 unit/world/producer 上下文。重复事实按逻辑 backend/unit ID 排列序号，保证 Full+Reuse 与 Full 的公开 occurrence/元注解 ID 一致。公开属性过滤内部整数行号及 *_pk，保留文本业务 ID。
+
+## 源码查询的坐标检查点
+
+新建图为至少 64 KiB 的可读取冻结文本生成稀疏 UTF-16 坐标检查点，按源码摘要和坐标规则版本键控，保存于候选目录中的独立 SQLite 派生文件。增量可复用校验过的基线检查点。文件随图库一并同步和发布，产物保留期随 revision。读源码仍验证完整字节哈希，缺失或校验失败时使用历史有界扫描。现行图库物理 schema 18 和公开源码坐标保持兼容。
 
 ## 任务内 SQL 与基线准入
 

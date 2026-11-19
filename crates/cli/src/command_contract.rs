@@ -108,6 +108,7 @@ fn description(name: &str) -> &'static str {
         "pipeline" => {
             "Run a text file of typed query stages; one stage per line, --from selects an endpoint"
         }
+        "query-batch" => "Run independent queries against one revision and combine their evidence",
         "snapshot" => {
             "Save named files or analysis state; --kind files requires no language adapter"
         }

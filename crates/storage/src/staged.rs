@@ -31,6 +31,28 @@ impl Drop for CandidatePin {
             .remove(&self.id);
     }
 }
+
+struct PublicationTiming {
+    trace: diagnostics::Trace,
+    clock: Clock,
+    acquired: Option<u64>,
+    commit: Option<u64>,
+    released: Option<u64>,
+}
+impl Drop for PublicationTiming {
+    fn drop(&mut self) {
+        self.trace.event(
+            "publication",
+            None,
+            self.clock,
+            serde_json::json!({
+                "acquired_ns": self.acquired, "commit_ns": self.commit,
+                "released_ns": self.released.or_else(codeana_contracts::performance::monotonic_ns),
+                "published": self.commit.is_some(),
+            }),
+        );
+    }
+}
 fn prepare_statistics(
     db: &Connection,
     check: &dyn Fn() -> Result<()>,
@@ -79,6 +101,15 @@ impl Store {
         task: &str,
         fence: &PublicationFence,
     ) -> Result<Revision> {
+        diagnostics::defer_phases(|| self.publish_measured(candidate, task, fence))
+    }
+
+    fn publish_measured(
+        &self,
+        candidate: StagedCandidate,
+        task: &str,
+        fence: &PublicationFence,
+    ) -> Result<Revision> {
         fence.check()?;
         let revision = &candidate.revision;
         let _pins = self.pin_blobs(revision.manifest.files.iter().map(|s| &s.hash));
@@ -100,6 +131,13 @@ impl Store {
         measure(Metric::PublishFileSync, 0, false, || {
             std::fs::File::open(candidate.directory.path().join("facts.db"))?.sync_all()
         })?;
+        let positions = candidate
+            .directory
+            .path()
+            .join(crate::source_positions::FILE);
+        if positions.try_exists()? {
+            std::fs::File::open(positions)?.sync_all()?;
+        }
         durable_write(
             &candidate.directory.path().join("revision.json"),
             json(revision)?.as_bytes(),
@@ -107,7 +145,19 @@ impl Store {
         sync_dir(candidate.directory.path())?;
         test_fault(&self.home, "candidate_synced")?;
         fence.check()?;
+        use codeana_contracts::performance::monotonic_ns;
+        let mut timing = PublicationTiming {
+            trace: diagnostics::current()
+                .task(task)
+                .revision(revision.id.as_str())
+                .project(&revision.project),
+            clock: Clock::start(),
+            acquired: None,
+            commit: None,
+            released: None,
+        };
         let mut lock = self.coord.lock().unwrap();
+        timing.acquired = monotonic_ns();
         ensure!(
             self.head(&revision.target)? == candidate.expected,
             DomainError::new(ErrorCode::HeadConflict, "")
@@ -153,7 +203,10 @@ impl Store {
             "INSERT INTO commits VALUES(?,?)",
             params![task, revision.id],
         )?;
-        measure(Metric::CatalogCommit, 0, false, || tx.commit())?;
+        diagnostics::measure("catalog_commit", || {
+            measure(Metric::CatalogCommit, 0, false, || tx.commit())
+        })?;
+        timing.commit = monotonic_ns();
         fence.committed();
         test_fault(&self.home, "catalog_committed")?;
         for source in &revision.manifest.files {
@@ -162,6 +215,7 @@ impl Store {
         let published = revision.clone();
         // Release the baseline reader outside the coordination mutex.
         drop(lock);
+        timing.released = monotonic_ns();
         drop(candidate);
         Ok(published)
     }

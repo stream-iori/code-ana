@@ -2,7 +2,7 @@
 
 > 当前 worker 25：Discover 使用互斥配置并在解码前拒绝重复变体。此前 worker 24 的产品、Native 与分发回执不代表本次协议验收；当前进度见 [当前实现](current-state.md)。
 
-现行契约对齐 2026-11-18。版本总表见 [当前实现](current-state.md)；过期 Fact IR / CAF1 契约已删除。
+本页定义现行契约。已执行的验收与产物见 [当前实现](current-state.md)。
 
 ## 1. 身份与版本
 
@@ -16,9 +16,33 @@
 | profile / 输入 digest | 包含实际工具链、依赖顺序、adapter/模型/规则及语义配置；执行预算另记录 |
 | replacement owners | 源文件/资源/producer 的替换范围包含删除和零输出，避免留下旧事实 |
 
-当前 graph model 7、worker 25、analysis request/result 13、C ABI 4、daemon handshake 7；javac-model-v51、compiler batch 2。图库物理 user_version 18，上游逻辑 schema 37、GraphSemantics 29，adapter `anatomist-4a903272-codeana-graph7-resource2-analysis`。catalog 为 2。业务语义标注与独立人工笔记已删除；protobuf 的 graph 枚举号 6 和 TaskRequest 字段号 20 保留为 reserved。
+### 现行版本
 
-SDK manifest 使用公共 schema 4；Java Native 3 / JVM 2 等旧格式要求重建。公共字段为 `version/worker_protocol/fact_ir/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
+| 接口 | 版本 |
+|---|---|
+| daemon | 8 |
+| worker | 25 |
+| graph model | 7 |
+| 图库物理 schema | 18 |
+| 图库逻辑 schema | 37 |
+| graph semantics | 29 |
+| catalog | 2 |
+| SDK manifest | 4 |
+| 公开投影 | 3 |
+| 索引报告 | 5 |
+| Java analysis | 13 |
+| Java C ABI | 4 |
+| javac model | javac-model-v51 |
+| compiler batch | 2 |
+| TypeScript adapter | inputs7 |
+| TypeScript C ABI | 1 |
+| TypeScript analysis | 4 |
+| TypeScript Inputs | 1 |
+| TypeScript FrozenInputs | 2 |
+
+Java adapter 身份为 `anatomist-4a903272-codeana-graph7-resource2-analysis`。protobuf 的 graph 枚举号 6 和 TaskRequest 字段号 20 保留为 reserved。
+
+旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/fact_ir/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
 | 身份 | 专属字段 |
 |---|---|
@@ -27,13 +51,13 @@ SDK manifest 使用公共 schema 4；Java Native 3 / JVM 2 等旧格式要求重
 | `backend.runtime.kind=jvm` | 不接受 Native 的 GC/ABI 字段 |
 | `backend.kind=typescript` | 独立 abi/analysis_request、upstream_commit、typescript_commit、compiler_version、Go 与构建参数、标准库及 header/analysis proto/graph proto SHA；不接受 Java 字段 |
 
-已知身份缺字段、未知变体/字段、重复 JSON 键均拒绝，包括 files/标准库及开放元数据中的键。SDK JSON 最多 1 MiB、65536 个值/键节点、128 层；Rust 在构造类型化 SDK 对象前用 serde 流式预检。额外 producer 元数据只放 `producer_metadata`，不选择执行后端。TypeScript 最小适配器修订为 inputs6，ABI / analysis / 输入清单各为 1；旧 SDK 在分析前拒绝，需重建并重新 prepare。已有本机组件 SDK、公开语义/注释/能力质量与真实 ABI 验证，尚未接入产品索引；组件产物不表示分发放行。doctor 的 `java_sdk_state` 区分 missing/invalid/present_unverified，后者只验证元数据，不把未核实文件摘要写成 SDK 已就绪；错误另列 `java_sdk_error`。
+已知身份缺字段、未知变体/字段、重复 JSON 键均拒绝，包括 files/标准库及开放元数据中的键。SDK JSON 最多 1 MiB、65536 个值/键节点、128 层；Rust 在构造类型化 SDK 对象前用 serde 流式预检。额外 producer 元数据只放 `producer_metadata`，不选择执行后端。doctor 的 `java_sdk_state` 区分 missing/invalid/present_unverified，后者只验证元数据，不把未核实文件摘要写成 SDK 已就绪；错误另列 `java_sdk_error`。
 
 manifest 仍沿用 `fact_ir` 键，daemon 仍声明历史能力标签 `fact-ir-v1`；这些名字不表示产品继续传输旧 Fact JSON。混装 bundle/worker/ABI 在分析前拒绝。
 
 内部 Rust 状态、操作、端点和错误码使用枚举，protobuf 与 JSON 边界显式映射；这些类型不改变线上字段拼写。未知 producer 扩展透传，稳定语义字段类型错误明确拒绝。
 
-C1 内部 javac 模型当前为 v51：每个源码请求附带从现有累计账户预付的 work/nodes/payload 上界，编译器录制器只能消费该范围；响应在声明帧之后交付类型化注释范围、正文、正文到原始源码的分段映射及文档声明语法身份。该内部模型的范围仍是 Java 原始 UTF-16 半开偏移，由 JavaCommentEvidence 在模型关闭前转为 GRA1/public comment 的 UTF-8 偏移。声明所有权来自主 javac 的同一 comment token；不按同名或最近声明推测。核心模型只保存自有记录，不保存编译器对象。GRA1 与公开注释查询已接通，compiler batch/daemon/ABI 现为 2/6/4；匹配的 v51 开发 Native SDK 已安装。
+C1 内部 javac 模型当前为 v51：每个源码请求附带从现有累计账户预付的 work/nodes/payload 上界，编译器录制器只能消费该范围；响应在声明帧之后交付类型化注释范围、正文、正文到原始源码的分段映射及文档声明语法身份。该内部模型的范围仍是 Java 原始 UTF-16 半开偏移，由 JavaCommentEvidence 在模型关闭前转为 GRA1/public comment 的 UTF-8 偏移。声明所有权来自主 javac 的同一 comment token；不按同名或最近声明推测。核心模型只保存自有记录，不保存编译器对象。注释通过 GRA1 交付给公开查询。
 
 | 内部编码 | 兼容约束 |
 |---|---|
@@ -142,11 +166,15 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 diff 的 DeliveryContext.comparison 冻结双方名称、快照类型、revision 或 manifest 身份，续页不读取同名快照的新值。impact 仅从变更关系涉及的声明/外部目标反向传播调用，保留 static_possible_impact / relation_change_roots_only；--depth 仅用于 impact，尚未实现的 world/module/scope 筛选拒绝。
 
-TaskRequest 字段 51–54 保存格式/详情 presence 与显式参数。新 OutputRecord 事件携带投影版本和带枚举标签的 Record 编码，正文不是已格式化 stdout；Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。daemon 协议 7 拒绝旧 CLI；worker/图/ABI 和兼容图库保持。
+TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。daemon 握手协议现为 8。
+
+前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回 `QueryFrame` 中的类型化记录与一个终态。CLI 校验流闭合后交付。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
 
 查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。分页器使用最终格式编码计量，包含 header、必要状态、cursor 和 end，不按 JSON 估算 text 大小。
 
 pipeline 固定一个 ReadContext；分页固定结果对象，24 小时内续页不重新读取当前工作区。普通 source 验证当前源码 hash，显式历史 source 读捕获 blob。兼容图历史查询无需 JDK；旧物理格式仍要求重建。
+
+握手能力 `query-batch-v1` 对应只读 `QueryBatch` RPC。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。protobuf 请求包含命名分支和可选调用点关联，回复内的 JSON 已按公开投影和总字节预算编码。批次返回每个分支的执行、语义证据和交付状态，正常生成回执时 CLI 退出 0，即使部分分支失败。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
 
 新查询按业务字段稳定排序，不将整条记录序列化为 JSON 比较。跨记录族顺序为 Fact、Call、Trace、Dispatch、Source、Text、Project、Group、Display；同键保留原顺序与重复次数，可选字段 None 在 Some 之前。
 
@@ -306,18 +334,18 @@ PlannedUnit 保留 Ready/FilesOnly/Removed；Removed 取自旧清单，不从当
 原生 Java/Rust/Python 描述符在普通和 prepared 捕获中统一登记为 PREPARATION；实际构建控制文件仍为 CONTROL。完整性 SHA 校验保持，规范化语义 profile 决定复用。显式原生视图与等价 prepared 输入不因描述符角色不同而重做全量。
 
 
-TypeScript 私有引擎协议 3 由 `proto/codeana/typescript/v1/analysis.proto` 同源生成 Go/Rust 绑定，C ABI 1 使用 `codeana_ts_`。Prepare 返回清单描述符，Analyze 返回 TSF1 事实描述符。Rust 在解码前核对结构和资源，验证事实文件原始长度、条数、EOF 与 SHA，再用冻结源码计算坐标并组装公共图行。主机仅凭可信的累计回执归还账户；回执缺失或无效时保留 seed 并标记 Unknown。
+TypeScript 私有引擎协议由 `proto/codeana/typescript/v1/analysis.proto` 同源生成 Go/Rust 绑定，C ABI 使用 `codeana_ts_`。Prepare 返回清单描述符，Analyze 返回 TSF1 事实描述符。Rust 在解码前核对结构和资源，验证事实文件原始长度、条数、EOF 与 SHA，再用冻结源码计算坐标并组装公共图行。主机仅凭可信的累计回执归还账户；回执缺失或无效时保留 seed 并标记 Unknown。
 
-TypeScript 私有输入视图必须显式携带 case_sensitive；Directory 的 listing_complete 区分存在观察和完整枚举。旧组件 SDK 因 analysis proto SHA 不符而拒绝，需重建；版本 1 尚未发布为产品 SDK。Prepare 的 protobuf inventory 只交付身份和观察，不代替 Rust 公共 capture 的内容封存。
+TypeScript 私有输入视图必须显式携带 case_sensitive；Directory 的 listing_complete 区分存在观察和完整枚举。analysis proto SHA 不匹配时拒绝装载并要求重建 SDK。Prepare 的 protobuf inventory 只交付身份和观察，不代替 Rust 公共 capture 的内容封存。
 
-TypeScript 准备结果在 worker 内经 inventory wire 准入和显式映射进入 `model::typescript::Inputs`，config 不依赖引擎 protobuf。原生清单 schema 1 与私有 analysis 4 各自版本化；清单要求显式大小写/目录完整性，内容和上下文分开校验。库、header、标准库及 proto SHA 进入语义身份，SDK 安装位置和准备 generation 不进入身份。CLI prepare provider 与产品 worker 复用公共 capture。
+TypeScript 准备结果在 worker 内经 inventory wire 准入和显式映射进入 `model::typescript::Inputs`，config 不依赖引擎 protobuf。原生清单与私有 analysis 各自版本化；清单要求显式大小写/目录完整性，内容和上下文分开校验。库、header、标准库及 proto SHA 进入语义身份，SDK 安装位置和准备 generation 不进入身份。CLI prepare provider 与产品 worker 复用公共 capture。
 
 公共 capture 的 Entry 观察保存路径的实际 file/directory/other/缺失类型，封存时复核；Directory 仍专门表示完整枚举。TypeScript 原生上下文分别形成冻结单元，输入正文与发布角色分开，过滤仅影响发布。CLI TS prepare provider 和产品执行使用同一捕获端口。
 
 prepared schema 3 的每个单元必须给出 `backend` 与非空、去重的 `source_languages`，不再使用单一 language 字段。JS/TS 一个 compiler context 共用 TypeScript 后端及预算，禁用标签不能发布。准备摘要 schema 2、索引报告 schema 5 使用同一单元形状；旧格式明确拒绝，重新 prepare/full 后才发布新 revision。
 
 
-TypeScript 当前最小 adapter 输入策略为 `inputs7`。有序 project references 与封存 compiler 配置核对，引用源码/声明产物为辅助输入，不能由消费者发布；缺声明产物保留失败查找与 unknown，不进行源码重定向。此前 inputs2 SDK 在装载前拒绝；独立 TS ABI 1、analysis 4、原生输入 schema 1。
+普通与 prepared 索引均使用 TypeScript 的现行 SDK。有序 project references 与封存 compiler 配置核对，引用源码/声明产物为辅助输入，不能由消费者发布；缺声明产物保留失败查找与 unknown，不进行源码重定向。
 
 多份 prepared TypeScript 配置可引用完全相同的脚本 module 策略，公共配置只登记一次；每份 compiler context 的稳定 unit/world、原生输入及冻结视图仍独立。相同 module ID 的不同策略、跨后端重复仍拒绝。普通单元按 ID 选择其封存 context，多 context 时不允许仅按后端猜选。捕获后的资源分配使用当前共享任务策略，不从封存 context 的旧副本恢复预算。该主机内修正不改变 wire/SDK/图库版本。
 

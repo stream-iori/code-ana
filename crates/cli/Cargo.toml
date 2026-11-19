@@ -20,3 +20,6 @@ codeana-config = { path = "../config" }
 codeana-application = { path = "../application" }
 
 libc.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

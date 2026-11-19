@@ -10,6 +10,8 @@ pub mod graph_store;
 mod maintenance;
 mod objects;
 mod pages;
+mod query_readers;
+mod source_positions;
 mod sql_budget;
 #[cfg(all(test, unix))]
 mod sql_budget_tests;
@@ -17,9 +19,11 @@ mod staged;
 mod tasks;
 mod text_search;
 use anyhow::{Context, Result, ensure};
+use codeana_contracts::diagnostics::{self, Clock};
 use codeana_model::*;
 pub use codeana_model::{CandidateStatistics, IndexSummary as StagedSummary};
 pub use pages::PageSpool;
+use query_readers::{GraphConnection, QueryReaders, QueryRevision};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 pub use staged::StagedCandidate;
@@ -42,6 +46,7 @@ pub struct Store {
     pub home: PathBuf,
     coord: Arc<Mutex<Coordination>>,
     blob_io: Arc<blobs::IoLimit>,
+    query_readers: Option<Arc<QueryReaders>>,
 }
 pub type CancellationCheck = dyn Fn() -> bool + Send + Sync;
 /// Pins immutable revision files without retaining a SQLite connection across async work.
@@ -74,15 +79,44 @@ pub struct ReadContext {
     comment_sort_key_bytes: u64,
     cancellation: Option<Arc<CancellationCheck>>,
     budget: Option<ResourceBudget>,
-    connection: Connection,
-    sources: BTreeMap<String, usize>,
-    revision: Revision,
-    coord: Arc<Mutex<Coordination>>,
+    connection: GraphConnection,
+    sources: Arc<BTreeMap<String, usize>>,
     home: PathBuf,
+    revision: Arc<Revision>,
+    _pin: Arc<RevisionPin>,
 }
-impl Drop for ReadContext {
-    fn drop(&mut self) {
-        unpin_revision(&self.coord, &self.revision.id);
+impl ReadContext {
+    pub fn discard_query_connection(&self) {
+        self.connection.discard();
+    }
+
+    fn open_published_sidecar(&self, name: &'static str) -> Option<Connection> {
+        let path = self
+            .home
+            .join("revisions")
+            .join(&self.revision.id)
+            .join(name);
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
+    }
+}
+
+/// An immutable revision and its GC reference, shared by independent readers.
+#[derive(Clone)]
+pub struct RevisionLease {
+    revision: Arc<Revision>,
+    pin: Arc<RevisionPin>,
+    query_metadata: Option<Arc<QueryRevision>>,
+}
+impl RevisionLease {
+    fn new(revision: Revision, pin: RevisionPin) -> Self {
+        Self {
+            revision: Arc::new(revision),
+            pin: Arc::new(pin),
+            query_metadata: None,
+        }
+    }
+    pub fn revision(&self) -> &Revision {
+        &self.revision
     }
 }
 fn json<T: Serialize>(x: &T) -> Result<String> {
@@ -159,6 +193,7 @@ impl Store {
             home: home.to_owned(),
             coord: Arc::default(),
             blob_io: Arc::default(),
+            query_readers: None,
         };
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
@@ -179,30 +214,75 @@ impl Store {
  PRAGMA user_version=2; COMMIT;")?;
         Ok(s)
     }
+    pub fn with_query_readers(mut self, capacity: usize) -> Self {
+        self.query_readers = Some(Arc::new(QueryReaders::new(capacity)));
+        self
+    }
+
+    pub fn close_query_readers(&self) {
+        self.evict_query_readers(None);
+    }
+
+    fn evict_query_readers(&self, revision: Option<&str>) -> usize {
+        self.query_readers
+            .as_ref()
+            .map_or(0, |pool| pool.evict(revision))
+    }
+
     fn catalog(&self) -> Result<Connection> {
-        let c = Connection::open(self.home.join("catalog.db"))?;
-        c.busy_timeout(Duration::from_secs(5))?;
-        c.execute_batch("PRAGMA synchronous=FULL;")?;
-        Ok(c)
+        diagnostics::measure("catalog_open", || {
+            let c = Connection::open(self.home.join("catalog.db"))?;
+            c.busy_timeout(Duration::from_secs(5))?;
+            c.execute_batch("PRAGMA synchronous=FULL;")?;
+            Ok(c)
+        })
+    }
+
+    fn coordinated<T>(
+        &self,
+        wait_phase: &'static str,
+        hold_phase: &'static str,
+        operation: impl FnOnce(&mut Coordination) -> T,
+    ) -> T {
+        if !diagnostics::detailed() {
+            return operation(&mut self.coord.lock().unwrap());
+        }
+        diagnostics::defer_phases(|| {
+            let trace = diagnostics::current();
+            let waiting = Clock::sync();
+            let mut guard = self.coord.lock().unwrap();
+            let waited = waiting.stop();
+            let held = Clock::sync();
+            let value = operation(&mut guard);
+            let held = held.stop();
+            drop(guard);
+            trace.phase(wait_phase, waited);
+            trace.phase(hold_phase, held);
+            value
+        })
     }
     pub fn register_project(&self, path: &str, project: &str, checkout: &str) -> Result<()> {
         self.catalog()?.execute(
-            "INSERT OR REPLACE INTO project_paths VALUES(?,?,?)",
+            "INSERT INTO project_paths VALUES(?,?,?)
+             ON CONFLICT(path) DO UPDATE SET project=excluded.project,checkout=excluded.checkout
+             WHERE project_paths.project<>excluded.project OR project_paths.checkout<>excluded.checkout",
             params![path, project, checkout],
         )?;
         Ok(())
     }
     pub fn project_path(&self, path: &str) -> Result<(String, String)> {
-        self.catalog()?
+        self.known_project_path(path)?
+            .context(DomainError::new(ErrorCode::ProjectNotRegistered, ""))
+    }
+    pub fn known_project_path(&self, path: &str) -> Result<Option<(String, String)>> {
+        Ok(self
+            .catalog()?
             .query_row(
                 "SELECT project,checkout FROM project_paths WHERE path=?",
                 [path],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::ProjectNotRegistered,
-                "",
-            ))
+            .optional()?)
     }
 
     pub fn head(&self, target: &str) -> Result<String> {
@@ -271,6 +351,16 @@ impl Store {
         id: &str,
         admit: impl FnOnce(usize) -> Result<()>,
     ) -> Result<Revision> {
+        self.revision_with_bytes(id, admit)
+            .map(|(revision, _)| revision)
+    }
+
+    fn revision_with_bytes(
+        &self,
+        id: &str,
+        admit: impl FnOnce(usize) -> Result<()>,
+    ) -> Result<(Revision, u64)> {
+        let reading = diagnostics::detailed().then(Clock::sync);
         let connection = self.catalog()?;
         let mut statement = connection.prepare("SELECT body FROM revisions WHERE id=?")?;
         let mut rows = statement.query([id])?;
@@ -278,8 +368,13 @@ impl Store {
             .next()?
             .context(DomainError::new(ErrorCode::RevisionNotFound, ""))?;
         let body = row.get_ref(0)?.as_str()?;
+        if let Some(reading) = reading {
+            diagnostics::current().phase("revision_catalog", reading);
+        }
         admit(body.len())?;
-        Ok(serde_json::from_str(body)?)
+        diagnostics::measure("revision_decode", || {
+            Ok((serde_json::from_str(body)?, body.len() as u64))
+        })
     }
     /// Task-owned baseline SQL shares the caller's existing host account and
     /// scratch admission; the pinned reader cannot escape the callback.
@@ -313,72 +408,168 @@ impl Store {
         }
         result
     }
+    pub fn pin_query_revision(
+        &self,
+        project: &str,
+        checkout: &str,
+        requested: &str,
+        budget: &ResourceBudget,
+    ) -> Result<RevisionLease> {
+        self.coordinated("coord_wait", "coord_hold", |lock| {
+            let latest;
+            let id = if requested.is_empty() {
+                latest = diagnostics::measure("select_head", || self.latest(project, checkout))?;
+                &latest
+            } else {
+                requested
+            };
+            let Some(pool) = &self.query_readers else {
+                let revision = self.revision_metered(id, Some(budget))?;
+                ensure!(
+                    revision.project == project,
+                    DomainError::new(ErrorCode::ProjectMismatch, "")
+                );
+                return Ok(RevisionLease::new(revision, self.add_pin(lock, id)));
+            };
+            let cached = pool.metadata(id);
+            let metadata = if let Some(cached) = cached {
+                budget.charge(1, cached.catalog_bytes)?;
+                cached
+            } else {
+                let (revision, bytes) = self.revision_with_bytes(id, |bytes| {
+                    budget.charge(1, bytes as u64)?;
+                    Ok(())
+                })?;
+                ensure!(
+                    revision.project == project,
+                    DomainError::new(ErrorCode::ProjectMismatch, "")
+                );
+                let metadata = Arc::new(QueryRevision::new(revision, bytes));
+                pool.remember(&metadata);
+                metadata
+            };
+            ensure!(
+                metadata.revision.project == project,
+                DomainError::new(ErrorCode::ProjectMismatch, "")
+            );
+            Ok(RevisionLease {
+                revision: metadata.revision.clone(),
+                pin: Arc::new(self.add_pin(lock, id)),
+                query_metadata: Some(metadata),
+            })
+        })
+    }
+
+    pub fn read_query_lease(
+        &self,
+        lease: RevisionLease,
+        budget: ResourceBudget,
+        check: Arc<CancellationCheck>,
+    ) -> Result<ReadContext> {
+        ensure!(
+            Arc::ptr_eq(&lease.pin.coord, &self.coord),
+            DomainError::new(ErrorCode::ProjectMismatch, "")
+        );
+        let (Some(pool), Some(metadata)) = (&self.query_readers, &lease.query_metadata) else {
+            return Ok(self
+                .open_lease(lease, Some(budget), None)?
+                .with_cancellation(check));
+        };
+        let index = diagnostics::measure("reader_metadata", || metadata.index(&budget))?;
+        let sources = index.paths.clone();
+        let comment_sort_key_bytes = index.sort_key_bytes;
+        let connection = pool.checkout(metadata.clone(), &*check, || {
+            let connection = self.open_graph_db(&lease.revision)?;
+            diagnostics::measure("sqlite_validate", || {
+                self.validate_reader(&connection, lease.revision.id.as_str())
+            })?;
+            connection.execute_batch("PRAGMA main.cache_size=-1024;")?;
+            Ok(connection)
+        })?;
+        let RevisionLease { revision, pin, .. } = lease;
+        Ok(ReadContext {
+            analysis_budget: None,
+            comment_sort_key_bytes,
+            cancellation: None,
+            budget: Some(budget),
+            sources,
+            connection,
+            home: self.home.clone(),
+            revision,
+            _pin: pin,
+        }
+        .with_cancellation(check))
+    }
+
+    fn add_pin(&self, lock: &mut Coordination, id: &str) -> RevisionPin {
+        *lock.readers.entry(id.into()).or_default() += 1;
+        RevisionPin {
+            id: id.into(),
+            coord: self.coord.clone(),
+        }
+    }
+
     fn read_metered(
         &self,
         id: &str,
         budget: Option<ResourceBudget>,
         analysis: Option<AnalysisContext>,
     ) -> Result<ReadContext> {
-        if let Some(host) = &analysis {
-            // This immutable connection only validates identity/schema and serves
-            // backup pages; all task SQL/sorts run in the destination VFS.
+        let lease = if let Some(host) = &analysis {
+            // This immutable connection validates identity and serves backup pages.
             host.charge(1, 0, sql_budget::READ_BYTES)
                 .map_err(DomainError::analysis)?;
-        }
-        let mut lock = self.coord.lock().unwrap();
-        let r = if let Some(host) = &analysis {
-            self.revision_admitted(id, |bytes| {
-                host.charge(1, 1, (bytes as u64).saturating_mul(8))
-                    .map_err(DomainError::analysis)?;
-                Ok(())
-            })?
+            let (revision, pin) = self.pin_revision(id, analysis.as_ref())?;
+            RevisionLease::new(revision, pin)
         } else {
-            self.revision_metered(id, budget.as_ref())?
+            self.coordinated("coord_wait", "coord_hold", |lock| -> Result<_> {
+                let revision = self.revision_metered(id, budget.as_ref())?;
+                Ok(RevisionLease::new(revision, self.add_pin(lock, id)))
+            })?
         };
-        let c = Connection::open_with_flags(
-            self.home.join("revisions").join(&r.id).join("facts.db"),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )?;
+        self.open_lease(lease, budget, analysis)
+    }
+
+    fn open_lease(
+        &self,
+        lease: RevisionLease,
+        budget: Option<ResourceBudget>,
+        analysis: Option<AnalysisContext>,
+    ) -> Result<ReadContext> {
+        let c = self.open_graph_db(&lease.revision)?;
         if let Some(host) = &analysis {
             let host = host.clone();
             c.progress_handler(128, Some(move || host.charge(1, 0, 0).is_err()))?;
             c.execute_batch("PRAGMA main.cache_size=-1024; PRAGMA mmap_size=0; PRAGMA threads=0;")?;
         }
-        *lock.readers.entry(id.into()).or_default() += 1;
-        drop(lock);
-        let _pin = RevisionPin {
-            id: id.into(),
-            coord: self.coord.clone(),
-        };
-        self.reader_from_connection(r, c, budget, analysis)
+        self.reader_from_connection(lease, c, budget, analysis)
     }
+
+    fn open_graph_db(&self, revision: &Revision) -> Result<Connection> {
+        diagnostics::measure("sqlite_open", || {
+            Connection::open_with_flags(
+                self.home
+                    .join("revisions")
+                    .join(&revision.id)
+                    .join("facts.db"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+        })
+        .map_err(anyhow::Error::from)
+    }
+
     fn reader_from_connection(
         &self,
-        r: Revision,
+        lease: RevisionLease,
         c: Connection,
         budget: Option<ResourceBudget>,
         analysis_budget: Option<AnalysisContext>,
     ) -> Result<ReadContext> {
-        let schema_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(
-            schema_version == graph_store::SCHEMA_VERSION,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::GraphSchemaRebuildRequired,
-                format!(
-                    "expected={} actual={schema_version}; run index --full",
-                    graph_store::SCHEMA_VERSION
-                )
-            )
-        );
-        let identity: String = c.query_row(
-            "SELECT value FROM project_meta WHERE key='codeana.revision'",
-            [],
-            |r| r.get(0),
-        )?;
-        ensure!(
-            identity == r.id,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::GraphIdentityMismatch, "")
-        );
+        let RevisionLease {
+            revision: r, pin, ..
+        } = lease;
+        diagnostics::measure("sqlite_validate", || self.validate_reader(&c, &r.id))?;
+        let initializing = diagnostics::detailed().then(Clock::sync);
         let mut sources = BTreeMap::new();
         if let Some(b) = &analysis_budget {
             let bytes = r
@@ -398,25 +589,45 @@ impl Store {
                 comment_sort_key_bytes.max((source.path.len() + source.world.len()) as u64 + 328);
             sources.insert(source.path.clone(), index);
         }
-        *self
-            .coord
-            .lock()
-            .unwrap()
-            .readers
-            .entry(r.id.clone())
-            .or_default() += 1;
+        if let Some(clock) = initializing {
+            diagnostics::current().phase("reader_init", clock);
+        }
         Ok(ReadContext {
             analysis_budget,
             comment_sort_key_bytes,
             cancellation: None,
             budget,
-            sources,
-            connection: c,
-            revision: r,
-            coord: self.coord.clone(),
+            sources: Arc::new(sources),
+            connection: GraphConnection::unpooled(c),
             home: self.home.clone(),
+            revision: r,
+            _pin: pin,
         })
     }
+    fn validate_reader(&self, c: &Connection, revision: &str) -> Result<()> {
+        let schema_version: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        ensure!(
+            schema_version == graph_store::SCHEMA_VERSION,
+            DomainError::new(
+                ErrorCode::GraphSchemaRebuildRequired,
+                format!(
+                    "expected={} actual={schema_version}; run index --full",
+                    graph_store::SCHEMA_VERSION
+                )
+            )
+        );
+        let identity: String = c.query_row(
+            "SELECT value FROM project_meta WHERE key='codeana.revision'",
+            [],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            identity == revision,
+            DomainError::new(ErrorCode::GraphIdentityMismatch, "")
+        );
+        Ok(())
+    }
+
     /// In-memory fixture compatibility. Production already receives a disk archive.
     pub fn publish(
         &self,
@@ -951,6 +1162,53 @@ mod tests {
             producer: "mock".into(),
             created: 0,
         }
+    }
+    #[test]
+    fn gc_evicts_idle_readers_but_preserves_the_revisions_of_active_leases() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap().with_query_readers(2);
+        let first = store.publish(revision(), &result(), "", "first").unwrap();
+        let budget = ResourceBudget::new(ResourceLimits::default());
+        let lease = store
+            .pin_query_revision("p", "c", &first.id, &budget)
+            .unwrap();
+        let active = store
+            .read_query_lease(lease.clone(), budget.clone(), Arc::new(|| false))
+            .unwrap();
+        let idle = store
+            .read_query_lease(lease, budget, Arc::new(|| false))
+            .unwrap();
+        drop(idle);
+        let second = store
+            .publish(revision(), &result(), &first.id, "second")
+            .unwrap();
+        let facts = store
+            .home
+            .join("revisions")
+            .join(&first.id)
+            .join("facts.db");
+        store.gc(true).unwrap();
+        assert!(facts.is_file());
+        assert!(
+            store
+                .query_readers
+                .as_ref()
+                .unwrap()
+                .metadata(&first.id)
+                .is_some()
+        );
+        drop(active);
+        store.gc(true).unwrap();
+        assert!(!facts.exists());
+        assert!(
+            store
+                .query_readers
+                .as_ref()
+                .unwrap()
+                .metadata(&first.id)
+                .is_none()
+        );
+        assert_eq!(store.head("t").unwrap(), second.id);
     }
     #[test]
     fn metadata_pin_survives_head_change_and_gc_without_opening_an_old_graph_schema() {

@@ -20,8 +20,14 @@ pub mod protobuf {
     }
 }
 pub use protobuf::{graph::v1 as graph, worker::v1 as worker};
+pub mod worker_diagnostics {
+    tonic::include_proto!("codeana.diagnostics.v1");
+    pub const MAX_FRAME: usize = 4096;
+}
+pub const QUERY_BATCH_CAPABILITY: &str = "query-batch-v1";
 pub mod analysis_budget;
 pub mod bundle;
+pub mod diagnostics;
 pub mod fixture_graph;
 pub mod frame_admission;
 pub mod graph_delivery;

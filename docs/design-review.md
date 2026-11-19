@@ -18,7 +18,8 @@ Agent 要可信答案
 
 频繁查询同一项目
     -> 已发布结果独立于分析进程
-    -> 是否常驻、复用多少资源，由实测决定收益
+    -> 常驻 daemon 跨命令复用调度与任务状态
+    -> 用实测决定哪些只读资源值得跨请求复用
 ```
 
 Rust、daemon、SQLite 都是实现选择；正确性首先由输入捕获、事实身份、发布事务和证据约束保证。
@@ -31,7 +32,7 @@ Rust、daemon、SQLite 都是实现选择；正确性首先由输入捕获、事
 | Java 内部完成分析后交付 | 已有单轮观测，仍有容量边界 | GRA1 消除了旧 Fact JSON 投影与去重副本；模型/事实视图峰值仍须实测，不能据一次项目宣称容量上限 |
 | 保留调用点，再投影方法关系 | 必须保留 | 同一方法对可出现多次；去重关系无法还原调用位置与证据 |
 | SQLite 先行 | 合理 | 参考项目有存储、历史和测试经验，本项目已有不可变 revision/CAS 实现；图遍历仍需测批量邻接，不能凭数据库类别决定迁移 |
-| daemon 执行整条 pipeline | 合理但性能待验证 | 参考项目单条 pipeline 已共享连接；新增收益主要是跨命令复用与统一调度 |
+| daemon 执行整条 pipeline | 合理 | 单条 pipeline 共享固定版本和读上下文。跨请求复用进程级状态、已解析的 revision 元数据及只读图库连接。 |
 | 公共模型区分 world / snapshot / profile | 必须保留 | 同文件可能在不同构建上下文中产生不同事实，源码相同不代表语义相同 |
 | Java 优先，P2 完善产品能力 | 合理 | 报告、历史、恢复仍需验证；无旧版替换门禁 |
 | 多语言模型，Rust 后续实现 | 用户已确定 Java 优先 | P0 保留 language/world 扩展边界；Rust 冻结输入 adapter 已接入，Java fixture 优先的验证顺序保持 |
@@ -42,9 +43,9 @@ Rust、daemon、SQLite 都是实现选择；正确性首先由输入捕获、事
 
 | ID | 待决问题 | 建议默认方案 | 状态 / 最晚决定点 |
 |---|---|---|---|
-| D01 | daemon 管理范围 | 每 OS 用户一个 daemon；内部项目隔离 | 用户已确认，2026-09-24；版本升级协调见 D02 |
-| D02 | CLI-daemon 通信 | HTTP/2 + protobuf gRPC，.proto 为源；loopback + token | 已落地 tonic；handshake 4；任务/事件与传输状态分开，规模化背压仍按预算验收 |
-| D03 | revision 物理存储 | 不可变 SQLite generation；delta backup，私有候选，catalog CAS | 已落地；当前图物理 schema 13 / 逻辑 36；复制和磁盘峰值单独记录，失败保旧版 |
+| D01 | daemon 管理范围 | 每个用户应用 home 对应一个常驻 daemon，内部项目隔离 | 单实例、生命周期与资源边界见 [运行时](modules/runtime.md) |
+| D02 | CLI-daemon 通信 | HTTP/2 + protobuf gRPC，.proto 为源；loopback + token | 已落地 tonic；握手版本见公共契约；任务/事件与传输状态分开，规模化背压仍按预算验收 |
+| D03 | revision 物理存储 | 不可变 SQLite generation；delta backup，私有候选，catalog CAS | 已落地；图库版本见公共契约；复制和磁盘峰值单独记录，失败保旧版 |
 | D04 | Java 容量边界 | 进程树 RSS、heap、解码/结果/暂存分别限额 | fixture 和冻结 iopengw 单轮已验证；正式容量承诺未完成，不把 heap 当 RSS |
 | D05 | 基线与重规划 | 固定 revision/profile；归属替换、有界重规划 | 已落地；旧格式要求全量，worker 不读半成品 |
 | D06 | 语言查询策略 | Rust 只读逻辑投影与公共事实，Java 层级/CHA 不重跑 javac | 查询/pipeline 与固定图门禁已实现；raw type/binding/syntax 图查询不支持；Rust 冻结输入 adapter 已接入，语义缺口见 Rust worker 模块 |
@@ -58,7 +59,7 @@ Rust、daemon、SQLite 都是实现选择；正确性首先由输入捕获、事
 | D14 | 配置 | 显式 languages.<id>.enabled；公共/语言/module/world 分层 | 严格 TOML 已实现；Java auto 需外部 inputs_manifest；Rust schema 不等于 adapter 能力 |
 | D15 | source 读取策略 | 普通 source 校验工作区文件 hash，不匹配报错；历史 source 读取冻结内容 | 用户已确认；这是新产品行为选择，与旧版兼容无关 |
 | D16 | Java 解析后端 | javac 唯一后端；不引入 JavaParser/SymbolSolver、不建兼容 AST、不做双后端或失败回退 | 用户已确认，2026-09-29 |
-| D17 | javac 执行 | 原生库协调目标 Java 8 子进程，独立模型与桥分别版本化 | 已落地 javac-model-v50 / batch 2；Java 8 字节码 52；17/25 未支持，不称纯原生 javac |
+| D17 | javac 执行 | 原生库协调目标 Java 8／17 子进程，独立模型与桥分别版本化 | 已落地独立的 Java 8／17 编译器桥，目标 Java 25 待验证 |
 
 ## 4. 下一步决策边界
 
@@ -71,3 +72,19 @@ Rust、daemon、SQLite 都是实现选择；正确性首先由输入捕获、事
 | 查询/运维限制 | 单条 SQLite 语句取消、调度公平性等按实际代码逐项补齐 |
 
 当前直接依据为 [公共契约](contracts.md)、[Java worker](modules/java-worker.md)、[存储](modules/storage.md) 和 [当前实现与验证边界](current-state.md)。
+
+## 5. 常驻 daemon 的查询与诊断
+
+早期单轮显示，混合批次与建库重叠时，读上下文初始化和查询执行都可能增加。连接池复用打开和校验结果，并共享已解析的 revision 元数据。详细日志记录锁等待、真实分支区间和 SQLite 扫描计数。见 [现行单轮回执](current-state.md#前台查询直返与-worker-诊断2026-11-19)。
+
+| 改造 | 当前边界 | 证据 |
+|---|---|---|
+| 结构化日志 | 常态写摘要，详细环境覆盖 CLI、daemon、分支与后台阶段。ID 自动填写。队列、轮转、异常和覆盖范围有明确边界。 | 普通查询、批次、取消、发布、GC 及日志丢弃均有专项测试。 |
+| 常驻读资源 | storage 管理按 home 与 revision 隔离的有界只读池。请求独占借用，归还清理回调和事务。空闲退出、drain 与 stop 共用准入状态。 | 同一 revision 再次查询无需物理打开。两查询槽可并行，GC 保留在途引用并淘汰待删除版本的空闲连接。 |
+| 前台查询与后台任务 | 前台直接交付结果与终态，分页仍使用已提交的冻结页。显式后台任务可重放。 | 持有 catalog 写事务时，前台查询仍返回，任务和事件表行数保持。 |
+| worker 诊断 | worker 在私有 gRPC 双向流上报，daemon 异步批量写 JSONL。业务通道独立处理分析、取消与结果确认。 | 断开诊断流仍可建库并发布。真实四后端上报与业务 attempt 关联。 |
+| 离线排查轮廓 | 仓库脚本按时段、操作和结果提取百分位、资源计数、慢分支与重叠窗口，保留原始文件和行号。 | [日志与脚本入口](modules/operations.md#查询耗时诊断) |
+
+### 仍需实测的瓶颈
+
+若慢查询的 `coord_wait` 持续升高，先按 `publication` 和 `gc` 区间定位对应的持锁者，再评估缩短 GC 锁内扫描。若耗时集中在执行，先取线程 CPU、进程组 RSS 和系统级 I/O、调度采样，再决定是否调整候选写入和建库让行。保持建库单槽和短查询保留槽，比较时记录查询 P95/P99、索引耗时及结果摘要。

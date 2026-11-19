@@ -22,6 +22,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT / 'scripts'))
 from cli_response import decode_response
+from diagnostic_log import daemon_records
 
 def prepare(destination, worker_memory_bytes=268435456):
     destination.resolve().relative_to(ROOT)
@@ -184,10 +185,15 @@ def measure(project, evidence, build_messages=None, cargo_configs=(), *, worker_
         terminal = decode_response(result.stdout)[1] if result.stdout.strip() else None
         receipt = dict(frozen, elapsed_seconds=elapsed, exit_code=result.returncode,
                        terminal=terminal, state='empty-home', performance_accepted=False,memory=memory)
-        for key in ('rust_input_summary', 'rust_worker_memory','rust_stream'):
+        for key in ('rust_worker_memory',):
             for line in result.stderr.splitlines():
                 if key+' ' in line:
                     receipt[key] = json.loads(line.split(key+' ',1)[1])
+        for event in daemon_records(home):
+            if event['event'] == 'rust_input_summary':
+                receipt['rust_input_summary'] = event['data']
+            elif event['event'] == 'candidate_stream_metrics' and event['data']['backend'] == 'rust':
+                receipt['rust_stream'] = event['data']['stream']
         if terminal and terminal['code']=='WORKER_MEMORY_BUDGET':
             message = terminal['message']
             receipt['rust_worker_memory'] = json.JSONDecoder().raw_decode(message[message.index('{'):])[0]

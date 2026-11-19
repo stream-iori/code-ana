@@ -19,6 +19,8 @@ struct Args {
     backend: backend::Backend,
     #[arg(long)]
     fd: Option<i32>,
+    #[arg(long, hide = true)]
+    diagnostics_fd: Option<i32>,
     #[arg(long)]
     probe: Option<PathBuf>,
     /// Preserve a validated diagnostic archive instead of printing a fact array.
@@ -39,6 +41,8 @@ struct Args {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    // SAFETY: the daemon exclusively transfers the optional diagnostic descriptor.
+    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
     if args.runtime_info {
         backend::verify_bundle(&args.library, args.backend)?;
         let manifest: codeana_contracts::bundle::BundleManifest =

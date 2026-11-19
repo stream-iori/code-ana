@@ -22,7 +22,7 @@ pub fn load_user(home: &Path) -> Result<UserConfig> {
     };
     validate_query_resources(&u.resources.query)?;
     u.resources.index.analysis.validate()?;
-    let workers = u.limits.max_workers.get_or_insert(2);
+    let workers = u.limits.max_workers.get_or_insert(1);
     ensure!(
         (1..=8).contains(workers),
         codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidWorkerLimit, "")

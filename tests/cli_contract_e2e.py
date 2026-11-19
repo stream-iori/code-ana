@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Agent CLI contract: real processes, explicit codecs, delivery and durable effects."""
 import json
+import os
 import pathlib
 import sqlite3
 import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from product_support import MockProductHarness, BIN, ROOT
 
 COMMANDS = ['hello', 'daemon status', 'daemon drain', 'daemon stop', 'daemon restart',
@@ -14,16 +16,16 @@ COMMANDS = ['hello', 'daemon status', 'daemon drain', 'daemon stop', 'daemon res
             'index', 'doctor', 'resolve', 'search-code', 'search-comments', 'structure',
             'calls', 'call-sites', 'references', 'source', 'annotations', 'type-relations',
             'callable-relations', 'runtime-implementations', 'dispatch', 'trace', 'overview',
-            'search-text', 'pipeline', 'snapshot', 'snapshot-list', 'snapshot-remove',
+            'search-text', 'pipeline', 'query-batch', 'snapshot', 'snapshot-list', 'snapshot-remove',
             'diff', 'report', 'gc', 'recover']
 
 
 class CliContract(MockProductHarness):
-    def invoke(self, *args, project=True, cwd=None):
+    def invoke(self, *args, project=True, cwd=None, timeout=30):
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home)]
         if project:
             command += ['--project', str(self.project)]
-        return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd)
+        return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout)
 
     def test_all_command_help_and_local_rejection_without_task_or_daemon(self):
         for command in COMMANDS:
@@ -72,6 +74,122 @@ class CliContract(MockProductHarness):
         self.assertEqual(structured['delivery']['state'], 'complete')
         # Reuse the public identity rather than selecting an ambiguous short name.
         self.assertIn('hello', structured['records'][0]['text'])
+
+    def test_direct_query_bypasses_the_catalog_writer_and_background_is_replayable(self):
+        revision = self.cli('index')[1]['revision']
+        (self.project / 'bounded.txt').write_text('one bounded hit\n')
+        with sqlite3.connect(self.home / 'catalog.db') as db:
+            counts = lambda: tuple(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
+                                   for table in ('tasks', 'events'))
+            before = counts()
+            db.execute('BEGIN IMMEDIATE')
+            records = []
+            for args in (('resolve', 'greet'), ('search-code', 'greet'),
+                         ('search-text', 'bounded hit', '--path', 'bounded.txt')):
+                result = self.invoke(*args, '--format', 'json', timeout=3)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                response = json.loads(result.stdout)
+                self.assertTrue(response['records'])
+                self.assertEqual(response['delivery']['cursor'], '')
+                records.append(response['records'])
+            self.assertEqual(counts(), before)
+            self.assertEqual(db.execute("SELECT count(*) FROM objects WHERE kind='page'").fetchone()[0], 0)
+            db.rollback()
+        task = self.cli_record('resolve', 'greet', '--revision', revision, '--background')['task']
+        self.wait_task(task, 'terminal')
+        self.stop()
+        self.start()
+        replay = json.loads(self.invoke('task', 'watch', task, '--format', 'json', project=False).stdout)
+        self.assertEqual(replay['result']['revision'], revision)
+        self.assertEqual([event['record'] for event in replay['events'] if 'record' in event], records[0])
+
+    def test_direct_query_and_worker_finish_with_diagnostic_writer_paused(self):
+        self.require_debug_faults()
+        self.cli('index')
+        self.stop()
+        self.start('pause:diagnostic_writer')
+        try:
+            reached = self.home / 'test-fault-reached'
+            until = time.monotonic() + 3
+            while not reached.exists():
+                self.assertLess(time.monotonic(), until)
+                time.sleep(.02)
+            self.assertEqual(self.invoke('resolve', 'greet', timeout=3).returncode, 0)
+            self.assertEqual(self.cli('index', '--full', timeout=10)[1]['publication'], 'published')
+            self.state('hang')
+            task = self.cli_record('index', '--full', '--background')['task']
+            self.wait_task(task)
+            self.cli('task', 'cancel', task)
+            self.assertEqual(self.wait_task(task, 'terminal')['terminal']['code'], 'CANCELLED')
+        finally:
+            (self.home / 'test-fault-release').write_text('release')
+
+    def test_query_trace_links_direct_execution_and_worker_reports_without_selector(self):
+        self.stop()
+        with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root / 'timings')):
+            self.start()
+            revision = self.cli('index')[1]['revision']
+            reply = self.invoke('resolve', 'greet', '--revision', revision, '--format', 'json')
+            repeated = self.invoke('resolve', 'greet', '--revision', revision, '--format', 'json')
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(repeated.returncode, 0, repeated.stderr)
+        result = json.loads(reply.stdout)
+        self.assertEqual(result['result']['code'], 'OK')
+        client = [json.loads(line) for line in reply.stderr.splitlines() if line.startswith(b'{')]
+        trace_id = next(event['trace_id'] for event in client if event['event'] == 'client_end')
+        self.assertTrue({'cli_discovery', 'cli_connect', 'cli_handshake', 'cli_query'}
+                        <= {event.get('phase') for event in client})
+        until = time.monotonic() + 3
+        while True:
+            events = self.diagnostics()
+            related = [e for e in events if e.get('trace_id') == trace_id]
+            terminal = next((e for e in related if e['event'] == 'request_end'), None)
+            if terminal and any(e['event'] == 'worker_report' and e['data']['stage'] == 'RESULT'
+                                and e.get('task_id') and e['data']['attempt'] for e in events):
+                break
+            self.assertLess(time.monotonic(), until, events[-12:])
+            time.sleep(.02)
+        self.assertEqual(terminal['revision'], revision)
+        self.assertEqual(terminal['data']['code'], 'OK')
+        self.assertTrue({e.get('phase') for e in related} >= {
+            'queue', 'coord_wait', 'coord_hold', 'revision_catalog', 'revision_decode',
+            'sqlite_open', 'sqlite_validate', 'reader_metadata', 'graph_scan', 'query_execute',
+            'encode', 'delivery_encode',
+        })
+        self.assertNotIn('greet', json.dumps(related))
+        self.assertNotIn('task_id', terminal)
+        self.assertNotIn('persist_events', {e.get('phase') for e in related})
+        self.assertTrue(any(e['event'] == 'graph_scan_metrics' and e['data']['vm_steps'] > 0 for e in related))
+        self.assertIn('miss', {e['data']['action'] for e in related if e['event'] == 'connection_pool'})
+        repeated_client = [json.loads(line) for line in repeated.stderr.splitlines() if line.startswith(b'{')]
+        repeated_id = next(e['trace_id'] for e in repeated_client if e['event'] == 'client_end')
+        self.assertNotEqual(trace_id, repeated_id)
+        self.assertEqual(result['records'], json.loads(repeated.stdout)['records'])
+        until = time.monotonic() + 3
+        while True:
+            warm = [event for event in self.diagnostics() if event.get('trace_id') == repeated_id]
+            if any(e['event'] == 'request_end' for e in warm):
+                break
+            self.assertLess(time.monotonic(), until, warm)
+            time.sleep(.02)
+        self.assertNotIn('sqlite_open', {e.get('phase') for e in warm})
+        self.assertNotIn('revision_decode', {e.get('phase') for e in warm})
+        self.assertIn('hit', {e['data']['action'] for e in warm if e['event'] == 'connection_pool'})
+        self.assertEqual({e['generation'] for e in warm}, {terminal['generation']})
+
+    def test_worker_can_publish_after_the_diagnostic_receiver_disconnects(self):
+        self.require_debug_faults()
+        self.stop()
+        self.start('error:worker_diagnostic_receiver')
+        result = self.cli('index', timeout=10)[1]
+        self.assertEqual(result['publication'], 'published')
+        self.assertEqual(self.invoke('resolve', 'greet', timeout=3).returncode, 0)
+        self.stop()
+        self.assertIn('worker_diagnostic_unavailable', {e['event'] for e in self.diagnostics()})
+
+    def diagnostics(self):
+        return [json.loads(line) for line in (self.home / 'logs/daemon.jsonl').read_bytes().splitlines(keepends=True)
+                if line.endswith(b'\n')]
 
     def test_cursor_only_restores_format_filters_and_frozen_bytes_from_another_cwd(self):
         source = self.project / 'page.txt'
@@ -293,6 +411,20 @@ class CliContract(MockProductHarness):
         self.assertEqual(stopped.returncode, 0, stopped.stderr)
         self.assertIn(b'daemon: stopped', stopped.stdout)
         self.assertIsNotNone(self.daemon.poll())
+
+    def test_idle_exit_cleans_up_the_owned_endpoint_and_records_its_reason(self):
+        self.stop()
+        (self.home / 'config.toml').write_text(
+            'schema_version=1\nkind="user"\n[daemon]\nidle_timeout_seconds=1\n')
+        self.start()
+        endpoint = self.home / 'endpoint.json'
+        generation = json.loads(endpoint.read_text())['generation']
+        self.assertEqual(self.daemon.wait(timeout=5), 0, self.daemon_log())
+        self.assertFalse(endpoint.exists())
+        events = [e for e in self.diagnostics() if e['generation'] == generation]
+        self.assertIn('daemon_ready', {e['event'] for e in events})
+        self.assertEqual(events[-1]['event'], 'daemon_exit')
+        self.assertEqual(events[-1]['data']['reason'], 'idle')
 
 
 class ServiceLifecycle(unittest.TestCase):

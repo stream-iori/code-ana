@@ -325,6 +325,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tonic",
@@ -587,8 +588,13 @@ dependencies = [
  "codeana-contracts",
  "codeana-graph-io",
  "codeana-model",
+ "hyper-util",
+ "libc",
  "prost",
  "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
 ]
 
 [[package]]

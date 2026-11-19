@@ -2,34 +2,25 @@
 
 > 当前 worker 25：Discover 使用互斥配置并在解码前拒绝重复变体。此前 worker 24 的产品、Native 与分发回执不代表本次协议验收；当前进度见 [当前实现](current-state.md)。
 
-对齐 2026-11-18。Rust 管理任务、存储和查询；Java 负责 javac 分析与框架事实。版本与支持范围见 [当前实现](current-state.md)。
+版本见 [公共契约](contracts.md#现行版本)，本机能力与验收见 [当前实现](current-state.md)。
 
 ```text
-CLI
- │ loopback gRPC / HTTP/2 + protobuf
- ▼
-用户级 Rust daemon
- ├─ 配置 / 捕获 / 调度 / 取消 / 报告
- ├─ 查询 / pipeline ──────► 固定 revision 的逻辑视图
- ├─ snapshot / diff / source / GC
- └─ worker supervisor
-       │ 长度前缀 protobuf，Begin / Row chunks / End
-       ▼
-   独立 Rust Java worker
-       │ C ABI 4 / FFI（同进程，无 JNI）
-       ▼
-   Java 25 / Oracle GraalVM G1 共享库
-       ├─ Anatomist 独立模型 / 提取器 / Lombok / Spring / SOFA
-       └─ compiler batch 2 ──► 目标 Java 8／17 javac 子进程
-                              parse / analyze，禁用处理器
-       │ GRA1 类型化行
-       ▼
-   Rust private candidate → 校验 / 紧凑布局 → fsync → catalog CAS
-                                                   │
-                                         immutable facts.db
+短生命周期 CLI → loopback gRPC → 用户级常驻 Rust daemon
+                       ├─ 短查 / pipeline / 批量 → 固定 revision → 借用只读连接 → 直接回包
+                       └─ 捕获输入 → IndexPlan → 独立语言 worker
+                                               ├─ Java → GraalVM / javac
+                                               ├─ Rust → rust-analyzer
+                                               ├─ Python → Pyrefly
+                                               └─ JS/TS → typescript-go
+                                      ↓ GRA1 行流或封口归档
+                                私有候选 → 校验 / 同步落盘 → catalog CAS
+                                                              ↓
+                                                     新 head → immutable facts.db
 ```
 
-显式 JVM 开发/诊断后端走 `Rust host → JVM runner → 目标 JDK javac`，交付相同 GRA1。后端显式选择，无自动回退。daemon 不装载 Java 共享库；Java 崩溃隔离在 worker，javac 子进程也归同一进程树预算。
+daemon 以用户应用 home 为实例边界。同一 home 的 CLI 命令共享一个 generation，跨命令保留调度器、任务状态、只读图库连接池和满足复用条件的 Java worker。项目、checkout 和 index target 在进程内隔离。默认空闲 600 秒后退出，设置 `daemon.idle_timeout_seconds = 0` 可关闭空闲退出。空闲退出与新工作登记共用准入判定。见 [运行时生命周期](modules/runtime.md#2-生命周期)和[配置](configuration.md)。
+
+Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java-worker.md)。
 
 ## 1. 模块与真实目录
 
@@ -44,10 +35,12 @@ CLI
 | crates/application | 调度、监督、索引、版本和运维编排 | 不解析 AST；不自动执行目标构建 |
 | crates/storage | catalog、blob、候选/发布、紧凑图与只读投影 | SQL/整数引用封装在存储层 |
 | crates/derived-cache | 有界派生缓存、校验、锁、配额和任务副本 | storage 与 Java worker 共用，不依赖图库 |
-| crates/comment-search | 注释分词、关键词 AND 复核与正文到源码位置映射 | 固定词典；只依赖 model，不依赖 storage/query；三语言生产链路已接入 |
+| crates/comment-search | 注释分词、关键词 AND 复核与正文到源码位置映射 | 固定词典；只依赖 model，不依赖 storage/query；Java、Rust、Python、JS/TS 生产链路已接入 |
 | crates/query | selector、pipeline、有界遍历及显式语言派发策略 | 只消费已发布图，不启动分析器补结果 |
 | crates/cli、crates/daemon | CLI / gRPC 装配 | 本机用户级服务，按项目/checkout/target 隔离 |
 | lang-rust-adaptor / crates/rust-worker | rust-analyzer HIR 与独立 Rust 语言 worker | schema 2 冻结输入；项目与一层直接依赖，过滤后加载；不主动展开宏或执行构建/过程宏 |
+| lang-python-adaptor/worker | 独立 Python worker 与 Pyrefly | 使用冻结源码和包解析配置，独立 Cargo workspace |
+| crates/typescript-worker / lang-typescript-adaptor | 独立 JS/TS worker 与固定 typescript-go 共享库 | Go 交付封存语义事实，Rust 核对来源、计算坐标和组图 |
 | crates/java-worker | 独立 Rust host、FFI 线程和异步控制 | 一进程一次 G1 isolate 创建 |
 | crates/mock-worker | 固定 fixture 回放与协议故障注入 | 显式独立 mock home，无任意源码分析能力 |
 | lang-java-adaptor/analysis-core | 独立 Java 模型/提取器/扩展契约 | javac 唯一后端，编译器对象不进入模型 |
@@ -83,7 +76,7 @@ Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使�
 
 `Fact.id`、所属 world和 expected revision 使用各自身份 newtype。封闭选项通过 `TryFrom` / `FromStr` 拒绝非法值；producer 状态使用 `FactStatus::Other(String)` 保留未来扩展。Rust 声明种类、可见性、关系、解析状态和分析模式使用封闭枚举。Rust/fixture 通过具名行结构构造 GRA1，Java 原始 protobuf 行继续按原契约验证和交付。
 
-配置解析校验、语言输入发现、源码捕获和执行预算分别由 config 内部模块负责，公开 TOML 与入口保持。一次捕获先创建 CaptureReader，再通过 InputReader 解析根配置/prepared/原生清单，后续内容捕获共用其缓存和封存检查；独立诊断使用 LiveInputs，公共端口不解释语言语义。Java bundle/工具链/上下文准备、Maven 发现与输出、Rust HIR 采集分别按阶段拆分。IndexPlan 从冻结输入规划资源参与后端及稳定分析单元；index_execution 负责跨语言调度，语言输入模块不启动其他语言。未变基线复用、单语言记录流与混合语言归档合并保留；各策略通过同一质量门禁、PublicationFence 和发布入口提交。普通/prepared 捕获在 config 内逐实例登记 FrozenUnitView；语言准备只接收该实例的 manifest/blob/观察索引。不同上下文可共享物理根和只读内容，但不共享未声明的控制或依赖；PlannedUnit 保留 Ready/FilesOnly/Removed 和静态预算；revision 持久化 unit_ownership v2，按稳定实例记录完整输入、声明 scope、发布范围、零输出来源及语义身份。旧元数据缺清单或仅有 v1 时增量要求 index --full；清单随同一次 CAS 发布，已有公开 ID/图 schema 不变。启动经过公共 LaunchSpec/supervisor；普通/prepared 已共用逐单元 Full/Delta/Reuse/Removed/FilesOnly 执行及候选合并；Java/Rust 的失效策略保留在自身基线准备，Python 保守全量只影响自身单元。候选/基线 SQL 预算已接入原账本；既有三语言 R5 本机组合及实际包门禁已通过；TS 已接入相同执行器，完整产品验收继续实施。
+配置解析校验、语言输入发现、源码捕获和执行预算分别由 config 内部模块负责，公开 TOML 与入口保持。一次捕获先创建 CaptureReader，再通过 InputReader 解析根配置/prepared/原生清单，后续内容捕获共用其缓存和封存检查；独立诊断使用 LiveInputs，公共端口不解释语言语义。Java bundle/工具链/上下文准备、Maven 发现与输出、Rust HIR 采集分别按阶段拆分。IndexPlan 从冻结输入规划资源参与后端及稳定分析单元；indexing/execution 负责跨语言调度，语言输入模块不启动其他语言。未变基线复用，单个 Full/Delta 单元走记录流，其余走归档合并；各策略通过同一质量门禁、PublicationFence 和发布入口提交。普通/prepared 捕获在 config 内逐实例登记 FrozenUnitView；语言准备只接收该实例的 manifest/blob/观察索引。不同上下文可共享物理根和只读内容，但不共享未声明的控制或依赖；PlannedUnit 保留 Ready/FilesOnly/Removed 和静态预算；revision 持久化 unit_ownership v2，按稳定实例记录完整输入、声明 scope、发布范围、零输出来源及语义身份。旧元数据缺清单或仅有 v1 时增量要求 index --full；清单随同一次 CAS 发布，已有公开 ID/图 schema 不变。启动经过公共 LaunchSpec/supervisor；普通/prepared 已共用逐单元 Full/Delta/Reuse/Removed/FilesOnly 执行及候选合并；Java/Rust 的失效策略保留在自身基线准备，Python 保守全量只影响自身单元。候选/基线 SQL 预算已接入原账本；既有三语言 R5 本机组合及实际包门禁已通过；TS 已接入同一执行器。
 
 语言模型原始 wire arena 继续有界验证；类型图通过节点句柄及 `SingleEdge` / `ManyEdge` 遍历，不展开循环。
 
@@ -125,6 +118,8 @@ delta: SQLite backup(兼容 baseline) → 替换归属 → 同样封存校验
 
 graph/catalog 分别版本化。源码 blobs、分页结果、snapshot/diff/report 等仍由 Rust 生命周期和引用保护管理。
 
+`query-batch` 在开始时固定一次 revision，分支共享其元数据和 GC 引用。每个查询或分支独占借用一个只读连接，首次物理打开时校验 schema 和 revision，后续命中直接借用。连接池按 home 隔离、按 revision 匹配，各 revision 共享总容量。发布切换 head 后，已固定旧 revision 的读者可继续读取。空闲连接不阻止 GC。见 [只读图库连接](modules/storage.md#只读图库连接)和[查询耗时诊断](modules/operations.md#查询耗时诊断)。
+
 ## 4. 执行与故障
 
 | 边界 | 不变量 |
@@ -143,13 +138,13 @@ graph/catalog 分别版本化。源码 blobs、分页结果、snapshot/diff/repo
 
 ## 5. 验证边界
 
-当前 macOS ARM64 / Java 8 的 fixture、故障、紧凑存储和冻结 iopengw 单轮已验证。Linux、Java 25、完整 Rust 语义与框架覆盖、当前 raw model/AST 迁移与容量/稳定性能门禁仍待完成；Hello 或 build-only 不代表正式放行。
+本机已验证 Java 8／17 fixture、故障和紧凑存储。Linux、目标 Java 25、完整语义来源与容量稳定性仍待验证。
 
 现行 [契约](contracts.md)、[模块](README.md)、[验证入口](delivery.md) 与 [当前实现](current-state.md) 分别说明协议、行为、验证要求和已执行证据。
 
 Maven 外部准备借鉴 Anatomist `e8a940557c9365084cdd5318ed2be3d147697113` 的依赖失败回执；仅迁入行为，不改整体上游基线。有效模型与依赖可用性分离，源码降级仍走同一 javac / GRA1 / candidate / CAS 链路。索引不启动 Maven，超时不降级。详见 [配置](configuration.md#maven-依赖失败与源码模式)。
 
-Rust 单语言复用有界 GraphStream，blocking 记录生成、异步 IPC 和 blocking SQLite 可重叠；混合语言保留封口归档合并。队列按批数和估算字节限流，控制读取与数据发送分离；内部 VerifiedEnd 前不允许发布。CPU/文件/SQLite 工作保持在受限 blocking 工作中，不使用无界任务或额外无锁队列。存储和诊断细节见公共契约及 Rust worker 模块。
+恰好一个单元执行 Full/Delta 时使用有界 GraphStream，记录生成、异步 IPC 和 SQLite 可重叠。其余情况使用封口归档合并路径。队列按批数和估算字节限流，控制读取与数据发送分离；内部 VerifiedEnd 前不允许发布。CPU/文件/SQLite 工作保持在受限 blocking 工作中，不使用无界任务或额外无锁队列。存储和诊断细节见公共契约及 Rust worker 模块。
 
 ## 任务与发布职责（2026-10-16）
 
@@ -183,13 +178,13 @@ Lombok与扩展不可变元数据复制前沿用同一账户；内部DTO通过co
 
 ## 架构依赖门禁
 
-`just check-architecture` 检查 Cargo 传递依赖、Engine/索引/服务状态访问、语言单元编排、Java 编译器源集、Lombok 模块与 Maven 依赖方向，以及生产扩展预算入口。`just test-rust` 自动执行该门禁；7 个违规反例验证检查能拒绝边界回归。行为验收继续验证公开查询、发布和预算；静态检查不代替产品回归。
+`just check-architecture` 检查 Cargo 传递依赖、Engine/索引/服务状态访问、语言单元编排、Java 编译器源集、Lombok 模块与 Maven 依赖方向，以及生产扩展预算入口。`just test-rust` 自动执行该门禁；违规反例验证检查能拒绝边界回归。行为验收继续验证公开查询、发布和预算；静态检查不代替产品回归。
 
-CLI 交互边界（daemon 协议 6）：命令输入契约由应用层组合查询能力字段；OperationRouter 组合查询、历史、维护、就绪与报告服务。类型化 Record/TaskResult 先持久化，再由 presentation/output 编码和计量，CLI 使用有界观察编码及原子不覆盖导出。投影/编码与原发布事务分离；交付失败或 strict 拒绝不能重判分析门禁与提交事实。
+CLI 交互边界：命令输入契约由应用层组合查询能力字段；OperationRouter 组合查询、历史、维护、就绪与报告服务。类型化 Record/TaskResult 先持久化，再由 presentation/output 编码和计量，CLI 使用有界观察编码及原子不覆盖导出。投影/编码与原发布事务分离；交付失败或 strict 拒绝不能重判分析门禁与提交事实。
 
-公共上下文由 unit、source_languages、modules/worlds、semantic_digest、producer/图能力及类型化后端详情组成；Discover 同时携带稳定实例和显式源码语言，启动和 Java 池重绑定均校验。报告 schema 5 逐实例保存 contexts，JSON/Markdown 共同展示后端与发布语言，删除伪 multi 上下文。公共交付设施和执行流程仍按当前实现中标记的后续阶段迁移。
+公共上下文由 unit、source_languages、modules/worlds、semantic_digest、producer/图能力及类型化后端详情组成；Discover 同时携带稳定实例和显式源码语言，启动和 Java 池重绑定均校验。报告 schema 5 逐实例保存 contexts，JSON/Markdown 共同展示后端与发布语言，删除伪 multi 上下文。普通和 prepared 索引均走公共单元执行器。
 
-公共图交付已迁入 graph-io：Java/Rust/Python 共用按解码占用计量的队列和同一个行编码器，daemon 共用接收 verifier；contracts 只保留图 DTO 和 wire 准入。归档输入以任务根 FD 为锚逐级 openat，拒绝中间/末端 symlink、父级逃逸和非普通文件，校验失败不删除原文件。worker-runtime 承担 IPC 进度、三语言请求状态与 daemon 结果状态、公共终态及 FFI owner/通知/账本交接；Java EngineRequest/EngineAnalysisReceipt 已迁入 Java worker，无旧路径兼容导出。运行设施的实际验证范围见当前实现。
+公共图交付已迁入 graph-io：各分析后端共用按解码占用计量的队列和同一个行编码器，daemon 共用接收 verifier；contracts 只保留图 DTO 和 wire 准入。归档输入以任务根 FD 为锚逐级 openat，拒绝中间/末端 symlink、父级逃逸和非普通文件，校验失败不删除原文件。worker-runtime 承担 IPC 进度、公共请求状态与 daemon 结果状态、公共终态及 FFI owner/通知/账本交接；Java EngineRequest/EngineAnalysisReceipt 已迁入 Java worker，无旧路径兼容导出。运行设施的实际验证范围见当前实现。
 
 候选及单元基线 SQL 连接由 storage 内任务 scope 管理，使用私有 VFS 和原 host 账户；共享合并使用固定顺序首个 host。应用只提供取消检查及带额外字节的磁盘准入回调。架构门禁递归拒绝候选通过新文件或连接别名绕过 scope；catalog、不可变读者、查询 spool 和文本搜索保留各自边界。详细计量及限制见 [存储](modules/storage.md#任务内-sql-与基线准入)。
 
@@ -198,4 +193,4 @@ TypeScript 后端在 `crates/typescript-worker` 装载独立 Go SDK，Go runtime
 
 ## JS/TS 位置与质量
 
-当前 inputs7 的 Go 适配器输出 TSF1 语义事实，Rust 计算坐标与覆盖率、组装图行，再通过公共 graph-io/storage/query。五类能力质量按 Program、诊断和未解析事实单独判定。Rust 统一的位置正反转换、注释校验和高亮按源语言选择换行策略；Java/Rust/Python 与 JS/TS 的 Unicode 分隔符规则独立，位置缓存含策略。任务故障和实际分发的验证记录见当前实现。
+Go 适配器输出 TSF1 语义事实，Rust 计算坐标与覆盖率、组装图行，再通过公共 graph-io/storage/query。五类能力质量按 Program、诊断和未解析事实单独判定。Rust 统一的位置正反转换、注释校验和高亮按源语言选择换行策略；Java/Rust/Python 与 JS/TS 的 Unicode 分隔符规则独立，位置缓存含策略。任务故障和实际分发的验证记录见当前实现。

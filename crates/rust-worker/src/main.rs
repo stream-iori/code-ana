@@ -16,12 +16,16 @@ use tokio::net::UnixStream;
 struct Args {
     #[arg(long)]
     fd: Option<i32>,
+    #[arg(long, hide = true)]
+    diagnostics_fd: Option<i32>,
     /// Internal preparation helper: shares config validation and globset with capture.
     #[arg(long)]
     prepare_inputs: bool,
 }
 async fn run() -> Result<()> {
     let args = Args::parse();
+    // SAFETY: the daemon exclusively transfers the optional diagnostic descriptor.
+    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
     if args.prepare_inputs {
         use std::io::Read;
         ensure!(args.fd.is_none(), "DEDICATED_FD_CONFLICT");

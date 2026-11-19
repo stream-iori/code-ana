@@ -496,8 +496,8 @@ struct ResultFields<'a> {
     exit_code: i32,
 }
 #[derive(Serialize)]
-struct JsonReceipt<'a> {
-    records: Vec<Value>,
+pub(super) struct JsonReceipt<'a, R> {
+    records: R,
     result: ResultFields<'a>,
     evidence: &'a Evidence,
     delivery: JsonDelivery<'a>,
@@ -509,34 +509,38 @@ struct JsonDelivery<'a> {
     cursor: &'a str,
 }
 
+pub(super) fn json_receipt<R>(result: &TaskResult, records: R) -> JsonReceipt<'_, R> {
+    JsonReceipt {
+        records,
+        result: ResultFields {
+            execution: result.execution,
+            assessment: result.assessment,
+            gate: result.gate,
+            publication: result.publication,
+            report: &result.report,
+            revision: &result.revision,
+            producer: &result.producer,
+            code: &result.code,
+            message: &result.message,
+            exit_code: result.exit_code,
+        },
+        evidence: &result.output.evidence,
+        delivery: JsonDelivery {
+            status: &result.output.delivery,
+            cursor: &result.output.cursor,
+        },
+    }
+}
+
 pub fn encode(request: &Request, result: &TaskResult) -> Result<Vec<u8>> {
     if request.delivery.format() == OutputFormat::Json {
-        let response = JsonReceipt {
-            records: result
-                .output
-                .records
-                .iter()
-                .map(|r| public_operation_record(request, r))
-                .collect::<Result<_>>()?,
-            result: ResultFields {
-                execution: result.execution,
-                assessment: result.assessment,
-                gate: result.gate,
-                publication: result.publication,
-                report: &result.report,
-                revision: &result.revision,
-                producer: &result.producer,
-                code: &result.code,
-                message: &result.message,
-                exit_code: result.exit_code,
-            },
-            evidence: &result.output.evidence,
-            delivery: JsonDelivery {
-                status: &result.output.delivery,
-                cursor: &result.output.cursor,
-            },
-        };
-        let mut encoded = serde_json::to_vec(&response)?;
+        let records = result
+            .output
+            .records
+            .iter()
+            .map(|record| public_operation_record(request, record))
+            .collect::<Result<Vec<_>>>()?;
+        let mut encoded = serde_json::to_vec(&json_receipt(result, records))?;
         encoded.push(b'\n');
         return Ok(encoded);
     }

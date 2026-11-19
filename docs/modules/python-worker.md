@@ -1,6 +1,6 @@
 # Python worker
 
-> worker 25 正在迁移：Discover 使用互斥配置并在解码前拒绝重复变体。此前 worker 24 的产品、Native 与分发回执不代表本次协议验收；当前进度见 [当前实现](../current-state.md)。
+> 现行协议见 [公共契约](../contracts.md#现行版本)，本机验收见 [当前实现](../current-state.md)。
 
 现行 adapter 为 `pyrefly-1.4.0-codeana-v5-comments`：统一 `index --prepare` 默认静态检查各入口 pyproject，支持隔离/共享环境与显式模块依赖，输出并仅接受 schema 3。独立导出器同样输出 schema 3、必须显式 --pyproject 才读取元数据。配置与行为见 [统一输入准备](inputs.md)；下文独立导出示例继续有效。
 

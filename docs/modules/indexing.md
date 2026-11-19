@@ -10,11 +10,11 @@
 
 当前使用固定基线、归属替换、私有 candidate 和 CAS；语言失效在 adapter，引用/交付/发布校验在 Rust，关联 D05/D07/D09/D11。
 
-索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份；公共 index_execution 准备 RunningUnit、选择逐单元意图、验证原始交付并暂存一个候选，再经过质量门禁和一次 CAS。删除 ExecutionPolicy、JavaAttempt/RustAttempt 及 Java/Rust/Python/prepared 组合执行函数。任务事件/预算/发布控制通过 TaskContext，基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告与维护；确认失败记录 warning，继续处理其他实例，不撤销提交。
+索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份；公共 indexing/execution 准备 RunningUnit、选择逐单元意图、验证原始交付并暂存一个候选，再经过质量门禁和一次 CAS。删除 ExecutionPolicy、JavaAttempt/RustAttempt 及 Java/Rust/Python/prepared 组合执行函数。TaskContext 绑定唯一任务身份，任务事件、预算和发布均使用该绑定。基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告与维护；确认失败记录 warning，继续处理其他实例，不撤销提交。
 
 Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只使自己的单元 Full。Java bundle/捕获输入/工具链、Rust frozen inputs、Python 描述符均由对应 RunningUnit 持有。临时目录、会话与候选的生命周期覆盖最终消费者，失败清理等待进程回收。
 
-普通、混合、prepared 入口先生成内部 IndexPlan：参与语言包含删除/零输出模块，普通/prepared 实例均按后端、稳定 ID 排序并保留原实例身份。计划自身的单元数组在分配前接续任务账本，不提前复制实例 ID。跨语言 worker 的准备、执行与输入生命周期由公共 index_execution 持有；Rust/Python 输入模块只构造自身描述符。单语言流式、混合归档、Java 健康 worker 复用及 Python 保守全量策略保持。
+普通、混合、prepared 入口先生成内部 IndexPlan：参与语言包含删除/零输出模块，普通/prepared 实例均按后端、稳定 ID 排序并保留原实例身份。计划自身的单元数组在分配前接续任务账本，不提前复制实例 ID。公共执行器按准备单元、生成候选、提交与收尾顺序调用阶段函数。最外层持有 RunningUnits 和暂存目录，任一阶段退出都等待清理。Rust/Python 输入模块只构造自身描述符。单个 Full/Delta 单元走流式，其余走归档路径、Java 健康 worker 复用及 Python 保守全量策略保持。
 
 所有路径使用 publish_candidate 的统一质量门禁和发布入口；strict 拒绝在消费 capture blobs 前返回。发布确认仍在 durable commit 后执行，确认失败只记录 warning。
 

@@ -1,19 +1,23 @@
 mod command_contract;
+mod connection;
+use connection::{Connection, authenticated, connect};
+mod direct_query;
 mod output_io;
 mod pipeline;
+mod query_batch;
 mod watch_output;
 use anyhow::{Context, Result, bail, ensure};
 use clap::{Args, Parser, Subcommand};
 use codeana_application::{Endpoint, default_home, private_home};
+use codeana_contracts::diagnostics::{self, Clock};
 use codeana_contracts::{map, v1 as p};
 use codeana_model::{Request, new_id};
 use p::task_service_client::TaskServiceClient;
-use std::os::unix::process::CommandExt;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
-use tonic::{metadata::MetadataValue, transport::Channel};
+use tonic::transport::Channel;
 #[derive(Parser)]
 #[command(version, about = "Code analysis via a local Rust daemon")]
 struct Cli {
@@ -78,6 +82,11 @@ enum Command {
     Overview(QueryArgs),
     SearchText(QueryArgs),
     Pipeline(QueryArgs),
+    QueryBatch {
+        plan: PathBuf,
+        #[arg(long, value_parser = ["json"], default_value = "json")]
+        format: String,
+    },
     Snapshot(QueryArgs),
     SnapshotList(QueryArgs),
     SnapshotRemove(QueryArgs),
@@ -268,120 +277,6 @@ fn local_response<T: serde::Serialize>(value: &T, output: &LocalOutputArgs) -> R
     let bytes = codeana_application::render_response(&request, &mut result)?;
     output_io::emit(&request, &result, &bytes, output.export.as_deref())
 }
-fn authenticated<T>(value: T, e: &Endpoint) -> Result<tonic::Request<T>> {
-    let mut r = tonic::Request::new(value);
-    r.metadata_mut()
-        .insert("authorization", MetadataValue::try_from(&e.token)?);
-    Ok(r)
-}
-async fn try_connect(home: &Path) -> Result<(TaskServiceClient<Channel>, Endpoint)> {
-    let endpoint: Endpoint = serde_json::from_slice(&std::fs::read(home.join("endpoint.json"))?)?;
-    ensure!(
-        endpoint.address.starts_with("http://127.0.0.1:"),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidLocalEndpoint, "")
-    );
-    let mut client = TaskServiceClient::connect(endpoint.address.clone())
-        .await?
-        .max_decoding_message_size(codeana_model::MAX_FRAME);
-    let hello = client
-        .handshake(authenticated(
-            p::HandshakeRequest {
-                protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-            },
-            &endpoint,
-        )?)
-        .await?
-        .into_inner();
-    ensure!(
-        hello.protocol == codeana_model::DAEMON_PROTOCOL_VERSION
-            && hello.generation == endpoint.generation
-            && hello.mock == endpoint.mock,
-        codeana_model::DomainError::new(codeana_model::ErrorCode::StaleEndpoint, "")
-    );
-    Ok((client, endpoint))
-}
-async fn connect(home: &Path, start: bool) -> Result<(TaskServiceClient<Channel>, Endpoint)> {
-    match try_connect(home).await {
-        Ok(connection) => return Ok(connection),
-        Err(error)
-            if error.downcast_ref::<tonic::Status>().is_some_and(|status| {
-                matches!(
-                    status.code(),
-                    tonic::Code::FailedPrecondition
-                        | tonic::Code::Unauthenticated
-                        | tonic::Code::PermissionDenied
-                )
-            }) =>
-        {
-            return Err(error);
-        }
-        Err(error)
-            if error
-                .downcast_ref::<codeana_model::DomainError>()
-                .is_some_and(|error| {
-                    matches!(
-                        error.code,
-                        codeana_model::ErrorCode::StaleEndpoint
-                            | codeana_model::ErrorCode::InvalidLocalEndpoint
-                    )
-                }) =>
-        {
-            return Err(error);
-        }
-        Err(_) => {}
-    }
-    ensure!(
-        start,
-        codeana_model::DomainError::new(codeana_model::ErrorCode::DaemonUnavailable, "")
-    );
-    ensure!(
-        !std::fs::read_to_string(home.join("mode")).is_ok_and(|s| s == "mock-v1"),
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::MockDaemonStopped,
-            "restart explicitly with --dev-mock-fixtures".to_string()
-        )
-    );
-    let binary = std::env::current_exe()?.with_file_name("codeana-daemon");
-    let log = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(home.join("daemon.log"))?;
-    let mut child = std::process::Command::new(binary)
-        .arg("--home")
-        .arg(home)
-        .process_group(0)
-        .stdin(std::process::Stdio::null())
-        .stdout(log.try_clone()?)
-        .stderr(log)
-        .spawn()
-        .context(codeana_model::DomainError::new(
-            codeana_model::ErrorCode::DaemonNotInstalled,
-            "",
-        ))?;
-    for _ in 0..100 {
-        if let Ok(c) = try_connect(home).await {
-            return Ok(c);
-        }
-        if let Some(status) = child.try_wait()?
-            && !status.success()
-        {
-            // A concurrent CLI may have won the singleton lock.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(c) = try_connect(home).await {
-                return Ok(c);
-            }
-            bail!(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::DaemonStartFailed,
-                format!("exit={status}; see {}/daemon.log", home.display())
-            ));
-        }
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-    bail!(codeana_model::DomainError::new(
-        codeana_model::ErrorCode::DaemonStartTimeout,
-        ""
-    ))
-}
 struct WatchOptions<'a> {
     after_seq: u64,
     export: Option<&'a Path>,
@@ -542,7 +437,20 @@ fn response_context(id: &str, result: &codeana_model::TaskResult) -> String {
 }
 #[tokio::main]
 async fn main() {
-    match run().await {
+    let clock = diagnostics::client().map(|_| Clock::start());
+    let result = run().await;
+    if let Some(clock) = clock {
+        diagnostics::client_event(
+            "client_end",
+            None,
+            clock,
+            serde_json::json!({
+                "exit_code": result.as_ref().copied().unwrap_or(1),
+                "code": result.as_ref().err().and_then(|error| diagnostics::safe_id(diagnostics::error_code(error))),
+            }),
+        );
+    }
+    match result {
         Ok(code) => std::process::exit(code),
         Err(e) => {
             eprintln!("{e:#}");
@@ -581,6 +489,9 @@ async fn run() -> Result<i32> {
     }
     if let Some(query) = command_contract::query_mut(&mut cli.command) {
         output_io::preflight(query.export.as_deref())?;
+    }
+    if let Command::QueryBatch { plan, .. } = &cli.command {
+        return query_batch::execute(&cli, plan).await;
     }
     let markdown = matches!(&cli.command, Command::Report(args) if args.query.format.as_deref() == Some("markdown"));
     if let Command::Report(args) = &cli.command {
@@ -678,11 +589,12 @@ async fn run() -> Result<i32> {
 
     let home = private_home(&cli.home.unwrap_or(default_home()?))?;
     let (operation, a) = match cli.command {
+        Command::QueryBatch { .. } => unreachable!("batch uses the dedicated read endpoint"),
         Command::JavaInputs { .. } => {
             unreachable!("explicit Maven export returned before daemon connection")
         }
         Command::Hello { name, output } => {
-            let (_, e) = connect(&home, true).await?;
+            let e = connect(&home, true).await?.endpoint;
             let mut c = p::hello_service_client::HelloServiceClient::connect(e.address).await?;
             let response = c.say_hello(p::HelloRequest { name }).await?.into_inner();
             return local_response(&serde_json::json!({"hello":response.message}), &output);
@@ -692,7 +604,11 @@ async fn run() -> Result<i32> {
             output,
             deadline_seconds,
         } => {
-            let (mut client, e) = connect(&home, false).await?;
+            let Connection {
+                mut client,
+                endpoint: e,
+                ..
+            } = connect(&home, false).await?;
             if action == "restart" {
                 ensure!(
                     !e.mock,
@@ -752,7 +668,7 @@ async fn run() -> Result<i32> {
                     tokio::time::sleep(Duration::from_millis(100)).await;
                 }
                 if action == "restart" {
-                    let (_, next) = connect(&home, true).await?;
+                    let next = connect(&home, true).await?.endpoint;
                     ensure!(
                         next.generation != e.generation,
                         "STALE_ENDPOINT: restart did not create a new instance"
@@ -771,7 +687,11 @@ async fn run() -> Result<i32> {
             after_seq,
             output,
         } => {
-            let (mut client, e) = connect(&home, false).await?;
+            let Connection {
+                mut client,
+                endpoint: e,
+                ..
+            } = connect(&home, false).await?;
             if action == "watch" {
                 let mut request = output.request()?;
                 let status = client
@@ -999,169 +919,23 @@ async fn run() -> Result<i32> {
         eprintln!("{error:#}");
         return Ok(2);
     }
-    let (mut client, e) = connect(&home, true).await?;
-    let budgeted_query = codeana_query_operation(&req.operation);
-    let runtime_candidates = req.operation == "runtime-implementations"
-        || req
-            .stages
-            .iter()
-            .any(|stage| stage.operation == "runtime-implementations");
-    let transitive_relations = req.transitive || req.stages.iter().any(|stage| stage.transitive);
-    let dispatch_options =
-        req.operation == "dispatch" || req.stages.iter().any(|s| s.operation == "dispatch");
-    let analysis_world =
-        !req.analysis_world.is_empty() || req.stages.iter().any(|s| !s.analysis_world.is_empty());
-    if budgeted_query
-        || runtime_candidates
-        || transitive_relations
-        || dispatch_options
-        || analysis_world
-    {
-        let hello = client
-            .handshake(authenticated(
-                p::HandshakeRequest {
-                    protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-                },
-                &e,
-            )?)
-            .await?
-            .into_inner();
-        for (required, capability) in [
-            (budgeted_query, "query-resources-v1"),
-            (
-                req.operation == "calls"
-                    || req.operation == "pipeline"
-                    || req.operation == "diff"
-                    || req.operation == "trace",
-                "call-recursion-v1",
-            ),
-            (runtime_candidates, "runtime-implementations-v1"),
-            (transitive_relations, "relation-transitive-v1"),
-            (dispatch_options, "java-dispatch-v1"),
-            (analysis_world, "java-analysis-world-v1"),
-        ] {
-            ensure!(
-                !required || hello.capabilities.iter().any(|item| item == capability),
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::DaemonQueryCapabilityUnsupported,
-                    capability.to_string()
-                )
-            );
-        }
-    }
-    if req.meta || req.stages.iter().any(|stage| stage.meta) {
-        let hello = client
-            .handshake(authenticated(
-                p::HandshakeRequest {
-                    protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-                },
-                &e,
-            )?)
-            .await?
-            .into_inner();
-        ensure!(
-            hello
-                .capabilities
-                .iter()
-                .any(|capability| capability == "annotations-meta-v1"),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::DaemonAnnotationsMetaUnsupported,
-                ""
-            )
-        );
-    }
-    if reference_options {
-        let hello = client
-            .handshake(authenticated(
-                p::HandshakeRequest {
-                    protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-                },
-                &e,
-            )?)
-            .await?
-            .into_inner();
-        ensure!(
-            hello
-                .capabilities
-                .iter()
-                .any(|capability| capability == "reference-options-v1"),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::DaemonReferenceOptionsUnsupported,
-                ""
-            )
-        );
-    }
-    if !req.overview_section.is_empty() || req.overview_depth > 0 {
-        let hello = client
-            .handshake(authenticated(
-                p::HandshakeRequest {
-                    protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-                },
-                &e,
-            )?)
-            .await?
-            .into_inner();
-        ensure!(
-            hello
-                .capabilities
-                .iter()
-                .any(|c| c == "overview-sections-v1"),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::DaemonOverviewSectionsUnsupported,
-                ""
-            )
-        );
-    }
-    if req.operation == codeana_model::Operation::SearchComments
-        || req.search_in != codeana_model::SearchIn::Names
-        || req
-            .stages
-            .iter()
-            .any(|s| s.operation == codeana_model::Operation::SearchComments)
-    {
-        let hello = client
-            .handshake(authenticated(
-                p::HandshakeRequest {
-                    protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-                },
-                &e,
-            )?)
-            .await?
-            .into_inner();
-        ensure!(
-            hello.capabilities.iter().any(|c| c == "comment-search-v2"),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::UnsupportedCapability,
-                "daemon comment-search-v2"
-            )
-        );
-    }
-    if req.text_regex || req.text_ignore_case || req.text_context > 0 {
-        let hello = client
-            .handshake(authenticated(
-                p::HandshakeRequest {
-                    protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-                },
-                &e,
-            )?)
-            .await?
-            .into_inner();
-        ensure!(
-            hello
-                .capabilities
-                .iter()
-                .any(|c| c == "text-search-options-v1"),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::DaemonTextOptionsUnsupported,
-                ""
-            )
-        );
-    }
+    let connection = connect(&home, true).await?;
+    connection.check_capabilities(&req, reference_options)?;
+    let Connection {
+        mut client,
+        endpoint: e,
+        ..
+    } = connection;
     let request: p::TaskRequest = map(&req)?;
-    let accepted = client
-        .submit_task(authenticated(request, &e)?)
-        .await?
-        .into_inner();
+    if !req.background && codeana_application::is_query_operation(req.operation) {
+        return direct_query::execute(&mut client, &e, request, &req, a.export.as_deref()).await;
+    }
+    let accepted = connection::client_phase(
+        "cli_submit",
+        client.submit_task(authenticated(request, &e)?),
+    )
+    .await?
+    .into_inner();
     if req.background {
         let output = LocalOutputArgs {
             format: a.format.clone(),
@@ -1174,41 +948,20 @@ async fn run() -> Result<i32> {
             &output,
         );
     }
-    watch(
-        &mut client,
-        &e,
-        &accepted.task_id,
-        WatchOptions {
-            after_seq: 0,
-            export: a.export.as_deref(),
-            markdown,
-            requested: &req,
-            observing: false,
-        },
+    connection::client_phase(
+        "cli_observe",
+        watch(
+            &mut client,
+            &e,
+            &accepted.task_id,
+            WatchOptions {
+                after_seq: 0,
+                export: a.export.as_deref(),
+                markdown,
+                requested: &req,
+                observing: false,
+            },
+        ),
     )
     .await
-}
-
-fn codeana_query_operation(operation: &str) -> bool {
-    matches!(
-        operation,
-        "resolve"
-            | "search-code"
-            | "search-comments"
-            | "structure"
-            | "calls"
-            | "call-sites"
-            | "references"
-            | "source"
-            | "annotations"
-            | "type-relations"
-            | "callable-relations"
-            | "runtime-implementations"
-            | "dispatch"
-            | "trace"
-            | "overview"
-            | "search-text"
-            | "pipeline"
-            | "diff"
-    )
 }

@@ -4,12 +4,37 @@ service TaskService {
  rpc Handshake(HandshakeRequest) returns (HandshakeReply);
  rpc SubmitTask(TaskRequest) returns (TaskAccepted);
  rpc WatchTask(WatchRequest) returns (stream TaskEvent);
+ rpc Query(TaskRequest) returns (stream QueryFrame);
+ rpc QueryBatch(QueryBatchRequest) returns (QueryBatchReply);
  rpc GetTask(TaskId) returns (TaskStatus);
  rpc CancelTask(TaskId) returns (TaskStatus);
  rpc Manage(ManageRequest) returns (ManageReply);
 }
 message HandshakeRequest { uint32 protocol = 1; }
 message HandshakeReply { uint32 protocol = 1; repeated string capabilities = 2; string generation = 3; bool mock = 4; }
+message QueryBatchRequest {
+ string project = 1;
+ string revision = 2;
+ string scope = 3;
+ string module = 4;
+ string world = 5;
+ repeated QueryBatchBranch branches = 6;
+ QueryBatchJoin join = 7;
+ uint64 deadline_seconds = 8;
+ uint64 max_output_bytes = 9;
+ uint32 max_records = 10;
+ string request_id = 11;
+}
+message QueryBatchBranch {
+ string name = 1;
+ string operation = 2;
+ string selector = 3;
+ string direction = 4;
+ bool unique = 5;
+}
+message QueryBatchJoin { string calls = 1; string call_sites = 2; }
+// The batch receipt is already projected and measured in its public JSON format.
+message QueryBatchReply { bytes json = 1; }
 message Stage { string operation = 1; string selector = 2; string direction = 3; string relation = 4; bool unique = 5; uint32 depth = 6; string endpoint = 7; bool meta = 8; string instantiability = 9; bool transitive = 10; string algorithm = 11; string analysis_world = 12; }
 message TaskRequest {
  string request_id = 1; string project = 2; string operation = 3; string selector = 4; string revision = 5;
@@ -51,6 +76,7 @@ message Terminal {
 message Delivery { string state = 1; uint32 projection_version = 2; uint64 returned = 3; uint64 offset = 4; optional uint64 total = 5; bool strict_rejected = 6; string output_format = 7; bool detail = 8; string operation = 9; uint64 max_output_bytes = 10; bool historical = 11; bool range_known = 12; ComparisonContext comparison = 13; }
 message ComparisonContext { string section = 1; string base = 2; string target = 3; string base_kind = 4; string target_kind = 5; string base_identity = 6; string target_identity = 7; }
 message TaskEvent { string task_id = 1; uint64 seq = 2; reserved 4; reserved "output"; oneof event { Progress progress = 3; Terminal terminal = 5; OutputRecord record = 6; } }
+message QueryFrame { oneof body { OutputRecord record = 1; Terminal terminal = 2; } }
 message TaskStatus { string task_id = 1; string state = 2; Terminal terminal = 3; uint64 last_seq = 4; string operation = 5; }
 message ManageRequest { string action = 1; }
 message ManageReply { string state = 1; uint32 active_tasks = 2; }

@@ -7,6 +7,17 @@ use std::{
     time::Instant,
 };
 
+/// A clock shared with local benchmark clients. Keep wall time out of overlap calculations.
+pub fn monotonic_ns() -> Option<u64> {
+    let mut value = std::mem::MaybeUninit::<libc::timespec>::uninit();
+    // SAFETY: clock_gettime initializes the timespec on success.
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, value.as_mut_ptr()) } != 0 {
+        return None;
+    }
+    let value = unsafe { value.assume_init() };
+    Some(value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64)
+}
+
 #[derive(Clone, Copy)]
 #[repr(usize)]
 pub enum Metric {
@@ -233,7 +244,7 @@ impl Drop for Timer {
         }
     }
 }
-fn thread_cpu() -> Option<u64> {
+pub(crate) fn thread_cpu() -> Option<u64> {
     let mut value = std::mem::MaybeUninit::<libc::timespec>::uninit();
     // SAFETY: successful clock_gettime initializes exactly one timespec. Only synchronous
     // intervals use this clock; async I/O may migrate between threads and stays wall-only.

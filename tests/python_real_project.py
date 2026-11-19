@@ -10,6 +10,7 @@ import pathlib
 import sys
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / 'scripts'))
 from cli_response import decode_response
+from diagnostic_log import daemon_records
 import re
 import sqlite3
 import subprocess
@@ -185,7 +186,7 @@ def run(args):
             with sqlite3.connect(home/'catalog.db') as db:
                 events = [json.loads(r[0]) for r in db.execute('SELECT body FROM events ORDER BY task,seq')]
                 (evidence/'events.json').write_text(json.dumps(events, ensure_ascii=False, indent=2)+'\n')
-            receipt['capture_timings'] = [json.loads(p.read_text()) for p in sorted((evidence/'timings').glob('capture-*.json'))]
+            receipt['capture_timings'] = [e for e in daemon_records(home) if e.get('phase') == 'capture_work']
             receipt['worker_metrics'] = [event['Progress'] for event in events if isinstance(event.get('Progress'), str) and event['Progress'].startswith('python_worker_memory ')]
             receipt['status'] = 'passed' if receipt['published_files'] == 615 and all(r['passed'] for r in audit) and all(q['exit_code'] == 0 and q['records'] > 0 for q in query_results.values()) else 'failed_semantic_audit'
             if receipt['dependency_partial_without_evidence'] or (args.scope == 'TEST' and not receipt['local_search_paths_resolved']):

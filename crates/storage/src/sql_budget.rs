@@ -278,12 +278,12 @@ impl<'a> Scope<'a> {
         id: &str,
         read: impl FnOnce(&ReadContext) -> Result<T>,
     ) -> Result<T> {
-        let (revision, _pin) = store.pin_revision(id, self.owner.budget.as_ref())?;
+        let (revision, pin) = store.pin_revision(id, self.owner.budget.as_ref())?;
         let path = store.home.join("revisions").join(id).join("facts.db");
         let result = (|| {
             let db = self.open_mode(&path, false, true)?;
             let reader = store.reader_from_connection(
-                revision,
+                RevisionLease::new(revision, pin),
                 db.inner,
                 None,
                 self.owner.budget.clone(),

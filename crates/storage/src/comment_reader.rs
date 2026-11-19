@@ -3,10 +3,10 @@ use super::*;
 use rusqlite::{Row, params_from_iter};
 
 /// Scope the VM charge to comment SQL, including FTS enumeration and ORDER BY before LIMIT.
-struct SqlBudget<'a>(&'a Connection);
+struct SqlBudget<'a>(&'a ReadContext);
 impl Drop for SqlBudget<'_> {
     fn drop(&mut self) {
-        let _ = self.0.progress_handler(0, None::<fn() -> bool>);
+        self.0.restore_cancellation();
     }
 }
 fn range(row: &Row<'_>) -> Result<CommentRange> {
@@ -63,7 +63,14 @@ impl ReadContext {
     /// The owner supplies its existing task token; SQL does not create a new cancellation state.
     pub fn with_cancellation(mut self, check: Arc<CancellationCheck>) -> Self {
         self.cancellation = Some(check);
+        self.restore_cancellation();
         self
+    }
+    fn restore_cancellation(&self) {
+        let check = self.cancellation.clone();
+        let _ = self
+            .connection
+            .progress_handler(512, check.map(|check| move || check()));
     }
     fn comment_cancelled(&self) -> bool {
         self.cancellation.as_ref().is_some_and(|check| check())
@@ -91,7 +98,7 @@ impl ReadContext {
                 }),
             )?;
         }
-        Ok(SqlBudget(&self.connection))
+        Ok(SqlBudget(self))
     }
     fn admit_comment_payload(&self, bytes: i64) -> Result<()> {
         let bytes = u64::try_from(bytes).map_err(|_| invalid())?;

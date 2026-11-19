@@ -10,7 +10,7 @@ java_warm_workers = true # 复用健康 worker/isolate，不表示 Native 冷热
 java_signature_cache = true
 
 [limits]
-max_workers = 2 # 顶层 worker 槽位，子进程并发另有固定上限
+max_workers = 1 # 全部项目合计的索引任务槽位
 max_worker_memory_bytes = 268435456 # 默认 256 MiB；项目申请不得超过此上限
 max_total_worker_memory_bytes = 4294967296
 

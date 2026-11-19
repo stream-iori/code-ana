@@ -24,7 +24,7 @@ DDD 中的核心/支撑说的是业务价值，限界上下文说的是语言和
 | 边界 | DDD 定位与负责的规则 | 当前承接 | 对外契约与不得承担的职责 |
 |---|---|---|---|
 | B1 Agent 交互契约 | 核心；能力发现、合法调用、结果含义、公开投影与交付语义 | cli；daemon 接入；query preflight；model 能力/结果类型；application output | 消费各域权威能力与结果，交付准确 help/text/导出；不重判语言绑定、实际提交或任务终态。先作核心交互模块，不要求独立数据库或服务 |
-| B2 项目知识构建 | 核心候选上下文；输入/基线、分析 world、归属替换、事实/绑定/覆盖、质量与候选可发布性 | application index_plan/indexing/index_execution；语言模型/提取器；部分 staging completion | 产生候选内容、质量与范围，委托 B6 提交；不让 worker 自行切 head，不把通用任务状态当分析质量 |
+| B2 项目知识构建 | 核心候选上下文；输入/基线、分析 world、归属替换、事实/绑定/覆盖、质量与候选可发布性 | application index_plan/indexing/indexing/execution；语言模型/提取器；部分 staging completion | 产生候选内容、质量与范围，委托 B6 提交；不让 worker 自行切 head，不把通用任务状态当分析质量 |
 | B3 代码知识求解 | 核心候选上下文；目标解析、结构/关系/派发/路径/聚合/代码差异及证据边界 | query；application QueryService 的图查询部分；HistoryService.diff | 消费固定知识/来源，返回类型化答案与证据；不触发编译器补答案，不承担 GC/恢复/引用删除策略 |
 | B4 分析输入与就绪 | 支撑候选上下文；输入清单、有效配置、语言工作区、依赖/工具链条件、可信降级 | config；application inputs/语言输入/doctor；CLI 本地准备入口 | 交付冻结输入或就绪/缺口事实；不自动编译目标项目，准备完成不等于语义完整或索引生效 |
 | B5 分析运行控制 | 支撑候选上下文；任务身份/幂等、准入、排队、预算/用量、取消、watch 和服务运行 | TaskService/TaskContext/scheduler/worker supervisor；daemon | 交付执行事实和控制效果；不重判绑定，不用取消或非零退出推翻 B6 的实际提交 |

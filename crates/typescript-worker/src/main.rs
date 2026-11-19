@@ -12,6 +12,8 @@ use std::{os::fd::AsRawFd, path::PathBuf, time::Duration};
 struct Args {
     #[arg(long)]
     fd: Option<i32>,
+    #[arg(long, hide = true)]
+    diagnostics_fd: Option<i32>,
     #[command(flatten)]
     preparation: codeana_typescript_worker::preparation::PreparationArgs,
     #[arg(long)]
@@ -57,6 +59,8 @@ fn source(name: &str, content: Vec<u8>, publish: bool) -> p::FrozenFile {
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<()> {
     let args = Args::parse();
+    // SAFETY: the daemon exclusively transfers the optional diagnostic descriptor.
+    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
     let sdk = args.sdk.clone();
     let allow_fixture = args.dev_abi_fixture;
     let mut owner = Owner::spawn(move || Native::load_with_fixture(&sdk, allow_fixture)).await?;

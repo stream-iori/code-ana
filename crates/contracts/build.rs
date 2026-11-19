@@ -1,5 +1,5 @@
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let mut files = ["hello", "task", "worker", "graph"]
+    let mut files = ["hello", "task", "worker", "graph", "worker_diagnostics"]
         .map(|s| format!("../../proto/codeana/v1/{s}.proto"))
         .to_vec();
     files.push("../../proto/codeana/typescript/v1/analysis.proto".into());
@@ -11,6 +11,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .boxed("codeana.worker.v1.Discover.config.typescript")
         .boxed("codeana.worker.v1.Discover.analysis_grant")
         .type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
+        .type_attribute(
+            "codeana.v1.QueryBatchRequest",
+            "#[serde(default, deny_unknown_fields)]",
+        )
+        .type_attribute(
+            "codeana.v1.QueryBatchBranch",
+            "#[serde(default, deny_unknown_fields)]",
+        )
+        .type_attribute(
+            "codeana.v1.QueryBatchJoin",
+            "#[serde(default, deny_unknown_fields)]",
+        )
         .field_attribute(
             "codeana.worker.v1.SourceUnit.auxiliary",
             "#[serde(default)]",

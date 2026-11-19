@@ -100,7 +100,9 @@ def rust_violations(path, source):
         failures.append('service implementation cannot depend on Engine')
     if application and re.search(r'\b(?:ExecutionPolicy|index_rust|index_python|index_prepared|JavaAttempt|RustAttempt)\b', code):
         failures.append('language combinations cannot select a separate index executor')
-    if filename in ('indexing.rs', 'index_execution.rs', 'rust_inputs.rs'):
+    path = pathlib.Path(path).as_posix()
+    index_sources = {'crates/application/src/indexing.rs', 'crates/application/src/rust_inputs.rs'}
+    if path in index_sources or path.startswith('crates/application/src/indexing/'):
         if re.search(r'\b(?:Engine|Store|TaskRepository)\b|\.\s*jobs\b', code):
             failures.append('index receives task context and index ports, not the global runtime/store')
     if filename in ('history.rs', 'reports.rs', 'worker_service.rs', 'query_service.rs'):

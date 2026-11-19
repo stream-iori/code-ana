@@ -1,6 +1,6 @@
 # Rust 源码分析
 
-> worker 25 正在迁移：Discover 使用互斥配置并在解码前拒绝重复变体。此前 worker 24 的产品、Native 与分发回执不代表本次协议验收；当前进度见 [当前实现](../current-state.md)。
+> 现行协议见 [公共契约](../contracts.md#现行版本)，本机验收见 [当前实现](../current-state.md)。
 
 统一入口 `index --prepare` 支持同仓库的多个独立 Cargo workspace，默认仍 offline/locked；拿不到可信依赖图时仅提供文件/文本及明确缺口，不伪造 crate/cfg。原导出器保持，见 [统一输入准备](inputs.md)。
 

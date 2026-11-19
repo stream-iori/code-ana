@@ -19,6 +19,8 @@ use tokio::net::UnixStream;
 struct Args {
     #[arg(long)]
     fd: i32,
+    #[arg(long, hide = true)]
+    diagnostics_fd: Option<i32>,
 }
 
 struct Stop(Arc<AtomicBool>);
@@ -491,6 +493,8 @@ fn main() -> Result<()> {
 
 async fn run() -> Result<()> {
     let args = Args::parse();
+    // SAFETY: the daemon exclusively transfers the optional diagnostic descriptor.
+    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
     ensure!(args.fd >= 3, "DEDICATED_FD_REQUIRED");
     // SAFETY: the supervisor exclusively transfers this owned IPC descriptor.
     let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(args.fd) };

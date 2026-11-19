@@ -30,6 +30,7 @@ pub(super) struct LaunchSpec<'a> {
     pub manifest: &'a Manifest,
     pub inputs: crate::supervisor::InputLease,
     pub publication: Publication<'a>,
+    pub diagnostics: Option<&'a crate::worker_diagnostics::Incoming>,
 }
 pub(super) struct Publication<'a> {
     pub previous: &'a [SourceUnit],
@@ -62,7 +63,11 @@ struct ScratchLease {
 use codeana_contracts::{envelope, map, worker as w, worker::envelope::Body};
 use codeana_model::*;
 use codeana_worker_runtime::write_frame_with_budget;
-use std::{os::fd::AsRawFd, path::Path, time::Duration};
+use std::{
+    os::fd::{AsRawFd, FromRawFd, OwnedFd},
+    path::Path,
+    time::Duration,
+};
 use tokio::{net::UnixStream, process::Command};
 use tokio_util::sync::CancellationToken;
 // A Java Ack also releases the native task and atomically persists bounded derived
@@ -159,6 +164,41 @@ pub struct AnalysisBinding {
     pub instance: String,
 }
 
+struct AttemptLog {
+    trace: codeana_contracts::diagnostics::Trace,
+    clock: codeana_contracts::diagnostics::Clock,
+    memory: std::sync::Arc<std::sync::Mutex<MemoryUsage>>,
+    backend: AnalysisBackend,
+    unit: Option<String>,
+    attempt: String,
+    outcome: &'static str,
+}
+
+impl Drop for AttemptLog {
+    fn drop(&mut self) {
+        let (group, rss, peak) = {
+            let memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
+            (
+                memory.process_group,
+                memory.rss_bytes,
+                memory.peak_rss_bytes,
+            )
+        };
+        self.trace.event(
+            "worker_attempt",
+            Some("analyze"),
+            self.clock,
+            serde_json::json!({
+                "backend": self.backend.as_str(), "unit": self.unit, "attempt": self.attempt,
+                "process_group": group, "outcome": self.outcome,
+                "rss_scope": "process_group", "rss_bytes": (rss > 0).then_some(rss),
+                "peak_rss_bytes": (peak > 0).then_some(peak),
+                "physical_io_bytes": null, "os_schedule_wait_ns": null,
+            }),
+        );
+    }
+}
+
 pub struct Worker {
     previous_sources: Vec<SourceUnit>,
     publication_modules: Vec<String>,
@@ -172,6 +212,7 @@ pub struct Worker {
     process_group: u32,
     command: String,
     ipc: UnixStream,
+    diagnostic_peer: Option<std::sync::Arc<crate::worker_diagnostics::Peer>>,
     frame_reader: codeana_worker_runtime::FrameReader,
     logs: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     log_task: tokio::task::JoinHandle<()>,
@@ -245,6 +286,9 @@ fn signal_monitored_group(pid: u32, enabled: &std::sync::Mutex<bool>) {
 
 impl Drop for Worker {
     fn drop(&mut self) {
+        if let Some(peer) = &self.diagnostic_peer {
+            peer.closed.cancel();
+        }
         *self.group_signals.lock().unwrap() = false;
         if let Some((grant, coordinator)) = &self.analysis {
             let _ = coordinator.lock().unwrap().lost_grant(grant);
@@ -363,6 +407,7 @@ impl Worker {
             manifest,
             inputs,
             publication,
+            diagnostics,
         } = spec;
         crate::supervisor::admit_launch()?;
         let host = analysis
@@ -418,6 +463,32 @@ impl Worker {
             }
         });
         let mut cmd = Command::new(&binary);
+        let diagnostic_pair = diagnostics.and_then(|_| {
+            let result = (|| -> std::io::Result<_> {
+                let (parent, child) = std::os::unix::net::UnixStream::pair()?;
+                parent.set_nonblocking(true)?;
+                // Keep the source clear of both destination slots during exec setup.
+                let duplicate = unsafe { libc::fcntl(child.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
+                if duplicate < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok((parent, unsafe { OwnedFd::from_raw_fd(duplicate) }))
+            })();
+            result
+                .inspect_err(|_| {
+                    codeana_contracts::diagnostics::current().event(
+                        "worker_diagnostic_unavailable",
+                        None,
+                        codeana_contracts::diagnostics::Clock::start(),
+                        serde_json::json!({"reason":"socket"}),
+                    );
+                })
+                .ok()
+        });
+        let diagnostic_fd = diagnostic_pair.as_ref().map(|(_, fd)| fd.as_raw_fd());
+        if diagnostic_fd.is_some() {
+            cmd.args(["--diagnostics-fd", "4"]);
+        }
         if let Some(fixtures) = fixtures {
             cmd.arg("--fixtures").arg(fixtures);
         }
@@ -441,6 +512,11 @@ impl Worker {
                     return Err(std::io::Error::last_os_error());
                 }
                 if libc::fcntl(3, libc::F_SETFD, 0) < 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                if let Some(diagnostic_fd) = diagnostic_fd
+                    && libc::dup2(diagnostic_fd, 4) < 0
+                {
                     return Err(std::io::Error::last_os_error());
                 }
                 Ok(())
@@ -468,6 +544,29 @@ impl Worker {
             "",
         ))?;
         let pid = child.id().context("WORKER_PID_REQUIRED")?;
+        let diagnostic_peer = diagnostic_pair.and_then(|(socket, _)| {
+            let peer = std::sync::Arc::new(crate::worker_diagnostics::Peer::new(
+                pid,
+                backend.as_str(),
+                codeana_contracts::diagnostics::safe_id(&unit),
+            ));
+            let offered = diagnostics.expect("configured endpoint").try_send(
+                crate::worker_diagnostics::Connection {
+                    socket,
+                    peer: peer.clone(),
+                },
+            );
+            if offered.is_err() {
+                codeana_contracts::diagnostics::current().event(
+                    "worker_diagnostic_unavailable",
+                    None,
+                    codeana_contracts::diagnostics::Clock::start(),
+                    serde_json::json!({"reason":"admission", "pid":pid}),
+                );
+                return None;
+            }
+            Some(peer)
+        });
         let inputs = std::sync::Arc::new(inputs);
         let stderr = child.stderr.take();
         let child = crate::supervisor::Process::new(child, pid, inputs.clone());
@@ -487,9 +586,11 @@ impl Worker {
         let logs = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let captured = logs.clone();
         let phase_memory = memory.clone();
+        let diagnostic_trace = codeana_contracts::diagnostics::current();
         let log_task = tokio::spawn(async move {
             use tokio::io::AsyncReadExt;
             let mut buf = [0u8; 1024];
+            let mut reported_unavailable = false;
             while let Ok(n) = stderr.read(&mut buf).await {
                 if n == 0 {
                     break;
@@ -499,6 +600,16 @@ impl Worker {
                 let excess = tail.len().saturating_sub(4096);
                 tail.drain(..excess);
                 phase_memory.lock().unwrap().observe_phase(&tail);
+                if !reported_unavailable
+                    && tail
+                        .windows(b"CODEANA_WORKER_DIAGNOSTIC_UNAVAILABLE".len())
+                        .any(|line| line == b"CODEANA_WORKER_DIAGNOSTIC_UNAVAILABLE")
+                {
+                    reported_unavailable = true;
+                    diagnostic_trace.event("worker_diagnostic_unavailable", None,
+                        codeana_contracts::diagnostics::Clock::start(),
+                        serde_json::json!({"backend":backend.as_str(), "worker_pid":pid, "reason":"client"}));
+                }
             }
         });
         let memory_exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -601,6 +712,7 @@ impl Worker {
             logs,
             log_task,
             ipc,
+            diagnostic_peer,
             frame_reader: codeana_worker_runtime::FrameReader::default(),
             attempt: new_id("attempt"),
             context: BuildContext::new(
@@ -804,6 +916,11 @@ impl Worker {
         Ok(worker)
     }
     async fn send(&mut self, body: Body) -> Result<()> {
+        if matches!(body, Body::Hello(_) | Body::Analyze(_))
+            && let Some(peer) = &self.diagnostic_peer
+        {
+            peer.bind(&self.attempt, codeana_contracts::diagnostics::current());
+        }
         let budget = self
             .analysis
             .as_ref()
@@ -949,6 +1066,15 @@ impl Worker {
                 let mut full = full;
                 for retry in 0..2 {
                     self.attempt = new_id("attempt");
+                    let mut attempt_log = codeana_contracts::diagnostics::detailed().then(|| AttemptLog {
+                        trace: codeana_contracts::diagnostics::current(),
+                        clock: codeana_contracts::diagnostics::Clock::start(),
+                        memory: self.memory.clone(),
+                        backend: self.context.backend(),
+                        unit: codeana_contracts::diagnostics::safe_id(&self.context.unit),
+                        attempt: self.attempt.clone(),
+                        outcome: "interrupted",
+                    });
                     let baseline_summary_json=if full { Vec::new() } else { old.map(serde_json::to_vec).transpose()?.unwrap_or_default() };
                     let deadline_ms=if let Some((grant,coordinator))=&self.analysis { coordinator.lock().unwrap().host(grant.language)?.remaining_millis().map_err(DomainError::analysis)?.unwrap_or(0) } else { 0 };
                     self.send(Body::Analyze(w::Analyze {
@@ -966,6 +1092,9 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
                         Body::Replan(replan) if retry == 0 && !full => {
                             self.accept_analysis_receipt(replan.analysis_usage.as_ref(),false,false)?;
                             full = true;
+                            if let Some(attempt) = &mut attempt_log {
+                                attempt.outcome = "replan";
+                            }
                             continue;
                         }
                         _ => bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::ExpectedResultBegin, "")),
@@ -994,7 +1123,11 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
                                     _=cancel.cancelled()=>bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled,"")),
                                     sent=sink.send(codeana_graph_io::stream::GraphStreamEvent::VerifiedEnd(verified))=>sent.map_err(|_| anyhow::anyhow!(codeana_model::DomainError::new(codeana_model::ErrorCode::CandidateStreamClosed,"")))?,
                                 }
-                                eprintln!("codeana-stream {}",serde_json::to_string(&sink.metrics.summary())?);
+                                if let Some(attempt) = &mut attempt_log {
+                                    attempt.outcome = "ok";
+                                    attempt.trace.event("stream_metrics", None, attempt.clock,
+                                        serde_json::to_value(sink.metrics.summary())?);
+                                }
                                 return Ok(r);
                             }
                             _ => bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::UnexpectedResultMessage, "")),
@@ -1361,6 +1494,7 @@ mod tests {
             process_group: group,
             command: "test".into(),
             ipc,
+            diagnostic_peer: None,
             frame_reader: Default::default(),
             logs: Default::default(),
             log_task: tokio::spawn(std::future::pending::<()>()),

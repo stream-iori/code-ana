@@ -101,7 +101,7 @@ impl Store {
                 units: vec![],
             }),
         };
-        let before = old.as_ref().map(|r| &r.revision).unwrap_or(&empty);
+        let before = old.as_ref().map_or(&empty, SourceContext::revision);
         let plan = if let Some(context) = context {
             UnitMergePlan::new_with_budget(before, &revision, updates, context)?
         } else {
@@ -751,9 +751,21 @@ impl Store {
                 "statistics_finalize".into(),
                 started.elapsed().as_millis() as u64,
             );
+            drop(db);
+            started = std::time::Instant::now();
+            crate::source_positions::stage(
+                &scope,
+                directory.path(),
+                &revision.manifest,
+                baseline.as_ref(),
+                context,
+            )?;
+            phase_ms.insert(
+                "source_positions".into(),
+                started.elapsed().as_millis() as u64,
+            );
             summary.phase_ms = phase_ms;
             check()?;
-            drop(db);
             Ok(StagedCandidate {
                 directory,
                 revision,

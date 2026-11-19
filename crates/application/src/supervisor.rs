@@ -188,11 +188,13 @@ fn reap_loop() {
                 }
             }
         }
+        let snapshot_cutoff = registry.next;
         drop(registry);
         let groups = runtime.block_on(live_groups());
         let mut registry = reaper.registry.lock().unwrap();
         let mut done = Vec::new();
-        for (id, pending) in &mut registry.pending {
+        // Registrations made during the snapshot need the next stop and inspection cycle.
+        for (id, pending) in registry.pending.range_mut(..snapshot_cutoff) {
             #[cfg(test)]
             if pending
                 .fault

@@ -203,6 +203,9 @@ impl FrameReader {
         }
         drop(_wait);
         let result = decode_frame(bytes);
+        if let Ok(frame) = &result {
+            crate::diagnostics::received(frame);
+        }
         self.reset();
         result
     }
@@ -267,6 +270,7 @@ pub async fn write_frame_with_budget<W: AsyncWrite + Unpin>(
         output.write_all(&bytes).await?;
     }
     output.flush().await?;
+    crate::diagnostics::sent(frame);
     Ok(())
 }
 

@@ -12,7 +12,35 @@ impl Store {
         max_age_days: u64,
         max_bytes: u64,
     ) -> Result<GcResult> {
-        let mut guard = self.coord.lock().unwrap();
+        let clock = Clock::start();
+        let trace = diagnostics::current();
+        let result = self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
+            self.gc_locked(guard, execute, project, keep, max_age_days, max_bytes)
+        });
+        let record = match &result {
+            Ok((result, evicted)) => serde_json::json!({
+                "execute": execute, "outcome": "ok", "revisions": result.revisions.len(),
+                "blobs": result.blobs.len(), "expired": result.expired_objects.len(),
+                "retained_graph_bytes": result.retained_graph_bytes, "evicted_connections": evicted,
+            }),
+            Err(error) => serde_json::json!({
+                "execute": execute, "outcome": "failed",
+                "code": diagnostics::safe_id(diagnostics::error_code(error)),
+            }),
+        };
+        trace.event("gc", None, clock, record);
+        result.map(|(result, _)| result)
+    }
+
+    fn gc_locked(
+        &self,
+        guard: &mut Coordination,
+        execute: bool,
+        project: Option<&str>,
+        keep: usize,
+        max_age_days: u64,
+        max_bytes: u64,
+    ) -> Result<(GcResult, usize)> {
         // A task may take up to one hour. Keep its staged bytes for another hour,
         // then let ordinary reachability reclaim abandoned captures.
         guard
@@ -184,8 +212,10 @@ impl Store {
             }
         }
         blobs.sort();
+        let mut evicted = 0;
         if execute {
             for id in &removals {
+                evicted += self.evict_query_readers(Some(id));
                 let tx = c.transaction()?;
                 tx.execute(
                     "INSERT OR IGNORE INTO cleanup_pending(kind,id,created) VALUES('revision',?,?)",
@@ -206,15 +236,18 @@ impl Store {
                 std::fs::remove_file(self.home.join("blobs").join(h))?;
             }
         }
-        Ok(GcResult {
-            execute,
-            protected,
-            revisions: removals,
-            blobs,
-            expired_objects: expired,
-            retained_graph_bytes: retained_bytes,
-            budget_unmet: max_bytes > 0 && retained_bytes > max_bytes,
-        })
+        Ok((
+            GcResult {
+                execute,
+                protected,
+                revisions: removals,
+                blobs,
+                expired_objects: expired,
+                retained_graph_bytes: retained_bytes,
+                budget_unmet: max_bytes > 0 && retained_bytes > max_bytes,
+            },
+            evicted,
+        ))
     }
     pub fn recover(&self, execute: bool) -> Result<RecoveryResult> {
         let _guard = self.coord.lock().unwrap();
@@ -231,6 +264,7 @@ impl Store {
             );
             pending.push(id.clone());
             if execute {
+                self.evict_query_readers(Some(&id));
                 let path = self.home.join("revisions").join(&id);
                 if path.exists() {
                     std::fs::remove_dir_all(path)?;
@@ -258,6 +292,9 @@ impl Store {
                 if !known {
                     orphan.push(format!("{dir}/{id}"));
                     if execute {
+                        if dir == "revisions" {
+                            self.evict_query_readers(Some(&id));
+                        }
                         if e.file_type()?.is_dir() {
                             std::fs::remove_dir_all(e.path())?;
                         } else {

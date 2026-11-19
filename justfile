@@ -24,6 +24,9 @@ worker: build java-native
 smoke:
   ./scripts/smoke.sh
 
+check-docs:
+  python3 scripts/check-docs.py
+
 # Rust product checks; no JDK required.
 check-architecture:
   python3 scripts/check-architecture.py
@@ -31,6 +34,7 @@ check-architecture:
   python3 tests/backend_gate_tests.py
 
 test-rust:
+  just check-docs
   just check-architecture
   python3 scripts/generate-compact-schema.py --check
   cargo fmt --all -- --check
@@ -38,6 +42,8 @@ test-rust:
   cargo build --workspace --locked
   python3 tests/rust_graph_e2e.py
   python3 tests/cli_contract_e2e.py
+  python3 tests/query_batch_e2e.py
+  python3 tests/diagnostics_profile_tests.py
   python3 tests/rust_language_e2e.py
   python3 tests/rust_comment_e2e.py
   python3 tests/rust_dogfood_tests.py

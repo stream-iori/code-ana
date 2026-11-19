@@ -23,8 +23,8 @@ class Boundaries(unittest.TestCase):
         for source in ['enum ExecutionPolicy { Java, Prepared }', 'self.index_rust(request)',
                        'self.index_python(request)', 'self.index_prepared(request)',
                        'struct JavaAttempt {}', 'struct RustAttempt {}']:
-            self.assertTrue(architecture.rust_violations('crates/application/src/index_execution.rs', source), source)
-        self.assertFalse(architecture.rust_violations('crates/application/src/index_execution.rs', 'self.index_units(request);'))
+            self.assertTrue(architecture.rust_violations('crates/application/src/indexing/execution.rs', source), source)
+        self.assertFalse(architecture.rust_violations('crates/application/src/indexing/execution.rs', 'self.index_units(request);'))
 
     def test_production_delivery_cannot_drop_or_forge_unit_provenance(self):
         path='crates/application/src/indexing.rs'
@@ -48,9 +48,11 @@ class Boundaries(unittest.TestCase):
         self.assertTrue(architecture.rust_violations('reports.rs','impl Engine { fn report(&self) {} }'))
 
     def test_index_and_service_cannot_reach_other_tasks_or_the_raw_store(self):
-        for source in ['self.jobs.lock()', 'let store: Store;', 'let repository: Arc<dyn TaskRepository>;']:
-            self.assertTrue(architecture.rust_violations('indexing.rs',source))
-        self.assertFalse(architecture.rust_violations('indexing.rs','self.task.event(id, event); self.index.publish(candidate);'))
+        for path in ['indexing.rs', 'indexing/execution.rs', 'indexing/nested/helper.rs', 'rust_inputs.rs']:
+            path = 'crates/application/src/' + path
+            for source in ['self.jobs.lock()', 'let store: Store;', 'let repository: Arc<dyn TaskRepository>;']:
+                self.assertTrue(architecture.rust_violations(path, source), (path, source))
+            self.assertFalse(architecture.rust_violations(path, 'self.task.event(event); self.index.publish(candidate);'))
         self.assertTrue(architecture.rust_violations('ports.rs','trait IndexBaselineReader: SourceContext { fn rust_baseline_summary(); }'))
 
     def test_a_language_unit_cannot_start_or_prepare_another_language(self):
@@ -60,7 +62,7 @@ class Boundaries(unittest.TestCase):
         self.assertFalse(architecture.rust_violations('java.rs','prepare_captured_inputs(capture);'))
 
     def test_only_the_real_factory_launches_workers_and_only_the_owner_calls_it(self):
-        for path in ['crates/application/src/index_execution.rs', 'crates/application/src/nested/worker_service.rs']:
+        for path in ['crates/application/src/indexing/execution.rs', 'crates/application/src/nested/worker_service.rs']:
             for source in ['Alias::start_language(spec).await;', 'worker.rediscover(input).await;', 'let launch = Alias::start_language; launch(spec).await;']:
                 self.assertTrue(architecture.rust_violations(path,source), (path,source))
         for source in ['Alias::start_language(spec).await;', 'worker.rediscover(input).await;', 'let launch = Alias::start_language; launch(spec).await;']:

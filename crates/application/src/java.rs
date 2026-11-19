@@ -181,7 +181,9 @@ struct JavaToolchain {
 
 pub fn prepare(c: &Capture, user: &UserConfig, user_home: &Path) -> Result<PreparedJava> {
     let bundle = prepare_bundle()?;
-    let inputs = prepare_captured_inputs(c, user)?;
+    let inputs = codeana_contracts::diagnostics::measure("java_source_copy", || {
+        prepare_captured_inputs(c, user)
+    })?;
     let modules: Vec<_> = c
         .effective
         .config
@@ -189,7 +191,9 @@ pub fn prepare(c: &Capture, user: &UserConfig, user_home: &Path) -> Result<Prepa
         .iter()
         .filter(|m| m.language == "java")
         .collect();
-    let toolchain = prepare_toolchain(user, &modules)?;
+    let toolchain = codeana_contracts::diagnostics::measure("java_jdk_hash", || {
+        prepare_toolchain(user, &modules)
+    })?;
     let contexts = prepare_contexts(c, &inputs.input, modules)?;
     let config = prepare_config(
         c,

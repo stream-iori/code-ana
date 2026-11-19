@@ -1,7 +1,27 @@
 //! Narrow read capabilities over a fixed revision; no SQL or process dependencies.
 use crate::*;
 use std::collections::BTreeMap;
+pub struct VerifiedSource(Vec<u8>);
+impl VerifiedSource {
+    pub fn verify(bytes: Vec<u8>, hash: &str, mismatch: DomainError) -> Result<Self, DomainError> {
+        if source_metrics::hash(&bytes) != hash {
+            return Err(mismatch);
+        }
+        Ok(Self(bytes))
+    }
+    pub fn into_bytes(self) -> Vec<u8> {
+        self.0
+    }
+}
+
 pub trait SourceContext {
+    fn source_positions(
+        &self,
+        _source: &SourceUnit,
+        _text: &str,
+    ) -> Result<Option<SourcePositions>, DomainError> {
+        Ok(None)
+    }
     fn resource_budget(&self) -> Option<&ResourceBudget> {
         None
     }
@@ -100,11 +120,6 @@ pub trait GraphAccess: SourceContext {
             .collect())
     }
     fn select(&self, filter: &FactFilter) -> Result<Vec<Fact>, DomainError>;
-}
-pub trait SourceLocator: SourceContext {
-    fn source_span(&self, entity: &Fact) -> Result<Option<Span>, DomainError> {
-        Ok(entity.span.clone())
-    }
 }
 pub trait AnnotationReader: GraphAccess {
     fn annotation_context(&self, direct: &Fact) -> Result<AnnotationContext, DomainError> {
@@ -243,17 +258,15 @@ pub trait DependencyReader: GraphAccess {
 }
 /// Composite capability used only by the query dispatcher.
 pub trait GraphReader:
-    SourceQueryReader + AnnotationQueryReader + OverviewReader + DependencyReader
+    GraphAccess + AnnotationQueryReader + OverviewReader + DependencyReader
 {
 }
-impl<T: GraphAccess + SourceLocator + AnnotationReader + OverviewReader + DependencyReader + ?Sized>
-    GraphReader for T
+impl<T: GraphAccess + AnnotationReader + OverviewReader + DependencyReader + ?Sized> GraphReader
+    for T
 {
 }
 pub trait AnnotationQueryReader: GraphAccess + AnnotationReader {}
 impl<T: GraphAccess + AnnotationReader + ?Sized> AnnotationQueryReader for T {}
-pub trait SourceQueryReader: GraphAccess + SourceLocator {}
-impl<T: GraphAccess + SourceLocator + ?Sized> SourceQueryReader for T {}
 
 /// Budget attachment for FILES operations, without granting semantic graph capabilities.
 pub struct BudgetedSource<'a> {

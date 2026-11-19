@@ -32,7 +32,7 @@ async fn main() -> Result<()> {
         root.join("tests/fixtures/java-native/base/.code-ana/config.toml"),
         project.join(".code-ana/config.toml"),
     )?;
-    let engine = Engine::new(&home, None)?;
+    let engine = Engine::new(&home, None, new_id("generation"))?;
     let store = codeana_storage::Store::open(&home)?;
     let mut previous = Vec::new();
     let mut first_revision = String::new();
@@ -44,14 +44,16 @@ async fn main() -> Result<()> {
                 "class Use {{ static {{ int local={value}; java.util.function.IntSupplier fn=()->local; fn.getAsInt(); }} int run(){{ return {value}; }} }}"
             ),
         )?;
-        let id = engine.submit(Request {
-            request_id: new_id("smoke").into(),
-            project: project.to_string_lossy().into(),
-            operation: codeana_model::Operation::Index,
-            full: round != 1,
-            deadline_seconds: 150,
-            ..Default::default()
-        })?;
+        let id = engine
+            .submit(Request {
+                request_id: new_id("smoke").into(),
+                project: project.to_string_lossy().into(),
+                operation: codeana_model::Operation::Index,
+                full: round != 1,
+                deadline_seconds: 150,
+                ..Default::default()
+            })
+            .await?;
         let terminal = tokio::time::timeout(Duration::from_secs(160), async {
             loop {
                 if let Some(result) = engine.task(&id)?.result {

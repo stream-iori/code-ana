@@ -1,5 +1,6 @@
 //! Fixed-context graph/text queries and frozen-page delivery; no maintenance commands.
 use super::*;
+use codeana_query::{SourceLocation, SourceReader};
 #[derive(Clone)]
 pub(super) struct QueryService {
     store: Store,
@@ -65,31 +66,20 @@ impl QueryService {
                     inner: &raw_reader,
                     budget: &budget,
                 };
-                if req.operation == codeana_model::Operation::SearchText {
+                let source = SourceReader {
+                    locate: &|_| frozen_source(cancel),
+                    read: &|unit, location| read_source(&self.store, unit, location, cancel),
+                };
+                if req.operation == Operation::SearchText {
                     return self.history.text_page(
                         req,
                         &reader,
-                        &|s| {
-                            ensure!(
-                                !cancel.is_cancelled(),
-                                codeana_model::DomainError::new(
-                                    codeana_model::ErrorCode::Cancelled,
-                                    ""
-                                )
-                            );
-                            self.store.blob_bounded(&s.hash, s.size)
-                        },
+                        &|unit| source.bytes(unit),
                         vec![],
                         cancel,
                     );
                 }
-                let out = codeana_query::run_files(&reader, req, &|s| {
-                    ensure!(
-                        !cancel.is_cancelled(),
-                        codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-                    );
-                    self.store.blob_bounded(&s.hash, s.size)
-                })?;
+                let out = codeana_query::run_files_verified(&reader, req, source)?;
                 ensure!(
                     !cancel.is_cancelled(),
                     codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
@@ -97,9 +87,7 @@ impl QueryService {
                 return self.history.page(req, &project, out, vec![]);
             }
         }
-        let id = if req.revision.is_empty() {
-            self.store.latest(&project, &checkout)?
-        } else if let Some(id) = req.revision.strip_prefix("snapshot:") {
+        let requested = if let Some(id) = req.revision.strip_prefix("snapshot:") {
             let s: history::Snapshot = match self
                 .store
                 .object_budgeted("snapshot", id, &project, &budget)
@@ -127,69 +115,154 @@ impl QueryService {
         } else {
             req.revision.clone()
         };
-        let reader = match self.store.read_budgeted(&id, budget.clone()) {
-            Ok(reader) => reader,
+        let lease = match timings::query_phase("pin_revision", || {
+            self.store
+                .pin_query_revision(&project, &checkout, &requested, &budget)
+        }) {
+            Ok(lease) => lease,
             Err(e) if resource_error(&e) => {
+                let refs = (!requested.is_empty())
+                    .then(|| requested.clone())
+                    .into_iter()
+                    .collect();
                 return self
                     .history
-                    .resource_page(req, &project, &id, &budget, vec![id.clone()]);
+                    .resource_page(req, &project, &requested, &budget, refs);
             }
             Err(e) => return Err(e),
         };
-        let token = cancel.clone();
-        let reader = reader.with_cancellation(Arc::new(move || token.is_cancelled()));
-        ensure!(
-            reader.revision().project == project,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::ProjectMismatch, "")
-        );
+        let id = lease.revision().id.to_string();
+        let trace = codeana_contracts::diagnostics::current()
+            .revision(&id)
+            .world(&req.world);
+        trace.sync(|| {
+            let token = cancel.clone();
+            let reader = match timings::query_phase("open_reader", || {
+                self.store.read_query_lease(
+                    lease,
+                    budget.clone(),
+                    Arc::new(move || token.is_cancelled()),
+                )
+            }) {
+                Ok(reader) => reader,
+                Err(e) if resource_error(&e) => {
+                    return self.history.resource_page(
+                        req,
+                        &project,
+                        &id,
+                        &budget,
+                        vec![id.clone()],
+                    );
+                }
+                Err(e) => return Err(e),
+            };
+            self.read_graph(req, root, &project, id, &reader, cancel)
+                .inspect_err(|error| {
+                    if !cancel.is_cancelled() && !resource_error(error) {
+                        reader.discard_query_connection();
+                    }
+                })
+        })
+    }
+    fn read_graph(
+        &self,
+        req: &Request,
+        root: &Path,
+        project: &str,
+        id: String,
+        reader: &codeana_storage::ReadContext,
+        cancel: &CancellationToken,
+    ) -> Result<TaskResult> {
         let guarded = CancelableReader {
-            inner: &reader,
+            inner: reader,
             cancel,
         };
         if req.operation == codeana_model::Operation::SearchCode && req.search_in == SearchIn::Names
         {
             return self
                 .history
-                .search_page(req, &project, &guarded, vec![id], cancel);
+                .search_page(req, project, &guarded, vec![id], cancel);
         }
-        let source = |s: &SourceUnit| -> Result<Vec<u8>> {
-            ensure!(
-                !cancel.is_cancelled(),
-                codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-            );
-            if req.revision.is_empty() {
-                let p = root.join(&s.path);
-                let real = p.canonicalize()?;
-                ensure!(
-                    real.starts_with(root),
-                    codeana_model::DomainError::new(codeana_model::ErrorCode::SourceEscape, "")
-                );
-                let b = codeana_config::bounded_read(
-                    &real,
-                    usize::try_from(s.size).unwrap_or(usize::MAX).min(MAX_FRAME),
-                )?;
-                ensure!(
-                    hash(&b) == s.hash,
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::SourceHashMismatch,
-                        "re-index or select --revision".to_string()
-                    )
-                );
-                Ok(b)
-            } else {
-                self.store.blob_bounded(&s.hash, s.size)
-            }
+        let source = SourceReader {
+            locate: &|unit| source_location(req.revision.is_empty().then_some(root), cancel, unit),
+            read: &|unit, location| read_source(&self.store, unit, location, cancel),
         };
         if req.operation == codeana_model::Operation::SearchText {
-            return self
-                .history
-                .text_page(req, &guarded, &source, vec![id], cancel);
+            return self.history.text_page(
+                req,
+                &guarded,
+                &|unit| source.bytes(unit),
+                vec![id],
+                cancel,
+            );
         }
-        let out = codeana_query::run(&guarded, req, &source)?;
+        let out = timings::query_phase("query_execute", || {
+            codeana_query::run_verified(&guarded, req, source)
+        })?;
         ensure!(
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
-        self.history.page(req, &project, out, vec![id])
+        self.history.page(req, project, out, vec![id])
     }
+}
+
+pub(super) fn frozen_source(cancel: &CancellationToken) -> Result<SourceLocation> {
+    ensure!(
+        !cancel.is_cancelled(),
+        DomainError::new(ErrorCode::Cancelled, "")
+    );
+    Ok(SourceLocation::Frozen)
+}
+
+fn source_location(
+    root: Option<&Path>,
+    cancel: &CancellationToken,
+    unit: &SourceUnit,
+) -> Result<SourceLocation> {
+    let Some(root) = root else {
+        return frozen_source(cancel);
+    };
+    ensure!(
+        !cancel.is_cancelled(),
+        DomainError::new(ErrorCode::Cancelled, "")
+    );
+    let real = root.join(&unit.path).canonicalize()?;
+    ensure!(
+        real.starts_with(root),
+        DomainError::new(ErrorCode::SourceEscape, "")
+    );
+    Ok(SourceLocation::Worktree(real))
+}
+
+pub(super) fn read_source(
+    store: &Store,
+    unit: &SourceUnit,
+    location: &SourceLocation,
+    cancel: &CancellationToken,
+) -> Result<VerifiedSource> {
+    ensure!(
+        !cancel.is_cancelled(),
+        DomainError::new(ErrorCode::Cancelled, "")
+    );
+    timings::query_phase("source_read_verify", || match location {
+        SourceLocation::Frozen => store.verified_blob_bounded(&unit.hash, unit.size),
+        SourceLocation::Worktree(path) => {
+            let bytes = codeana_config::bounded_read(
+                path,
+                usize::try_from(unit.size)
+                    .unwrap_or(usize::MAX)
+                    .min(MAX_FRAME),
+            )?;
+            source_metrics::read(bytes.len());
+            Ok(VerifiedSource::verify(
+                bytes,
+                &unit.hash,
+                DomainError::new(
+                    ErrorCode::SourceHashMismatch,
+                    "re-index or select --revision",
+                ),
+            )?)
+        }
+    })
 }

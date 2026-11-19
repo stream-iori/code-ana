@@ -1,44 +1,334 @@
 //! Query operation implementation over narrow read capabilities.
 use super::*;
 
+use codeana_model::source_positions::SourceLineBreaks;
+use std::path::PathBuf;
+
+#[derive(PartialEq, Eq)]
+pub enum SourceLocation {
+    Worktree(PathBuf),
+    Frozen,
+}
+
+#[derive(Clone, Copy)]
+pub struct SourceReader<'a> {
+    pub locate: &'a dyn Fn(&SourceUnit) -> Result<SourceLocation>,
+    pub read: &'a dyn Fn(&SourceUnit, &SourceLocation) -> Result<VerifiedSource>,
+}
+
+impl SourceReader<'_> {
+    pub fn bytes(&self, unit: &SourceUnit) -> Result<Vec<u8>> {
+        Ok((self.read)(unit, &(self.locate)(unit)?)?.into_bytes())
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Input<'a> {
+    Raw(&'a dyn Fn(&SourceUnit) -> Result<Vec<u8>>),
+    Verified(SourceReader<'a>),
+}
+
+impl Input<'_> {
+    pub(super) fn bytes(&self, unit: &SourceUnit) -> Result<Vec<u8>> {
+        match self {
+            Self::Raw(read) => read(unit),
+            Self::Verified(reader) => reader.bytes(unit),
+        }
+    }
+    fn locate(&self, unit: &SourceUnit) -> Result<SourceLocation> {
+        match self {
+            Self::Raw(_) => Ok(SourceLocation::Frozen),
+            Self::Verified(reader) => (reader.locate)(unit),
+        }
+    }
+    fn verified(&self, unit: &SourceUnit, location: &SourceLocation) -> Result<VerifiedSource> {
+        match self {
+            Self::Raw(read) => {
+                let bytes = read(unit)?;
+                source_metrics::read(bytes.len());
+                Ok(VerifiedSource::verify(
+                    bytes,
+                    &unit.hash,
+                    DomainError::new(ErrorCode::SourceHashMismatch, ""),
+                )?)
+            }
+            Self::Verified(reader) => (reader.read)(unit, location),
+        }
+    }
+}
+
+pub(super) enum Range {
+    Whole,
+    Bytes(Span),
+    Coordinates([u64; 4]),
+}
+
+impl Range {
+    fn for_fact(fact: &Fact) -> Self {
+        if let Some(span) = &fact.span {
+            return Self::Bytes(span.clone());
+        }
+        if let Some(range) = fact.attributes.source_range.as_ref() {
+            let coordinates = [
+                range.begin_line,
+                range.begin_column,
+                range.end_line,
+                range.end_column,
+            ]
+            .map(|value| value.and_then(|v| u64::try_from(v).ok()));
+            if let [Some(bl), Some(bc), Some(el), Some(ec)] = coordinates {
+                return Self::Coordinates([bl, bc, el, ec]);
+            }
+        }
+        Self::Whole
+    }
+
+    fn bytes(&self, r: &dyn SourceContext, file: &PreparedSource) -> Result<Span> {
+        let Self::Coordinates([bl, bc, el, ec]) = *self else {
+            return Ok(match self {
+                Self::Bytes(span) => span.clone(),
+                _ => Span {
+                    start: 0,
+                    end: file.text.len() as u64,
+                },
+            });
+        };
+        let offset = |line, column| -> Result<usize> {
+            let line = u32::try_from(line)
+                .map_err(|_| DomainError::new(ErrorCode::SourceRangeLine, ""))?;
+            let column = u32::try_from(column)
+                .map_err(|_| DomainError::new(ErrorCode::SourceRangeColumn, ""))?;
+            Ok(file
+                .positions
+                .offset(&file.text, line, column, &|w, p| r.charge(w, p))?)
+        };
+        let start = offset(bl, bc)?;
+        let mut end = offset(el, ec)?;
+        // Legacy Java coordinates name the final character; output spans are half-open.
+        if file.unit.language == "java" {
+            end += file.text[end..].chars().next().map_or(0, char::len_utf8);
+        }
+        ensure!(
+            start <= end,
+            DomainError::new(ErrorCode::SourceRangeInvalid, "")
+        );
+        Ok(Span {
+            start: start as u64,
+            end: end as u64,
+        })
+    }
+}
+
+struct PreparedSource {
+    unit: SourceUnit,
+    location: SourceLocation,
+    text: String,
+    positions: SourcePositions,
+}
+
+pub(super) struct SourceSession<'a> {
+    pub(super) input: Input<'a>,
+    last: Option<PreparedSource>,
+}
+
+impl<'a> SourceSession<'a> {
+    pub(super) fn new(input: Input<'a>) -> Self {
+        Self { input, last: None }
+    }
+
+    fn prepare(
+        &mut self,
+        r: &dyn SourceContext,
+        unit: &SourceUnit,
+        range: &Range,
+    ) -> Result<&PreparedSource> {
+        r.charge(1, 0)?;
+        let location = self.input.locate(unit)?;
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|file| file.unit == *unit && file.location == location)
+        {
+            source_metrics::hit();
+            return Ok(self.last.as_ref().unwrap());
+        }
+        self.last = None;
+        r.charge(0, unit.size)?;
+        let verified = self.input.verified(unit, &location).map_err(|error| {
+            if matches!(range, Range::Coordinates(_))
+                && location == SourceLocation::Frozen
+                && error
+                    .downcast_ref::<DomainError>()
+                    .is_some_and(|e| e.code == ErrorCode::CorruptBlob)
+            {
+                DomainError::new(ErrorCode::BlobHashMismatch, "").into()
+            } else {
+                error
+            }
+        })?;
+        let text = String::from_utf8(verified.into_bytes()).map_err(|error| error.utf8_error())?;
+        source_metrics::positions();
+        let positions = match r.source_positions(unit, &text)? {
+            Some(positions) => positions,
+            None => SourcePositions::new(
+                &text,
+                SourceLineBreaks::for_language(&unit.language),
+                &|w, p| r.charge(w, p),
+            )?,
+        };
+        Ok(self.last.insert(PreparedSource {
+            unit: unit.clone(),
+            location,
+            text,
+            positions,
+        }))
+    }
+
+    fn release_large(&mut self) {
+        if self
+            .last
+            .as_ref()
+            .is_some_and(|file| file.text.len() > MAX_FRAME)
+        {
+            self.last = None;
+        }
+    }
+}
+
 pub(super) fn run(
-    r: &dyn SourceQueryReader,
+    r: &dyn GraphAccess,
     req: &Request,
-    _evidence: &mut Evidence,
-    read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
+    session: &mut SourceSession<'_>,
 ) -> Result<Vec<Record>> {
-    let sources = if let Some(s) = r.manifest().files.iter().find(|s| s.path == req.selector) {
-        vec![(s.clone(), None)]
+    let mut files = r
+        .manifest()
+        .files
+        .iter()
+        .filter(|s| s.path == req.selector)
+        .peekable();
+    let sources = if files.peek().is_some() {
+        let unit = files
+            .find(|s| {
+                (req.world.is_empty() || req.world == s.world)
+                    && (req.module.is_empty() || req.module == s.module)
+                    && (req.scope.is_empty() || req.scope == "ALL" || req.scope == s.scope)
+            })
+            .ok_or_else(|| DomainError::new(ErrorCode::SourceUnavailable, ""))?;
+        vec![(unit.clone(), Range::Whole)]
     } else {
         resolve_scoped(r, req)?
             .into_iter()
             .map(|f| fact_source(r, &f))
             .collect::<Result<Vec<_>>>()?
     };
-    snippets(r, req, sources, read_source)
+    snippets(r, req, sources, session)
 }
+
+fn fact_source(r: &dyn GraphAccess, f: &Fact) -> Result<(SourceUnit, Range)> {
+    if f.attributes.source_available.as_ref() != Some(&false) {
+        return r
+            .manifest()
+            .files
+            .iter()
+            .filter(|s| s.path == f.source)
+            .min_by_key(|s| s.world != f.owner.world)
+            .cloned()
+            .map(|s| (s, Range::for_fact(f)))
+            .ok_or_else(|| {
+                anyhow::anyhow!(codeana_model::DomainError::new(
+                    codeana_model::ErrorCode::SourceUnavailable,
+                    format!("{} origin={}", f.id, f.origin)
+                ))
+            });
+    }
+    ensure!(
+        f.kind == FactKind::ExternalSymbol && f.source.is_empty(),
+        codeana_model::DomainError::new(
+            codeana_model::ErrorCode::SourceUnavailable,
+            f.id.to_string()
+        )
+    );
+    let origin = f.attributes.source_origin.as_ref().ok_or_else(|| {
+        anyhow::anyhow!(DomainError::new(
+            ErrorCode::SourceUnavailable,
+            f.id.to_string()
+        ))
+    })?;
+    let source = r
+        .manifest()
+        .files
+        .iter()
+        .find(|s| {
+            s.path == origin.path
+                && s.hash == origin.hash
+                && s.world == origin.world
+                && s.module == origin.module
+                && s.scope == origin.scope
+        })
+        .cloned()
+        .ok_or_else(|| {
+            anyhow::anyhow!(codeana_model::DomainError::new(
+                codeana_model::ErrorCode::SourceOriginMismatch,
+                f.id.to_string()
+            ))
+        })?;
+    ensure!(
+        !f.signature.is_empty(),
+        codeana_model::DomainError::new(
+            codeana_model::ErrorCode::SourceUnavailable,
+            f.id.to_string()
+        )
+    );
+    // Navigate a captured SOURCE declaration; never substitute its binding world or target ID.
+    let candidates = select(
+        r,
+        FactFilter {
+            kinds: vec![FactKind::Declaration],
+            source: Some(source.path.clone()),
+            world: Some(source.world.clone()),
+            ..Default::default()
+        },
+    )?
+    .into_iter()
+    .filter(|d| {
+        d.signature == f.signature
+            && d.origin == "javac"
+            && d.span.is_some()
+            && d.attributes.source_available.as_ref() != Some(&false)
+    })
+    .collect::<Vec<_>>();
+    ensure!(
+        candidates.len() == 1,
+        codeana_model::DomainError::new(
+            codeana_model::ErrorCode::SourceUnavailable,
+            format!("{} candidates={}", f.id, candidates.len())
+        )
+    );
+    Ok((source, Range::for_fact(&candidates[0])))
+}
+
 pub(super) fn snippets(
     r: &dyn SourceContext,
     req: &Request,
-    sources: Vec<(SourceUnit, Option<Span>)>,
-    read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
+    sources: Vec<(SourceUnit, Range)>,
+    session: &mut SourceSession<'_>,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
-    for (s, span) in sources {
-        if r.charge(1, s.size).is_err() {
-            break;
-        }
-        let bytes = read_source(&s)?;
-        ensure!(
-            hash(&bytes) == s.hash,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::SourceHashMismatch, "")
-        );
-        let positions = SourcePositions::new(
-            std::str::from_utf8(&bytes)?,
-            codeana_model::source_positions::SourceLineBreaks::for_language(&s.language),
-            &|w, p| r.charge(w, p),
-        )?;
-        let full_text = std::str::from_utf8(&bytes)?;
+    for (s, selected) in sources {
+        let file = match session.prepare(r, &s, &selected) {
+            Ok(file) => file,
+            Err(error)
+                if r.resource_exhausted()
+                    && error
+                        .downcast_ref::<DomainError>()
+                        .is_some_and(|error| error.code == ErrorCode::ComputationLimit) =>
+            {
+                break;
+            }
+            Err(error) => return Err(error),
+        };
+        let full_text = file.text.as_str();
+        let positions = &file.positions;
         let location = |start: u64, end: u64| -> Result<SourceRange> {
             let (bl, bc) = positions.position(full_text, start as usize, &|w, p| r.charge(w, p))?;
             let (el, ec) = positions.position(full_text, end as usize, &|w, p| r.charge(w, p))?;
@@ -49,19 +339,15 @@ pub(super) fn snippets(
                 end_column: Some(ec.into()),
             })
         };
-        let range = span.unwrap_or(Span {
-            start: 0,
-            end: bytes.len() as u64,
-        });
-        let bytes = bytes
+        let range = selected.bytes(r, file)?;
+        let bytes = full_text
+            .as_bytes()
             .get(range.start as usize..range.end as usize)
-            .ok_or_else(|| {
-                anyhow::anyhow!(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::InvalidSourceSpan,
-                    ""
-                ))
-            })?;
-        let text = std::str::from_utf8(bytes)?;
+            .ok_or_else(|| DomainError::new(ErrorCode::InvalidSourceSpan, ""))?;
+        // Range endpoints also have to be UTF-8 boundaries.
+        let text = full_text
+            .get(range.start as usize..range.end as usize)
+            .map_or_else(|| std::str::from_utf8(bytes), Ok)?;
         let chunk_limit = if req.max_output_bytes == 0 {
             4096
         } else {
@@ -89,6 +375,7 @@ pub(super) fn snippets(
             if r.charge(1, (end - offset + s.path.len() + s.hash.len()) as u64)
                 .is_err()
             {
+                session.release_large();
                 return Ok(records);
             }
             records.push(Record::Source(SourceSnippet {
@@ -107,6 +394,134 @@ pub(super) fn snippets(
             }));
             offset = end;
         }
+        session.release_large();
     }
     Ok(records)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Budget(ResourceBudget);
+    impl SourceContext for Budget {
+        fn resource_budget(&self) -> Option<&ResourceBudget> {
+            Some(&self.0)
+        }
+        fn manifest(&self) -> &Manifest {
+            unreachable!("the test supplies selected files")
+        }
+        fn revision(&self) -> &Revision {
+            unreachable!("the test supplies selected files")
+        }
+    }
+
+    fn unit(path: &str, language: &str, text: &str) -> SourceUnit {
+        SourceUnit {
+            path: path.into(),
+            language: language.into(),
+            hash: hash(text),
+            size: text.len() as u64,
+            module: "test".into(),
+            world: "test".into(),
+            scope: "MAIN".into(),
+            auxiliary: false,
+        }
+    }
+
+    #[test]
+    fn repeated_coordinates_reuse_the_verified_read_and_fallback_positions() -> Result<()> {
+        let text = "😀\r\nfirst\u{2028}last";
+        let unit = unit("a.ts", "typescript", text);
+        let reader = Budget(ResourceBudget::new(ResourceLimits::default()));
+        let load = |_: &SourceUnit| Ok(text.as_bytes().to_vec());
+        let mut session = SourceSession::new(Input::Raw(&load));
+        let request = Request::default();
+        let (result, stats) = source_metrics::measure(|| {
+            let first = snippets(
+                &reader,
+                &request,
+                vec![(unit.clone(), Range::Coordinates([2, 1, 2, 6]))],
+                &mut session,
+            )?;
+            let last = snippets(
+                &reader,
+                &request,
+                vec![(unit, Range::Coordinates([3, 1, 3, 5]))],
+                &mut session,
+            )?;
+            Ok::<_, anyhow::Error>((first, last))
+        });
+        let (first, last) = result?;
+        assert!(matches!(&first[..], [Record::Source(snippet)] if snippet.text == "first"));
+        assert!(matches!(&last[..], [Record::Source(snippet)] if snippet.text == "last"));
+        assert_eq!(
+            (stats.reads, stats.hashes, stats.positions, stats.cache_hits),
+            (1, 1, 1, 1)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn source_authorization_and_bounds_apply_before_reading() -> Result<()> {
+        let text = "😀\r\nsource";
+        let first = unit("a.ts", "typescript", text);
+        let other = unit("b.ts", "typescript", text);
+        let java = unit("a.ts", "java", text);
+        let reader = Budget(ResourceBudget::new(ResourceLimits::default()));
+        let allowed = std::cell::Cell::new(true);
+        let locate = |_: &SourceUnit| {
+            ensure!(allowed.get(), DomainError::new(ErrorCode::Cancelled, ""));
+            Ok(SourceLocation::Frozen)
+        };
+        let read = |unit: &SourceUnit, _: &SourceLocation| {
+            source_metrics::read(text.len());
+            Ok(VerifiedSource::verify(
+                text.as_bytes().to_vec(),
+                &unit.hash,
+                DomainError::new(ErrorCode::CorruptBlob, ""),
+            )?)
+        };
+        let mut session = SourceSession::new(Input::Verified(SourceReader {
+            locate: &locate,
+            read: &read,
+        }));
+        let (result, stats) = source_metrics::measure(|| {
+            session.prepare(&reader, &first, &Range::Whole)?;
+            session.prepare(&reader, &other, &Range::Whole)?;
+            let file = session.prepare(&reader, &java, &Range::Coordinates([1, 1, 1, 1]))?;
+            assert_eq!(
+                Range::Coordinates([1, 1, 1, 1]).bytes(&reader, file)?.end,
+                4
+            );
+            allowed.set(false);
+            assert_eq!(
+                session
+                    .prepare(&reader, &java, &Range::Whole)
+                    .err()
+                    .unwrap()
+                    .downcast_ref::<DomainError>()
+                    .unwrap()
+                    .code,
+                ErrorCode::Cancelled,
+            );
+            Ok::<_, anyhow::Error>(())
+        });
+        result?;
+        assert_eq!(
+            (stats.reads, stats.hashes, stats.positions, stats.cache_hits),
+            (3, 3, 3, 0)
+        );
+        allowed.set(true);
+        let small = Budget(ResourceBudget::new(ResourceLimits {
+            max_work: 100,
+            max_payload_bytes: 1,
+        }));
+        let (result, stats) =
+            source_metrics::measure(|| session.prepare(&small, &first, &Range::Whole).map(|_| ()));
+        assert!(result.is_err());
+        assert!(small.resource_exhausted());
+        assert_eq!(stats.reads, 0);
+        Ok(())
+    }
 }

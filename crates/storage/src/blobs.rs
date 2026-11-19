@@ -211,6 +211,9 @@ impl Store {
         self.blob_bounded(h, u64::MAX - 1)
     }
     pub fn blob_bounded(&self, h: &str, limit: u64) -> Result<Vec<u8>> {
+        Ok(self.verified_blob_bounded(h, limit)?.into_bytes())
+    }
+    pub fn verified_blob_bounded(&self, h: &str, limit: u64) -> Result<VerifiedSource> {
         ensure!(
             h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()),
             DomainError::new(ErrorCode::InvalidBlobId, "")
@@ -229,8 +232,12 @@ impl Store {
             b.len() as u64 <= limit,
             DomainError::new(ErrorCode::SourceHashMismatch, "blob read limit")
         );
-        ensure!(hash(&b) == h, DomainError::new(ErrorCode::CorruptBlob, ""));
-        Ok(b)
+        source_metrics::read(b.len());
+        Ok(VerifiedSource::verify(
+            b,
+            h,
+            DomainError::new(ErrorCode::CorruptBlob, ""),
+        )?)
     }
 }
 

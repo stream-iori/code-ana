@@ -1,10 +1,34 @@
 //! Index phases own their worker/candidate handles; publication separates analysis from post-processing.
-use super::*;
+mod execution;
+
 use crate::reports::{
     ReportConfig, ReportDiagnostics, ReportDocument, ReportSummary, ReportTiming,
 };
-pub(super) type StagedCandidate =
-    <crate::ports::storage::IndexAdapter as IndexRepository>::Candidate;
+use crate::{
+    Event,
+    maintenance::MaintenanceService,
+    ports::{IndexRepository, IndexService, storage::IndexAdapter},
+    reports,
+    task_runner::TaskContext,
+    worker::AnalysisBinding,
+    worker_service::WorkerService,
+};
+use anyhow::{Result, ensure};
+use codeana_config::Capture;
+use codeana_model::{
+    AnalysisBackend, AnalysisContext, AnalysisCoordinator, AnalysisFailure, AnalysisMode,
+    BuildContext, CandidateStatistics, DomainError, ErrorCode, Evidence, GateState,
+    GraphStagingContext, IndexAccountingMode, IndexCommand, IndexSummary, IndexTarget, Output,
+    PublicationState, Record, Revision, TaskResult, UNIT_OWNERSHIP_VERSION, UnitAvailability, now,
+};
+use serde::Serialize;
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Instant,
+};
+use tokio_util::sync::CancellationToken;
+pub(super) type StagedCandidate = <IndexAdapter as IndexRepository>::Candidate;
 #[derive(Serialize)]
 struct IndexReceipt<'a> {
     revision: &'a str,
@@ -45,26 +69,19 @@ pub(super) enum CandidateOutcome {
 }
 
 pub(super) struct IndexTask {
-    pub index: IndexService<ports::storage::IndexAdapter>,
-    pub task: task_runner::TaskContext,
-    pub workers: Arc<worker_service::WorkerService>,
+    pub index: IndexService<IndexAdapter>,
+    pub task: TaskContext,
+    pub workers: Arc<WorkerService>,
     pub reports: reports::ReportService,
-    pub maintenance: maintenance::MaintenanceService,
+    pub maintenance: MaintenanceService,
 }
 
 impl IndexTask {
-    fn publication_fence(&self, id: &str) -> Result<Arc<PublicationFence>> {
-        ensure!(
-            self.task.id.as_str() == id,
-            DomainError::new(ErrorCode::TaskNotFound, "publication owner")
-        );
-        Ok(self.task.control.publication.clone())
-    }
-    fn analysis_admission_report(&self, _id: &str) -> Option<reports::AnalysisAdmissionReport> {
+    fn analysis_admission_report(&self) -> Option<reports::AnalysisAdmissionReport> {
         self.task.analysis.analysis_admission_report()
     }
 
-    pub(super) fn staging_context(&self, _id: &str) -> Option<GraphStagingContext> {
+    pub(super) fn staging_context(&self) -> Option<GraphStagingContext> {
         let sources = self.task.analysis.staging_sources.lock().unwrap().clone()?;
         let coordinator = self.task.analysis.coordinator.lock().unwrap().clone()?;
         let coordinator = coordinator.lock().unwrap();
@@ -106,7 +123,6 @@ impl IndexTask {
     /// Every execution policy passes the same quality gate and publication fence.
     pub(super) async fn publish_candidate(
         &self,
-        id: &str,
         req: &IndexCommand,
         capture: &mut Capture,
         publication: CandidatePublication<'_>,
@@ -131,17 +147,17 @@ impl IndexTask {
         );
         if let Some(phase) = publication.progress {
             self.task
-                .event(&TaskId::from(id), &Event::Progress(phase.into()))?;
+                .diagnostic("index_progress", serde_json::json!({"phase": phase}));
         }
         let started = Instant::now();
         let revision = self
             .index
             .publish(
                 publication.candidate,
-                TaskId::from(id),
+                self.task.id.clone(),
                 std::mem::take(&mut capture.blobs),
                 cancel.clone(),
-                self.publication_fence(id)?,
+                self.task.control.publication.clone(),
             )
             .await?;
         Ok(CandidateOutcome::Committed {
@@ -152,17 +168,16 @@ impl IndexTask {
 
     pub(super) fn analysis_binding(
         &self,
-        _id: &str,
         language: AnalysisBackend,
         instance: &str,
-    ) -> Option<worker::AnalysisBinding> {
+    ) -> Option<AnalysisBinding> {
         self.task
             .analysis
             .coordinator
             .lock()
             .unwrap()
             .clone()
-            .map(|coordinator| worker::AnalysisBinding {
+            .map(|coordinator| AnalysisBinding {
                 coordinator,
                 language,
                 instance: if instance.is_empty() {
@@ -175,7 +190,6 @@ impl IndexTask {
 
     pub(super) async fn index(
         &self,
-        id: &str,
         req: &IndexCommand,
         c: Capture,
         cancel: &CancellationToken,
@@ -277,14 +291,11 @@ impl IndexTask {
             )
         );
         for removed in plan.removed() {
-            self.task.event(
-                &TaskId::from(id),
-                &Event::Progress(format!(
-                    "unit_removed {} sources={}",
-                    removed.unit,
-                    removed.sources.len()
-                )),
-            )?;
+            self.task.event(&Event::Progress(format!(
+                "unit_removed {} sources={}",
+                removed.unit,
+                removed.sources.len()
+            )))?;
         }
         if !self.workers.is_mock() {
             let participants = &plan.participants;
@@ -293,7 +304,7 @@ impl IndexTask {
                 && (!participants.is_empty() || *mode == IndexAccountingMode::MeterOnly)
             {
                 let mut coordinator = AnalysisCoordinator::with_mode(
-                    id,
+                    self.task.id.as_str(),
                     *mode,
                     *limits,
                     budget.usage(),
@@ -310,14 +321,13 @@ impl IndexTask {
             }
         }
         if self.workers.is_mock() {
-            return self.index_fixture(id, req, c, &plan, cancel).await;
+            return self.index_fixture(req, c, &plan, cancel).await;
         }
-        self.index_units(id, req, c, &plan, baseline.as_ref(), cancel)
+        self.index_units(req, c, &plan, baseline.as_ref(), cancel)
             .await
     }
     pub(super) async fn finish_index(
         &self,
-        id: &str,
         c: &Capture,
         published: PublishedIndex,
     ) -> Result<TaskResult> {
@@ -353,7 +363,7 @@ impl IndexTask {
         });
         t.publication = codeana_model::PublicationState::Published;
         if c.effective.config.observability.mode != "off" {
-            t.report = id.into();
+            t.report = self.task.id.as_str().into();
             let report_summary = ReportSummary {
                 analysis_mode: summary.analysis_mode.clone(),
                 classpath_status: summary.classpath_status.clone(),
@@ -390,10 +400,10 @@ impl IndexTask {
                 "full" | "detailed"
             );
             let report = ReportDocument {
-                analysis_resources: self.analysis_admission_report(id),
+                analysis_resources: self.analysis_admission_report(),
                 schema_version: crate::reports::REPORT_SCHEMA_VERSION,
                 global: crate::reports::GlobalReport::from_capture(c, true),
-                id: id.into(),
+                id: self.task.id.as_str().into(),
                 created: now(),
                 revision: revision.id.clone(),
                 level: if full { "full" } else { "basic" }.into(),
@@ -411,7 +421,7 @@ impl IndexTask {
                 .save_published(report, revision.project.clone())
                 .await?;
             match saved {
-                Ok(()) => t.report = id.into(),
+                Ok(()) => t.report = self.task.id.as_str().into(),
                 Err(e) => {
                     t.report = "pending".into();
                     t.message = format!("Report persistence pending: {e}");

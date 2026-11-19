@@ -3,7 +3,7 @@ use super::*;
 pub(super) fn run(
     r: &dyn GraphReader,
     req: &Request,
-    read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
+    source: &mut source::SourceSession<'_>,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut input: Vec<Record> = Vec::new();
@@ -47,7 +47,7 @@ pub(super) fn run(
                 break;
             }
             s.selector = selector;
-            let out = super::run_query(r, &s, read_source)?;
+            let out = super::run_query(r, &s, source)?;
             evidence.merge(&out.evidence);
             let remaining = 10000usize.saturating_sub(records.len());
             let limited = out.records.len() > remaining;

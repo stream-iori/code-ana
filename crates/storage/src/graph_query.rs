@@ -630,6 +630,57 @@ impl ReadContext {
         limit: usize,
         search: Option<&str>,
     ) -> Result<Vec<Fact>> {
+        if !diagnostics::detailed() {
+            return self.graph_scan_rows(f, after, limit, search, None);
+        }
+        let trace = diagnostics::current();
+        let detailed = trace.trace_id.is_some();
+        let mut steps = 0;
+        let counter = detailed.then(|| self.cache_miss_count()).flatten();
+        let clock = detailed.then(Clock::sync);
+        let result = self.graph_scan_rows(f, after, limit, search, detailed.then_some(&mut steps));
+        if let Some(clock) = clock {
+            let clock = clock.stop();
+            trace.phase("graph_scan", clock);
+            let misses = counter.and_then(|before| self.cache_miss_count()?.checked_sub(before));
+            trace.event(
+                "graph_scan_metrics",
+                None,
+                clock,
+                serde_json::json!({
+                    "vm_steps": steps, "cache_misses": misses, "complete": result.is_ok(),
+                }),
+            );
+        }
+        result
+    }
+
+    fn cache_miss_count(&self) -> Option<u32> {
+        let mut current = 0;
+        let mut highest = 0;
+        // Read a counter on this request's exclusively borrowed SQLite handle.
+        let status = unsafe {
+            rusqlite::ffi::sqlite3_db_status(
+                self.connection.handle(),
+                rusqlite::ffi::SQLITE_DBSTATUS_CACHE_MISS,
+                &mut current,
+                &mut highest,
+                0,
+            )
+        };
+        (status == rusqlite::ffi::SQLITE_OK)
+            .then(|| u32::try_from(current).ok())
+            .flatten()
+    }
+
+    fn graph_scan_rows(
+        &self,
+        f: &FactFilter,
+        after: &str,
+        limit: usize,
+        search: Option<&str>,
+        mut steps: Option<&mut u64>,
+    ) -> Result<Vec<Fact>> {
         ensure!(
             limit > 0 && limit <= MAX_FACTS + 1,
             codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidScanBatch, "")
@@ -702,6 +753,11 @@ impl ReadContext {
                     return Err(e);
                 }
                 result.push(self.display(&p, row)?);
+            }
+            drop(rows);
+            if let Some(steps) = steps.as_deref_mut() {
+                *steps += u64::try_from(statement.get_status(rusqlite::StatementStatus::VmStep))
+                    .unwrap_or_default();
             }
         }
         result.sort_by(|a, b| a.id.cmp(&b.id));
@@ -1039,6 +1095,13 @@ impl ReadContext {
 }
 
 impl SourceContext for ReadContext {
+    fn source_positions(
+        &self,
+        source: &SourceUnit,
+        text: &str,
+    ) -> std::result::Result<Option<SourcePositions>, DomainError> {
+        self.checkpoint_positions(source, text)
+    }
     fn resource_budget(&self) -> Option<&ResourceBudget> {
         self.budget.as_ref()
     }
@@ -1112,72 +1175,6 @@ impl GraphAccess for ReadContext {
         f: &FactFilter,
     ) -> std::result::Result<Vec<Fact>, DomainError> {
         self.scan_symbols(text, f, "", MAX_FACTS)
-    }
-}
-impl SourceLocator for ReadContext {
-    fn source_span(&self, entity: &Fact) -> std::result::Result<Option<Span>, DomainError> {
-        (|| -> Result<_> {
-            if entity.span.is_some() {
-                return Ok(entity.span.clone());
-            }
-            let Some(range) = entity.attributes.source_range.as_ref() else {
-                return Ok(None);
-            };
-            let coordinates = [
-                range.begin_line,
-                range.begin_column,
-                range.end_line,
-                range.end_column,
-            ]
-            .map(|value| value.and_then(|v| u64::try_from(v).ok()));
-            let [Some(bl), Some(bc), Some(el), Some(ec)] = coordinates else {
-                return Ok(None);
-            };
-            let source = self
-                .sources
-                .get(&entity.source)
-                .map(|index| &self.revision.manifest.files[*index])
-                .context(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::SourceUnavailable,
-                    "",
-                ))?;
-            let path = self.home.join("blobs").join(&source.hash);
-            self.charge(1, std::fs::metadata(&path)?.len())?;
-            let bytes = read_file_bounded(&path, source.size)?;
-            ensure!(
-                hash(&bytes) == source.hash,
-                codeana_model::DomainError::new(codeana_model::ErrorCode::BlobHashMismatch, "")
-            );
-            let text = std::str::from_utf8(&bytes)?;
-            let positions = codeana_model::source_positions::SourcePositions::new(
-                text,
-                codeana_model::source_positions::SourceLineBreaks::for_language(&source.language),
-                &|w, p| self.charge(w, p),
-            )?;
-            let offset = |line: u64, column: u64| -> Result<u64> {
-                let line = u32::try_from(line)
-                    .map_err(|_| DomainError::new(ErrorCode::SourceRangeLine, ""))?;
-                let column = u32::try_from(column)
-                    .map_err(|_| DomainError::new(ErrorCode::SourceRangeColumn, ""))?;
-                Ok(positions.offset(text, line, column, &|w, p| self.charge(w, p))? as u64)
-            };
-            let start = offset(bl, bc)?;
-            let mut end = offset(el, ec)?;
-            // Java declaration coordinates name the last character (inclusive).
-            // Public snippets use UTF-8 half-open byte ranges.
-            if source.language == "java" {
-                end += text[end as usize..]
-                    .chars()
-                    .next()
-                    .map_or(0, |ch| ch.len_utf8() as u64);
-            }
-            ensure!(
-                start <= end,
-                codeana_model::DomainError::new(codeana_model::ErrorCode::SourceRangeInvalid, "")
-            );
-            Ok(Some(Span { start, end }))
-        })()
-        .map_err(codeana_contracts::read_error)
     }
 }
 impl AnnotationReader for ReadContext {
@@ -1452,19 +1449,6 @@ impl DependencyReader for ReadContext {
             while let Some(row)=rows.next()?{ self.charge_row(row)?;output.push(self.display(&p,row)?);}Ok(output)
         })().map_err(codeana_contracts::read_error)
     }
-}
-
-fn read_file_bounded(path: &std::path::Path, limit: u64) -> Result<Vec<u8>> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    std::fs::File::open(path)?
-        .take(limit.saturating_add(1))
-        .read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= limit,
-        DomainError::new(ErrorCode::SourceHashMismatch, "source size changed")
-    );
-    Ok(bytes)
 }
 
 #[cfg(test)]

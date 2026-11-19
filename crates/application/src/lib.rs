@@ -2,7 +2,6 @@
 mod analysis_unit;
 mod doctor;
 mod history;
-mod index_execution;
 mod index_plan;
 mod indexing;
 mod input_process;
@@ -17,6 +16,7 @@ pub use output::render as render_response;
 pub mod ports;
 mod publication;
 mod python_inputs;
+mod query_batch;
 mod reports;
 mod resources;
 mod typescript_inputs;
@@ -25,16 +25,19 @@ pub use reports::report_markdown;
 mod input_contract;
 mod operation_router;
 pub use input_contract::input_fields as command_input_fields;
+pub use query_batch::preflight as preflight_query_batch;
 mod query_service;
 mod rust_inputs;
 mod scheduler;
 mod task_execution;
 mod task_runner;
+use ports::IndexService;
 use ports::TaskRepository;
-use ports::{IndexRepository, IndexService};
+pub use task_runner::ShutdownReason;
 mod maintenance;
 mod timings;
 mod worker;
+pub mod worker_diagnostics;
 mod worker_service;
 use anyhow::{Context, Result, bail, ensure};
 use codeana_config::Capture;
@@ -155,7 +158,9 @@ impl Event {
 struct Job {
     analysis: Arc<task_runner::AnalysisTaskState>,
     query_budget: Option<ResourceBudget>,
-    _queue_permit: OwnedSemaphorePermit,
+    trace: codeana_contracts::diagnostics::Trace,
+    started: codeana_contracts::diagnostics::Clock,
+    events: tokio::sync::watch::Sender<bool>,
     pub control: Arc<task_runner::TaskControl>,
     pub submitting: AtomicBool,
     pub watchers: AtomicUsize,
@@ -164,6 +169,17 @@ struct Job {
 }
 pub struct TaskWatch {
     job: Arc<Job>,
+    events: tokio::sync::watch::Receiver<bool>,
+}
+impl TaskWatch {
+    /// Take the version before reading persisted events so a commit between
+    /// the read and the await is still observed.
+    pub fn finished(&mut self) -> bool {
+        *self.events.borrow_and_update()
+    }
+    pub async fn changed(&mut self) {
+        let _ = self.events.changed().await;
+    }
 }
 impl Drop for TaskWatch {
     fn drop(&mut self) {
@@ -171,15 +187,29 @@ impl Drop for TaskWatch {
         self.job.watchers.fetch_sub(1, Ordering::SeqCst);
     }
 }
+pub struct DirectQuery {
+    pub result: TaskResult,
+    pub records: Vec<Event>,
+    _activity: task_runner::Activity,
+    _admission: scheduler::Admission,
+}
 pub struct Engine {
     runtime: Arc<task_runner::TaskService>,
     execution: task_execution::TaskExecution,
     generation: String,
 }
 impl Engine {
-    pub fn new(home: &Path, mock: Option<PathBuf>) -> Result<Arc<Self>> {
+    pub fn new(home: &Path, mock: Option<PathBuf>, generation: String) -> Result<Arc<Self>> {
+        Self::with_worker_diagnostics(home, mock, generation, None)
+    }
+    pub fn with_worker_diagnostics(
+        home: &Path,
+        mock: Option<PathBuf>,
+        generation: String,
+        diagnostics: Option<worker_diagnostics::Incoming>,
+    ) -> Result<Arc<Self>> {
         let user = codeana_config::load_user(home)?;
-        let workers = user.limits.max_workers.unwrap_or(2) as u64;
+        let workers = user.limits.max_workers.unwrap_or(1) as u64;
         let memory = user
             .limits
             .max_worker_memory_bytes
@@ -196,15 +226,12 @@ impl Engine {
                     .unwrap_or(4 * 1024 * 1024 * 1024),
             codeana_model::DomainError::new(codeana_model::ErrorCode::TotalWorkerMemoryLimit, "")
         );
-        let store = Store::open(home)?;
-        let generation = new_id("generation");
+        let store = Store::open(home)?.with_query_readers(user.limits.max_query_tasks.unwrap_or(2));
         let runtime = task_runner::TaskService::new(store.clone(), &user);
-        let workers = Arc::new(worker_service::WorkerService::new(
-            home.to_path_buf(),
-            mock,
-            user,
-            memory,
-        ));
+        let mut worker_service =
+            worker_service::WorkerService::new(home.to_path_buf(), mock, user, memory);
+        worker_service.diagnostics = diagnostics;
+        let workers = Arc::new(worker_service);
         let history = history::HistoryService::new(store.clone());
         let reports = reports::ReportService::new(store.clone());
         let maintenance = maintenance::MaintenanceService::new(store.clone());
@@ -248,7 +275,17 @@ impl Engine {
         self.runtime.drain();
     }
     pub fn cancel_all(&self) {
-        self.runtime.cancel_all();
+        self.runtime.cancel_all(ShutdownReason::Stop);
+    }
+    pub fn stop_on_signal(&self) {
+        self.runtime.cancel_all(ShutdownReason::Signal);
+    }
+    pub fn shutdown_reason(&self) -> Option<ShutdownReason> {
+        self.runtime.shutdown_reason()
+    }
+    pub async fn close_resident_resources(&self) {
+        self.runtime.close_query_readers();
+        self.execution.workers.close_idle().await;
     }
     pub fn shutdown_token(&self) -> CancellationToken {
         self.runtime.shutdown_token()
@@ -268,9 +305,24 @@ impl Engine {
     pub fn active(&self) -> usize {
         self.runtime.active()
     }
-    pub fn submit(self: &Arc<Self>, req: Request) -> Result<String> {
-        let req = self.execution.history.restore_request(&req)?;
-        task_runner::TaskRunner::submit(&self.runtime, self.execution.clone(), req)
+    pub async fn submit(&self, req: Request) -> Result<String> {
+        // Once registered, a write belongs to the runtime even if SubmitTask disconnects.
+        let trace = codeana_contracts::diagnostics::current();
+        tokio::spawn(trace.scope(task_runner::TaskRunner::submit(
+            self.runtime.clone(),
+            self.execution.clone(),
+            req,
+        )))
+        .await?
+    }
+    pub async fn query_batch(&self, req: p::QueryBatchRequest) -> Result<Vec<u8>> {
+        query_batch::run(self, req).await
+    }
+    pub fn query_token(&self) -> CancellationToken {
+        self.runtime.batch_token()
+    }
+    pub async fn query(&self, req: Request, cancel: CancellationToken) -> Result<DirectQuery> {
+        task_runner::direct_query(&self.runtime, &self.execution, req, cancel).await
     }
     pub fn cancel(&self, id: &str) -> Result<()> {
         self.runtime.cancel(id)
@@ -305,6 +357,13 @@ impl CancelableReader<'_> {
     }
 }
 impl SourceContext for CancelableReader<'_> {
+    fn source_positions(
+        &self,
+        source: &SourceUnit,
+        text: &str,
+    ) -> std::result::Result<Option<SourcePositions>, DomainError> {
+        self.checked(|| self.inner.source_positions(source, text))
+    }
     fn charge(&self, work: u64, bytes: u64) -> std::result::Result<(), DomainError> {
         self.checked(|| self.inner.charge(work, bytes))
     }
@@ -353,11 +412,6 @@ impl GraphAccess for CancelableReader<'_> {
         filter: &FactFilter,
     ) -> std::result::Result<Vec<Fact>, DomainError> {
         self.checked(|| self.inner.search_symbols_filtered(text, filter))
-    }
-}
-impl SourceLocator for CancelableReader<'_> {
-    fn source_span(&self, entity: &Fact) -> std::result::Result<Option<Span>, DomainError> {
-        self.checked(|| self.inner.source_span(entity))
     }
 }
 impl AnnotationReader for CancelableReader<'_> {
@@ -512,6 +566,10 @@ impl CommentReader for CancelableReader<'_> {
 }
 
 /// Context-free validation used before local preparation/daemon discovery.
+pub fn is_query_operation(operation: Operation) -> bool {
+    codeana_query::OPERATIONS.contains(&operation.as_str())
+}
+
 pub fn preflight_request(request: &Request) -> Result<()> {
     input_contract::validate(request)?;
     codeana_query::preflight(request)
@@ -563,7 +621,6 @@ mod reader_tests {
             Ok(Vec::new())
         }
     }
-    impl SourceLocator for IndexedReader {}
     impl AnnotationReader for IndexedReader {}
     impl OverviewReader for IndexedReader {
         fn count_by_kind(

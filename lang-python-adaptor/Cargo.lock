@@ -654,8 +654,13 @@ dependencies = [
  "codeana-contracts",
  "codeana-graph-io",
  "codeana-model",
+ "hyper-util",
+ "libc",
  "prost",
  "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
 ]
 
 [[package]]
@@ -3818,6 +3823,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util 0.7.20",
 ]
 
 [[package]]

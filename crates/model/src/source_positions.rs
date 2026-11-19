@@ -12,6 +12,13 @@ impl SourceLineBreaks {
             _ => Self::Standard,
         }
     }
+
+    pub fn checkpoint_key(self) -> &'static str {
+        match self {
+            Self::Standard => "utf16-standard-v1",
+            Self::EcmaScript => "utf16-ecmascript-v1",
+        }
+    }
 }
 
 /// Sparse original-source checkpoints; resolving a position scans at most 256 scalars.
@@ -20,6 +27,8 @@ pub struct SourcePositions {
     line_breaks: SourceLineBreaks,
 }
 impl SourcePositions {
+    const POINT_BYTES: usize = 16;
+
     pub fn new(
         source: &str,
         line_breaks: SourceLineBreaks,
@@ -36,6 +45,58 @@ impl SourcePositions {
             advance(source, offset, ch, line_breaks, &mut line, &mut column)?;
         }
         Ok(Self {
+            points,
+            line_breaks,
+        })
+    }
+
+    pub fn checkpoint_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(self.points.len() * Self::POINT_BYTES);
+        for &(offset, line, column) in &self.points {
+            bytes.extend((offset as u64).to_le_bytes());
+            bytes.extend(line.to_le_bytes());
+            bytes.extend(column.to_le_bytes());
+        }
+        bytes
+    }
+
+    pub fn checkpoint_capacity(source_bytes: usize) -> usize {
+        (source_bytes / 256 + 1).saturating_mul(Self::POINT_BYTES)
+    }
+
+    pub fn from_checkpoints(
+        bytes: &[u8],
+        source: &str,
+        line_breaks: SourceLineBreaks,
+    ) -> Option<Self> {
+        if bytes.is_empty()
+            || !bytes.len().is_multiple_of(Self::POINT_BYTES)
+            || bytes.len() > Self::checkpoint_capacity(source.len())
+        {
+            return None;
+        }
+        let mut points = Vec::with_capacity(bytes.len() / Self::POINT_BYTES);
+        for chunk in bytes.chunks_exact(Self::POINT_BYTES) {
+            let offset = usize::try_from(u64::from_le_bytes(chunk[..8].try_into().ok()?)).ok()?;
+            let line = u32::from_le_bytes(chunk[8..12].try_into().ok()?);
+            let column = u32::from_le_bytes(chunk[12..].try_into().ok()?);
+            if !source.is_char_boundary(offset) || line == 0 || column == 0 {
+                return None;
+            }
+            if let Some(&(previous, left, right)) = points.last() {
+                if offset <= previous || offset - previous > 1024 || (line, column) <= (left, right)
+                {
+                    return None;
+                }
+            } else if (offset, line, column) != (0, 1, 1) {
+                return None;
+            }
+            points.push((offset, line, column));
+        }
+        if source.len() - points.last()?.0 > 1024 {
+            return None;
+        }
+        Some(Self {
             points,
             line_breaks,
         })
@@ -140,6 +201,23 @@ pub fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn restored_checkpoints_match_utf16_and_reject_malformed_entries() {
+        let source = format!("{}😀\r\nX\u{2028}Z", "a".repeat(256));
+        let rules = SourceLineBreaks::EcmaScript;
+        let admit = |_, _| Ok(());
+        let expected = SourcePositions::new(&source, rules, &admit).unwrap();
+        let mut bytes = expected.checkpoint_bytes();
+        let loaded = SourcePositions::from_checkpoints(&bytes, &source, rules).unwrap();
+        for offset in [0, 256, 260, 262, source.len()] {
+            assert_eq!(
+                loaded.position(&source, offset, &admit).unwrap(),
+                expected.position(&source, offset, &admit).unwrap()
+            );
+        }
+        bytes[16..24].copy_from_slice(&257u64.to_le_bytes());
+        assert!(SourcePositions::from_checkpoints(&bytes, &source, rules).is_none());
+    }
     #[test]
     fn sparse_positions_preserve_utf16_and_all_line_endings() {
         let source = format!("{}😀中\r\nX\rY\nZ", "a".repeat(257));

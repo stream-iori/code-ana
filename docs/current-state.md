@@ -4,17 +4,134 @@
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
-| 服务 | Rust CLI → loopback gRPC → 用户级 Rust daemon | `crates/cli/`、`crates/daemon/`、`proto/codeana/v1/task.proto` |
+| 服务 | Rust CLI → loopback gRPC → 每应用 home 一个常驻 Rust daemon | `crates/cli/`、`crates/daemon/`、`proto/codeana/v1/task.proto` |
 | 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
 | 输出 | 内部 GRA1 + protobuf Row；CLI 默认 text，显式 JSON 用于测试与结构化导出 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
 | 存储 | 不可变 SQLite revision；私有 candidate 校验、落盘后 catalog CAS | `crates/storage/src/graph_store.rs`、`crates/storage/src/lib.rs` |
+| 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
 | 配置 | 显式启用 Java；plain 显式源码根，Maven auto 需已导出的 inputs_manifest；仅解析字段另标注 | `crates/config/src/lib.rs` |
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
+
+## 当前支持与验收范围
+
+| 范围 | 本机证据 | 待验证 |
+|---|---|---|
+| macOS ARM64、Java 8／17、Rust、Python、JS/TS | Java fixture、四后端索引、增量与全量图对照 | Linux、目标 Java 25、完整上游语义及来源覆盖 |
+| Maven 外部输入、静态框架图、历史查询与发布恢复 | 模块文档及下方各阶段回执 | Gradle、完整框架规则、跨语言符号绑定 |
+| 容量与分发 | 对应版本的本机 fixture 和固定输入单轮证据 | 正式 Native 及跨平台放行、容量与稳定性能 |
+
+历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
+
+## 前台查询直返与 worker 诊断（2026-11-19）
+
+`Query` 交付类型化记录和一个终态，前台请求不写 `tasks` 或 `events`。分页仍在提交冻结页后返回 cursor。显式后台任务继续支持重放。worker 通过继承的私有 Unix socket 上报，daemon 通过 gRPC 双向流下发诊断级别并按业务 attempt 关联上报。daemon 握手为 8，worker 业务协议为 25。
+
+| 验证 | 结果 | 日志或回执 |
+|---|---|---|
+| Rust 与 CLI | `just test-rust` 通过。Cargo 572 项通过，6 项环境专项按既有入口忽略。CLI 20 项、批次 7 项、离线轮廓 2 项通过。 | `rust-verified.log` |
+| 隔离与降级 | catalog 写事务期间前台查询正常返回，任务与事件表行数保持。暂停日志写入器或断开诊断接收端时，业务操作仍按各自契约完成。 | `rust-verified.log` 中的 CLI 专项 |
+| Java | Java fixture 通过。Java 8 和 17 的实际 Native 产品分别通过 8 和 3 项。 | `java-fixture.log`、`java8-native.log`、`java17-native.log` |
+| Python 和 prepared | Python 核心通过，真实产品 7 项、注释 4 项、Rust/Python prepared 15 项通过。 | `python-core.log`、`python-product-verified.log`、`python-comments.log`、`prepared.log` |
+| JS/TS 与四后端 | 独立 JS/TS 产品 6 项、真实四后端组合 16 项通过，源码和产物摘要均无漂移。 | `typescript-verified/receipt.json`、`multilang/receipt.json` |
+
+本机证据位于 `target/direct-query-grpc/`。Python 首轮有 3 项在 worker 握手前失败，原始日志保留在 `python-product.log`。沿原路径复验通过，首次退出的原因未确认。
+
+本机单轮沿用原 `target/debug/codeana-*` 路径。固定 fixture、工具链、SDK 和预算，每组使用独立空 home。四个 worker 宿主因新增诊断协议而重新构建，摘要差异保存在候选回执。短查询每组取 100 条配对样本，包含实际建库全程重叠的四类操作。
+
+| 后端 | 改造前短查询 P95 独跑 → 重叠 | 改造后短查询 P95 独跑 → 重叠 | 改造后重叠增幅，上限 20% | 建库重叠批次 P95 改造前 → 改造后 |
+|---|---:|---:|---:|---:|
+| Java Native/G1（JDK 17） | 65.1 → 68.5 ms | 60.0 → 57.2 ms | −4.7% | 94.5 → 110.8 ms |
+| Rust | 77.0 → 82.0 ms | 60.5 → 68.6 ms | +13.3% | 123.2 → 116.8 ms |
+| Python | 77.6 → 82.9 ms | 67.6 → 70.5 ms | +4.2% | 126.9 → 116.3 ms |
+| 四后端混合（含 JS/TS） | 71.6 → 73.9 ms | 62.0 → 55.2 ms | −11.0% | 85.8 → 97.0 ms |
+
+1,560 条前台查询均确认直返，未记录 `persist_events`。四组公开结果摘要一致，四个真实后端均上报了带 task 和 attempt 的 `RESULT`。混合组 120 条大源码查询每条仅读取、计算 SHA-256、准备位置表一次。Java 重叠的 100 条配对短查中，改造前 `persist_events` 的 P95 为 4.5 ms，改造后消除该阶段。两版均未重新打开 SQLite。
+
+每组批次有 30 个实际重叠样本。Java 批次最长分支 P95 由 45.0 增至 54.7 ms，单请求内最慢 SQLite 扫描阶段的 P95 由 29.1 增至 37.0 ms。混合组最长分支 P95 由 40.4 增至 43.2 ms。两组的连接池等待 P95 均约 0.01 ms，未重新打开 SQLite。批次和短查询分别计量，当前日志中的物理磁盘 I/O 和 OS 调度等待仍无采样，单轮证据无法确定扫图库尾延迟的系统级原因。
+
+原始证据见 `baseline/receipt.json` 和 `candidate/receipt.json`。`mixed-call-sites.json` 与 `mixed-index.json` 是从候选原始 JSONL 抽取的排查轮廓，覆盖检查通过，包含 SQLite 扫描、分支、worker attempt 和原文件行号。Java 与混合批次拆分见 `batch-timing-comparison.json` 及各 `*-batches.json`。
+
+## 架构与文档改造（2026-11-19）
+
+本机 macOS ARM64，基线 `ea38f50`。实际工作区摘要、应用二进制、Java Native/JVM 和 TypeScript SDK 摘要见 `target/architecture-refactor/receipt.json`。应用测试沿用 `target/debug/codeana-*`，每个产品 fixture 使用独立 home。
+
+| 范围 | 结果 | 本机回执 |
+|---|---|---|
+| 文档与分发入口 | 版本表和仓库链接门禁通过。使用现有 release 二进制生成 Rust 包，README 的文档链接全部可达 | `docs.log`、`rust-doc-package.log` |
+| 索引编排、任务身份与 CLI | `just test-rust` 通过，Cargo 558 项通过、6 项环境专项按既有入口忽略。Rust 图 23 项、CLI 契约 15 项通过。真实 CLI 验证一次握手及缺能力时拒绝提交 | `rust.log` |
+| Java fixture 与 JVM 产品 | `just test-java` 在显式选择有效 JDK 17 后通过，JVM 产品 23/23 通过 | `java-fixture-retry.log`、`java-jvm/receipt.json` |
+| Java Native/G1 | 开发 SDK 构建通过，Maven 730 项通过。Native 44 项及独立 SIGSEGV fixture 通过，旧 head 保留、用量明确为 unknown、worker 已回收，恢复后的 SDK 摘要一致 | `java-native-build.log`、`java-native.log`、`java_native_crash_e2e.log` |
+| JS/TS 与真实四后端 | TypeScript 产品 3/3，真实四后端组合 16/16。普通与 prepared、Full/Delta/Reuse/Removed/FilesOnly 和单次发布均由原产品门禁验证 | `typescript/receipt.json`、`four-backends/receipt.json` |
+
+表内回执相对于 `target/architecture-refactor/`。首轮 Java fixture 选择了失效的 JDK 17 路径，原失败保留在 `java-fixture.log`。本轮证据等级为本机 fixture 和产品回归。
+
+## 查询优先与批量查询（2026-11-19）
+
+短查询完整单页直接交付，事件仍可按序重放。源码位置检查点随候选库发布，历史源码继续校验原始字节。索引默认单槽，短查询有独立保留容量。Agent 可用 `query-batch` 在同一 revision 下并行执行分支并关联调用关系与源码位置。接口和失败回执见 [查询模块](modules/query.md#agent-批量查询)。
+
+| 本机 TS fixture，两并发 | 改造前 P95 | 改造后 P95 |
+|---|---:|---:|
+| 独跑 | 226.5 ms | 94.3 ms |
+| 全量建库重叠 | 215.8 ms | 104.9 ms |
+
+每组 120 条查询。独跑 P95 降低 58.3%，建库重叠比改造后独跑增加 11.1%，达到本机 20% 改善与 20% 重叠上限。四类查询的记录与证据摘要一致。每轮 480 条短查询产生的冻结页从 480 个降为 0 个。原二进制路径、性能回执和独立 home 见 `target/query-priority/baseline` 与 `candidate`。
+
+验证包括 Java fixture、`just test-rust`、批量专项 6 项、真实 TS 产品 5 项、四后端组合 16 项和真实 Native SIGSEGV。覆盖大文件头尾与 Unicode、损坏检查点和源码哈希、真实多 world、发布／GC 期间的固定版本、任务续接和部分分支结果。四后端首轮握手前 SIGKILL 与工作区漂移记录保留，固定工作区复验 16 项通过且产物无漂移。日志和回执位于 `target/query-priority/`。
+
+## 多后端查询延迟与源码单次读取（2026-11-19）
+
+本机固定 fixture 单轮对照。基线和候选使用同一份准备输入、SDK、worker 二进制和预算，应用在原 `target/debug/codeana-*` 路径构建。每组从独立空 home 开始。全量建库期间的查询固定同一旧 revision，记录、证据和交付摘要与独跑一致。
+
+| 后端 | 基线短查询 P95 独跑 → 重叠 | 候选短查询 P95 独跑 → 重叠 | 候选增幅 | 候选批次 P95 独跑 → 重叠 |
+|---|---:|---:|---:|---:|
+| Java Native/G1（JDK 17） | 82.6 → 85.6 ms | 81.2 → 86.1 ms | +6.0% | 109.9 → 143.3 ms |
+| Rust | 80.9 → 125.8 ms | 84.5 → 90.7 ms | +7.4% | 124.2 → 156.0 ms |
+| Python | 94.8 → 106.4 ms | 86.9 → 96.5 ms | +11.0% | 127.2 → 145.8 ms |
+| 四后端混合（含 JS/TS） | 74.7 → 84.5 ms | 78.6 → 92.2 ms | +17.2% | 98.8 → 134.9 ms |
+
+短查询每组 120 条，门槛取四类操作各 25 个配对样本，候选四组均满足 20% 增幅上限。Rust 基线增加 55.5%，原超标回执保留。批次每组 30 个，均校验同一 revision 及调用关系关联的两个调用点。重查询占槽时四组各观察到 120 条短查询与宽搜索重叠。两版均记录了真实发布锁窗口，Java 有跨窗口请求，各组均缺少 pin 阶段直接落入锁窗口的样本，发布争用尚无结论。
+
+| TS 约 256 KiB 的行列坐标源码查询，120 条 | 基线 | 候选 |
+|---|---:|---:|
+| 原文读取／SHA-256／位置表准备，每条 | 2／3／2 | 1／1／1 |
+| 每条读取字节 | 524,496 | 262,248 |
+| P95 | 71.2 ms | 69.3 ms |
+| P99 | 75.8 ms | 83.7 ms |
+
+源码计数 120／120 达标。端到端耗时反映本机单轮，P99 有上升。实现将行列换算移入查询层，同一请求内复用最近一份已校验原文及位置表，历史检查点缺失时按预算回扫。CLI、gRPC 和图库版本沿用现行契约。
+
+回执在 `target/query-perf/baseline/receipt.json` 和 `target/query-perf/candidate/receipt.json`。`just test-rust` 通过，Cargo 563 项通过、6 项独立环境门禁按既有入口忽略，批次专项 6 项，CLI 契约 17 项通过。Java fixture 首次选到失效的 JDK 17，指定实际 JDK 后 727 项通过。Java 8／17 Native 分别通过 8／3 项，真实 TS 6 项，Python 核心门禁通过，产品、注释和 prepared 通过 7／4／15 项。四后端组合 16／16 且无产物漂移，首轮计时代码 lint 修正导致的漂移回执保留在 `multilang/`，复验回执在 `multilang-verified/`。诊断入口见[查询耗时诊断](modules/operations.md#查询耗时诊断)。
+
+## 常驻 daemon 与结构化诊断（2026-11-19）
+
+同一 home 的命令复用 daemon generation。默认空闲 600 秒后回收，配置 0 可持续驻留。单查询和批次分支独占借用当前 revision 的只读连接。发布后旧查询按固定版本收尾，GC 淘汰待删除版本的空闲连接。JSONL 按自动生成的 `trace_id` 连接 CLI、daemon 和分支。排查轮廓保留每条判读的原始文件和行号。见 [运行时](modules/runtime.md#2-生命周期)和[诊断](modules/operations.md#查询耗时诊断)。
+
+本机 macOS ARM64 使用相同 fixture 路径、预算、SDK 和 worker，应用仍在 `target/debug/codeana-*`，每组使用独立空 home。短查询门槛从独跑和完全处于实际建库区间的样本中各取 100 条，四类操作每类 25 条。批次 P95 分别取独跑与建库试验的各 30 条。
+
+| 后端 | 基线短查询 P95 独跑 → 重叠 | 测量构建短查询 P95 独跑 → 重叠 | 增幅，门槛 20% | 测量构建批次 P95 独跑 → 重叠 |
+|---|---:|---:|---:|---:|
+| Java Native/G1（JDK 17） | 75.3 → 74.8 ms | 68.7 → 96.1 ms | +39.9%，超限 | 88.0 → 121.8 ms |
+| Rust | 83.6 → 93.3 ms | 74.4 → 91.2 ms | +22.6%，超限 | 133.6 → 118.3 ms |
+| Python | 87.6 → 101.3 ms | 92.6 → 91.0 ms | −1.7%，通过 | 114.4 → 122.5 ms |
+| 四后端混合（含 JS/TS） | 78.9 → 87.5 ms | 67.4 → 72.9 ms | +8.1%，通过 | 81.6 → 82.7 ms |
+
+2520 次测量中的图库借用出现 2516 次命中和 4 次物理打开，基线为 2520 次打开。混合组的 60 个批次、240 个分支全部复用读连接。各组的公开结果、证据和交付摘要与基线一致。TS 大源码的 120 条查询仍各读取、校验和准备位置表一次。
+
+Java 和 Rust 的 `query_execute` 墙钟 P95 分别从 34.4 增至 54.5 ms、40.4 增至 57.5 ms，`coord_wait` P95 都在 0.001 ms 以内。重叠样本均命中池。直接与发布持锁重叠的 pin 探针只有两条，均来自 Java。当前证据定位到执行阶段，物理磁盘 I/O 与系统调度等待仍缺测。
+
+证据位于 `target/daemon-diagnostics/`。`baseline/receipt.json` 是原始日志验证后采集的无池基线，`candidate/receipt.json` 是日志队列迁至 daemon 前的候选单轮。表中结果对应 `candidate-final/receipt.json`，混合批次轮廓在 `final-mixed-batches.json`。架构门禁的原失败在 `rust.log`。随后完整回归发现 worker 回收可能用旧快照确认并发登记的进程，修复后按本轮次验收功能，原失败见 `rust-final.log`。性能表仍以回收修复前的测量产物为准。
+
+| 功能回归 | 结果 | 回执 |
+|---|---|---|
+| Rust、连接池、生命周期、诊断 | `just test-rust` 通过。Cargo 570 项通过，6 项环境专项按既有入口标记为忽略。CLI 契约 18 项、批次 7 项、离线轮廓 2 项通过。 | `rust-verified.log` |
+| Java | Java fixture 727 项通过。实际 Native Java 8／17 产品分别通过 8／3 项。 | `java-fixture.log`、`java8-native.log`、`java17-native.log` |
+| Python 和 prepared | Python 核心通过，产品 7 项、注释 4 项、Rust/Python prepared 15 项通过。 | `python-core.log`、`python-product.log`、`python-comment.log`、`rust-python-prepared.log` |
+| JS/TS 和四后端组合 | 独立 JS/TS 产品 6 项，组合 16 项均通过。测试期间源文件和运行产物摘要均一致。 | `typescript-product/receipt.json`、`multilang/receipt.json` |
 
 ## 建库默认只记账（2026-11-19）
 
@@ -25,7 +142,7 @@
 | SDK | worker 25、Java Native 13 和 TypeScript analysis 4 继续使用现有协议。Java 用同一隔离产物通过改造前后的运行时检查，TS 继续使用原 SDK。共核对 127 个文件摘要。 |
 | 回归 | `just test-java` 730 项，Native Java 17 产品 3 项，`just test-rust`（含 Cargo 557 项），通用资源及历史报告 30 项，TS 资源 11、故障 9、输入接入 16 项通过。 |
 
-证据目录为 `target/build-meter/` 和 `target/typescript-c-abi/build-meter-provider/`。本机原 Java 产物仍为旧协议，本轮使用未修改的 Java 源码构建匹配的隔离 SDK。首轮 macOS 启动 SIGKILL 与 Maven 测试启动超时保留在各自日志中。
+四后端通过回执为 `target/build-meter/four-backends-stable/receipt.json`，前次失败回执为 `target/build-meter/four-backends-final/receipt.json`。TS 准备证据见 `target/typescript-c-abi/build-meter-provider/`。本机原 Java 产物仍为旧协议，本轮使用未修改的 Java 源码构建匹配的隔离 SDK。首轮 macOS 启动 SIGKILL 与 Maven 测试启动超时保留在各自日志中。
 
 ## TypeScript analysis 4 与宿主计费（2026-11-19）
 
@@ -815,17 +932,6 @@ Native 首次安装因活跃 JVM 触发 `STOP_RUNTIME_BEFORE_NATIVE_INSTALL:9792
 | 汇总 | `target/compact-storage-upgrade-01/implementation-receipt.json` |
 
 target 是可清理的本机证据位置，上述路径不保证在每个 checkout 存在；历史源码及文档由 Git 保留。验证入口和维护规则见 [实施与验收](delivery.md)。
-
-## 支持范围与未完成项
-
-| 已验证范围 | 仍未关闭 |
-|---|---|
-| macOS ARM64、目标 Java 8、G1 正常产品链路、全量/增量与公开图查询 | Linux 和目标 Java 17/25 |
-| Maven 外部 metadata、Lombok 声明模型、Spring/SOFA 已发布静态图 | Gradle、全部框架规则和跨语言语义 |
-| 紧凑存储、历史/源码/分页、故障保旧版 | 当前版本完整语义/来源覆盖验收；旧 raw transport 门禁已删除 |
-| fixture 和一次冻结真实项目测量 | 独占容量/稳定性能验收；`native_accepted`、`performance_accepted` 仍为 false |
-
-开发 build-only、Hello、fixture、旧版本完整回执均不能代替当前版本正式验收。验证顺序和命令见 [实施与验收](delivery.md)。
 
 ## 递归与资源边界治理（2026-10-31）
 

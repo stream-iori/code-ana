@@ -14,11 +14,11 @@ CLI / daemon → 单元 capture / supervisor → Rust TypeScript worker
 
 | 契约 | 当前版本 / 边界 |
 |---|---|
-| 公共协议 | daemon 7、worker 25、model 7、物理/逻辑 schema 18/37；SDK manifest 4 |
-| TS SDK | 最小适配器 inputs7；固定 upstream.lock.json 与 production.lock.json；普通 Cargo 不调用 Go |
-| C ABI | 1；整数句柄、调用方缓冲、一次非阻塞完成通知后 EOF，不返回 Go 指针 |
-| 私有分析 | protobuf 4；Go/Rust 从同源生成；Analyze 必填 publication_root |
-| 原生输入 / 冻结描述符 | Inputs schema 1 / FrozenInputs schema 2；后者包含整个项目的 publication_root |
+| 版本 | 见 [公共契约](../contracts.md#现行版本) |
+| TS SDK | 固定 upstream.lock.json 与 production.lock.json；普通 Cargo 不调用 Go |
+| C ABI | 整数句柄、调用方缓冲、一次非阻塞完成通知后 EOF，不返回 Go 指针 |
+| 私有分析 | Go/Rust 从同源生成；Analyze 必填 publication_root |
+| 原生输入 / 冻结描述符 | FrozenInputs 包含整个项目的 publication_root |
 | SDK 身份 | worker/graph、ABI/analysis、上游与 TS 提交、Go、标准库、库/header/两份 proto SHA 严格核对；fixture SDK 不进入产品模式 |
 
 BuildContext 的 adapter 字段封入完整 CompilerIdentity 摘要。主机独立核对当前捕获的 compiler 身份，SDK 安装位置不参与该摘要。Go 的配置根可以是子目录，公开 source 路径始终相对于 capture 项目根，避免子项目的 `a.ts` 与全局 `nested/a.ts` 混淆。单元 ID 接受最多 128 字节的有界安全字符。

@@ -26,6 +26,7 @@ pub(super) struct WorkerService {
     memory: u64,
     user: codeana_config::UserConfig,
     idle_java: Arc<Mutex<Option<IdleJava>>>,
+    pub(super) diagnostics: Option<worker_diagnostics::Incoming>,
 }
 impl WorkerService {
     pub(super) fn new(
@@ -40,6 +41,7 @@ impl WorkerService {
             user,
             memory,
             idle_java: Arc::new(Mutex::new(None)),
+            diagnostics: None,
         }
     }
     /// The only production launch factory. Pool rediscovery never retries a failed grant.
@@ -102,6 +104,7 @@ impl WorkerService {
                 && idle.revision == baseline
                 && idle.worker.alive().unwrap_or(false)
             {
+                let rebind = codeana_contracts::diagnostics::Clock::start();
                 let discovered = idle
                     .worker
                     .rediscover(
@@ -113,6 +116,7 @@ impl WorkerService {
                         crate::analysis_unit::publication(capture, input.backend(), previous),
                     )
                     .await;
+                codeana_contracts::diagnostics::current().phase("java_worker_rebind", rebind);
                 if let Err(error) = discovered {
                     if let Err(cleanup) = idle.worker.shutdown().await {
                         eprintln!("java_rediscover_cleanup_warning: {cleanup:#}");
@@ -136,6 +140,7 @@ impl WorkerService {
                 manifest,
                 inputs: crate::supervisor::InputLease::new(capture, input.directories()),
                 publication: crate::analysis_unit::publication(capture, input.backend(), previous),
+                diagnostics: self.diagnostics.as_ref(),
             },
             cancel,
             memory,
@@ -168,6 +173,17 @@ impl WorkerService {
     fn take_java(&self) -> Option<IdleJava> {
         self.idle_java.lock().unwrap().take()
     }
+    pub(super) async fn close_idle(&self) {
+        let idle = self.take_java();
+        if let Some(mut idle) = idle
+            && let Err(error) = idle.worker.shutdown().await
+        {
+            use codeana_contracts::diagnostics::{self, Clock, Trace};
+            Trace::default().event("worker_shutdown_failed", None, Clock::start(),
+                serde_json::json!({"backend":"java", "code": diagnostics::safe_id(diagnostics::error_code(&error))}));
+        }
+    }
+
     pub(super) fn keep_java(&self, key: String, revision: String, worker: worker::Worker) {
         let id = new_id("idle-java");
         *self.idle_java.lock().unwrap() = Some(IdleJava {
@@ -188,6 +204,8 @@ impl WorkerService {
     pub(super) async fn prepare_java(&self, captured: Capture) -> Result<java::PreparedJava> {
         let user = self.user.clone();
         let home = self.home.clone();
-        tokio::task::spawn_blocking(move || java::prepare(&captured, &user, &home)).await?
+        let trace = codeana_contracts::diagnostics::current();
+        tokio::task::spawn_blocking(move || trace.sync(|| java::prepare(&captured, &user, &home)))
+            .await?
     }
 }

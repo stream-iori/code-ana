@@ -1,6 +1,6 @@
 # 诊断与报告
 
-现行报告 schema 5 为全局摘要：JSON/Markdown 同源，不内嵌完整配置、逐文件诊断或日志，不新增 JSONL。失败、取消、strict 拒绝也保存可用摘要；最终计数不可得用 measurements_available=false 表达。仅支持当前报告格式，off/basic/full 配置接受但新报告均不携带诊断明细。具体排查使用 CLI 和日志；详见 [统一输入准备](inputs.md)。
+现行报告 schema 5 是同源的 JSON/Markdown 全局摘要。失败、取消、strict 拒绝也保存可用摘要，最终计数不可得用 `measurements_available=false` 表达。执行诊断单独写 JSONL。输入准备的报告见 [统一输入准备](inputs.md)。
 
 
 > 对齐 2026-10-20。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
@@ -71,3 +71,49 @@
 | 旧版 basic/full 报告对比 | 能力不兼容时明确拒绝，不重跑分析 |
 
 Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source_only`、`classpath_status=unavailable` 对齐，图中的 `CLASSPATH_UNAVAILABLE` 保留模块、POM、可用坐标和脱敏原因。模块级来源 `*` 的缺口影响 semantic evidence；`--strict` 拒绝保留旧 head，普通发布不代表完整语义。
+
+
+## 查询耗时诊断
+
+前台查询通过 `Query` 直接返回。`request_end.data.result.transport=direct` 标记 daemon 的直返路径，成功的 CLI `client_end` 确认收到了终态并完成输出。摘要在 daemon 写入器中批量写出。详细模式下，`graph_scan_metrics` 提供 SQLite VM 步数和连接级页缓存未命中，Java 准备分别记录 `java_source_copy`、`java_jdk_hash`、`java_worker_rebind`。worker 的 `worker_report` 以业务 attempt 关联，`worker_diagnostic_loss` 表示独立诊断流的覆盖缺口。
+
+| 开关 | 记录位置 | 内容 |
+|---|---|---|
+| 默认 | `<app-home>/logs/daemon.jsonl` | daemon 启动、退出、前台查询摘要、拒绝、失败、取消、预算限制、发布、GC 和耗时至少 100 ms 的后台任务或批次 |
+| `CODEANA_PERFORMANCE_TIMINGS_DIR` | 同一 daemon 日志，CLI 的 JSONL 走 stderr | 完整的请求阶段、分支、终态观察、连接借用和后端 attempt。daemon 按启动时环境决定是否详细记录。 |
+
+自动启动的 daemon 将启动和写日志异常等简短消息写入 `<app-home>/daemon.log`。结构化事件使用 schema 1，经 1024 条有界队列异步写入，每批最多等待 25 ms，达到 64 条或约 64 KiB 时写出。保留 `daemon.jsonl` 和 `.1` 到 `.3`，每段最多 8 MiB。丢记录时尽可能写 `diagnostic_loss`。磁盘持续写失败时看 stderr，强制退出后用缺失终态和退出记录识别采集缺口。
+
+设置证据目录并用该环境启动 daemon。用相同环境运行日常 CLI，系统自动通过 `trace_id` 串起命令，daemon 同时记录业务 `request_id`、需要持久任务时的 `task_id` 及批次分支。已运行实例需重新启动才会读取新环境。按 generation 和 trace ID 找记录，再用 project、revision、world 核对上下文。日志省略源码、选择器正文和认证 token。
+
+| 维度 | 原始日志 |
+|---|---|
+| CLI 与任务 | CLI 的 `cli_discovery`、`cli_connect`、`cli_handshake`、`cli_query`、`cli_submit`、`cli_observe` 和 daemon 的 `request_start`、`request_end`、`observation_end` |
+| 查询与读锁 | `queue`、`coord_wait`、`coord_hold`、`catalog_open`、`revision_catalog`、`revision_decode`、`pool_wait`、`sqlite_open`、`sqlite_validate`、`reader_metadata`、`graph_scan` 和 `query_execute` |
+| 批次与结果 | `branch_end` 独立记录起止、错误码及分支。`delivery_encode`、`persist_events` 和终态记录交付过程。批次各分支按真实重叠区间对照。 |
+| 图库与源码 | `connection_pool` 记录命中、打开、归还或关闭。`source_metrics` 记录应用读取字节、SHA-256 次数、位置表准备和缓存命中。 |
+| 后台工作 | 捕获、分析、候选、`publication` 及 `gc` 的时间区间。发布记录另含协调锁与提交点。`worker_attempt` 记录后端、尝试编号和采样进程组 RSS。 |
+
+`utc_ms` 用于按记录时间过滤。同机单次采集的 `start_ns`、`end_ns` 可对齐并发，`elapsed_us` 用于阶段分布。同步阶段在同一线程上采样时才有 `cpu_ns`。进程组 RSS 峰值来自 worker 启动以来的采样。物理磁盘 I/O 和 OS 调度等待当前为 `null`。应用层读取与图流队列分别计量。
+
+### 抽取排查轮廓
+
+对已索引项目，将 CLI stderr 和 daemon 日志交给仓库脚本。下例的应用 home 已在详细诊断环境下启动。
+
+```sh
+export CODEANA_PERFORMANCE_TIMINGS_DIR=/tmp/codeana-timings
+target/debug/codeana-cli --home "$APP_HOME" --project "$PROJECT" resolve main \
+  --format json 2>/tmp/codeana-cli.jsonl
+python3 scripts/summarize-diagnostics.py "$APP_HOME" /tmp/codeana-cli.jsonl \
+  --operation resolve > /tmp/codeana-profile.json
+```
+
+输入支持应用 home、日志目录或指定日志文件。用 `--from` 和 `--to` 限定带时区的 ISO 8601 时间区间。先读 `coverage`，再看 `operations`、`slow_requests`、`failed_requests` 和 `workers`。CLI 与 daemon 的成功耗时按各自样本计算 P50/P95/P99。关联条目的 `evidence.file` 和 `evidence.line` 指回原始记录，归档时复制对应轮转段以保留行号。后台重叠列出同窗事实，耗时归因以锁等待、同步 CPU 或同一请求的资源计数为依据。
+
+### 单轮对照
+
+`python3 tests/query_latency_once.py --evidence NEW_DIR` 保存单轮基线。改造后在同机和相同 SDK 上用新的证据目录加 `--baseline BASELINE/receipt.json`，比较两并发短查询的固定 fixture P95 与建库重叠增幅。命令沿用 `target/debug/codeana-*`，每轮使用独立 home，失败也保存回执。
+
+多后端单轮入口为 `python3 tests/query_latency_once.py --matrix FIXTURES --evidence BASELINE`。改造后复用同一个 `FIXTURES` 绝对路径，另设 `--evidence CANDIDATE --baseline BASELINE/receipt.json`。按 Java Native/G1（JDK 17）、Rust、Python、四后端混合顺序执行，使用同一机器、SDK 和预算。每组从独立空 home 首次发布后，固定该 revision 查询。每类至少取得 25 条全程处于实际建库区间的短查询，按提交顺序取每类前 25 条和独跑对应样本。重叠 P95 增幅上限为 20%。批次、重查询和发布瞬间记录各自的真实重叠样本。
+
+回执保留每条查询的 CLI 和 daemon 时间、公开结果摘要、实际重叠样本、连接及源码计数和原始日志。涉及 worker 宿主改造时，候选命令用 `--allow-worker-host-changes` 明确记录宿主二进制差异，并校验前台直返及各后端的关联上报。SDK 和 fixture 继续按摘要比较。见 [本机单轮回执](../current-state.md#前台查询直返与-worker-诊断2026-11-19)。

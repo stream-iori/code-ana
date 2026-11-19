@@ -17,7 +17,6 @@ impl TaskExecution {
         capture: Capture,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
-        let id = task.id.to_string();
         IndexTask {
             index: self.index.clone(),
             task,
@@ -25,7 +24,7 @@ impl TaskExecution {
             reports: self.reports.clone(),
             maintenance: self.maintenance.clone(),
         }
-        .index(&id, req, capture, cancel)
+        .index(req, capture, cancel)
         .await
     }
     pub(super) async fn snapshot(

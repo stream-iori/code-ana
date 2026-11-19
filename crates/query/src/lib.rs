@@ -24,6 +24,7 @@ fn work_limit(r: &dyn SourceContext) -> usize {
 
 #[cfg(test)]
 use serde_json::{Value, json};
+pub use source::{SourceLocation, SourceReader};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use text::text_matcher;
 pub use text::{stream_text, stream_text_candidates};
@@ -599,93 +600,6 @@ fn allowed(r: &dyn GraphAccess, req: &Request, f: &Fact) -> bool {
             && (req.scope.is_empty() || req.scope == "ALL" || s.scope == req.scope)
     })
 }
-fn fact_source(r: &dyn SourceQueryReader, f: &Fact) -> Result<(SourceUnit, Option<Span>)> {
-    if f.attributes.source_available.as_ref() != Some(&false) {
-        return r
-            .manifest()
-            .files
-            .iter()
-            .find(|s| s.path == f.source)
-            .cloned()
-            .map(|s| {
-                r.source_span(f)
-                    .map(|span| (s, span))
-                    .map_err(anyhow::Error::new)
-            })
-            .transpose()?
-            .ok_or_else(|| {
-                anyhow::anyhow!(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::SourceUnavailable,
-                    format!("{} origin={}", f.id, f.origin)
-                ))
-            });
-    }
-    ensure!(
-        f.kind == FactKind::ExternalSymbol && f.source.is_empty(),
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::SourceUnavailable,
-            f.id.to_string()
-        )
-    );
-    let origin = f.attributes.source_origin.as_ref().ok_or_else(|| {
-        anyhow::anyhow!(DomainError::new(
-            ErrorCode::SourceUnavailable,
-            f.id.to_string()
-        ))
-    })?;
-    let source = r
-        .manifest()
-        .files
-        .iter()
-        .find(|s| {
-            s.path == origin.path
-                && s.hash == origin.hash
-                && s.world == origin.world
-                && s.module == origin.module
-                && s.scope == origin.scope
-        })
-        .cloned()
-        .ok_or_else(|| {
-            anyhow::anyhow!(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::SourceOriginMismatch,
-                f.id.to_string()
-            ))
-        })?;
-    ensure!(
-        !f.signature.is_empty(),
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::SourceUnavailable,
-            f.id.to_string()
-        )
-    );
-    // Navigate a captured SOURCE declaration; never substitute its binding world or target ID.
-    let candidates = select(
-        r,
-        FactFilter {
-            kinds: vec![FactKind::Declaration],
-            source: Some(source.path.clone()),
-            world: Some(source.world.clone()),
-            ..Default::default()
-        },
-    )?
-    .into_iter()
-    .filter(|d| {
-        d.signature == f.signature
-            && d.origin == "javac"
-            && d.span.is_some()
-            && d.attributes.source_available.as_ref() != Some(&false)
-    })
-    .collect::<Vec<_>>();
-    ensure!(
-        candidates.len() == 1,
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::SourceUnavailable,
-            format!("{} candidates={}", f.id, candidates.len())
-        )
-    );
-    Ok((source, candidates[0].span.clone()))
-}
-
 fn values(facts: impl IntoIterator<Item = Fact>) -> Vec<Record> {
     facts.into_iter().map(Record::from).collect()
 }
@@ -868,15 +782,17 @@ pub fn resource_output(r: &dyn SourceContext, result: Result<Output>) -> Result<
 fn run_query(
     r: &dyn GraphReader,
     req: &Request,
-    source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
+    source: &mut source::SourceSession<'_>,
 ) -> Result<Output> {
     resource_output(r, run_query_inner(r, req, source))
 }
 fn run_query_inner(
     r: &dyn GraphReader,
     req: &Request,
-    read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
+    source: &mut source::SourceSession<'_>,
 ) -> Result<Output> {
+    let input = source.input;
+    let read_source = &|unit: &SourceUnit| input.bytes(unit);
     if req.operation == codeana_model::Operation::SearchText {
         let mut records = Vec::new();
         let mut output = stream_text(r, req, read_source, &mut |batch| {
@@ -913,7 +829,7 @@ fn run_query_inner(
     let mut evidence = coverage(r, req)?;
     let mut records;
     if req.operation == codeana_model::Operation::Pipeline {
-        records = pipeline::run(r, req, read_source, &mut evidence)?;
+        records = pipeline::run(r, req, source, &mut evidence)?;
     } else {
         match req.operation {
             Operation::Resolve => {
@@ -929,7 +845,7 @@ fn run_query_inner(
                 records = overview::run(r, req, &mut evidence)?;
             }
             Operation::Source => {
-                records = source::run(r, req, &mut evidence, read_source)?;
+                records = source::run(r, req, source)?;
             }
             Operation::SearchText => unreachable!("text search returns from streaming entry"),
             Operation::Structure => {
@@ -996,7 +912,25 @@ pub fn run<'a, R>(
 where
     Request: From<&'a R>,
 {
-    run_query(reader, &Request::from(request), source)
+    run_query(
+        reader,
+        &Request::from(request),
+        &mut source::SourceSession::new(source::Input::Raw(source)),
+    )
+}
+pub fn run_verified<'a, R>(
+    reader: &dyn GraphReader,
+    request: &'a R,
+    source: SourceReader<'_>,
+) -> Result<Output>
+where
+    Request: From<&'a R>,
+{
+    run_query(
+        reader,
+        &Request::from(request),
+        &mut source::SourceSession::new(source::Input::Verified(source)),
+    )
 }
 pub fn stream_search<'a, R>(
     reader: &dyn GraphReader,
@@ -1021,8 +955,28 @@ pub fn run_files<'a, R>(
 where
     Request: From<&'a R>,
 {
-    let request = Request::from(request);
-    preflight_query(&request)?;
+    run_files_inner(reader, &Request::from(request), source::Input::Raw(source))
+}
+pub fn run_files_verified<'a, R>(
+    reader: &dyn SourceContext,
+    request: &'a R,
+    source: SourceReader<'_>,
+) -> Result<Output>
+where
+    Request: From<&'a R>,
+{
+    run_files_inner(
+        reader,
+        &Request::from(request),
+        source::Input::Verified(source),
+    )
+}
+fn run_files_inner(
+    reader: &dyn SourceContext,
+    request: &Request,
+    source: source::Input<'_>,
+) -> Result<Output> {
+    preflight_query(request)?;
     ensure!(
         request.operation == Operation::Source,
         DomainError::new(ErrorCode::AnalysisSnapshotRequired, "")
@@ -1033,14 +987,19 @@ where
         .iter()
         .find(|s| s.path == request.selector)
         .ok_or_else(|| DomainError::new(ErrorCode::SourceUnavailable, request.selector.clone()))?;
-    let records = source::snippets(reader, &request, vec![(file.clone(), None)], source)?;
+    let records = source::snippets(
+        reader,
+        request,
+        vec![(file.clone(), source::Range::Whole)],
+        &mut source::SourceSession::new(source),
+    )?;
     Ok(Output {
         delivery: Default::default(),
         revision: reader.revision().id.to_string(),
         producer: reader.revision().producer.clone(),
         records,
         evidence: {
-            let mut e = selection_evidence(reader, &request);
+            let mut e = selection_evidence(reader, request);
             if let Some(b) = reader.resource_budget() {
                 b.apply(&mut e);
             }
@@ -1096,7 +1055,6 @@ mod tests {
                 self.inner.select(filter)
             }
         }
-        impl SourceLocator for Counted {}
         impl AnnotationReader for Counted {}
         impl OverviewReader for Counted {}
         impl DependencyReader for Counted {}
@@ -2184,7 +2142,6 @@ mod tests {
             self.inner.scan_symbols(text, f, after, limit)
         }
     }
-    impl SourceLocator for Metered<'_> {}
     impl AnnotationReader for Metered<'_> {}
     impl OverviewReader for Metered<'_> {}
     impl DependencyReader for Metered<'_> {}
@@ -2320,7 +2277,6 @@ mod tests {
                 .collect())
         }
     }
-    impl SourceLocator for MemoryReader {}
     impl AnnotationReader for MemoryReader {}
     impl OverviewReader for MemoryReader {}
     impl DependencyReader for MemoryReader {}

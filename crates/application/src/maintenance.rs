@@ -52,16 +52,19 @@ impl MaintenanceService {
         policy: codeana_config::GcPolicy,
     ) -> Result<Result<()>> {
         let store = self.store.clone();
+        let trace = codeana_contracts::diagnostics::current();
         Ok(tokio::task::spawn_blocking(move || {
-            store
-                .gc_policy(
-                    true,
-                    Some(&project),
-                    policy.keep.unwrap_or(20) as usize,
-                    policy.max_age_days.unwrap_or(30) as u64,
-                    policy.max_bytes.unwrap_or(0),
-                )
-                .map(|_| ())
+            trace.sync(|| {
+                store
+                    .gc_policy(
+                        true,
+                        Some(&project),
+                        policy.keep.unwrap_or(20) as usize,
+                        policy.max_age_days.unwrap_or(30) as u64,
+                        policy.max_bytes.unwrap_or(0),
+                    )
+                    .map(|_| ())
+            })
         })
         .await?)
     }

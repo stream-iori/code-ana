@@ -1,68 +1,63 @@
-//! Optional task-local performance counters; no changes to public task records.
-use std::{collections::BTreeMap, path::PathBuf, time::Instant};
+//! Execution phase and source counters for the process diagnostics stream.
+use codeana_contracts::diagnostics::{self, Clock, Trace};
+use codeana_model::source_metrics;
+use serde_json::json;
+use std::{collections::BTreeMap, time::Instant};
 
-pub(crate) struct IndexTimings {
-    scope: &'static str,
-    output: PathBuf,
-    started: Instant,
-    phases: BTreeMap<String, u64>,
-    storage: BTreeMap<String, u64>,
+pub(super) fn source_scope<T>(trace: Trace, operation: impl FnOnce() -> T) -> T {
+    if !diagnostics::detailed() {
+        return trace.sync(operation);
+    }
+    trace.clone().sync(|| {
+        let clock = Clock::sync();
+        let (result, metrics) = source_metrics::measure(operation);
+        if metrics.reads != 0 || metrics.hashes != 0 || metrics.positions != 0 {
+            trace.event("source_metrics", None, clock, json!(metrics));
+        }
+        result
+    })
 }
 
+pub(super) fn query_phase<T>(phase: &'static str, operation: impl FnOnce() -> T) -> T {
+    diagnostics::measure(phase, operation)
+}
+
+pub(crate) struct IndexTimings {
+    trace: Trace,
+    clock: Clock,
+    started: Instant,
+    phases: BTreeMap<&'static str, u64>,
+    storage: BTreeMap<String, u64>,
+}
 impl IndexTimings {
-    pub(crate) fn start(task: &str) -> Option<Self> {
-        Self::start_named("index", task)
-    }
-
-    pub(crate) fn capture(task: &str) -> Option<Self> {
-        Self::start_named("capture", task)
-    }
-
-    fn start_named(scope: &'static str, task: &str) -> Option<Self> {
-        let root = PathBuf::from(std::env::var_os("CODEANA_PERFORMANCE_TIMINGS_DIR")?);
-        if let Err(error) = std::fs::create_dir_all(&root) {
-            eprintln!("PERFORMANCE_TIMINGS_WRITE_FAILED: {error}");
-            return None;
-        }
-        Some(Self {
-            scope,
-            output: root.join(format!("{scope}-{task}.json")),
+    pub(crate) fn start() -> Option<Self> {
+        diagnostics::detailed().then(|| Self {
+            trace: diagnostics::current(),
+            clock: Clock::start(),
             started: Instant::now(),
             phases: BTreeMap::new(),
             storage: BTreeMap::new(),
         })
     }
 
-    pub(crate) fn phase(&mut self, name: &str) {
+    pub(crate) fn phase(&mut self, name: &'static str) {
         self.phases
-            .insert(name.into(), self.started.elapsed().as_millis() as u64);
+            .insert(name, self.started.elapsed().as_millis() as u64);
     }
 
     pub(crate) fn storage(&mut self, phases: &BTreeMap<String, u64>) {
         self.storage.clone_from(phases);
     }
 }
-
 impl Drop for IndexTimings {
     fn drop(&mut self) {
-        let data = serde_json::json!({
-            "phase_elapsed_ms": self.phases,
-            "storage_phase_ms": self.storage,
-            "elapsed_ms": self.started.elapsed().as_millis() as u64,
-            "measurement_scope": self.scope,
-        });
-        match serde_json::to_vec(&data)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| {
-                use std::io::Write;
-                let mut output = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&self.output)?;
-                output.write_all(&bytes)
-            }) {
-            Ok(()) => {}
-            Err(error) => eprintln!("PERFORMANCE_TIMINGS_WRITE_FAILED: {error}"),
-        }
+        self.trace.event(
+            "index_timings",
+            None,
+            self.clock,
+            json!({
+                "checkpoints_ms": self.phases, "storage_ms": self.storage,
+            }),
+        );
     }
 }

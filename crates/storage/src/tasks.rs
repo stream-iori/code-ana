@@ -77,11 +77,18 @@ impl Store {
                 })?;
         Ok(serde_json::from_str::<OriginalOperation>(&body)?.operation)
     }
-    pub fn running(&self, id: &str) -> Result<()> {
-        self.catalog()?.execute(
+    pub fn running<T: Serialize>(&self, id: &str, event: &T) -> Result<()> {
+        let mut catalog = self.catalog()?;
+        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        tx.execute(
             "UPDATE tasks SET state='running' WHERE id=? AND state='queued'",
             [id],
         )?;
+        tx.execute(
+            "INSERT INTO events SELECT ?,coalesce(max(seq),0)+1,? FROM events WHERE task=?",
+            params![id, json(event)?, id],
+        )?;
+        tx.commit()?;
         Ok(())
     }
     pub fn event<T: Serialize>(&self, id: &str, event: &T) -> Result<u64> {
@@ -138,20 +145,35 @@ impl Store {
         Ok(out)
     }
     pub fn finish<T: Serialize>(&self, id: &str, result: &TaskResult, event: &T) -> Result<()> {
+        self.finish_with_events(id, result, &[], event)
+    }
+    pub fn finish_with_events<T: Serialize>(
+        &self,
+        id: &str,
+        result: &TaskResult,
+        records: &[T],
+        event: &T,
+    ) -> Result<()> {
         let mut c = self.catalog()?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let seq: i64 = tx.query_row(
+        let mut seq: i64 = tx.query_row(
             "SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE task=?",
             [id],
             |r| r.get(0),
         )?;
+        {
+            let mut insert = tx.prepare("INSERT INTO events VALUES(?,?,?)")?;
+            for record in records {
+                insert.execute(params![id, seq, json(record)?])?;
+                seq = seq
+                    .checked_add(1)
+                    .context(DomainError::new(ErrorCode::EventSequenceOverflow, ""))?;
+            }
+            insert.execute(params![id, seq, json(event)?])?;
+        }
         tx.execute(
             "UPDATE tasks SET state='terminal',result=? WHERE id=?",
             params![json(result)?, id],
-        )?;
-        tx.execute(
-            "INSERT INTO events VALUES(?,?,?)",
-            params![id, seq, json(event)?],
         )?;
         tx.commit()?;
         Ok(())
