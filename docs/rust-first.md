@@ -121,7 +121,7 @@ RPC 任务终态仍是类型化 protobuf。stdout 为结果/显式观察事件�
 | mock-worker | 已知输入回放与协议故障注入，不包含 Java parser |
 | java-worker | Java 8 Native/G1、异步完成 FD、GRA1 交付；范围见 Java worker |
 
-当前 home 共享一个 catalog，以 project/checkout/target 隔离；每个 revision 独立 SQLite。catalog schema 2 使用事务升级。GC 删除中断留下的 `cleanup_pending` 由 recover 重试。配置、报告、快照和冻结页是 catalog 中的版本化对象。
+当前 home 共享一个 catalog，以 project/checkout/target 隔离；每个 revision 独立 SQLite。catalog schema 3 需要新建应用 home 并重建索引。GC 删除中断留下的 `cleanup_pending` 由 recover 重试。配置、报告、快照和冻结页是 catalog 中的版本化对象。
 
 ## 有界执行及首版限制
 

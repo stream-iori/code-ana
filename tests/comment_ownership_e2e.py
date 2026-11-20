@@ -31,6 +31,7 @@ class JavaWorldRemoval(JavaProductHarness):
         self.assertEqual(len(self.cli('search-comments', '测试世界文档', '--world', world)[0]), 1)
         self.assertFalse(self.cli('search-comments', '库存', '--world', world)[0])
         self.assertFalse(self.cli('search-comments', '测试世界文档', '--module', 'absent')[0])
+        self.cli('snapshot', 'test-world', '--kind', 'analysis', timeout=180)
         config.write_text(base)
         _, removed = self.cli('index', timeout=180)
         self.assertNotEqual(removed['revision'], revision)
@@ -41,7 +42,7 @@ class JavaWorldRemoval(JavaProductHarness):
         with contextlib.closing(sqlite3.connect(self.home/'revisions'/removed['revision']/'facts.db')) as db:
             self.assertFalse(db.execute('SELECT 1 FROM comments WHERE world=?', (world,)).fetchall())
             self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
-        self.assertEqual(len(self.cli('search-comments', '测试世界文档', '--revision', revision, '--scope', 'TEST')[0]), 1)
+        self.assertEqual(len(self.cli('search-comments', '测试世界文档', '--revision', 'snapshot:test-world', '--scope', 'TEST')[0]), 1)
 
 
 class DisabledJava(rust.RustHarness):
@@ -63,6 +64,7 @@ class DisabledJava(rust.RustHarness):
         original = config.read_text()
         disabled = original.replace('[languages.java]\nenabled = true', '[languages.java]\nenabled = false')
         self.assertNotEqual(disabled, original)
+        self.cli('snapshot', 'previous-languages', '--kind', 'analysis', timeout=180)
         config.write_text(disabled)
         _, rejected = self.cli('index', code=1, timeout=180)
         self.assertIn('MODULE_LANGUAGE_NOT_ENABLED', rejected['code'])
@@ -76,7 +78,7 @@ class DisabledJava(rust.RustHarness):
         with self.db(current['revision']) as db:
             self.assertGreater(db.execute("SELECT count(*) FROM nodes WHERE language='rust'").fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM comments WHERE language='java'").fetchone()[0], 0)
-        self.assertTrue(self.cli('search-comments', '语言停用文档', '--revision', first['revision'])[0])
+        self.assertTrue(self.cli('search-comments', '语言停用文档', '--revision', 'snapshot:previous-languages')[0])
         config.write_text(original)
         self.cli('index', timeout=180)
         self.assertEqual(len(self.cli('search-comments', '语言停用文档')[0]), 1)

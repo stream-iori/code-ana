@@ -40,6 +40,7 @@ struct Submission {
 }
 
 enum Registration {
+    Skipped,
     Existing(TaskId),
     New(Box<Submission>),
 }
@@ -50,7 +51,8 @@ impl TaskRunner {
         runtime: Arc<TaskService>,
         execution: crate::task_execution::TaskExecution,
         req: Request,
-    ) -> Result<String> {
+        periodic: bool,
+    ) -> Result<Option<String>> {
         let started = Clock::start();
         let operation = req.operation.to_string();
         let current = diagnostics::current();
@@ -61,7 +63,11 @@ impl TaskRunner {
         } else {
             Trace::incoming(None, &operation, req.request_id.as_str())
         };
-        let activity = runtime.begin_activity();
+        let activity = if periodic {
+            None
+        } else {
+            runtime.begin_activity()
+        };
         let registration = runtime.scheduler.admit_submission()?;
         let submit = runtime.clone();
         let history = execution.history.clone();
@@ -75,11 +81,13 @@ impl TaskRunner {
                     binding,
                     started,
                     activity,
+                    periodic,
                 )
             })
         })
         .await??;
         let submission = match registered {
+            Registration::Skipped => return Ok(None),
             Registration::Existing(id) => {
                 if diagnostics::detailed() {
                     trace.task(id.as_str()).event(
@@ -89,7 +97,7 @@ impl TaskRunner {
                         serde_json::Value::Null,
                     );
                 }
-                return Ok(id.into());
+                return Ok(Some(id.into()));
             }
             Registration::New(submission) => *submission,
         };
@@ -101,10 +109,28 @@ impl TaskRunner {
                 .trace
                 .event("request_start", None, started, serde_json::Value::Null);
         }
-        let capture = Self::capture(&runtime, &submission).await;
-        *submission.job.disconnected.lock().unwrap() = Instant::now();
-        submission.job.submitting.store(false, Ordering::SeqCst);
+        let worktree = submission.request.operation == Operation::Index;
+        let refresh = worktree
+            .then(|| runtime.scheduler.try_refresh(&submission.request.project))
+            .flatten();
+        let eager = !worktree
+            || refresh.is_some()
+                && Self::retired(&runtime, &submission).is_ok_and(|retired| !retired);
+        let captured = if eager {
+            Some(Self::capture(&runtime, &submission).await)
+        } else {
+            None
+        };
         tokio::spawn(async move {
+            let (_refresh, capture) = match captured {
+                Some(capture) => (refresh, capture),
+                None => match Self::await_refresh(&runtime, &submission, refresh).await {
+                    Ok(permit) => (Some(permit), Self::capture(&runtime, &submission).await),
+                    Err(error) => (None, Some(Err(error))),
+                },
+            };
+            *submission.job.disconnected.lock().unwrap() = Instant::now();
+            submission.job.submitting.store(false, Ordering::SeqCst);
             let result = submission
                 .job
                 .trace
@@ -133,7 +159,7 @@ impl TaskRunner {
                 runtime.jobs.lock().unwrap().remove(&id);
             }
         });
-        Ok(id)
+        Ok(Some(id))
     }
 
     fn register(
@@ -142,7 +168,23 @@ impl TaskRunner {
         trace: Trace,
         started: Clock,
         activity: Option<Activity>,
+        periodic: bool,
     ) -> Result<Registration> {
+        if periodic {
+            let path = project_path(Path::new(&req.project))?;
+            let normalized = path
+                .to_str()
+                .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
+            let Some((project, checkout)) = runtime.store.known_project_path(normalized)? else {
+                return Ok(Registration::Skipped);
+            };
+            let target = worktree_target(&project, &checkout);
+            if runtime.store.head(&target)?.is_empty()
+                || runtime.store.has_retired_index(&target)?
+            {
+                return Ok(Registration::Skipped);
+            }
+        }
         runtime.touch();
         ensure!(
             !req.request_id.is_empty(),
@@ -150,9 +192,24 @@ impl TaskRunner {
         );
         let (root, project) = bind_request(runtime, &mut req)?;
         let admission = runtime.submissions.lock().unwrap();
+        if periodic
+            && runtime
+                .jobs
+                .lock()
+                .unwrap()
+                .values()
+                .any(|job| job.refresh_root.as_ref() == Some(&root))
+        {
+            return Ok(Registration::Skipped);
+        }
         if let Some(id) = runtime.tasks.find(&req)? {
             return Ok(Registration::Existing(id));
         }
+        let activity = if periodic {
+            runtime.begin_activity()
+        } else {
+            activity
+        };
         let activity = activity.ok_or_else(|| DomainError::new(ErrorCode::DaemonDraining, ""))?;
         let command = TaskCommand::try_from(&req)?;
         let queue_permit = match runtime.scheduler.admit(&command, QueryClass::of(&req)) {
@@ -182,6 +239,7 @@ impl TaskRunner {
         }
         let is_index = command.requires_analysis();
         let job = Arc::new(Job {
+            refresh_root: (req.operation == Operation::Index).then(|| root.clone()),
             analysis: Arc::new(AnalysisTaskState::default()),
             query_budget,
             trace: trace.task(id.as_str()).project(&project),
@@ -216,6 +274,42 @@ impl TaskRunner {
             admission: queue_permit,
             _activity: activity,
         })))
+    }
+
+    fn retired(runtime: &TaskService, submission: &Submission) -> Result<bool> {
+        let (_, checkout) = runtime.store.project_path(&submission.request.project)?;
+        runtime
+            .store
+            .has_retired_index(&worktree_target(&submission.project, &checkout))
+    }
+
+    async fn await_refresh(
+        runtime: &TaskService,
+        submission: &Submission,
+        permit: Option<OwnedSemaphorePermit>,
+    ) -> Result<OwnedSemaphorePermit> {
+        let cancel = &submission.job.control.token;
+        let wait = async {
+            let permit = match permit {
+                Some(permit) => permit,
+                None => {
+                    runtime
+                        .scheduler
+                        .refresh(submission.request.project.clone(), cancel)
+                        .await?
+                }
+            };
+            while Self::retired(runtime, submission)? {
+                tokio::select! {
+                    _ = cancel.cancelled() => return Err(DomainError::new(ErrorCode::Cancelled, "").into()),
+                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
+                }
+            }
+            Ok(permit)
+        };
+        tokio::time::timeout(task_duration(&submission.request), wait)
+            .await
+            .map_err(|_| DomainError::new(ErrorCode::Timeout, "waiting to refresh worktree"))?
     }
 
     async fn capture(runtime: &TaskService, submission: &Submission) -> Option<Result<Capture>> {
@@ -448,9 +542,7 @@ impl TaskRunner {
             let mut result = if let Some(budget) = &job.query_budget
                 && budget.exhausted()
             {
-                execution
-                    .history
-                    .resource_page(req, project, "", budget, vec![])?
+                execution.history.resource_page(req, project, "", budget)?
             } else {
                 let capture = capture.transpose()?;
                 match req.operation {
@@ -463,6 +555,7 @@ impl TaskRunner {
                                     codeana_model::ErrorCode::CaptureRequired,
                                     "",
                                 ))?,
+                                None,
                                 &job.control.token,
                             )
                             .await?
@@ -562,13 +655,12 @@ fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(PathBuf, St
     let path = root
         .to_str()
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
-    // Explicit historical reads use the registered checkout identity even after
-    // its source or Git metadata has gone away.
-    let historical = codeana_query::OPERATIONS.contains(&req.operation.as_str())
-        && (!req.revision.is_empty() || !req.cursor.is_empty());
+    // Registered queries bind to the same worktree identity as the published
+    // graph. Index submissions revalidate the identity against the filesystem.
+    let query = codeana_query::OPERATIONS.contains(&req.operation.as_str());
     let registered = runtime.store.known_project_path(path)?;
     let (project, _) = match registered {
-        Some(identity) if historical || !root.exists() => identity,
+        Some(identity) if query || !root.exists() => identity,
         previous if root.exists() => {
             let identity = codeana_config::identity(&root);
             if previous.as_ref() != Some(&identity) {
@@ -656,7 +748,6 @@ fn execute_live_text(
                 ))?
                 .read(MAX_FRAME)
         },
-        vec![],
         cancel,
     )
 }
@@ -743,7 +834,7 @@ pub(super) async fn direct_query(
                             execute_live_text(&history, &worker_request, capture, &budget, &check)
                         }
                         Err(_error) if budget.exhausted() => {
-                            history.resource_page(&worker_request, &project, "", &budget, vec![])
+                            history.resource_page(&worker_request, &project, "", &budget)
                         }
                         Err(error) => Err(error),
                     };
@@ -1108,6 +1199,13 @@ impl TaskService {
                         j.control.cancel();
                     }
                 }
+                let store = e.store.clone();
+                let _ = tokio::task::spawn_blocking(move || {
+                    if let Err(error) = store.reclaim_ready() {
+                        Trace::default().event("index_reclaim_failed", None, Clock::start(),
+                            serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}));
+                    }
+                }).await;
                 if e.should_exit() {
                     e.shutdown.cancel();
                     break;
@@ -1154,6 +1252,35 @@ impl ShutdownReason {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn registered_worktree_query_does_not_rediscover_git_identity() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        let root = project.path().canonicalize().unwrap();
+        let store = Store::open(home.path()).unwrap();
+        let user = codeana_config::load_user(home.path()).unwrap();
+        let runtime = TaskService::new(store.clone(), &user);
+        store
+            .register_project(
+                root.to_str().unwrap(),
+                "published-project",
+                "published-checkout",
+            )
+            .unwrap();
+        let mut request = Request {
+            operation: Operation::Resolve,
+            project: root.to_str().unwrap().to_owned(),
+            selector: "greet".into(),
+            ..Default::default()
+        };
+        let (_, project) = bind_request(&runtime, &mut request).unwrap();
+        assert_eq!(project, "published-project");
+        assert_eq!(
+            store.project_path(&request.project).unwrap().1,
+            "published-checkout"
+        );
+    }
 
     #[test]
     fn idle_exit_and_admission_share_the_active_work_gate() {

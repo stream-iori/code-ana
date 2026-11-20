@@ -117,16 +117,11 @@ class QueryBatch(MockProductHarness):
         self.assertNotIn('greet', json.dumps(batch))
 
     def test_runtime_uses_pinned_revision_across_publication_and_gc(self):
-        def keep_one():
-            path = self.project / '.code-ana/config.toml'
-            with path.open('a') as config:
-                config.write('\n[versions.gc]\nkeep=1\n')
         old = self.cli('index')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan())
         self.state('edited')
         new = self.cli('index', '--full')[1]['revision']
         self.assertNotEqual(old, new)
-        keep_one()
         self.cli('gc', '--execute')
         self.assertTrue((self.home / 'revisions' / old / 'facts.db').is_file())
         (self.home / 'test-fault-release').write_text('release')

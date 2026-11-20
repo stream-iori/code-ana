@@ -1,4 +1,4 @@
-//! Private, bounded result spooling; catalog publication owns revision references.
+//! Private, bounded result spooling; frozen results have independent lifetimes.
 use super::*;
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -98,7 +98,6 @@ impl Store {
         id: &str,
         project: &str,
         metadata: &T,
-        revisions: &[String],
         mut spool: PageSpool,
     ) -> Result<()> {
         let body = json(metadata)?;
@@ -119,21 +118,10 @@ impl Store {
         let path = self.page_path(id)?;
         let mut catalog = self.catalog()?;
         let transaction = catalog.transaction()?;
-        for revision in revisions {
-            let exists: bool = self.catalog()?.query_row(
-                "SELECT EXISTS(SELECT 1 FROM revisions WHERE id=?)",
-                [revision],
-                |row| row.get(0),
-            )?;
-            ensure!(exists, DomainError::new(ErrorCode::RevisionNotFound, ""));
-        }
         transaction.execute(
             "INSERT INTO objects VALUES('page',?,?,?)",
             params![id, project, body],
         )?;
-        for revision in revisions {
-            transaction.execute("INSERT INTO refs VALUES('page',?,?)", params![id, revision])?;
-        }
         file.persist_noclobber(&path).map_err(|error| error.error)?;
         let result = (|| -> Result<()> {
             std::fs::File::open(self.home.join("pages"))?.sync_all()?;

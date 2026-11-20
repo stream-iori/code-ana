@@ -167,9 +167,32 @@ impl IndexTask {
             if let Some(timings) = &mut timings {
                 timings.phase("worker_context");
             }
-            let staged = self
+            let Some(staged) = self
                 .stage_units(req, &capture, plan, baseline, &mut sessions, cancel)
-                .await?;
+                .await?
+            else {
+                let old = baseline.context("unchanged index must have a published baseline")?;
+                self.index.read(&old.id)?;
+                let evidence = self.index.worktree_evidence(&old.target, &old.id)?;
+                self.index.set_stale(&old.target, &old.id, false)?;
+                self.acknowledge_units(&mut sessions, &BTreeSet::new(), &old.id)
+                    .await?;
+                let mut result = TaskResult::success(codeana_model::Output {
+                    revision: old.id.clone(),
+                    producer: old.producer.clone(),
+                    evidence,
+                    ..Default::default()
+                });
+                result.publication = codeana_model::PublicationState::Retained;
+                result.message = "Index inputs unchanged".into();
+                if req.strict && !result.output.evidence.semantic {
+                    result.gate = codeana_model::GateState::Rejected;
+                    result.exit_code = 3;
+                }
+                self.task
+                    .diagnostic("index_unchanged", serde_json::json!({"revision": old.id}));
+                return Ok(result);
+            };
             self.publish_units(
                 req,
                 &mut capture,
@@ -284,7 +307,7 @@ impl IndexTask {
         baseline: Option<&Revision>,
         sessions: &mut RunningUnits,
         cancel: &CancellationToken,
-    ) -> Result<StagedUnits> {
+    ) -> Result<Option<StagedUnits>> {
         let contexts = sessions
             .units
             .iter()
@@ -331,6 +354,11 @@ impl IndexTask {
             checkout: revision.checkout.clone(),
             created: 0,
         };
+        if let Some(old) = baseline
+            && (old.profile != revision.profile || old.unit_ownership != revision.unit_ownership)
+        {
+            self.index.set_stale(&revision.target, &old.id, true)?;
+        }
         let before = baseline
             .filter(|r| {
                 r.unit_ownership
@@ -342,10 +370,28 @@ impl IndexTask {
         let updates = UnitMergePlan::select_updates(
             before,
             &revision,
-            req.full || capture.effective.config.index.mode == "full",
+            req.full,
             &[AnalysisBackend::Java, AnalysisBackend::Rust],
             staging_context.as_ref(),
         )?;
+        let unchanged = !req.full
+            && baseline.is_some_and(|old| {
+                old.manifest == revision.manifest
+                    && old.profile == revision.profile
+                    && old.producer == revision.producer
+                    && old.unit_ownership == revision.unit_ownership
+                    && updates.iter().all(|update| {
+                        matches!(
+                            update.kind,
+                            UnitUpdateKind::Reuse | UnitUpdateKind::FilesOnly
+                        )
+                    })
+            });
+        let updates = if !unchanged && !req.full && capture.effective.config.index.mode == "full" {
+            UnitMergePlan::select_updates(before, &revision, true, &[], staging_context.as_ref())?
+        } else {
+            updates
+        };
         let mut updates: BTreeMap<_, _> =
             updates.into_iter().map(|u| (u.unit.clone(), u)).collect();
         let mut additional = availability_rows(
@@ -408,6 +454,12 @@ impl IndexTask {
                 }
                 self.unit_result(&worker.context.unit, UnitUpdateKind::Reuse)?;
             }
+        }
+        if unchanged {
+            for unit in &sessions.units {
+                unit.input.verify()?;
+            }
+            return Ok(None);
         }
         let executed: BTreeSet<_> = sessions
             .units
@@ -553,13 +605,13 @@ impl IndexTask {
             unit.input.verify()?;
         }
         let analyze_ms = analyzing.elapsed().as_millis() as u64;
-        Ok(StagedUnits {
+        Ok(Some(StagedUnits {
             candidate,
             mode: result_mode,
             producer,
             executed,
             analyze_ms,
-        })
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]

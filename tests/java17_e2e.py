@@ -74,16 +74,18 @@ class Java17(JavaProductHarness):
         self.assertIn('formatted', text)
         self.assertFalse(self.cli('search-code', 'lambda隔离', '--in', 'comments')[0])
         records, unchanged = self.cli('index', timeout=180)
-        self.assertEqual(records[0]['mode'], 'delta')
+        self.assertEqual(unchanged['publication'], 'retained')
+        self.assertEqual(unchanged['revision'], revision)
         self.assertEqual(self.cli('calls', method[0]['id'])[0], calls)
         resources = self.cli('report', unchanged['report'])[0][0]['analysis_resources']
         self.assertIn('reused', json.dumps(resources))
+        self.cli('snapshot', 'before', '--kind', 'analysis', timeout=180)
         self.source.write_text(self.source.read_text().replace('方法内注释', '修改后注释'))
         _, delta = self.cli('index', timeout=180)
         self.assertNotEqual(delta['revision'], revision)
         self.assertFalse(self.cli('search-comments', '方法内注释')[0])
         self.assertTrue(self.cli('search-comments', '修改后注释')[0])
-        self.assertTrue(self.cli('search-comments', '方法内注释', '--revision', revision)[0])
+        self.assertTrue(self.cli('search-comments', '方法内注释', '--revision', 'snapshot:before')[0])
 
     def test_cancellation_and_worker_crash_keep_the_java17_revision(self):
         (self.project/'src/p').mkdir(parents=True, exist_ok=True)

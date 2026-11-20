@@ -55,7 +55,11 @@ pub const GRAPH_SCHEMA_VERSION: u32 = 37;
 pub const GRAPH_SEMANTICS_VERSION: u32 = 29;
 pub const WORKER_PROTOCOL_VERSION: u32 = 25;
 pub const JAVA_ANALYSIS_VERSION: u32 = 13;
-pub const DAEMON_PROTOCOL_VERSION: u32 = 8;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 9;
+
+pub fn worktree_target(project: &str, checkout: &str) -> String {
+    key("target", &[project, checkout])
+}
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024 * 1024;
 pub const MAX_FACTS: usize = 100_000;
@@ -790,6 +794,13 @@ impl TaskResult {
         r
     }
 }
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct IndexSource {
+    pub capture_policy: String,
+    pub git_ref: Option<String>,
+    pub git_commit: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Revision {
     /// Absent only for legacy revisions and synthetic FILES/query fixtures.

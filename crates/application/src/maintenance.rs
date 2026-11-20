@@ -14,20 +14,7 @@ impl MaintenanceService {
         active_tasks: usize,
     ) -> Result<Output> {
         let record = match req.operation {
-            Operation::Gc => {
-                let policy = codeana_config::resolve(Path::new(&req.project), req)?
-                    .config
-                    .versions
-                    .gc
-                    .clone();
-                Record::display(&self.store.gc_policy(
-                    req.execute,
-                    Some(project),
-                    policy.keep.unwrap_or(20) as usize,
-                    policy.max_age_days.unwrap_or(30) as u64,
-                    policy.max_bytes.unwrap_or(0),
-                )?)?
-            }
+            Operation::Gc => Record::display(&self.store.gc_project(req.execute, Some(project))?)?,
             Operation::Recover => {
                 ensure!(
                     active_tasks <= 1,
@@ -46,25 +33,11 @@ impl MaintenanceService {
             ..Default::default()
         })
     }
-    pub(super) async fn after_publish(
-        &self,
-        project: String,
-        policy: codeana_config::GcPolicy,
-    ) -> Result<Result<()>> {
+    pub(super) async fn after_publish(&self, project: String) -> Result<Result<()>> {
         let store = self.store.clone();
         let trace = codeana_contracts::diagnostics::current();
         Ok(tokio::task::spawn_blocking(move || {
-            trace.sync(|| {
-                store
-                    .gc_policy(
-                        true,
-                        Some(&project),
-                        policy.keep.unwrap_or(20) as usize,
-                        policy.max_age_days.unwrap_or(30) as u64,
-                        policy.max_bytes.unwrap_or(0),
-                    )
-                    .map(|_| ())
-            })
+            trace.sync(|| store.gc_project(true, Some(&project)).map(|_| ()))
         })
         .await?)
     }

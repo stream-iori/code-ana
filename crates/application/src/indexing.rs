@@ -69,6 +69,7 @@ pub(super) enum CandidateOutcome {
 }
 
 pub(super) struct IndexTask {
+    pub(super) snapshot: Option<crate::history::Snapshot>,
     pub index: IndexService<IndexAdapter>,
     pub task: TaskContext,
     pub workers: Arc<WorkerService>,
@@ -156,6 +157,10 @@ impl IndexTask {
                 publication.candidate,
                 self.task.id.clone(),
                 std::mem::take(&mut capture.blobs),
+                crate::ports::IndexPublication {
+                    source: capture.index_source.clone(),
+                    snapshot: self.snapshot.clone(),
+                },
                 cancel.clone(),
                 self.task.control.publication.clone(),
             )
@@ -259,6 +264,11 @@ impl IndexTask {
                     DomainError::new(ErrorCode::UnitOwnershipRebuildRequired, "run index --full")
                 ),
             }
+        }
+        if let Some(old) = baseline.as_ref()
+            && old.manifest != c.manifest
+        {
+            self.index.set_stale(&c.target, &old.id, true)?;
         }
         let mut plan = {
             let admission = self.task.analysis.admission.lock().unwrap().clone();
@@ -430,12 +440,10 @@ impl IndexTask {
                 }
             }
         }
-        let policy = c.effective.config.versions.gc.clone();
-        if policy.auto.unwrap_or(true)
-            && let Err(e) = self
-                .maintenance
-                .after_publish(revision.project.clone(), policy)
-                .await?
+        if let Err(e) = self
+            .maintenance
+            .after_publish(revision.project.clone())
+            .await?
         {
             t.message = format!("Published; GC pending: {e}");
         }

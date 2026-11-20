@@ -73,7 +73,7 @@ message Terminal {
  Evidence evidence = 11; string cursor = 12;
  Delivery delivery = 13;
 }
-message Delivery { string state = 1; uint32 projection_version = 2; uint64 returned = 3; uint64 offset = 4; optional uint64 total = 5; bool strict_rejected = 6; string output_format = 7; bool detail = 8; string operation = 9; uint64 max_output_bytes = 10; bool historical = 11; bool range_known = 12; ComparisonContext comparison = 13; }
+message Delivery { string state = 1; uint32 projection_version = 2; uint64 returned = 3; uint64 offset = 4; optional uint64 total = 5; bool strict_rejected = 6; string output_format = 7; bool detail = 8; string operation = 9; uint64 max_output_bytes = 10; bool historical = 11; bool range_known = 12; ComparisonContext comparison = 13; bool stale = 14; }
 message ComparisonContext { string section = 1; string base = 2; string target = 3; string base_kind = 4; string target_kind = 5; string base_identity = 6; string target_identity = 7; }
 message TaskEvent { string task_id = 1; uint64 seq = 2; reserved 4; reserved "output"; oneof event { Progress progress = 3; Terminal terminal = 5; OutputRecord record = 6; } }
 message QueryFrame { oneof body { OutputRecord record = 1; Terminal terminal = 2; } }

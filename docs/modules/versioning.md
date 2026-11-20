@@ -8,10 +8,12 @@ FILES 快照现在允许无语言配置，并保存本次 EffectiveConfig/捕获
 
 当前 files/analysis、冻结 diff、源码 blob 与引用保护已实现；D03/D10/D11 的未完成能力仍按实际支持范围披露。
 
+活动图按工作区保留一份。显式 `snapshot NAME --target REF --kind analysis` 将 branch 或 commit 解析成固定提交，在历史命名空间建独立图。用两个快照名称执行 `diff --base NAME_A --target NAME_B`。历史查询选 `--revision snapshot:NAME`，裸 revision ID 只能选择当前活跃版本。续页和报告保存自己的数据，新一代图库发布后仍可读取。
+
 ## 1. 对象关系与端口
 
 ```text
-named head ----> SnapshotId
+named snapshot ----> SnapshotId
                     |
                     +---- FILES -----> manifest -----> source blobs
                     |
@@ -21,7 +23,7 @@ named head ----> SnapshotId
 
 ComparisonResultId ----> base snapshot + target snapshot + rows + evidence
                             ^                   ^
-                       引用保护端点与源码，直到结果过期且无读者
+                       端点身份冻结在结果中，活跃读者保护正在使用的图
 ```
 
 | 端口 | 输入 | 输出 |
@@ -86,7 +88,7 @@ impact 用双方捕获图分别遍历；增删端不存在的实体不在该端�
 | pinned snapshot | 固定历史全体必要对象 |
 | 活跃 reader | 正在读取的图、源码、比较结果 |
 | build attempt | 固定基线、捕获输入、候选对象 |
-| 未过期 comparison | 双端 snapshot、结果行、证据和源码 |
+| 未过期 comparison | 冻结的结果行、证据与端点身份 |
 
 ```text
 取得维护协调权 -> 处理确定归属的中断记录

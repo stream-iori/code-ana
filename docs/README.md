@@ -10,6 +10,7 @@
 |---|---|
 | [当前实现](current-state.md) | 版本、G1、紧凑存储、最新单轮结果和未完成范围 |
 | [总体架构](architecture.md) / [公共契约](contracts.md) | 进程、身份、GRA1、取消和发布边界 |
+| [Agent skill](skills/code-ana/SKILL.md) | 查询证据与工作区过期处理 |
 | [配置](configuration.md) | 显式语言、外部 Maven metadata、预算和优先级 |
 | [统一输入准备](modules/inputs.md) | index --prepare、多独立工作区、Python 环境、降级和全局报告 |
 | [Java fixture](examples/java-fixture-config.toml) / [用户配置](examples/user-config.toml) | 目标 Java 8 与本机工具链；使用前替换真实路径 |

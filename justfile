@@ -43,6 +43,7 @@ test-rust:
   python3 tests/rust_graph_e2e.py
   python3 tests/cli_contract_e2e.py
   python3 tests/query_batch_e2e.py
+  python3 tests/live_index_e2e.py
   python3 tests/diagnostics_profile_tests.py
   python3 tests/rust_language_e2e.py
   python3 tests/rust_comment_e2e.py

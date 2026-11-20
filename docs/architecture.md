@@ -22,6 +22,20 @@ daemon 以用户应用 home 为实例边界。同一 home 的 CLI 命令共享�
 
 Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java-worker.md)。
 
+## 活跃索引与历史对照
+
+```text
+manual / timer --> worktree capture --> candidate --> active head
+                                                      |
+                                               retired reader lease
+
+explicit Git ref --> named snapshot A --+
+                                        +--> semantic diff
+explicit Git ref --> named snapshot B --+
+```
+
+每个规范化工作区有一个活跃入口。捕获策略随版本保存。查询固定已发布版本，刷新确认输入变化时报告 `stale`。命名历史图通过快照引用保留，工作区定时刷新只更新活跃入口。旧活跃图在读者释放后回收，冻结页及报告独立存储。
+
 ## 1. 模块与真实目录
 
 | 目录 | 职责 | 边界 |

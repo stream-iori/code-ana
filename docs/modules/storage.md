@@ -1,6 +1,6 @@
 # 存储与原子发布
 
-对齐 2026-11-18：图库物理 `user_version=18`、Anatomist 逻辑 schema 37；catalog 为 2。实现见 [graph_store.rs](../../crates/storage/src/graph_store.rs) 和 [graph_compact.rs](../../crates/storage/src/graph_compact.rs)，测量及验证记录见 [当前实现](../current-state.md)。
+对齐 2026-11-18：图库物理 `user_version=18`、Anatomist 逻辑 schema 37；catalog 为 3。实现见 [graph_store.rs](../../crates/storage/src/graph_store.rs) 和 [graph_compact.rs](../../crates/storage/src/graph_compact.rs)，测量及验证记录见 [当前实现](../current-state.md)。
 
 Rust 存储按 blob、task、object、maintenance、page、graph 分模块，共享协调状态、读者引用、候选封存及 CAS 事务。派生缓存位于独立 codeana-derived-cache crate，文本搜索与 Java worker 共享实现，原目录、锁、配额及持久化契约保持。对象使用明确 DTO；分页接收 `Record`，内部编码及旧页兼容见 [公共契约](../contracts.md)。
 
@@ -8,7 +8,7 @@ Rust 存储按 blob、task、object、maintenance、page、graph 分模块，共
 
 ```text
 <user-home>/                     默认 ~/.code-ana
-  catalog.db                    project / checkout / target / refs / tasks / objects
+  catalog.db                    worktree heads / revisions / refs / tasks / objects
   revisions/<id>/facts.db        不可变语义图
   candidates/                   私有未发布候选
   blobs/<content-hash>           捕获源码 / 输入内容
@@ -18,6 +18,8 @@ Rust 存储按 blob、task、object、maintenance、page、graph 分模块，共
 ```
 
 home 共享 catalog，以身份隔离项目；不是每仓库一套 catalog。manifest、snapshot、diff、报告等对象及引用由 catalog 保存。catalog 使用事务升级。
+
+活跃入口按工作区唯一。图切换将旧版登记为退役，旧读者释放后移除连接与文件。工作区有待回收的上一代时，下一轮刷新等其释放候选空间。显式历史图随命名快照保留。查询页与报告只保留自己的数据。
 
 ## 2. 物理布局与逻辑读取
 
@@ -94,10 +96,10 @@ GC 在协调锁内检查活动引用，删除 revision 前淘汰对应空闲连�
 | CAS 冲突 | 不覆盖新 head；当前候选不发布 |
 | graph schema 6 或其他不兼容格式 | 查询/delta 返回 GRAPH_SCHEMA_REBUILD_REQUIRED；index --full 建新 revision 后切 head，旧文件保留 |
 | 旧格式历史 | 文件保留不等于新 reader 支持；显式图读取同样拒绝旧格式 |
-| catalog migration 失败 | 事务回滚 |
-| GC | 受活动入口、snapshot、reader、build、有效结果引用保护；删除失败登记 cleanup_pending，recover 重试 |
+| 旧 catalog | daemon 拒绝打开，在新应用 home 重建索引 |
+| GC | 受活动入口、snapshot、reader 和 build 引用保护；删除失败登记 cleanup_pending，recover 重试 |
 
-当前 GC 字节预算只计 facts.db，不是整个 home 硬配额。backup 和不可变 revision 会占额外磁盘；233.49 MB 是单个最终图库，不能等同分析时峰值或整个 home。单轮结果和边界见 [当前实现](../current-state.md)。
+GC 分别报告保留的图库字节和其中由命名快照持有的图库字节。backup、候选暂存、源码 blob 和分页文件另有磁盘占用。单轮结果和边界见 [当前实现](../current-state.md)。
 
 活动 blob pin 使用引用计数，覆盖复制、校验到提交/回滚；并发任务共享同 hash 时不会互相解除保护，GC 同时识别活动 pin 和原有暂存保护。大文件复制、发布前流式 hash、facts.db 同步在协调锁外完成；锁内保留最终 head 检查、rename/目录同步及 catalog CAS。故障恢复和持久化屏障保持。
 

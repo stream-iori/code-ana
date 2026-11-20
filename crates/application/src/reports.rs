@@ -153,13 +153,7 @@ impl ReportService {
                 serde_json::to_vec(&report)?.len() <= 4 * 1024 * 1024,
                 DomainError::new(ErrorCode::ReportBudget, "")
             );
-            store.put_object(
-                "report",
-                &report.id,
-                &project,
-                &report,
-                std::slice::from_ref(&report.revision),
-            )
+            store.put_object("report", &report.id, &project, &report, &[])
         })
         .await?)
     }
@@ -236,17 +230,12 @@ impl ReportService {
             diagnostics: vec![],
             global,
         };
-        let references = if revision.is_empty() {
-            vec![]
-        } else {
-            vec![revision]
-        };
         ensure!(
             serde_json::to_vec(&report)?.len() <= 4 << 20,
             "REPORT_BUDGET"
         );
         self.store
-            .put_object("report", id, &project, &report, &references)?;
+            .put_object("report", id, &project, &report, &[])?;
         result.report = id.into();
         Ok(())
     }

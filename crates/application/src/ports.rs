@@ -68,6 +68,11 @@ pub trait IndexBaselineReader: SourceContext {
 pub trait RustBaselineReader: SourceContext {
     fn rust_baseline_summary_for(&self, unit: &AnalysisUnitId) -> Result<BaselineSummary>;
 }
+pub struct IndexPublication {
+    pub source: IndexSource,
+    pub snapshot: Option<crate::history::Snapshot>,
+}
+
 pub trait IndexRepository: Clone + Send + Sync + 'static {
     type Candidate: Send + 'static;
     type Baseline: IndexBaselineReader;
@@ -97,6 +102,7 @@ pub trait IndexRepository: Clone + Send + Sync + 'static {
         candidate: Self::Candidate,
         task: &TaskId,
         blobs: BTreeMap<String, CapturedBlob>,
+        publication: IndexPublication,
         cancel: &CancellationToken,
         fence: &PublicationFence,
     ) -> Result<Revision>;
@@ -212,6 +218,7 @@ impl<R: IndexRepository> IndexService<R> {
         candidate: R::Candidate,
         task: TaskId,
         blobs: BTreeMap<String, CapturedBlob>,
+        publication: IndexPublication,
         cancel: CancellationToken,
         fence: std::sync::Arc<PublicationFence>,
     ) -> Result<Revision> {
@@ -220,6 +227,7 @@ impl<R: IndexRepository> IndexService<R> {
             candidate,
             task,
             blobs,
+            publication,
             cancel,
             fence,
         )
@@ -228,6 +236,16 @@ impl<R: IndexRepository> IndexService<R> {
 }
 
 // Only composition and this adapter know the physical candidate and Store layout.
+impl IndexService<storage::IndexAdapter> {
+    pub fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {
+        self.repository.0.set_stale(target, revision, stale)
+    }
+
+    pub fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {
+        self.repository.0.worktree_evidence(target, revision)
+    }
+}
+
 pub(super) mod storage {
     use super::*;
     use codeana_storage::{ReadContext, StagedCandidate, Store};
@@ -306,6 +324,7 @@ pub(super) mod storage {
             candidate: StagedCandidate,
             task: &TaskId,
             blobs: BTreeMap<String, CapturedBlob>,
+            publication: IndexPublication,
             cancel: &CancellationToken,
             fence: &PublicationFence,
         ) -> Result<Revision> {
@@ -320,7 +339,17 @@ pub(super) mod storage {
                 !cancel.is_cancelled(),
                 DomainError::new(ErrorCode::Cancelled, "")
             );
-            self.0.publish_staged_controlled(candidate, task, fence)
+            let snapshot = publication
+                .snapshot
+                .map(|snapshot| -> Result<_> {
+                    Ok(codeana_storage::NamedSnapshot {
+                        name: snapshot.id.clone(),
+                        body: serde_json::to_value(snapshot)?,
+                    })
+                })
+                .transpose()?;
+            self.0
+                .publish_staged_named(candidate, task, fence, snapshot, Some(publication.source))
         }
     }
     impl IndexBaselineReader for ReadContext {
@@ -467,6 +496,7 @@ mod tests {
             _candidate: Candidate,
             _: &TaskId,
             _: BTreeMap<String, CapturedBlob>,
+            _: IndexPublication,
             _: &CancellationToken,
             _: &PublicationFence,
         ) -> Result<Revision> {
@@ -510,6 +540,10 @@ mod tests {
                     candidate,
                     "task".into(),
                     BTreeMap::new(),
+                    IndexPublication {
+                        source: IndexSource::default(),
+                        snapshot: None,
+                    },
                     cancel,
                     std::sync::Arc::new(PublicationFence::default()),
                 )

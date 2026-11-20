@@ -53,6 +53,7 @@ pub(super) struct Scheduler {
     capture: Arc<Semaphore>,
     submissions: Arc<Semaphore>,
     read_pressure: Arc<AtomicUsize>,
+    worktrees: Mutex<BTreeMap<String, Weak<Semaphore>>>,
     writers: Mutex<BTreeMap<String, Weak<Semaphore>>>,
     projects: Mutex<BTreeMap<String, Weak<Semaphore>>>,
 }
@@ -102,6 +103,7 @@ impl Scheduler {
             capture: Arc::new(Semaphore::new(1)),
             submissions: Arc::new(Semaphore::new(16)),
             read_pressure: Arc::default(),
+            worktrees: Mutex::default(),
             writers: Mutex::default(),
             projects: Mutex::default(),
         }
@@ -155,6 +157,20 @@ impl Scheduler {
             _ = cancel.cancelled() => Err(DomainError::new(ErrorCode::Cancelled, "").into()),
             permit = gate.acquire_owned() => Ok(permit?),
         }
+    }
+
+    pub(super) fn try_refresh(&self, path: &str) -> Option<OwnedSemaphorePermit> {
+        Self::gate(&self.worktrees, path.to_owned())
+            .try_acquire_owned()
+            .ok()
+    }
+
+    pub(super) async fn refresh(
+        &self,
+        path: String,
+        cancel: &CancellationToken,
+    ) -> Result<OwnedSemaphorePermit> {
+        Self::acquire(Self::gate(&self.worktrees, path), cancel).await
     }
 
     pub(super) async fn capture(&self, cancel: &CancellationToken) -> Result<OwnedSemaphorePermit> {

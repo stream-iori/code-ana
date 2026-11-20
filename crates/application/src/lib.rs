@@ -156,6 +156,7 @@ impl Event {
     }
 }
 struct Job {
+    refresh_root: Option<PathBuf>,
     analysis: Arc<task_runner::AnalysisTaskState>,
     query_budget: Option<ResourceBudget>,
     trace: codeana_contracts::diagnostics::Trace,
@@ -194,6 +195,7 @@ pub struct DirectQuery {
     _admission: scheduler::Admission,
 }
 pub struct Engine {
+    index_refresh: Vec<codeana_config::IndexRefresh>,
     runtime: Arc<task_runner::TaskService>,
     execution: task_execution::TaskExecution,
     generation: String,
@@ -227,6 +229,7 @@ impl Engine {
             codeana_model::DomainError::new(codeana_model::ErrorCode::TotalWorkerMemoryLimit, "")
         );
         let store = Store::open(home)?.with_query_readers(user.limits.max_query_tasks.unwrap_or(2));
+        let index_refresh = user.daemon.index_refresh.clone();
         let runtime = task_runner::TaskService::new(store.clone(), &user);
         let mut worker_service =
             worker_service::WorkerService::new(home.to_path_buf(), mock, user, memory);
@@ -254,6 +257,7 @@ impl Engine {
         };
         runtime.recover_unfinished()?;
         Ok(Arc::new(Self {
+            index_refresh,
             runtime,
             execution,
             generation,
@@ -312,8 +316,10 @@ impl Engine {
             self.runtime.clone(),
             self.execution.clone(),
             req,
+            false,
         )))
-        .await?
+        .await??
+        .context("manual task must be accepted or return an error")
     }
     pub async fn query_batch(&self, req: p::QueryBatchRequest) -> Result<Vec<u8>> {
         query_batch::run(self, req).await
@@ -329,6 +335,81 @@ impl Engine {
     }
     pub fn maintenance(self: &Arc<Self>) {
         self.runtime.maintenance();
+        for entry in self.index_refresh.clone() {
+            let engine = Arc::clone(self);
+            tokio::spawn(async move {
+                let shutdown = engine.shutdown_token();
+                let Some(mut timer) = refresh_interval(Duration::from_secs(entry.interval_seconds))
+                else {
+                    return;
+                };
+                loop {
+                    tokio::select! {
+                        _ = shutdown.cancelled() => break,
+                        _ = timer.tick() => {}
+                    }
+                    if engine.is_draining() {
+                        break;
+                    }
+                    let request = Request {
+                        project: entry.project.clone(),
+                        request_id: new_id("periodic-index").into(),
+                        operation: Operation::Index,
+                        background: true,
+                        ..Default::default()
+                    };
+                    let trace = codeana_contracts::diagnostics::Trace::incoming(
+                        None,
+                        "index",
+                        request.request_id.as_str(),
+                    );
+                    match trace.clone().scope(task_runner::TaskRunner::submit(
+                        engine.runtime.clone(), engine.execution.clone(), request, true,
+                    )).await {
+                        Ok(Some(task)) => trace.task(&task).event(
+                            "index_refresh_submitted", None, codeana_contracts::diagnostics::Clock::start(),
+                            serde_json::Value::Null),
+                        Ok(None) => {}
+                        Err(error) => trace.event("index_refresh_failed", None,
+                            codeana_contracts::diagnostics::Clock::start(), serde_json::json!({
+                                "code": codeana_contracts::diagnostics::safe_id(codeana_contracts::diagnostics::error_code(&error))
+                            })),
+                    }
+                }
+            });
+        }
+    }
+}
+
+fn refresh_interval(period: Duration) -> Option<tokio::time::Interval> {
+    let first = tokio::time::Instant::now().checked_add(period)?;
+    let mut timer = tokio::time::interval_at(first, period);
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    Some(timer)
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[tokio::test(start_paused = true)]
+    async fn timer_waits_one_interval_and_skips_missed_checks() {
+        let start = tokio::time::Instant::now();
+        let mut ticks = refresh_interval(Duration::from_secs(10)).unwrap();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(9), ticks.tick())
+                .await
+                .is_err()
+        );
+        assert_eq!(ticks.tick().await, start + Duration::from_secs(10));
+        tokio::time::advance(Duration::from_secs(25)).await;
+        ticks.tick().await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(4), ticks.tick())
+                .await
+                .is_err()
+        );
+        assert_eq!(ticks.tick().await, start + Duration::from_secs(40));
     }
 }
 

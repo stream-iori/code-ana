@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
-pub const PUBLIC_PROJECTION_VERSION: u32 = 3;
+pub const PUBLIC_PROJECTION_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -93,6 +93,8 @@ pub struct DeliveryContext {
     pub operation: crate::Operation,
     pub max_output_bytes: u64,
     pub historical: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub stale: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub comparison: Option<ComparisonContext>,
 }

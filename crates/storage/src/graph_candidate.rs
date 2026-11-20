@@ -313,7 +313,14 @@ impl Store {
             let mut started = std::time::Instant::now();
             let mut db = scope.open(&directory.path().join("facts.db"))?;
             if let Some(source) = &baseline {
-                db.backup_from(&source.connection, &check)?;
+                let backup_started = std::time::Instant::now();
+                diagnostics::measure("sqlite_backup", || {
+                    db.backup_from(&source.connection, &check)
+                })?;
+                phase_ms.insert(
+                    "sqlite_backup".into(),
+                    backup_started.elapsed().as_millis() as u64,
+                );
             }
             graph_store::initialize(&db)?;
             db.execute_batch("PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-1024;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;")?;

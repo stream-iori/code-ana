@@ -2,20 +2,20 @@
 use super::*;
 impl Store {
     pub fn gc(&self, execute: bool) -> Result<GcResult> {
-        self.gc_policy(execute, None, 0, 0, 0)
+        self.gc_project(execute, None)
     }
-    pub fn gc_policy(
-        &self,
-        execute: bool,
-        project: Option<&str>,
-        keep: usize,
-        max_age_days: u64,
-        max_bytes: u64,
-    ) -> Result<GcResult> {
+    pub fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult> {
         let clock = Clock::start();
         let trace = diagnostics::current();
+        let _reaper = self.reaper.lock().unwrap();
         let result = self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
-            self.gc_locked(guard, execute, project, keep, max_age_days, max_bytes)
+            self.gc_locked(guard, execute, project)
+        });
+        let result = result.and_then(|(result, evicted)| {
+            if execute {
+                self.finish_retired_cleanup()?;
+            }
+            Ok((result, evicted))
         });
         let record = match &result {
             Ok((result, evicted)) => serde_json::json!({
@@ -37,9 +37,6 @@ impl Store {
         guard: &mut Coordination,
         execute: bool,
         project: Option<&str>,
-        keep: usize,
-        max_age_days: u64,
-        max_bytes: u64,
     ) -> Result<(GcResult, usize)> {
         // A task may take up to one hour. Keep its staged bytes for another hour,
         // then let ordinary reachability reclaim abandoned captures.
@@ -53,10 +50,7 @@ impl Store {
             .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
             .collect::<std::result::Result<Vec<_>, _>>()?;
         drop(q);
-        let mut policies = BTreeMap::<String, usize>::new();
-        let mut size = 0u64;
         let mut sizes = BTreeMap::new();
-        let mut recent = Vec::new();
         for (id, body) in &all {
             let r: Revision = serde_json::from_str(body)?;
             let bytes =
@@ -66,16 +60,6 @@ impl Store {
                 protected.insert(id.clone());
                 continue;
             }
-            size += bytes;
-            let rank = policies.entry(r.target.clone()).or_default();
-            if *rank < keep {
-                protected.insert(id.clone());
-            } else if max_age_days > 0
-                && now().saturating_sub(r.created) < max_age_days.saturating_mul(86400)
-            {
-                recent.push(id.clone());
-            }
-            *rank += 1;
         }
         let mut expired = BTreeSet::new();
         let mut q =
@@ -98,11 +82,7 @@ impl Store {
             }
             let value: ObjectAge = serde_json::from_str(&body)?;
             let created = value.created.unwrap_or_else(now);
-            let ttl = if kind == "page" {
-                86400
-            } else {
-                max_age_days.max(30).saturating_mul(86400)
-            };
+            let ttl = if kind == "page" { 86400 } else { 30 * 86400 };
             if now().saturating_sub(created) >= ttl {
                 expired.insert((kind, id));
             }
@@ -117,6 +97,7 @@ impl Store {
                 protected.insert(r?);
             }
         }
+        let mut snapshots = BTreeSet::new();
         let mut q = c.prepare("SELECT kind,id,revision FROM refs")?;
         for row in q.query_map([], |r| {
             Ok((
@@ -126,24 +107,14 @@ impl Store {
             ))
         })? {
             let (k, id, r) = row?;
+            if k == "snapshot" {
+                snapshots.insert(r.clone());
+            }
             if !expired.contains(&(k, id)) {
                 protected.insert(r);
             }
         }
         drop(q);
-        let mut soft: BTreeSet<_> = recent.into_iter().collect();
-        if max_bytes > 0 && size > max_bytes {
-            for (id, _) in all.iter().rev() {
-                if size <= max_bytes {
-                    break;
-                }
-                if !protected.contains(id) {
-                    soft.remove(id);
-                    size = size.saturating_sub(*sizes.get(id).unwrap_or(&0));
-                }
-            }
-        }
-        protected.extend(soft);
         let removals: Vec<_> = all
             .iter()
             .map(|(id, _)| id.clone())
@@ -159,6 +130,15 @@ impl Store {
                 } else {
                     None
                 }
+            })
+            .sum();
+        let snapshot_bytes = all
+            .iter()
+            .filter_map(|(id, body)| {
+                let r: Revision = serde_json::from_str(body).ok()?;
+                (snapshots.contains(id) && project.is_none_or(|p| p == r.project))
+                    .then(|| sizes.get(id).copied())
+                    .flatten()
             })
             .sum();
         if execute {
@@ -221,16 +201,9 @@ impl Store {
                     "INSERT OR IGNORE INTO cleanup_pending(kind,id,created) VALUES('revision',?,?)",
                     params![id, now() as i64],
                 )?;
+                tx.execute("DELETE FROM revision_sources WHERE revision=?", [id])?;
                 tx.execute("DELETE FROM revisions WHERE id=?", [id])?;
                 tx.commit()?;
-                let p = self.home.join("revisions").join(id);
-                if p.exists() {
-                    std::fs::remove_dir_all(p)?;
-                }
-                c.execute(
-                    "DELETE FROM cleanup_pending WHERE kind='revision' AND id=?",
-                    [id],
-                )?;
             }
             for h in &blobs {
                 std::fs::remove_file(self.home.join("blobs").join(h))?;
@@ -244,12 +217,60 @@ impl Store {
                 blobs,
                 expired_objects: expired,
                 retained_graph_bytes: retained_bytes,
-                budget_unmet: max_bytes > 0 && retained_bytes > max_bytes,
+                snapshot_graph_bytes: snapshot_bytes,
             },
             evicted,
         ))
     }
+    pub fn reclaim_ready(&self) -> Result<()> {
+        let c = self.catalog()?;
+        let mut q = c.prepare("SELECT revision FROM retired_indexes UNION SELECT id FROM cleanup_pending WHERE kind='revision'")?;
+        let ids = q
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let ready = !ids.is_empty() && {
+            let guard = self.coord.lock().unwrap();
+            ids.iter().any(|id| !guard.readers.contains_key(id))
+        };
+        if ready {
+            self.gc(true)?;
+        }
+        Ok(())
+    }
+
+    fn finish_retired_cleanup(&self) -> Result<()> {
+        let c = self.catalog()?;
+        let mut q =
+            c.prepare("SELECT id FROM cleanup_pending WHERE kind='revision' ORDER BY id")?;
+        let ids = q
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        drop(q);
+        for id in ids {
+            ensure!(
+                id.starts_with("rev_") && safe_path(&id),
+                DomainError::new(ErrorCode::InvalidCleanupId, "")
+            );
+            let path = self.home.join("revisions").join(&id);
+            match std::fs::remove_dir_all(path) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+            let mut c = self.catalog()?;
+            let tx = c.transaction()?;
+            tx.execute("DELETE FROM retired_indexes WHERE revision=?", [&id])?;
+            tx.execute(
+                "DELETE FROM cleanup_pending WHERE kind='revision' AND id=?",
+                [&id],
+            )?;
+            tx.commit()?;
+        }
+        Ok(())
+    }
+
     pub fn recover(&self, execute: bool) -> Result<RecoveryResult> {
+        let _reaper = self.reaper.lock().unwrap();
         let _guard = self.coord.lock().unwrap();
         let c = self.catalog()?;
         let mut orphan = Vec::new();
@@ -263,17 +284,6 @@ impl Store {
                 codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidCleanupId, "")
             );
             pending.push(id.clone());
-            if execute {
-                self.evict_query_readers(Some(&id));
-                let path = self.home.join("revisions").join(&id);
-                if path.exists() {
-                    std::fs::remove_dir_all(path)?;
-                }
-                c.execute(
-                    "DELETE FROM cleanup_pending WHERE kind='revision' AND id=?",
-                    [id],
-                )?;
-            }
         }
         drop(q);
         for dir in ["candidates", "revisions"] {
@@ -303,6 +313,10 @@ impl Store {
                     }
                 }
             }
+        }
+        drop(_guard);
+        if execute {
+            self.finish_retired_cleanup()?;
         }
         Ok(RecoveryResult {
             execute,

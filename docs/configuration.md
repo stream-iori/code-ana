@@ -59,6 +59,14 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `toolchains.<alias>.language` | 已知语言 ID，别名匹配时检查语言一致 |
 | `toolchains.<alias>.home` | 已安装工具链的绝对根目录；解析后记录实际版本/产物身份，而不只记录路径 |
 
+周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新已有索引，跳过已有刷新任务的工作区。持续后台运行可把 `daemon.idle_timeout_seconds` 设为 0。
+
+```toml
+[[daemon.index_refresh]]
+project = "/absolute/path/to/dev-worktree"
+interval_seconds = 300
+```
+
 用户数值未配置时使用明确缺省值；默认每 worker 256 MiB，可申请 16 MiB–4 GiB，项目请求仍受用户上限约束。不同平台的内存计量、主动停止与进程级限制需实测，TOML 设置本身不代表已经实现精确 OS 硬限制。
 
 ## 3. 公共与语言命名空间
@@ -76,7 +84,6 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `[observability]` | `mode = "off" / "basic" / "full"` | 当前默认 basic；旧拼写 `detailed` 暂作为 full 的兼容别名 |
 | `[search.text]` | `backend`、`include` | include 已控制工作区文本范围；backend 当前不切换引擎，实际使用 Rust 匹配与可选 FTS 缓存 |
 | `[versions.capture]` | `include_ignored` | 增补 WORKTREE 捕获范围，不绕过 excludes |
-| `[versions.gc]` | `auto`、`keep`、`max_bytes`、`max_age_days`、`include_caches` | auto 默认 true、keep 20、max_age_days 30、max_bytes 0；引用保护。include_caches 当前未接入执行路径 |
 | `[languages.<id>]` | `enabled`、`mode` | 语言能力选择；支持的 mode 由版本化语言描述符声明 |
 | `[languages.<id>.discovery]` | `build_system`、Java `inputs_manifest` | Java schema 为 auto/maven/gradle/plain，支持 plain 与外部 Maven inputs_manifest；Gradle 未实现；Rust 使用 rust-inputs.json |
 | `[languages.<id>.analysis]` | 语言专属分析参数 | 由对应 adapter 的 schema 校验，不能塞回全局 index |
@@ -377,7 +384,6 @@ javac 的 `parse/analyze` 在禁用处理器、无业务字节码生成、仅使
 | query.scopes / query.max_output_bytes | 配置加载/默认化，查询仍读 CLI/TaskRequest |
 | resources.query.diff_spill_bytes | 配置结构接受，执行路径不读取 |
 | search.text.backend | 不选择外部 grep/rg；include 独立生效 |
-| versions.gc.include_caches | GC 不据此回收派生缓存；缓存有自己的有界管理 |
 
 以上来自 crates/config/src/lib.rs 的字段定义及 application/query/storage 的使用检查，不能把 TOML 解析成功写成能力已实现。
 

@@ -256,21 +256,11 @@ pub struct World {
 #[serde(default, deny_unknown_fields)]
 pub struct Versions {
     pub capture: CapturePolicy,
-    pub gc: GcPolicy,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CapturePolicy {
     pub include_ignored: Vec<String>,
-}
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct GcPolicy {
-    pub auto: Option<bool>,
-    pub keep: Option<u32>,
-    pub max_bytes: Option<u64>,
-    pub max_age_days: Option<u32>,
-    pub include_caches: Option<bool>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -297,8 +287,15 @@ pub struct UserConfig {
 #[serde(default, deny_unknown_fields)]
 pub struct DaemonPolicy {
     pub idle_timeout_seconds: Option<u64>,
+    pub index_refresh: Vec<IndexRefresh>,
     pub java_warm_workers: Option<bool>,
     pub java_signature_cache: Option<bool>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct IndexRefresh {
+    pub project: String,
+    pub interval_seconds: u64,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

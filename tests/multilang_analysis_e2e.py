@@ -46,7 +46,7 @@ class MultilangAnalysis(PreparedHarness):
             events = [row[0] for row in db.execute('SELECT body FROM events WHERE task=? ORDER BY seq',(result['report'],))]
         self.assertTrue(any('unit_result python reuse' in event for event in events), events)
         self.assertEqual(canonical_graph(self, ordinary), expected)
-        self.assertEqual(canonical_graph(self, first), expected)
+        self.assert_reclaimed(first)
         self.assertEqual({u['unit'] for u in self.ownership(ordinary)['units']}, {'python'})
 
     def test_host_sql_scratch_limit_keeps_ready_and_files_only_heads(self):
@@ -139,7 +139,7 @@ class MultilangAnalysis(PreparedHarness):
         expected = self.canonical(mixed)
         full = self.cli('index', '--full', timeout=180)[1]['revision']
         self.assertEqual(self.canonical(full), expected)
-        self.assertEqual(self.canonical(first), historical)
+        self.assert_reclaimed(first)
         self.assertFalse(list(self.project.rglob('target')), 'analysis must not build target crates')
 
 
@@ -170,7 +170,9 @@ class OrdinaryMatrix(PythonHarness):
             self.assertEqual({r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}, set(backends))
         ownership = json.loads((self.home/'revisions'/first/'revision.json').read_text())['unit_ownership']
         self.assertEqual({u['unit'] for u in ownership['units']}, set(backends))
-        reused = self.publish_once('index', timeout=180)[1]
+        reused = self.cli('index', timeout=180)[1]
+        self.assertEqual(reused['revision'], first)
+        self.assertEqual(reused['publication'], 'retained')
         self.assertEqual(canonical_graph(self, reused['revision']), historical)
         self.assert_modes(reused, {backend:'reuse' for backend in backends})
         resources = self.cli('report', first_result['report'])[0][0]['analysis_resources']
@@ -223,14 +225,14 @@ class OrdinaryMatrix(PythonHarness):
         changed = self.publish_once('index', timeout=180)[1]
         self.assert_modes(changed, {backend:('full' if backend in ('python','typescript') else 'delta') for backend in backends})
         expected = canonical_graph(self, changed['revision'])
+        before_ts = self.cli('search-code', 'matrixTypescript')[0] if 'typescript' in backends else None
         full = self.publish_once('index', '--full', timeout=180)[1]['revision']
         self.assertEqual(canonical_graph(self, full), expected)
         if 'typescript' in backends:
-            results = [self.cli('search-code', 'matrixTypescript', '--revision', rev)[0]
-                       for rev in (changed['revision'], full)]
+            results = [before_ts, self.cli('search-code', 'matrixTypescript')[0]]
             self.assertTrue(results[0])
             self.assertEqual(results[0], results[1])
-        self.assertEqual(canonical_graph(self, first), historical)
+        self.assert_reclaimed(first)
         if 'python' in backends:
             (self.project/'main.py').rename(self.project/'matrix_renamed.py')
             self.export()
@@ -327,9 +329,9 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         self.assertEqual(len(self.catalog()['units']),4)
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())
         expected = canonical_graph(self,first['revision'])
-        repeated = publish('--prepare')
-        ordinary = publish()
+        repeated = self.cli('index', '--prepare', timeout=180)[1]
         self.assertEqual(canonical_graph(self,repeated['revision']),expected)
+        ordinary = self.cli('index', timeout=180)[1]
         self.assertEqual(canonical_graph(self,ordinary['revision']),expected)
         with self.db_catalog() as db:
             events = '\n'.join(r[0] for r in db.execute('SELECT body FROM events WHERE task=?',(ordinary['report'],)))
@@ -339,9 +341,10 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         self.cli('index',code=1,timeout=180)
         self.assertEqual(self.cli('overview')[1]['revision'],ordinary['revision'])
         changed = publish('--prepare')
+        changed_graph = canonical_graph(self,changed['revision'])
         full = publish('--full')
-        self.assertEqual(canonical_graph(self,changed['revision']),canonical_graph(self,full['revision']))
-        self.assertEqual(canonical_graph(self,first['revision']),expected)
+        self.assertEqual(changed_graph,canonical_graph(self,full['revision']))
+        self.assert_reclaimed(first['revision'])
         self.assertFalse(list(self.project.rglob('target')))
         self.assertFalse(list(self.project.rglob('*.class')))
 

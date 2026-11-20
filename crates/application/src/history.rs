@@ -66,7 +66,7 @@ pub(super) struct ImpactRecord {
 }
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct Snapshot {
+pub struct Snapshot {
     pub id: String,
     pub kind: String,
     pub manifest: Manifest,
@@ -178,13 +178,13 @@ impl HistoryService {
         index: F,
     ) -> Result<TaskResult>
     where
-        F: FnOnce(Capture) -> Fut + Send,
+        F: FnOnce(Capture, Snapshot) -> Fut + Send,
         Fut: std::future::Future<Output = Result<TaskResult>> + Send,
     {
         let root = Path::new(&req.project);
         let (project, _checkout) = codeana_config::identity(root);
         let mut selector = "WORKTREE".to_owned();
-        let c = if req.target.is_empty() || req.target == "WORKTREE" {
+        let mut c = if req.target.is_empty() || req.target == "WORKTREE" {
             if let Some(c) = capture {
                 c
             } else {
@@ -285,21 +285,12 @@ impl HistoryService {
                     )?;
                     c.root = root;
                     c.project = project.clone();
-                    c.checkout = key("historical_checkout", &[&project, &commit]);
-                    c.target = key(
-                        "historical_target",
-                        &[&project, &commit, &c.effective.capture_digest],
-                    );
                     Ok((c, commit))
                 })
                 .await??;
             selector = commit;
             capture
         };
-        let manifest = c.manifest.clone();
-        let effective = c.effective.clone();
-        let mut revision = String::new();
-        let mut profile = c.effective.semantic_digest.clone();
         let kind = if req.name.is_empty() {
             "files"
         } else {
@@ -309,28 +300,6 @@ impl HistoryService {
             matches!(kind, "files" | "analysis"),
             codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidSnapshotKind, "")
         );
-        let _blob_pins = self.store.pin_blobs(c.blobs.keys());
-        let mut t = if kind == "analysis" {
-            let t = index(c).await?;
-            ensure!(
-                t.publication == codeana_model::PublicationState::Published,
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::SnapshotAnalysisNotPublished,
-                    ""
-                )
-            );
-            revision = t.revision.clone();
-            let r = self.store.read(&revision)?;
-            profile = r.revision().profile.clone();
-            t
-        } else {
-            let store = self.store.clone();
-            tokio::task::spawn_blocking(move || store.put_blob_files(&c.blobs)).await??;
-            TaskResult::success(Output {
-                evidence: Evidence::complete(),
-                ..Default::default()
-            })
-        };
         let sid = if req.selector.is_empty() {
             new_id("snapshot")
         } else {
@@ -340,31 +309,48 @@ impl HistoryService {
             );
             req.selector.clone()
         };
-        let s = Snapshot {
-            id: sid.clone(),
+        // The comparison namespace never shares a worktree head or baseline.
+        c.checkout = key("historical_checkout", &[&project, &sid, &selector]);
+        c.target = key("historical_target", &[&project, &sid, &selector]);
+        if selector != "WORKTREE" {
+            c.index_source.git_commit = Some(selector.clone());
+            c.index_source.git_ref = Some(req.target.clone());
+        }
+        let mut snapshot = Snapshot {
+            id: sid,
             kind: kind.into(),
-            manifest,
-            revision: revision.clone(),
-            profile,
-            project: project.clone(),
+            manifest: c.manifest.clone(),
+            revision: String::new(),
+            profile: c.effective.semantic_digest.clone(),
+            project,
             selector,
             created: now(),
-            effective: Some(effective),
+            effective: Some(c.effective.clone()),
         };
-        let store = self.store.clone();
-        let saved = s.clone();
-        let saved_id = sid.clone();
-        let saved_project = project.clone();
-        let refs = if revision.is_empty() {
-            vec![]
+        let _blob_pins = self.store.pin_blobs(c.blobs.keys());
+        let mut t = if kind == "analysis" {
+            let t = index(c, snapshot.clone()).await?;
+            ensure!(
+                t.publication == PublicationState::Published,
+                DomainError::new(ErrorCode::SnapshotAnalysisNotPublished, "")
+            );
+            snapshot.revision = t.revision.clone();
+            snapshot.profile = self.store.revision_metadata(&snapshot.revision)?.profile;
+            t
         } else {
-            vec![revision]
+            let store = self.store.clone();
+            let saved = snapshot.clone();
+            tokio::task::spawn_blocking(move || {
+                store.put_blob_files(&c.blobs)?;
+                store.put_object("snapshot", &saved.id, &saved.project, &saved, &[])
+            })
+            .await??;
+            TaskResult::success(Output {
+                evidence: Evidence::complete(),
+                ..Default::default()
+            })
         };
-        tokio::task::spawn_blocking(move || {
-            store.put_object("snapshot", &saved_id, &saved_project, &saved, &refs)
-        })
-        .await??;
-        t.output.records = vec![Record::display(&s)?];
+        t.output.records = vec![Record::display(&snapshot)?];
         Ok(t)
     }
     pub(crate) fn diff(&self, req: &Request, project: &str) -> Result<Output> {
@@ -375,20 +361,16 @@ impl HistoryService {
             Path::new(&req.project),
             &self.store.home,
         )?);
-        let endpoints = (|| -> Result<(Snapshot, Snapshot)> {
-            Ok((
-                self.store
-                    .object_budgeted("snapshot", &req.base, project, &budget)?,
-                self.store
-                    .object_budgeted("snapshot", &req.target, project, &budget)?,
-            ))
-        })();
-        let (base, target) = match endpoints {
+        let endpoints = self.store.pin_comparison(
+            project,
+            [&req.base, &req.target],
+            &budget,
+            |snapshot: &Snapshot| &snapshot.revision,
+        );
+        let [(base, _base_pin), (target, _target_pin)] = match endpoints {
             Ok(pair) => pair,
             Err(e) if resource_error(&e) => {
-                return Ok(self
-                    .resource_page(req, project, "", &budget, vec![])?
-                    .output);
+                return Ok(self.resource_page(req, project, "", &budget)?.output);
             }
             Err(e) => return Err(e),
         };
@@ -403,7 +385,6 @@ impl HistoryService {
         );
         let mut evidence = Evidence::complete();
         let mut rows = Vec::<DiffRecord>::new();
-        let mut refs = Vec::new();
         let compared = (|| -> Result<()> {
             if section == "files" {
                 for file in base.manifest.files.iter().chain(&target.manifest.files) {
@@ -450,7 +431,6 @@ impl HistoryService {
                 );
                 let a = self.store.read_budgeted(&base.revision, budget.clone())?;
                 let b = self.store.read_budgeted(&target.revision, budget.clone())?;
-                refs.extend([base.revision.clone(), target.revision.clone()]);
                 if base.profile != target.profile {
                     evidence.semantic = false;
                     evidence.reasons.push("semantic_profile_changed".into());
@@ -652,7 +632,7 @@ impl HistoryService {
                 target.revision.clone()
             },
         });
-        Ok(self.page(req, project, output, refs)?.output)
+        Ok(self.page(req, project, output)?.output)
     }
     pub(crate) fn resource_page(
         &self,
@@ -660,7 +640,6 @@ impl HistoryService {
         project: &str,
         revision: &str,
         budget: &ResourceBudget,
-        refs: Vec<String>,
     ) -> Result<TaskResult> {
         let mut evidence = Evidence::complete();
         budget.apply(&mut evidence);
@@ -673,16 +652,9 @@ impl HistoryService {
                 evidence,
                 ..Default::default()
             },
-            refs,
         )
     }
-    pub(crate) fn page(
-        &self,
-        req: &Request,
-        project: &str,
-        output: Output,
-        refs: Vec<String>,
-    ) -> Result<TaskResult> {
+    pub(crate) fn page(&self, req: &Request, project: &str, output: Output) -> Result<TaskResult> {
         let limit = page_record_limit(req)?;
         let bytes_limit = page_byte_limit(req)?;
         let mut result = TaskResult::success(output);
@@ -708,21 +680,20 @@ impl HistoryService {
             Ok(spool)
         })?;
         result.output.records.clear();
-        self.freeze_page(req, project, result.output, refs, spool)
+        self.freeze_page(req, project, result.output, spool)
     }
     fn stream_page(
         &self,
         req: &Request,
         project: &str,
         mut output: Output,
-        refs: Vec<String>,
         records: PageRecords,
     ) -> Result<TaskResult> {
         if let Some(spool) = records.spool {
-            self.freeze_page(req, project, output, refs, spool)
+            self.freeze_page(req, project, output, spool)
         } else {
             output.records = records.records;
-            self.page(req, project, output, refs)
+            self.page(req, project, output)
         }
     }
     pub(crate) fn search_page(
@@ -730,12 +701,12 @@ impl HistoryService {
         req: &Request,
         project: &str,
         reader: &dyn GraphReader,
-        refs: Vec<String>,
         cancel: &CancellationToken,
+        stale: bool,
     ) -> Result<TaskResult> {
         let mut records = PageRecords::default();
         let limit = page_record_limit(req)?;
-        let output = codeana_query::stream_search(reader, req, &mut |batch| {
+        let mut output = codeana_query::stream_search(reader, req, &mut |batch| {
             ensure!(
                 !cancel.is_cancelled(),
                 codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
@@ -746,14 +717,14 @@ impl HistoryService {
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
-        self.stream_page(req, project, output, refs, records)
+        output.delivery.context.stale = stale;
+        self.stream_page(req, project, output, records)
     }
     pub(crate) fn text_page(
         &self,
         req: &Request,
         reader: &dyn SourceContext,
         source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
-        refs: Vec<String>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         codeana_query::preflight(req)?;
@@ -812,7 +783,7 @@ impl HistoryService {
                             ..Default::default()
                         };
                         budget.apply(&mut output.evidence);
-                        return self.page(req, &reader.revision().project, output, refs);
+                        return self.page(req, &reader.revision().project, output);
                     }
                     return Err(error);
                 }
@@ -842,14 +813,13 @@ impl HistoryService {
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
-        self.stream_page(req, &reader.revision().project, output, refs, records)
+        self.stream_page(req, &reader.revision().project, output, records)
     }
     fn freeze_page(
         &self,
         req: &Request,
         project: &str,
         output: Output,
-        refs: Vec<String>,
         spool: codeana_storage::PageSpool,
     ) -> Result<TaskResult> {
         ensure!(
@@ -873,7 +843,7 @@ impl HistoryService {
         let result = slice_page(req, &id, page.output.clone(), page.total, 0, records)?;
         if !result.output.cursor.is_empty() {
             timings::query_phase("freeze_page", || {
-                self.store.freeze_page(&id, project, &page, &refs, spool)
+                self.store.freeze_page(&id, project, &page, spool)
             })?;
         }
         Ok(result)
@@ -1196,7 +1166,6 @@ mod tests {
                     evidence,
                     ..Default::default()
                 },
-                vec![],
             )
             .unwrap();
         assert!(!first.output.evidence.enumeration);
@@ -1235,7 +1204,6 @@ mod tests {
                     evidence: Evidence::complete(),
                     ..Default::default()
                 },
-                vec![],
             )
             .unwrap();
         let id = first.output.cursor.rsplit_once(':').unwrap().0.to_owned();

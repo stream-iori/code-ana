@@ -138,9 +138,10 @@ class RustLanguage(RustHarness):
             self.assertEqual(db.execute("SELECT count(DISTINCT world) FROM nodes WHERE label='answer'").fetchone()[0],2)
             self.assertGreater(db.execute("SELECT count(*) FROM call_sites WHERE resolution_status='unresolved'").fetchone()[0],0)
             self.assertGreater(db.execute("SELECT count(*) FROM rust_analysis_dependencies WHERE kind='lookup' AND target_key='missing'").fetchone()[0],0)
-        # Unchanged input uses normal publication, retaining the complete graph.
+        # Unchanged input preserves the current graph without publishing another revision.
         _, unchanged=self.cli('index',timeout=90)
-        self.assertEqual(self.canonical(first),self.canonical(unchanged['revision']))
+        self.assertEqual(first, unchanged['revision'])
+        self.assertEqual(unchanged['publication'], 'retained')
         with sqlite3.connect(self.home/'catalog.db') as catalog:
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_update rust reuse%'").fetchone()[0],0)
         first=unchanged['revision']

@@ -218,20 +218,8 @@ fn bind(store: &Store, input: &p::QueryBatchRequest, cancel: &CancellationToken)
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
     let (project, checkout) = store.project_path(path)?;
     let budget = ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
-    let snapshot;
-    let selector = if let Some(name) = input.revision.strip_prefix("snapshot:") {
-        snapshot =
-            store.object_budgeted::<history::Snapshot>("snapshot", name, &project, &budget)?;
-        ensure!(
-            !snapshot.revision.is_empty(),
-            DomainError::new(ErrorCode::AnalysisSnapshotRequired, "")
-        );
-        &snapshot.revision
-    } else {
-        &input.revision
-    };
     let lease = timings::query_phase("pin_revision", || {
-        store.pin_query_revision(&project, &checkout, selector, &budget)
+        store.pin_query_revision(&project, &checkout, &input.revision, &budget)
     })?;
     let world = select_world(lease.revision(), input, &budget, cancel)?;
     let usage = budget.usage();
@@ -372,6 +360,7 @@ async fn execute(
         .context("BATCH_RESULT_INCOMPLETE")?;
     let id = bound.lease.revision().id.clone();
     let world = bound.world.clone();
+    let stale = bound.lease.stale();
     let join = plan.join;
     let request_id = input.request_id.clone();
     let byte_limit = plan.byte_limit;
@@ -384,7 +373,7 @@ async fn execute(
     });
     let encoding = Clock::start();
     let (json, partial) = tokio::task::spawn_blocking(move || {
-        render(results, join, &id, &world, &request_id, byte_limit)
+        render(results, join, &id, &world, &request_id, byte_limit, stale)
     })
     .await??;
     trace.phase("delivery_encode", encoding);
@@ -651,6 +640,7 @@ fn render(
     world: &str,
     request_id: &str,
     limit: usize,
+    stale: bool,
 ) -> Result<(Vec<u8>, bool)> {
     let mut projected = Vec::new();
     for entry in &mut finished {
@@ -708,6 +698,8 @@ fn render(
             request_id: &'a str,
             revision: &'a str,
             world: &'a str,
+            #[serde(skip_serializing_if = "std::ops::Not::not")]
+            stale: bool,
             partial: bool,
             branches: Vec<Named<'a>>,
             links: Vec<&'a Link>,
@@ -740,6 +732,7 @@ fn render(
             request_id,
             revision,
             world,
+            stale,
             partial,
             branches: branches
                 .iter()

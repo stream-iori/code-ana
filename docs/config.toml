@@ -142,13 +142,6 @@ cfg = []
 [versions.capture]
 include_ignored = []
 
-[versions.gc]
-auto = true
-keep = 20
-max_bytes = 0 # 0：不设置该项目字节预算；保护引用仍不能被强删
-max_age_days = 30
-include_caches = false # 当前 GC 不读取此字段，派生缓存另有配额/LRU
-
 [search.text]
 backend = "grep" # 当前不切换引擎，使用 Rust 匹配/可选 FTS
 include = ["**/*.java", "**/*.rs", "**/*.xml", "**/*.toml", "docs/**/*.md"]

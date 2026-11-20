@@ -128,6 +128,7 @@ class MatrixTrial(Trial):
             '[resources.query]\nmax_work=100000\nmax_payload_bytes=67108864\n')
         self.targets = {}
         self.hashes = {}
+        self.active_only = False
         self.client_log = threading.Lock()
 
     def invoke(self, arguments, label, batch=False):
@@ -158,8 +159,11 @@ class MatrixTrial(Trial):
                                                trace_id=terminal["trace_id"])
 
 
+    def revision_arguments(self):
+        return [] if self.active_only else ["--revision", self.revision]
+
     def short_arguments(self, operation, selector, world):
-        args = [operation, selector, "--revision", self.revision, "--world", world,
+        args = [operation, selector, *self.revision_arguments(), "--world", world,
                 "--max-records", "100", "--max-output-bytes", "32768"]
         if operation in ("calls", "call-sites"):
             args += ["--direction", "in"]
@@ -184,13 +188,13 @@ class MatrixTrial(Trial):
             branches = [dict(name=op, operation=op, selector=target) for op in OPERATIONS]
             for branch in branches[1:3]:
                 branch["direction"] = "in"
-            path.write_text(json.dumps(dict(revision=self.revision, world=world, request_id=request_id,
+            path.write_text(json.dumps(dict(revision="" if self.active_only else self.revision, world=world, request_id=request_id,
                                            branches=branches, join={"calls": "calls", "call_sites": "call-sites"})))
             value, row = self.invoke(["query-batch", str(path)], request_id, batch=True)
             payloads = value["branches"]
             relation, sites = [p["records"] for p in payloads[1:3]]
             if (value["partial"] != any(not p["evidence"]["semantic"] for p in payloads)
-                    or value["revision"] != self.revision or value["world"] != world
+                    or (not self.active_only and value["revision"] != self.revision) or value["world"] != world
                     or len(relation) != 1 or len(sites) != 2
                     or {link["site_id"] for link in value["links"]} != set(relation[0]["sites"])
                     or len(value["links"]) != 2):
@@ -199,15 +203,23 @@ class MatrixTrial(Trial):
             args = self.short_arguments(operation, target, world)
             value, row = self.invoke([*args, "--request-id", request_id], request_id)
             payloads = [value]
+        observed = value["revision"] if batch else value["result"]["revision"]
         stable = []
         for payload in payloads:
-            if (payload["result"]["revision"] != self.revision or payload["result"]["code"] != "OK"
+            if (payload["result"]["revision"] != observed or (not self.active_only and observed != self.revision)
+                    or payload["result"]["code"] != "OK"
                     or not payload["evidence"]["enumeration"] or not payload["records"]):
                 raise RuntimeError(f"{request_id}: invalid query result: {payload}")
-            stable.append([payload["records"], payload["evidence"], payload["delivery"]])
+            delivery = dict(payload["delivery"])
+            if self.active_only:
+                # Projection-3 used an explicit historical selector. Normalize
+                # metadata only; still compare actual records and evidence.
+                delivery["projection_version"] = 3
+                delivery["context"] = dict(delivery["context"], historical=True)
+            stable.append([payload["records"], payload["evidence"], delivery])
         if batch:
             stable.append(value["links"])
-        return dict(row, operation=operation, selector_id=target, sha256=digest(stable))
+        return dict(row, operation=operation, selector_id=target, revision=observed, sha256=digest(stable))
 
     def cohort(self, label, samples, concurrency):
         start = clock()
@@ -257,11 +269,33 @@ class MatrixTrial(Trial):
                 "source": source,
             }
 
+    def graph_bytes(self):
+        used = {}
+        for directory in ("revisions", "candidates"):
+            total = 0
+            for path in (self.home / directory).glob("*/*.db"):
+                try:
+                    total += path.stat().st_size
+                except FileNotFoundError:
+                    pass
+            used[directory] = total
+        return dict(used, total=sum(used.values()))
+
     def full(self, label, samples, concurrency):
         request_id = "index-" + label
-        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
             build = pool.submit(self.invoke, ["index", "--full", "--deadline-seconds", str(INDEX_TIMEOUT),
                                              "--request-id", request_id], request_id)
+            def sample_disk():
+                peak = self.graph_bytes()
+                while not build.done():
+                    time.sleep(.15)
+                    current = self.graph_bytes()
+                    if current["total"] > peak["total"]:
+                        peak = current
+                return peak
+
+            disk = pool.submit(sample_disk) if self.active_only else None
             with contextlib.closing(sqlite3.connect(
                     (self.home / "catalog.db").as_uri() + "?mode=ro", uri=True, isolation_level=None)) as db:
                 task = None
@@ -287,6 +321,8 @@ class MatrixTrial(Trial):
         if published["result"]["publication"] != "published" or published["result"]["revision"] == self.revision:
             raise RuntimeError(f"{request_id}: no new revision published")
         cohort = self.report["cohorts"][label]
+        if disk:
+            cohort["sampled_peak_database_bytes"] = disk.result()
         requests = [*cohort["samples"], *probes]
         traces = self.traces({timing["trace_id"], *(row["trace_id"] for row in requests)})
         phases = [e for e in traces if e.get("task_id") == task[0] and e["event"] == "phase"]
@@ -303,6 +339,10 @@ class MatrixTrial(Trial):
             e.get("phase") in ("coord_wait", "coord_hold")
             and e["start_ns"] <= publication["released_ns"] and e["end_ns"] >= publication["acquired_ns"]
             for e in row["diagnostics"]["phases"])]
+        if any(cohort["samples"][i]["revision"] != self.revision for i in overlapping):
+            raise RuntimeError("an overlapping request escaped the pre-publication head")
+        if self.active_only:
+            self.revision = published["result"]["revision"]
         cohort.update(index=dict(timing, task_id=task[0], phases=phases, publication=publication),
                       fully_overlapped=dict(count=len(overlapping),
                                             **percentiles([cohort["samples"][i] for i in overlapping])),
@@ -315,7 +355,7 @@ class MatrixTrial(Trial):
         def load():
             while not finished.done() and len(rows) < SAMPLES:
                 label = f"wide-{len(rows)}"
-                value, timing = self.invoke(["search-code", "stock", "--revision", self.revision,
+                value, timing = self.invoke(["search-code", "stock", *self.revision_arguments(),
                                              "--max-records", "1600", "--max-output-bytes", "1048576",
                                              "--request-id", label], label)
                 if not value["records"]:
@@ -342,6 +382,9 @@ class MatrixTrial(Trial):
         if first["result"]["publication"] != "published":
             raise RuntimeError("fixture did not publish")
         self.revision = self.report["revision"] = first["result"]["revision"]
+        with contextlib.closing(sqlite3.connect(self.home / "catalog.db")) as catalog:
+            self.active_only = catalog.execute("PRAGMA user_version").fetchone()[0] >= 3
+        self.report["selector_policy"] = "active_head" if self.active_only else "fixed_revision"
         self.report["fixture"] = fixture_identity(self.project)
         graph = self.home / "revisions" / self.revision / "facts.db"
         with contextlib.closing(sqlite3.connect(graph.as_uri() + "?mode=ro&immutable=1", uri=True)) as db:
@@ -351,7 +394,7 @@ class MatrixTrial(Trial):
             raise RuntimeError(f"call-site inventory differs from fixture: {inventory}")
 
         def declaration(name):
-            value, _ = self.invoke(["resolve", name, "--unique", "--revision", self.revision],
+            value, _ = self.invoke(["resolve", name, "--unique", *self.revision_arguments()],
                                    f"setup-{name}")
             record, = value["records"]
             return record

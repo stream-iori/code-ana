@@ -26,3 +26,6 @@ codeana-storage = { path = "../storage" }
 codeana-query = { path = "../query" }
 
 tempfile.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }

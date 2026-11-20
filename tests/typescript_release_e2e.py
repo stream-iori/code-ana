@@ -142,7 +142,7 @@ def main():
                     assert len(page[0])==1 and page[1]['cursor']
                     repeated=run('prepare-reuse','index','--prepare')[1]['revision']
                     assert canonical_graph(check,repeated)==initial
-                    run('snapshot-before','snapshot','before','--kind','analysis')
+                    archived=run('snapshot-before','snapshot','before','--kind','analysis')[1]['revision']
                     retained=run('head-before-edit','overview')[1]['revision']
                     a.write_text('/** 更新发布库存 */\nexport function sale(value: number) { return value + 2; }\n')
                     stale=run('stale-input','index',code=1)[1]
@@ -152,16 +152,17 @@ def main():
                     run('snapshot-after','snapshot','after','--kind','analysis')
                     assert run('diff','diff','--base','before','--target','after')[0]
                     assert run('frozen-comments','search-comments','--cursor',page[1]['cursor'],'--max-records','100')[0]
-                    assert canonical_graph(check,first)==initial
+                    assert canonical_graph(check,archived)==initial
+                    changed_graph=canonical_graph(check,changed)
                     full=run('forced-full','index','--full')[1]['revision']
-                    assert canonical_graph(check,full)==canonical_graph(check,changed)
+                    assert canonical_graph(check,full)==changed_graph
                     run('strict-reject','index','--full','--strict',code=3)
                     assert run('head-after-strict','overview')[1]['revision']==full
                     b.unlink()
                     deleted=run('deleted-js','index','--prepare')[1]['revision']
                     with sqlite3.connect(home/'revisions'/deleted/'facts.db') as db:
                         assert db.execute('SELECT count(*) FROM nodes WHERE source_file="b.js"').fetchone()[0]==0
-                    assert run('historical-js-source','source',js_target['id'],'--revision',first)[0]
+                    assert run('historical-js-source','source',js_target['id'],'--revision','snapshot:before')[0]
                     assert run('doctor','doctor')[0][0]['typescript_worker']['binary_present']
                     stop(cli,home)
                     for mode, expected in REJECTIONS.items():

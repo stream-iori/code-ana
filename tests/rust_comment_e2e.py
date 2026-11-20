@@ -45,17 +45,19 @@ class RustComments(RustHarness):
     def test_comment_only_delta_full_and_zero_output_keep_history(self):
         source, first = self.prepare()
         before=self.comments(first)
+        snapshot=self.cli("snapshot", "before", "--kind", "analysis", timeout=90)[1]["revision"]
         source.write_text(source.read_text().replace('扣减库存', '冻结余额'))
         delta=self.cli('index', timeout=90)[1]['revision']
         self.assertFalse(self.cli('search-comments', '扣减库存')[0])
         self.assertTrue(self.cli('search-comments', '冻结余额')[0])
+        delta_comments=self.comments(delta)
         full=self.cli('index', '--full', timeout=90)[1]['revision']
-        self.assertEqual(self.comments(delta), self.comments(full))
-        self.assertEqual(before, self.comments(first))
+        self.assertEqual(delta_comments, self.comments(full))
+        self.assertEqual(before, self.comments(snapshot))
         source.write_text('pub fn answer() -> u64 { 1 }\n')
         self.cli('index', timeout=90)
         self.assertFalse(self.cli('search-comments', '冻结余额')[0])
-        self.assertTrue(self.cli('search-comments', '扣减库存', '--revision', first)[0])
+        self.assertTrue(self.cli('search-comments', '扣减库存', '--revision', 'snapshot:before')[0])
 
 if __name__=='__main__':
     unittest.main()

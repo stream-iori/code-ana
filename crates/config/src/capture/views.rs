@@ -148,6 +148,7 @@ impl Capture {
             "CAPTURE_UNIT_BACKEND_MISMATCH"
         );
         Ok(Self {
+            index_source: self.index_source.clone(),
             scope: CaptureScope::Unit(unit.clone()),
             root: self.root.clone(),
             project: self.project.clone(),

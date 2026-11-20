@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期：2026-11-19。源码为准，历史回执按其提交和产物解释。
+对齐日期：2026-11-20。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -26,6 +26,35 @@
 | 容量与分发 | 对应版本的本机 fixture 和固定输入单轮证据 | 正式 Native 及跨平台放行、容量与稳定性能 |
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
+
+## 单活工作区索引与显式历史（2026-11-20）
+
+同一 worktree 只有一个活跃图库。普通刷新复用相同输入的有效图库，`index --full` 强制生成候选。发布时切换活跃入口，已在读的旧图由租约保护。后台在租约释放后回收退役图。命名快照独立持有历史图，仍可按两个 Git ref 建图后比较。分页和报告携带原版本身份并保存自身数据。
+
+工作区的定时刷新在用户配置中按目录启用。查询只在固定版本已确认落后时输出 `stale`，续页沿用首屏状态。Git ref、commit 和捕获策略写入版本来源记录。catalog 3 使用新应用 home 重建，移除项目文件中的 `[versions.gc]`。见 [部署和配置](configuration.md#2-文件位置与归属)。
+
+| 回归范围 | 本机结果 | 证据 |
+|---|---|---|
+| Rust 与 CLI | 最终 Cargo workspace 576 项通过，6 项环境专项按既有入口忽略，Clippy 通过。Rust 图 23 项、批次 7 项、离线轮廓 2 项、CLI 20 项、单活／定时刷新／Git 快照 3 项通过。 | `workspace-final.log`、`final-clippy-verified.log`、`rust-full.log`、`cli-verified.log`、`live-verified.log` |
+| Java | Java fixture 通过。真实 Java 8 和 17 Native 分别通过 8 和 3 项。最终产物的注释生命周期 8 项、归属变化 2 项通过。 | `java-fixture.log`、`java8-native.log`、`java17-native.log`、`java-comment-lifecycle.log`、`java-comment-ownership.log` |
+| Python、JS/TS 与组合 | Python 产品 7 项、注释 4 项、JS/TS 6 项、Rust/Python prepared 15 项和真实四后端组合 16 项通过。两个组合回执均无产物漂移。 | `python-product-verified.log`、`python-comments.log`、`typescript/receipt.json`、`prepared-verified/receipt.json`、`multilang/receipt.json` |
+
+证据位于 `target/live-index/`。四后端和 prepared 功能组合测于补入 Git 来源记录之前。单文件 Rust 改动回收后保留一份 577,536 字节的 `facts.db`，该次 SQLite 基线备份记录为 5 ms。见 `edit-profile.json`。旧测试首轮失败按原日志保留。
+
+最终产物沿用 `target/debug/codeana-*` 路径，固定 fixture、预算和 588 个 SDK 与 JDK 文件摘要，每组使用独立空 home。短查询每组取实际全程与建库重叠的 100 条配对样本。批次统计包含 29–30 条实际重叠样本，库文件峰值只统计短查重叠阶段 `revisions/` 和 `candidates/` 下的 SQLite 文件。
+
+| 后端 | 短查询 P95 独跑 → 重叠 | 短查询重叠增幅，上限 20% | 批次 P95 独跑 → 重叠 | 库文件峰值 |
+|---|---:|---:|---:|---:|
+| Java Native/G1（JDK 17） | 86.7 → 58.4 ms | −32.7% | 108.3 → 164.9 ms | 12.4 MiB |
+| Rust | 69.9 → 70.2 ms | +0.5% | 161.2 → 131.4 ms | 21.0 MiB |
+| Python | 84.9 → 63.1 ms | −25.6% | 107.4 → 144.8 ms | 23.0 MiB |
+| 四后端混合（含 JS/TS） | 60.6 → 57.7 ms | −4.8% | 89.3 → 87.6 ms | 19.8 MiB |
+
+首轮 Java 独跑 P95 114.7 ms，查询准入 P95 57.9 ms。普通查询此前对已登记工作区重复运行 Git 来识别项目。让查询复用登记身份后，准入 P95 降到 4.6 ms。上一阶段用显式 revision 查询，独跑 P95 为 60.0 ms，准入 P95 为 3.1 ms。两阶段的公开记录与证据摘要一致。1,560 条前台查询均直返且无持久化任务事件阶段，四个真实后端均上报了带 task 和 attempt 的 `RESULT`。混合组 120 条大源码查询每条仅读取、计算 SHA-256、准备位置表一次。
+
+Java 和 Python 的批次 P95 分别增加 52.2% 和 34.9%。每批次最慢的图扫描阶段 P95 分别从 33.0 升到 58.7 ms、从 34.4 升到 50.2 ms。重叠批次连接池等待 P95 分别为 0.010 ms、0.006 ms，期间无新开的 SQLite 连接。现有日志记录了图扫描耗时，物理 I/O 和 OS 调度等待仍缺采样。
+
+首轮和最终回执分别见 `performance/receipt.json` 和 `performance-verified/receipt.json`，上一阶段基线见 `target/direct-query-grpc/candidate/receipt.json`。`java-batch.json`、`python-batch.json` 和 `mixed-call-sites.json` 是按操作从最终原始日志提取的轮廓，保留了各阶段时间与原始证据行号。
 
 ## 前台查询直返与 worker 诊断（2026-11-19）
 

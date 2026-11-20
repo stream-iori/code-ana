@@ -76,6 +76,11 @@ class ProductHarness(unittest.TestCase):
         self.assertEqual(len(records), 1)
         return records[0]
 
+    def assert_reclaimed(self, revision):
+        self.cli('gc', '--execute')
+        self.assertFalse((self.home / 'revisions' / revision).exists(), revision)
+
+
     def markdown(self, report):
         path = self.root / ('report-' + str(time.monotonic_ns()) + '.md')
         self.cli('report', report, '--format', 'markdown', '--export', path, raw=True)

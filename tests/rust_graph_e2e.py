@@ -13,9 +13,9 @@ class GraphProduct(product_support.MockProductHarness):
             self.assertEqual(db.execute('SELECT count(*) FROM call_sites').fetchone()[0],2)
             self.assertEqual(db.execute('SELECT count(*) FROM call_site_targets').fetchone()[0],2)
         self.assertTrue(self.cli('structure','app')[0]);self.assertTrue(self.cli('annotations','app')[0])
-        self.cli('snapshot','before','--kind','analysis')
+        archived=self.cli('snapshot','before','--kind','analysis')[1]['revision']
         self.state('edited');delta=self.cli('index')[1]['revision'];changed=self.canonical(delta)
-        full=self.cli('index','--full')[1]['revision'];self.assertEqual(changed,self.canonical(full));self.assertEqual(before,self.canonical(first))
+        full=self.cli('index','--full')[1]['revision'];self.assertEqual(changed,self.canonical(full));self.assertEqual(before,self.canonical(archived))
         self.cli('snapshot','after','--kind','analysis');self.assertTrue(self.cli('diff','--base','before','--target','after')[0])
         self.assertTrue(self.cli('calls','main')[0])
     def test_business_annotations_are_removed(self):
@@ -163,18 +163,18 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertIn('TEXT_CONTEXT_BUDGET', rejected['message'])
 
 
-    def test_queue_freeze_restart_and_auth(self):
+    def test_queued_refresh_captures_when_admitted_and_auth_is_checked(self):
         self.cli('index')
         self.state('hang')
         blocking = self.cli_record('index', '--background')['task']
         self.wait_task(blocking)
         self.state('base')
         queued = self.cli_record('index', '--background')['task']
-        (self.project / 'src/App.java').write_text('changed while queued')
+        self.state('edited')
         self.cli('task', 'cancel', blocking, raw=True)
         published = self.cli('task', 'watch', queued)[1]
         self.assertEqual(published['publication'], 'published')
-        self.assertIn('hello', self.cli('source', 'greet', '--revision', published['revision'])[0][0]['text'])
+        self.assertIn('你好', self.cli('source', 'greet', '--revision', published['revision'])[0][0]['text'])
         endpoint = self.home / 'endpoint.json'
         saved = endpoint.read_bytes()
         bad = json.loads(saved)

@@ -30,7 +30,8 @@ class PythonLanguage(PythonHarness):
         self.assertTrue(self.cli('resolve', 'factory')[0])
         self.assertTrue(self.cli('calls', 'exercise')[0])
         rows, reused = self.cli('index', timeout=90)
-        self.assertEqual(rows[0]['mode'], 'delta')
+        self.assertEqual(reused['publication'], 'retained')
+        self.assertEqual(reused['revision'], first)
         self.assertEqual(self.canonical(first), self.canonical(reused['revision']))
         first = reused['revision']
         self.cli('index', '--strict', code=3, timeout=90)
@@ -42,8 +43,9 @@ class PythonLanguage(PythonHarness):
         self.export()
         rows, changed = self.cli('index', timeout=90)
         self.assertEqual(rows[0]['mode'], 'full')
+        delta_graph = self.canonical(changed['revision'])
         full = self.cli('index', '--full', timeout=90)[1]['revision']
-        self.assertEqual(self.canonical(changed['revision']), self.canonical(full))
+        self.assertEqual(delta_graph, self.canonical(full))
 
 
     def test_nine_frozen_probes_and_python_dispatch(self):
@@ -91,7 +93,8 @@ class PythonLanguage(PythonHarness):
         path = self.project/'.code-ana/python-inputs.json'
         self.assertEqual(json.loads(path.read_text())['schema_version'], 3)
         self.cli('index', timeout=90)
-        self.assertEqual(self.cli('index', timeout=90)[0][0]['mode'], 'delta')
+        unchanged = self.cli('index', timeout=90)[1]
+        self.assertEqual(unchanged['publication'], 'retained')
 
     def test_rust_python_publish_and_failure_are_atomic(self):
         self.add_rust()

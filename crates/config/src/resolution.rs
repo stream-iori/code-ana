@@ -31,6 +31,19 @@ pub fn load_user(home: &Path) -> Result<UserConfig> {
         (1..=8).contains(u.limits.max_query_tasks.get_or_insert(2)),
         codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidQueryLimit, "")
     );
+    let mut refresh_paths = std::collections::BTreeSet::new();
+    for entry in &u.daemon.index_refresh {
+        let path = Path::new(&entry.project);
+        ensure!(
+            path.is_absolute()
+                && entry.interval_seconds > 0
+                && refresh_paths.insert(path.canonicalize().unwrap_or_else(|_| path.to_owned())),
+            codeana_model::DomainError::new(
+                codeana_model::ErrorCode::InvalidUserConfig,
+                "index_refresh requires a unique absolute project path and a positive interval"
+            )
+        );
+    }
     for t in u.toolchains.values() {
         ensure!(
             Path::new(&t.home).is_absolute(),
@@ -501,5 +514,41 @@ fn default_origins(
         }
     } else if !value.is_null() {
         origins.entry(path).or_insert("builtin/inherited".into());
+    }
+}
+
+#[cfg(test)]
+mod refresh_tests {
+    use super::*;
+
+    #[test]
+    fn refresh_is_opt_in_with_unique_absolute_paths_and_nonzero_intervals() {
+        let home = tempfile::tempdir().unwrap();
+        assert!(
+            load_user(home.path())
+                .unwrap()
+                .daemon
+                .index_refresh
+                .is_empty()
+        );
+        let path = home.path().join("config.toml");
+        let config = "schema_version=1\nkind='user'\n[[daemon.index_refresh]]\n";
+        std::fs::write(
+            &path,
+            format!("{config}project='/fixture/worktree'\ninterval_seconds=3\n"),
+        )
+        .unwrap();
+        assert_eq!(
+            load_user(home.path()).unwrap().daemon.index_refresh[0].interval_seconds,
+            3
+        );
+        for invalid in [
+            "project='relative'\ninterval_seconds=3",
+            "project='/fixture'\ninterval_seconds=0",
+            "project='/fixture'\ninterval_seconds=3\n[[daemon.index_refresh]]\nproject='/fixture'\ninterval_seconds=7",
+        ] {
+            std::fs::write(&path, format!("{config}{invalid}\n")).unwrap();
+            assert!(load_user(home.path()).is_err());
+        }
     }
 }

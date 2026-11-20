@@ -15,9 +15,11 @@ impl TaskExecution {
         task: task_runner::TaskContext,
         req: &IndexCommand,
         capture: Capture,
+        snapshot: Option<history::Snapshot>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         IndexTask {
+            snapshot,
             index: self.index.clone(),
             task,
             workers: self.workers.clone(),
@@ -35,9 +37,15 @@ impl TaskExecution {
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         self.history
-            .snapshot(req, capture, cancel, |capture| async move {
-                self.index(task, &IndexCommand::from(req), capture, cancel)
-                    .await
+            .snapshot(req, capture, cancel, |capture, snapshot| async move {
+                self.index(
+                    task,
+                    &IndexCommand::from(req),
+                    capture,
+                    Some(snapshot),
+                    cancel,
+                )
+                .await
             })
             .await
     }

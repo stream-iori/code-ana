@@ -20,15 +20,15 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 8 |
+| daemon | 9 |
 | worker | 25 |
 | graph model | 7 |
 | 图库物理 schema | 18 |
 | 图库逻辑 schema | 37 |
 | graph semantics | 29 |
-| catalog | 2 |
+| catalog | 3 |
 | SDK manifest | 4 |
-| 公开投影 | 3 |
+| 公开投影 | 4 |
 | 索引报告 | 5 |
 | Java analysis | 13 |
 | Java C ABI | 4 |
@@ -62,7 +62,7 @@ C1 内部 javac 模型当前为 v51：每个源码请求附带从现有累计账
 | 内部编码 | 兼容约束 |
 |---|---|
 | `FactAttributes` | 稳定语义字段有明确类型；`Field<T>` 区分缺失、null 和具体值；未知字段由 `OpaqueMetadata` 透传 |
-| 冻结页与任务记录 | 新事件带投影版本 3 和类型化 `Record`；仅接受当前带标签记录；不存在旧格式解码或旧事件回放分支；renderer 不输出内部标签 |
+| 冻结页与任务记录 | 新事件带投影版本 4 和类型化 `Record`；仅接受当前带标签记录；renderer 不输出内部标签 |
 | `Record::Display` | 仅承载已呈现运维/历史数据，不提供语义端点访问 |
 | 图身份与 profile | 公开 ID、hash/ordinal、输入摘要及 profile 编码保持；既有命名盐不表示现行协议版本 |
 | `DomainError` | 错误码独立于上下文和文案；类型化 cause 保持读取/取消身份；外部 producer 代码显式保留，故障注入文本保持原拼写 |
@@ -166,9 +166,11 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 diff 的 DeliveryContext.comparison 冻结双方名称、快照类型、revision 或 manifest 身份，续页不读取同名快照的新值。impact 仅从变更关系涉及的声明/外部目标反向传播调用，保留 static_possible_impact / relation_change_roots_only；--depth 仅用于 impact，尚未实现的 world/module/scope 筛选拒绝。
 
-TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。daemon 握手协议现为 8。
+TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。daemon 握手协议现为 9。
 
 前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回 `QueryFrame` 中的类型化记录与一个终态。CLI 校验流闭合后交付。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
+
+工作区查询的交付元数据只在已确认过期时包含 `stale: true`。该标记对应查询实际固定的 revision。批次在顶层输出一次，冻结页复用首屏元数据。字段省略表示目前没有已确认的过期信号。
 
 查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。分页器使用最终格式编码计量，包含 header、必要状态、cursor 和 end，不按 JSON 估算 text 大小。
 
@@ -188,7 +190,7 @@ pipeline 固定一个 ReadContext；分页固定结果对象，24 小时内续�
 | Group | module、package、target_package、relation |
 | Project / Display | 保持输入顺序 |
 
-流式 search-code 保持公开 ID 顺序，search-text 保持文件/行顺序。冻结页同时校验 projection_version=3 和 order_policy，兼容页按保存顺序交付，不重新排序；旧投影 cursor 明确拒绝。新查询首页可能与旧 JSON 排序不同，记录内容及身份保持不变。
+流式 search-code 保持公开 ID 顺序，search-text 保持文件/行顺序。冻结页同时校验当前公开投影版本和 order_policy，按保存的顺序交付。旧投影 cursor 要求重新查询。
 
 ## 7. Maven 外部输入
 
@@ -294,7 +296,7 @@ GRA1 新增 COMMENT=17、COMMENT_LINK=18；保留 reserved 6。两类行必须�
 
 TaskRequest 字段 48 为 search_in；49/50 及名称 context_before/context_after 保留 reserved。CLI 要求 comment-search-v2；删除 --context-before/--context-after 和 [query.comments]，旧参数／配置明确报错。CommentMatch 仅包含 comment、hits、links，不附带源码窗口；links 只接受 documents/enclosing_callable 和 language_rule。源文件仍按捕获 hash 验证，以计算原始命中范围。
 
-冻结页统一采用公开投影版本 3，不再另设注释兼容版本。旧投影游标拒绝并要求显式重新查询，不自动重算。prepared 清单删除展示配置例外，config_sha256 精确匹配原始配置字节；旧例外清单需要重新 index --prepare。artifact、来源和语义 profile 校验保持。
+注释查询冻结页采用本页开头列出的公开投影版本。旧投影游标要求重新查询。prepared 清单的 config_sha256 精确匹配原始配置字节，旧例外清单需要重新 index --prepare。artifact、来源和语义 profile 校验保持。
 
 JavaConfig 必填 target_java（8/17），附带 actual_java_version 与 toolchain_aliases；analysis 13 请求必填目标，缺失或非法值拒绝。SDK manifest 4 在 Java 后端身份中登记 target_java=[8,17]、compiler_bridges 映射及每个文件摘要；缺桥、错误摘要和混装 SDK 拒绝。javac-model-v51、compiler batch 2、C ABI 4 保持；Native 构建 JDK 25 与目标 JDK 分开。新语义与旧图库不原地迁移，index --full 建成后切 head。
 

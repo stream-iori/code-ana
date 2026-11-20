@@ -600,8 +600,21 @@ fn capture_metered(
     }
     let observations = observation_index.all();
     let (project, checkout) = identity(&root);
-    let target = key("target", &[&project, &checkout, &effective.capture_digest]);
+    let target = codeana_model::worktree_target(&project, &checkout);
+    let mut index_source = codeana_model::IndexSource {
+        capture_policy: effective.capture_digest.clone(),
+        ..Default::default()
+    };
+    if request.operation == codeana_model::Operation::Index
+        || request.operation == codeana_model::Operation::Snapshot && request.name == "analysis"
+    {
+        index_source.git_commit = git(&root, &["rev-parse", "--verify", "HEAD"]);
+        if index_source.git_commit.is_some() {
+            index_source.git_ref = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        }
+    }
     Ok(Capture {
+        index_source,
         scope: CaptureScope::Task,
         root,
         project,

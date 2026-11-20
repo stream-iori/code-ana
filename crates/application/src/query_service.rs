@@ -33,13 +33,9 @@ impl QueryService {
             {
                 Ok(snapshot) => snapshot,
                 Err(e) if resource_error(&e) => {
-                    return self.history.resource_page(
-                        req,
-                        &project,
-                        &req.revision,
-                        &budget,
-                        vec![],
-                    );
+                    return self
+                        .history
+                        .resource_page(req, &project, &req.revision, &budget);
                 }
                 Err(e) => return Err(e),
             };
@@ -75,7 +71,6 @@ impl QueryService {
                         req,
                         &reader,
                         &|unit| source.bytes(unit),
-                        vec![],
                         cancel,
                     );
                 }
@@ -84,54 +79,24 @@ impl QueryService {
                     !cancel.is_cancelled(),
                     codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
                 );
-                return self.history.page(req, &project, out, vec![]);
+                return self.history.page(req, &project, out);
             }
         }
-        let requested = if let Some(id) = req.revision.strip_prefix("snapshot:") {
-            let s: history::Snapshot = match self
-                .store
-                .object_budgeted("snapshot", id, &project, &budget)
-            {
-                Ok(snapshot) => snapshot,
-                Err(e) if resource_error(&e) => {
-                    return self.history.resource_page(
-                        req,
-                        &project,
-                        &req.revision,
-                        &budget,
-                        vec![],
-                    );
-                }
-                Err(e) => return Err(e),
-            };
-            ensure!(
-                !s.revision.is_empty(),
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::AnalysisSnapshotRequired,
-                    ""
-                )
-            );
-            s.revision
-        } else {
-            req.revision.clone()
-        };
+        let requested = &req.revision;
         let lease = match timings::query_phase("pin_revision", || {
             self.store
-                .pin_query_revision(&project, &checkout, &requested, &budget)
+                .pin_query_revision(&project, &checkout, requested, &budget)
         }) {
             Ok(lease) => lease,
             Err(e) if resource_error(&e) => {
-                let refs = (!requested.is_empty())
-                    .then(|| requested.clone())
-                    .into_iter()
-                    .collect();
                 return self
                     .history
-                    .resource_page(req, &project, &requested, &budget, refs);
+                    .resource_page(req, &project, requested, &budget);
             }
             Err(e) => return Err(e),
         };
         let id = lease.revision().id.to_string();
+        let stale = lease.stale();
         let trace = codeana_contracts::diagnostics::current()
             .revision(&id)
             .world(&req.world);
@@ -146,17 +111,11 @@ impl QueryService {
             }) {
                 Ok(reader) => reader,
                 Err(e) if resource_error(&e) => {
-                    return self.history.resource_page(
-                        req,
-                        &project,
-                        &id,
-                        &budget,
-                        vec![id.clone()],
-                    );
+                    return self.history.resource_page(req, &project, &id, &budget);
                 }
                 Err(e) => return Err(e),
             };
-            self.read_graph(req, root, &project, id, &reader, cancel)
+            self.read_graph(req, root, &project, stale, &reader, cancel)
                 .inspect_err(|error| {
                     if !cancel.is_cancelled() && !resource_error(error) {
                         reader.discard_query_connection();
@@ -169,7 +128,7 @@ impl QueryService {
         req: &Request,
         root: &Path,
         project: &str,
-        id: String,
+        stale: bool,
         reader: &codeana_storage::ReadContext,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
@@ -181,29 +140,26 @@ impl QueryService {
         {
             return self
                 .history
-                .search_page(req, project, &guarded, vec![id], cancel);
+                .search_page(req, project, &guarded, cancel, stale);
         }
         let source = SourceReader {
             locate: &|unit| source_location(req.revision.is_empty().then_some(root), cancel, unit),
             read: &|unit, location| read_source(&self.store, unit, location, cancel),
         };
         if req.operation == codeana_model::Operation::SearchText {
-            return self.history.text_page(
-                req,
-                &guarded,
-                &|unit| source.bytes(unit),
-                vec![id],
-                cancel,
-            );
+            return self
+                .history
+                .text_page(req, &guarded, &|unit| source.bytes(unit), cancel);
         }
-        let out = timings::query_phase("query_execute", || {
+        let mut out = timings::query_phase("query_execute", || {
             codeana_query::run_verified(&guarded, req, source)
         })?;
         ensure!(
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
-        self.history.page(req, project, out, vec![id])
+        out.delivery.context.stale = stale;
+        self.history.page(req, project, out)
     }
 }
 

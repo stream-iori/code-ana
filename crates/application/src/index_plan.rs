@@ -271,6 +271,7 @@ mod tests {
 
     fn capture() -> Capture {
         Capture {
+            index_source: Default::default(),
             scope: codeana_config::CaptureScope::Task,
             root: PathBuf::new(),
             project: String::new(),

@@ -1,5 +1,5 @@
 //! Joins durable publication before the task can save its terminal or release permits.
-use crate::ports::IndexRepository;
+use crate::ports::{IndexPublication, IndexRepository};
 use anyhow::{Result, ensure};
 use codeana_config::CapturedBlob;
 use codeana_model::*;
@@ -12,6 +12,7 @@ impl PublicationCoordinator {
         candidate: R::Candidate,
         task: TaskId,
         blobs: BTreeMap<String, CapturedBlob>,
+        publication: IndexPublication,
         cancel: CancellationToken,
         fence: Arc<PublicationFence>,
     ) -> Result<Revision> {
@@ -24,7 +25,14 @@ impl PublicationCoordinator {
                         !cancel.is_cancelled(),
                         DomainError::new(ErrorCode::Cancelled, "")
                     );
-                    repository.persist_and_publish(candidate, &task, blobs, &cancel, &fence)
+                    repository.persist_and_publish(
+                        candidate,
+                        &task,
+                        blobs,
+                        publication,
+                        &cancel,
+                        &fence,
+                    )
                 })
             })
         })

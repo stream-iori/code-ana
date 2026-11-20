@@ -4,7 +4,7 @@
 
 daemon 是跨 CLI 命令复用的本机常驻进程。单实例锁以用户应用 home 为单位。CLI 连接、执行并退出，后续命令复用运行中的 daemon。每次重新启动产生独立 generation。空闲退出由[用户配置](../configuration.md)控制。
 
-daemon 在有界入口内调度采集、查询、Git 读取和发布。索引默认每用户同时分析／发布一项，提交采集也单独限为一项。输入封存后返回 TaskAccepted，排队任务无需等待前一个索引完成才可观察或取消。短请求保留执行容量，取消可中断图库 SQLite 语句。
+daemon 在有界入口内调度采集、查询、Git 读取和发布。索引默认每用户同时分析／发布一项，提交采集也单独限为一项。索引空闲时先捕获再返回 TaskAccepted。工作区已有刷新或待回收图库时，排队任务先返回 TaskAccepted，轮到时再捕获，期间可观察或取消。短请求保留执行容量，取消可中断图库 SQLite 语句。
 
 进程内共享调度器、任务登记、存储协调状态、只读图库连接池及符合条件的空闲 Java worker。查询和批次分支分别独占借用一个连接，读上下文释放后归还。批次共享固定 revision 与 GC 引用。预算、取消、游标和事务状态随各自请求管理。
 
@@ -12,7 +12,7 @@ daemon 在有界入口内调度采集、查询、Git 读取和发布。索引默
 
 **CLI 只表达任务；daemon 管执行、版本句柄和资源。**
 
-D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf，handshake 8。有界调度和进程树 RSS 采样的覆盖范围见 [当前实现](../current-state.md)。协议见 [公共契约](../contracts.md)。
+D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf，handshake 9。有界调度和进程树 RSS 采样的覆盖范围见 [当前实现](../current-state.md)。协议见 [公共契约](../contracts.md)。
 
 接入 `Request` 经显式映射成为 `TaskCommand`，调度依据命令判断分析与写入许可。任务登记、事件、终态和提交恢复通过 `TaskRepository`；该端口不暴露 SQL 或连接。状态及错误使用枚举，错误分类读取类型化 cause，不拆分错误文案。
 

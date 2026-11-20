@@ -16,7 +16,14 @@ pub fn command() -> clap::Command {
         .map(|s| s.get_name().to_owned())
         .collect();
     for name in names {
-        root = root.mut_subcommand(&name, |sub| sub.about(description(&name)));
+        root = root.mut_subcommand(&name, |sub| {
+            let sub = sub.about(description(&name));
+            if name == "query-batch" || name.parse().is_ok_and(codeana_application::is_query_operation) {
+                sub.after_help("If the index is stale, or you just edited related files, read those files and use rg or search-text. Refresh the index before relying on complete semantic relations.")
+            } else {
+                sub
+            }
+        });
         let Some(allowed) = fields(&name) else {
             continue;
         };
@@ -38,6 +45,9 @@ pub fn command() -> clap::Command {
                         a.value_parser(["in", "out"])
                     }
                 });
+            }
+            if allowed.contains(&"revision") {
+                sub = sub.mut_arg("revision", |a| a.help("Current revision ID or a named snapshot:NAME"));
             }
             if name == "diff" {
                 sub = sub.mut_arg("depth", |arg| arg.help("Incoming-call depth for impact only"))

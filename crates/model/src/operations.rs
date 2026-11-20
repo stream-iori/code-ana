@@ -10,7 +10,7 @@ pub struct GcResult {
     pub blobs: Vec<String>,
     pub expired_objects: BTreeSet<(String, String)>,
     pub retained_graph_bytes: u64,
-    pub budget_unmet: bool,
+    pub snapshot_graph_bytes: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryResult {

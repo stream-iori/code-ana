@@ -8,6 +8,7 @@ pub(crate) fn prepare(request: &Request, result: &mut TaskResult) {
         detail: request.delivery.detail(),
         operation: request.operation,
         max_output_bytes: request.max_output_bytes,
+        stale: result.output.delivery.context.stale,
         historical: !request.revision.is_empty() || request.operation == Operation::Diff,
         comparison: result
             .output

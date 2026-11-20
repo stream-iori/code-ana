@@ -41,6 +41,7 @@ class PythonComments(PythonHarness):
     def test_full_recompute_cleanup_history_and_frozen_page(self):
         source,first=self.prepare()
         before=self.canonical_comments(first)
+        archived=self.cli('snapshot','before','--kind','analysis',timeout=120)[1]['revision']
         rows,terminal=self.cli('search-comments','库存','--max-records','1')
         self.assertTrue(terminal['cursor'])
         cursor=terminal['cursor']
@@ -50,14 +51,15 @@ class PythonComments(PythonHarness):
         self.assertTrue(self.cli('search-comments','冻结余额')[0])
         frozen,_=self.cli('search-comments','--cursor',cursor,'--max-records','100')
         self.assertTrue(any('扣减库存' in r['comment']['body'] for r in frozen))
+        delta_comments=self.canonical_comments(second)
         full=self.cli('index','--full',timeout=120)[1]['revision']
-        self.assertEqual(self.canonical_comments(second),self.canonical_comments(full))
+        self.assertEqual(delta_comments,self.canonical_comments(full))
         source.write_text('VALUE=1\n')
         self.export()
         self.cli('index',timeout=120)
         self.assertFalse(self.cli('search-comments','冻结余额')[0])
-        self.assertEqual(before,self.canonical_comments(first))
-        self.assertTrue(self.cli('search-comments','扣减库存','--revision',first)[0])
+        self.assertEqual(before,self.canonical_comments(archived))
+        self.assertTrue(self.cli('search-comments','扣减库存','--revision','snapshot:before')[0])
 
     def test_display_defaults_reuse_the_same_semantic_comments(self):
         _,first=self.prepare()
@@ -96,10 +98,11 @@ class PythonComments(PythonHarness):
             declarations,_=self.cli('search-code','扣减库存','--in','comments','--world',world)
             self.assertEqual(len(declarations),1)
             self.assertEqual(declarations[0]['owner']['world'],world)
+        self.cli('snapshot','multiple-worlds','--kind','analysis',timeout=120)
         manifest.write_text(json.dumps(original))
         self.cli('index',timeout=120)
         self.assertEqual(len(self.cli('search-comments','扣减库存')[0]),3)
-        self.assertEqual(len(self.cli('search-comments','扣减库存','--revision',first)[0]),6)
+        self.assertEqual(len(self.cli('search-comments','扣减库存','--revision','snapshot:multiple-worlds')[0]),6)
 
 if __name__=='__main__':
     unittest.main()

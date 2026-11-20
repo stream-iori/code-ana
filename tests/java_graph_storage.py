@@ -94,11 +94,13 @@ enabled=false
         # Delta and no-change paths retain exactly the same global warning counts.
         caller.write_text(caller.read_text().replace('"ok"','"changed"'))
         _,delta=self.cli('index',timeout=180)
+        delta_graph=self.canonical(delta['revision'])
         _,fresh=self.cli('index','--full',timeout=180)
-        self.assertEqual(self.canonical(delta['revision']),self.canonical(fresh['revision']))
+        self.assertEqual(delta_graph,self.canonical(fresh['revision']))
         records,unchanged=self.cli('index',timeout=180)
         self.assertEqual(self.canonical(fresh['revision']),self.canonical(unchanged['revision']))
-        self.assertEqual(records[0]['analysis_mode'],'source_only')
+        self.assertEqual(unchanged['revision'],fresh['revision'])
+        self.assertEqual(unchanged['publication'],'retained')
         self.assertFalse(unchanged['evidence']['semantic'])
         jar.write_bytes(original);export()
         records,recovered=self.cli('index',timeout=180)
@@ -107,8 +109,9 @@ enabled=false
         old_report=self.cli('report',degraded['report'])[0][0]
         self.assertEqual(old_report['summary']['analysis_mode'],'source_only')
         self.assertFalse(old_report['summary']['evidence']['semantic'])
+        recovered_graph=self.canonical(recovered['revision'])
         _,fresh=self.cli('index','--full',timeout=180)
-        self.assertEqual(self.canonical(recovered['revision']),self.canonical(fresh['revision']))
+        self.assertEqual(recovered_graph,self.canonical(fresh['revision']))
         # Selected=false prerequisites remain semantic inputs in source-only mode.
         jar.rename(jar.with_suffix('.missing'));export(selected=True)
         _,selected=self.cli('index',timeout=180)
@@ -165,14 +168,17 @@ enabled=false
         self.assertTrue(any(worker.get('phase')=='discover' and worker['usage']['work']>0 for worker in java['workers']), java)
         self.assertFalse(worker_children())
         config.write_text(original_config)
+        first_languages=languages(first)
         source.write_text('pub fn rust_answer() -> i32 { 2 }\npub fn added() -> i32 { rust_answer() }\n')
         delta=self.cli('index',timeout=180)[1]['revision']
+        delta_graph=self.canonical(delta)
+        with contextlib.closing(sqlite3.connect(self.home/'revisions'/delta/'facts.db')) as db:
+            self.assertGreater(db.execute('SELECT count(*) FROM rust_source_states').fetchone()[0],0)
         full=self.cli('index','--full',timeout=180)[1]['revision']
-        self.assertEqual(self.canonical(delta),self.canonical(full))
-        self.assertEqual(languages(first).get('java'),languages(full).get('java'))
-        for revision in (delta,full):
-            with sqlite3.connect(self.home/'revisions'/revision/'facts.db') as db:
-                self.assertGreater(db.execute('SELECT count(*) FROM rust_source_states').fetchone()[0],0)
+        self.assertEqual(delta_graph,self.canonical(full))
+        self.assertEqual(first_languages.get('java'),languages(full).get('java'))
+        with contextlib.closing(sqlite3.connect(self.home/'revisions'/full/'facts.db')) as db:
+            self.assertGreater(db.execute('SELECT count(*) FROM rust_source_states').fetchone()[0],0)
         self.cli('index','--strict',code=3,timeout=180)
         self.assertEqual(self.cli('overview')[1]['revision'],full)
 
@@ -193,7 +199,7 @@ enabled=false
         _,full=self.cli('index','--full',timeout=180)
         self.assertEqual(changed,self.canonical(full['revision']))
         self.assertEqual(self.java_worker_pid(),worker)
-        self.assertEqual(before,self.canonical(first['revision']))
+        self.assert_reclaimed(first['revision'])
         path.unlink()
         _,delta=self.cli('index',timeout=180)
         removed=self.canonical(delta['revision'])
@@ -243,7 +249,8 @@ enabled=false
         _,delta=self.cli('index',timeout=180);changed=self.canonical(delta['revision'])
         _,full=self.cli('index','--full',timeout=180)
         self.assertEqual(changed,self.canonical(full['revision']))
-        self.assertEqual(original,self.canonical(first['revision']))
+        self.assertTrue(original['nodes'])
+        self.assert_reclaimed(first['revision'])
 
     def test_unchanged_index_preserves_graph_and_fts(self):
         _,first=self.cli('index','--full',timeout=180);before=self.canonical(first['revision'])
@@ -275,7 +282,7 @@ enabled=false
         source.write_text(original)
         _,recovered=self.cli('index','--full',timeout=180)
         self.assertEqual(graph,self.canonical(recovered['revision']))
-        self.assertEqual(graph,self.canonical(first['revision']))
+        self.assert_reclaimed(first['revision'])
 
     def test_worker_cancel_crash_and_restart_preserves_graph(self):
         source=self.project/'src/p/App.java'
@@ -289,7 +296,7 @@ enabled=false
         _,recovered=self.cli('index','--full',timeout=180)
         self.assertIsNotNone(self.java_worker_pid())
         self.assertEqual(graph,self.canonical(recovered['revision']))
-        self.assertEqual(graph,self.canonical(before))
+        self.assert_reclaimed(before)
         worker=self.java_worker_pid()
         _,next=self.cli('index','--full',timeout=180)
         self.assertEqual(worker,self.java_worker_pid())

@@ -139,7 +139,7 @@ root="other"
         self.assertEqual(len(comments[0]),1)
         self.assertTrue(comments[1]['cursor'])
         original = canonical_graph(self,first)
-        self.cli('snapshot','before','--kind','analysis')
+        archived = self.cli('snapshot','before','--kind','analysis')[1]['revision']
         retained = self.cli('overview')[1]['revision']
         self.a.write_text('/** 更新库存文档 */\nexport function greet(value: number) { return value + 2; }\n')
         self.index(code=1)
@@ -150,15 +150,17 @@ root="other"
         self.assertTrue(self.cli('diff','--base','before','--target','after')[0])
         remaining = self.cli('search-comments','--cursor',comments[1]['cursor'],'--max-records','100')[0]
         self.assertTrue(remaining)
-        self.assertEqual(canonical_graph(self,first),original)
+        self.assertEqual(canonical_graph(self,archived),original)
+        self.assert_reclaimed(first)
         self.a.unlink()
-        self.assertTrue(self.cli('source',target['id'],'--revision',first)[0])
-        self.assertTrue(self.cli('search-comments','库存文档','--revision',first)[0])
+        self.assertTrue(self.cli('source',target['id'],'--revision','snapshot:before')[0])
+        self.assertTrue(self.cli('search-comments','库存文档','--revision','snapshot:before')[0])
         self.assertNotEqual(changed,first)
 
     def test_reprepare_and_ordinary_input_reuse_equal_full_and_delete_to_zero(self):
         first = self.index('--prepare','--full')[1]['revision']
         expected = canonical_graph(self,first)
+        self.cli('snapshot','before','--kind','analysis')
         repeated = self.index('--prepare')[1]
         self.assertEqual(canonical_graph(self,repeated['revision']),expected)
         unit = self.catalog()['units'][0]
@@ -177,7 +179,7 @@ root="other"
         empty = self.index()[1]['revision']
         self.assertFalse(self.cli('search-code','greet')[0])
         self.assertFalse(self.cli('search-comments','库存')[0])
-        self.assertTrue(self.cli('search-code','greet','--revision',first)[0])
+        self.assertTrue(self.cli('search-code','greet','--revision','snapshot:before')[0])
         self.assertTrue(all(not u['sources'] for u in self.ownership(empty)['units']))
 
     def test_strict_failure_retains_head_and_reports_known_account(self):

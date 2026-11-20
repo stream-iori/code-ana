@@ -30,11 +30,12 @@ class CommentLifecycle(JavaProductHarness):
         before = self.canonical_comments(delta['revision'])
         _, full = self.cli('index', '--full', timeout=180)
         self.assertEqual(before, self.canonical_comments(full['revision']))
-        return delta['revision']
+        return full['revision']
 
     def test_comment_code_edits_zero_rename_delete_and_full_delta_equivalence(self):
         first = self.prepare_comments()
         original = self.source().read_text()
+        frozen=self.cli('snapshot','before','--kind','analysis',timeout=180)[1]['revision']
         with self.db(first) as db:
             fingerprint = db.execute('SELECT contract_hash FROM file_cache').fetchone()[0]
         self.source().write_text(original.replace('扣减库存', '预留库存'))
@@ -81,13 +82,14 @@ class CommentLifecycle(JavaProductHarness):
         renamed.unlink()
         deleted = self.delta_equals_full()
         self.assertFalse(self.canonical_comments(deleted)['comments'])
-        self.assertEqual(len(self.canonical_comments(first)['comments']), 8)
-        historical = self.cli('search-comments', '扣减库存', '--revision', first)[0]
+        self.assertEqual(len(self.canonical_comments(frozen)['comments']), 8)
+        historical = self.cli('search-comments', '扣减库存', '--revision', 'snapshot:before')[0]
         self.assertEqual(len(historical), 1)
         self.assertIn('扣减库存', historical[0]['comment']['body'])
 
     def test_frozen_pages_survive_source_edits_publication_and_configuration_changes(self):
         first = self.prepare_comments()
+        self.cli('snapshot','before','--kind','analysis',timeout=180)
         arguments = ('search-comments', '库存', '--max-records', '1')
         rows, terminal = self.cli(*arguments)
         self.assertTrue(terminal['cursor'])
@@ -102,7 +104,7 @@ class CommentLifecycle(JavaProductHarness):
         self.assertGreater(len(rows), 1)
         self.assertTrue(all('新版本' not in row['comment']['body'] for row in rows))
         self.assertTrue(all('source' not in row for row in rows))
-        historical = self.cli('search-comments', '库存', '--revision', first)[0]
+        historical = self.cli('search-comments', '库存', '--revision', 'snapshot:before')[0]
         self.assertEqual([r['comment']['id'] for r in rows], [r['comment']['id'] for r in historical])
         self.assertFalse(self.cli('search-comments', '库存')[0])
 
@@ -142,7 +144,7 @@ class CommentLifecycle(JavaProductHarness):
         self.source().write_text(self.source().read_text().replace('扣减库存', '更新文档'))
         _, stale = self.cli('search-comments', '扣减库存', code=1)
         self.assertIn('SOURCE_HASH_MISMATCH', stale['message'])
-        self.assertTrue(self.cli('search-comments', '扣减库存', '--revision', first)[0])
+        self.assertTrue(self.cli('search-comments', '扣减库存', '--revision', changed['revision'])[0])
         self.cli('index', timeout=180)
         self.assertFalse(self.cli('search-comments', '扣减库存')[0])
         self.assertTrue(self.cli('search-comments', '更新文档')[0])

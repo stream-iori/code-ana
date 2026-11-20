@@ -9,6 +9,10 @@ idle_timeout_seconds = 600
 java_warm_workers = true # 复用健康 worker/isolate，不表示 Native 冷热模式
 java_signature_cache = true
 
+# [[daemon.index_refresh]]
+# project = "/absolute/path/to/dev-worktree"
+# interval_seconds = 300
+
 [limits]
 max_workers = 1 # 全部项目合计的索引任务槽位
 max_worker_memory_bytes = 268435456 # 默认 256 MiB；项目申请不得超过此上限

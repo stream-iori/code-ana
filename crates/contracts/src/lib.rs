@@ -56,6 +56,7 @@ pub fn terminal(r: &m::TaskResult) -> v1::Terminal {
             operation: r.output.delivery.context.operation.to_string(),
             max_output_bytes: r.output.delivery.context.max_output_bytes,
             historical: r.output.delivery.context.historical,
+            stale: r.output.delivery.context.stale,
             comparison: r
                 .output
                 .delivery
@@ -132,6 +133,7 @@ pub fn task_result(value: &v1::Terminal) -> Result<m::TaskResult> {
                         operation: delivery.operation.parse()?,
                         max_output_bytes: delivery.max_output_bytes,
                         historical: delivery.historical,
+                        stale: delivery.stale,
                         comparison: delivery.comparison.as_ref().map(|context| {
                             m::ComparisonContext {
                                 section: context.section.clone(),

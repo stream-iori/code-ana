@@ -184,6 +184,7 @@ impl std::ops::DerefMut for Effective {
 }
 #[derive(Debug, Clone)]
 pub struct Capture {
+    pub index_source: codeana_model::IndexSource,
     pub scope: CaptureScope,
     pub root: PathBuf,
     pub project: String,

@@ -52,7 +52,7 @@ Rust、daemon、SQLite 都是实现选择；正确性首先由输入捕获、事
 | D07 | 身份与归属 | 公开 ID/hash/ordinal 与源/module/scope/world/producer 归属 | GRA1 与紧凑布局已验证；内部整数主键不成为公开身份；完整来源覆盖仍有门禁 |
 | D08 | 产品与兼容范围 | 全新产品，独立定义 CLI/输出/配置/存储；不做旧版兼容或迁移 | 用户已确认；Anatomist 只提供设计、代码和 fixture 参考 |
 | D09 | 目标项目构建 | 读取已有可验证产物；缺失时返回 cwd/argv/目的/预期产物，Agent 或人类自行执行后重试 | 用户已确认；产品不执行 Maven/Gradle/Cargo 编译、build.rs、过程宏或代码生成，不提供 allow 自动执行开关 |
-| D10 | 历史与用户数据 | 捕获源码与冻结结果 | 已落地 catalog 2；人工笔记与业务语义标注已移除 |
+| D10 | 历史与用户数据 | 捕获源码与冻结结果 | 已落地 catalog 3；人工笔记与业务语义标注已移除 |
 | D11 | 项目与 world | project/checkout/target 隔离，module/scope/world 固定 | 已实现 Java 模块/MAIN/TEST；Rust feature world 已接入冻结输入；跨语言符号桥仍未实现 |
 | D12 | 验收与性能 | 先 Java fixture，后冻结真实项目；Native 不分冷热，性能一轮 | 当前 214.55 s / 233.62 MB 为单轮观测；正式迁移/容量/稳定性能未关闭 |
 | D13 | Java 与互操作 | lang-java-adaptor/，Java 25 GraalVM G1 shared library；独立 Rust C ABI host，无 JNI | 已落地 ABI 4；每进程一次 G1 isolate 创建，故障后换进程；Oracle SDK 固定 |

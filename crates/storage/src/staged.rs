@@ -2,6 +2,12 @@ use super::*;
 #[path = "graph_candidate.rs"]
 mod graph_candidate;
 
+/// A named comparison graph is committed with its reference, without a worktree head.
+pub struct NamedSnapshot {
+    pub name: String,
+    pub body: serde_json::Value,
+}
+
 pub struct StagedCandidate {
     directory: CandidateDirectory,
     revision: Revision,
@@ -101,7 +107,63 @@ impl Store {
         task: &str,
         fence: &PublicationFence,
     ) -> Result<Revision> {
-        diagnostics::defer_phases(|| self.publish_measured(candidate, task, fence))
+        self.publish_staged_named(candidate, task, fence, None, None)
+    }
+
+    pub fn publish_staged_named(
+        &self,
+        candidate: StagedCandidate,
+        task: &str,
+        fence: &PublicationFence,
+        snapshot: Option<NamedSnapshot>,
+        source: Option<IndexSource>,
+    ) -> Result<Revision> {
+        let id = candidate.revision.id.clone();
+        let worktree = snapshot
+            .is_none()
+            .then(|| candidate.revision.target.clone());
+        let result = diagnostics::defer_phases(|| {
+            self.publish_measured(candidate, task, fence, snapshot, source)
+        });
+        if result.is_err()
+            && self.home.join("revisions").join(&id).is_dir()
+            && let Err(error) = self.queue_unpublished_cleanup(&id, worktree.as_deref())
+        {
+            diagnostics::current().event(
+                "index_reclaim_failed",
+                None,
+                Clock::start(),
+                serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}),
+            );
+        }
+        result
+    }
+
+    fn queue_unpublished_cleanup(&self, id: &str, worktree: Option<&str>) -> Result<()> {
+        let _guard = self.coord.lock().unwrap();
+        let mut catalog = self.catalog()?;
+        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A write can fail after the durable commit. The catalog decides whether
+        // the renamed graph is an orphan before any cleanup is recorded.
+        let published: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM revisions WHERE id=?)",
+            [id],
+            |row| row.get(0),
+        )?;
+        if !published {
+            tx.execute(
+                "INSERT OR IGNORE INTO cleanup_pending(kind,id,created) VALUES('revision',?,?)",
+                params![id, now() as i64],
+            )?;
+            if let Some(target) = worktree {
+                tx.execute(
+                    "INSERT OR IGNORE INTO retired_indexes VALUES(?,?)",
+                    params![target, id],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     fn publish_measured(
@@ -109,12 +171,17 @@ impl Store {
         candidate: StagedCandidate,
         task: &str,
         fence: &PublicationFence,
+        snapshot: Option<NamedSnapshot>,
+        source: Option<IndexSource>,
     ) -> Result<Revision> {
         fence.check()?;
         let revision = &candidate.revision;
+        let live = snapshot.is_none();
+        let retire =
+            live && revision.target == worktree_target(&revision.project, &revision.checkout);
         let _pins = self.pin_blobs(revision.manifest.files.iter().map(|s| &s.hash));
         ensure!(
-            self.head(&revision.target)? == candidate.expected,
+            !live || self.head(&revision.target)? == candidate.expected,
             codeana_model::DomainError::new(codeana_model::ErrorCode::HeadConflict, "")
         );
         use codeana_contracts::performance::{Metric, measure};
@@ -159,7 +226,7 @@ impl Store {
         let mut lock = self.coord.lock().unwrap();
         timing.acquired = monotonic_ns();
         ensure!(
-            self.head(&revision.target)? == candidate.expected,
+            !live || self.head(&revision.target)? == candidate.expected,
             DomainError::new(ErrorCode::HeadConflict, "")
         );
         measure(Metric::PublishMove, 0, false, || {
@@ -172,6 +239,17 @@ impl Store {
         test_fault(&self.home, "revision_renamed")?;
         let mut catalog = self.catalog()?;
         let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if retire {
+            let pending: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM retired_indexes WHERE target=?)",
+                [&revision.target],
+                |row| row.get(0),
+            )?;
+            ensure!(
+                !pending,
+                DomainError::new(ErrorCode::HeadConflict, "previous index awaits reclamation")
+            );
+        }
         let actual: String = tx
             .query_row(
                 "SELECT revision FROM heads WHERE target=?",
@@ -181,7 +259,7 @@ impl Store {
             .optional()?
             .unwrap_or_default();
         ensure!(
-            actual == candidate.expected,
+            !live || actual == candidate.expected,
             codeana_model::DomainError::new(codeana_model::ErrorCode::HeadConflict, "")
         );
         fence.begin_commit()?;
@@ -195,10 +273,43 @@ impl Store {
                 json(revision)?
             ],
         )?;
-        tx.execute(
-            "INSERT OR REPLACE INTO heads VALUES(?,?)",
-            params![revision.target, revision.id],
-        )?;
+        if let Some(source) = source {
+            tx.execute(
+                "INSERT INTO revision_sources VALUES(?,?)",
+                params![revision.id, json(&source)?],
+            )?;
+        }
+        if let Some(mut snapshot) = snapshot {
+            snapshot.body["revision"] = revision.id.clone().into();
+            snapshot.body["profile"] = revision.profile.clone().into();
+            tx.execute(
+                "INSERT OR REPLACE INTO objects(kind,id,project,body) VALUES('snapshot',?,?,?)",
+                params![snapshot.name, revision.project, json(&snapshot.body)?],
+            )?;
+            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND r.project=?",
+                params![snapshot.name, revision.project])?;
+            tx.execute("DELETE FROM refs WHERE kind='snapshot' AND id=? AND revision IN (SELECT id FROM revisions WHERE project=?)",
+                params![snapshot.name, revision.project])?;
+            tx.execute(
+                "INSERT INTO refs VALUES('snapshot',?,?)",
+                params![snapshot.name, revision.id],
+            )?;
+        } else {
+            tx.execute(
+                "INSERT OR REPLACE INTO heads(target,revision,stale,evidence) VALUES(?,?,0,?)",
+                params![
+                    revision.target,
+                    revision.id,
+                    json(&candidate.summary.evidence)?
+                ],
+            )?;
+            if retire && !actual.is_empty() {
+                tx.execute(
+                    "INSERT INTO retired_indexes VALUES(?,?)",
+                    params![revision.target, actual],
+                )?;
+            }
+        }
         tx.execute(
             "INSERT INTO commits VALUES(?,?)",
             params![task, revision.id],

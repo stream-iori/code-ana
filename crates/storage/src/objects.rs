@@ -1,6 +1,28 @@
 //! Objects persistence over the shared catalog coordination.
 use super::*;
 impl Store {
+    pub fn pin_comparison<T: DeserializeOwned>(
+        &self,
+        project: &str,
+        names: [&str; 2],
+        budget: &ResourceBudget,
+        revision: impl Fn(&T) -> &str,
+    ) -> Result<[(T, Option<RevisionPin>); 2]> {
+        // Load objects before acquiring graph references. Drop the mutex before
+        // any partially created pins can be dropped on an error path.
+        let mut guard = self.coord.lock().unwrap();
+        let base = self.object_budgeted("snapshot", names[0], project, budget)?;
+        let target = self.object_budgeted("snapshot", names[1], project, budget)?;
+        let mut pin = |value: T| {
+            let id = revision(&value);
+            let pin = (!id.is_empty()).then(|| self.add_pin(&mut guard, id));
+            (value, pin)
+        };
+        let endpoints = [pin(base), pin(target)];
+        drop(guard);
+        Ok(endpoints)
+    }
+
     pub fn put_object<T: Serialize>(
         &self,
         kind: &str,
@@ -24,7 +46,11 @@ impl Store {
             "INSERT OR REPLACE INTO objects VALUES(?,?,?,?)",
             params![kind, id, project, json(value)?],
         )?;
-        tx.execute("DELETE FROM refs WHERE kind=? AND id=?", params![kind, id])?;
+        if kind == "snapshot" {
+            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND r.project=?",
+                params![id, project])?;
+        }
+        tx.execute("DELETE FROM refs WHERE kind=? AND id=? AND revision IN (SELECT id FROM revisions WHERE project=?)", params![kind, id, project])?;
         for r in revisions {
             tx.execute("INSERT INTO refs VALUES(?,?,?)", params![kind, id, r])?;
         }
@@ -109,7 +135,11 @@ impl Store {
             n == 1,
             codeana_model::DomainError::new(codeana_model::ErrorCode::ObjectNotFound, "")
         );
-        tx.execute("DELETE FROM refs WHERE kind=? AND id=?", params![kind, id])?;
+        if kind == "snapshot" {
+            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND r.project=?",
+                params![id, project])?;
+        }
+        tx.execute("DELETE FROM refs WHERE kind=? AND id=? AND revision IN (SELECT id FROM revisions WHERE project=?)", params![kind, id, project])?;
         tx.commit()?;
         if kind == "page" {
             self.remove_page(id)?;

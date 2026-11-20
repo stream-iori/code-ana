@@ -638,6 +638,9 @@ fn text(request: &Request, result: &TaskResult) -> Result<String> {
 }
 fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<String> {
     let mut out = comparison_header(result.output.delivery.context.comparison.as_ref());
+    if result.output.delivery.context.stale {
+        out.push_str("stale: workspace has changes that are not indexed\n");
+    }
     let mut source_group = String::new();
     let mut caller_group = String::new();
     let mut owner_group = String::new();
@@ -1063,7 +1066,11 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                 | Operation::Resolve
         )
     {
-        out.push_str("No matches.\n");
+        out.push_str(if result.output.delivery.context.stale {
+            "No matches in the current index.\n"
+        } else {
+            "No matches.\n"
+        });
     }
     if matches!(request.operation, Operation::Index)
         || result.publication == PublicationState::Published

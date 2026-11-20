@@ -69,7 +69,7 @@ class PreparedInputs(PreparedHarness):
         self.assertNotEqual(rebuilt['revision'], revision)
         self.assertEqual(self.ownership(rebuilt['revision'])['version'], 2)
 
-    def test_old_graph_schema_requires_full_rebuild_and_retains_the_old_files(self):
+    def test_old_graph_schema_requires_full_rebuild_then_reclaims_the_old_graph(self):
         _, initial = self.cli('index', '--prepare', timeout=120)
         revision = initial['revision']
         old_graph = self.home/'revisions'/revision/'facts.db'
@@ -87,8 +87,7 @@ class PreparedInputs(PreparedHarness):
         self.assertNotEqual(rebuilt['revision'], revision)
         with sqlite3.connect(self.home/'revisions'/rebuilt['revision']/'facts.db') as db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 18)
-        with sqlite3.connect(old_graph) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 17)
+        self.assert_reclaimed(revision)
         self.assertTrue(self.cli('resolve', 'from_a')[0])
 
     def test_disabling_all_units_removes_semantics_without_a_fallback_worker(self):
@@ -149,12 +148,13 @@ class PreparedInputs(PreparedHarness):
         check('missing-main',['--scope','MAIN','--path','app-b/**'],0,False)
         _,code=self.cli('search-code','准备库存文档','--in','comments')
         self.assertFalse(code['evidence']['semantic'])
-        # Recovery changes the current revision, never the frozen gap's meaning.
+        self.cli('snapshot', 'incomplete', '--kind', 'analysis', timeout=120)
+        # The named snapshot preserves the gap while the worktree recovers.
         pyproject.write_text(original)
         self.cli('index','--prepare',timeout=120)
         check('recovered',[],2,True)
-        check('historical',['--revision',revision],1,False)
-        check('historical-healthy',['--revision',revision,'--path','app-a/**'],1,True)
+        check('historical',['--revision','snapshot:incomplete'],1,False)
+        check('historical-healthy',['--revision','snapshot:incomplete','--path','app-a/**'],1,True)
         destination=os.environ.get('CODEANA_COMMENT_GAP_EVIDENCE')
         if destination:
             pathlib.Path(destination).write_text(json.dumps(results,ensure_ascii=False,indent=2)+'\n')
@@ -213,9 +213,10 @@ class PreparedInputs(PreparedHarness):
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         self.assertTrue(self.cli('resolve', 'from_a')[0])
         self.assertTrue(self.cli('resolve', 'from_b')[0])
-        reused, second = self.cli('index', timeout=120)
-        self.assertEqual(reused[0]['mode'], 'delta')
-        report = self.cli('report', second['report'])[0][0]
+        _, second = self.cli('index', timeout=120)
+        self.assertEqual(second['publication'], 'retained')
+        self.assertEqual(second['revision'], first)
+        report = self.cli('report', result['report'])[0][0]
         self.assertEqual(report['schema_version'], 5)
         self.assertEqual(report['diagnostics'], [])
         self.assertEqual({c['unit'] for c in report['contexts']}, {'app-a','app-b','common'})
@@ -223,7 +224,7 @@ class PreparedInputs(PreparedHarness):
         self.assertNotIn('context', report)
         self.assertEqual(len(report['global']['units']), 3)
         self.assertNotIn('Full', report['effective'])
-        markdown = self.markdown(second['report'])
+        markdown = self.markdown(result['report'])
         self.assertIn('| Execution | Quality |', markdown)
         self.assertIn('| Instance | Backend | Source languages | Worlds |', markdown)
         (self.project/'app-a/pyproject.toml').write_text('[broken')
@@ -258,8 +259,9 @@ source_roots=[{path=".",scope="MAIN"}]
         with self.db(result['revision']) as db:
             self.assertEqual({r[0] for r in db.execute("SELECT DISTINCT module FROM nodes")}, {'custom-owner'})
         self.assertTrue(self.cli('resolve', 'from_b')[0])
-        reused, _ = self.cli('index', timeout=120)
-        self.assertEqual(reused[0]['mode'], 'delta')
+        _, unchanged = self.cli('index', timeout=120)
+        self.assertEqual(unchanged['publication'], 'retained')
+        self.assertEqual(unchanged['revision'], result['revision'])
 
     def test_shared_environment_keeps_file_ownership_and_rejects_conflicts(self):
         self.config = self.config.replace('dependencies=["common"]', 'dependencies=["common"]\nenvironment="shared"')
