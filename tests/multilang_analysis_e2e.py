@@ -172,7 +172,7 @@ class OrdinaryMatrix(PythonHarness):
         self.assertEqual({u['unit'] for u in ownership['units']}, set(backends))
         reused = self.cli('index', timeout=180)[1]
         self.assertEqual(reused['revision'], first)
-        self.assertEqual(reused['publication'], 'retained')
+        self.assertEqual(reused['publication'], 'unchanged')
         self.assertEqual(canonical_graph(self, reused['revision']), historical)
         self.assert_modes(reused, {backend:'reuse' for backend in backends})
         resources = self.cli('report', first_result['report'])[0][0]['analysis_resources']

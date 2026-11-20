@@ -42,7 +42,7 @@ mod delivery;
 pub use delivery::*;
 mod error;
 pub use choices::*;
-pub use error::{DomainError, ErrorCode};
+pub use error::{DomainError, ErrorCode, RevisionChange};
 pub mod java_type_graph;
 mod java_xml_configuration;
 
@@ -55,7 +55,7 @@ pub const GRAPH_SCHEMA_VERSION: u32 = 37;
 pub const GRAPH_SEMANTICS_VERSION: u32 = 29;
 pub const WORKER_PROTOCOL_VERSION: u32 = 25;
 pub const JAVA_ANALYSIS_VERSION: u32 = 13;
-pub const DAEMON_PROTOCOL_VERSION: u32 = 9;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 10;
 
 pub fn worktree_target(project: &str, checkout: &str) -> String {
     key("target", &[project, checkout])
@@ -753,6 +753,10 @@ pub struct TaskResult {
     pub publication: PublicationState,
     pub report: ReportState,
     pub revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manifest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision_change: Option<RevisionChange>,
     pub producer: String,
     pub code: ErrorCode,
     pub message: String,
@@ -777,6 +781,8 @@ impl TaskResult {
             publication: crate::PublicationState::NotRequested,
             report: "off".into(),
             revision: output.revision.clone(),
+            manifest: None,
+            revision_change: None,
             producer: output.producer.clone(),
             code: if resource_limited {
                 ErrorCode::ComputationLimit

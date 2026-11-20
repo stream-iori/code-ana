@@ -141,7 +141,7 @@ class RustLanguage(RustHarness):
         # Unchanged input preserves the current graph without publishing another revision.
         _, unchanged=self.cli('index',timeout=90)
         self.assertEqual(first, unchanged['revision'])
-        self.assertEqual(unchanged['publication'], 'retained')
+        self.assertEqual(unchanged['publication'], 'unchanged')
         with sqlite3.connect(self.home/'catalog.db') as catalog:
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_update rust reuse%'").fetchone()[0],0)
         first=unchanged['revision']

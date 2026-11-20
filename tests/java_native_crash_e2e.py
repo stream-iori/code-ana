@@ -142,7 +142,9 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         assert recovered['publication']=='published',recovered
         assert recovered['revision']!=good,recovered
         assert case.cli('overview')[1]['revision']==recovered['revision']
-        assert case.cli('overview','--revision',good,code=1)[1]['code']=='REVISION_NOT_FOUND'
+        changed = case.cli('overview', '--revision', good, code=1)[1]
+        assert changed['code'] == 'REVISION_CHANGED'
+        assert changed['revision_change'] == {'expected': good, 'current': recovered['revision']}
         case.assert_reclaimed(good)
         assert case.cli('resolve','App')[0]
         resources=case.cli('report',recovered['report'])[0][0]['analysis_resources']['coordinator']

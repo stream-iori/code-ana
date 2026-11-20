@@ -378,7 +378,19 @@ impl TaskRunner {
                         DomainError::new(ErrorCode::Cancelled, "")
                     );
                     if req.operation == Operation::Index {
-                        return capture_worktree(&store, &root, &req, &token, periodic);
+                        let capture = capture_worktree(&store, &root, &req, &token, periodic)?;
+                        if diagnostics::detailed() {
+                            job.trace.event(
+                                "index_capture",
+                                None,
+                                Clock::start(),
+                                serde_json::json!({
+                                    "manifest": capture.manifest.id(),
+                                    "trigger": if periodic { "periodic" } else { "manual" },
+                                }),
+                            );
+                        }
+                        return Ok(capture);
                     }
                     codeana_config::capture_controlled(
                         &root,
@@ -434,6 +446,7 @@ impl TaskRunner {
                 ..Default::default()
             });
             result.publication = PublicationState::Published;
+            result.manifest = Some(read.revision().manifest.id());
             result.message = reason;
         }
         if let Err(error) = execution.reports.save_unpublished_report(
@@ -488,13 +501,17 @@ impl TaskRunner {
                 result.code.as_str(),
             )
         };
-        trace.terminal(job.started, outcome, code, serde_json::json!({
+        let mut diagnostics = serde_json::json!({
             "exit_code": result.exit_code,
             "persisted": persisted.is_ok(), "publication": result.publication,
             "trigger": if periodic {"periodic"} else {"manual"},
             "enumeration": result.output.evidence.enumeration, "semantic": result.output.evidence.semantic,
             "limits": result.output.evidence.limits,
-        }));
+        });
+        if let Some(manifest) = &result.manifest {
+            diagnostics["manifest"] = manifest.as_str().into();
+        }
+        trace.terminal(job.started, outcome, code, diagnostics);
         job.analysis.staging_sources.lock().unwrap().take();
         runtime.jobs.lock().unwrap().remove(&task);
         runtime.touch();
@@ -570,7 +587,9 @@ impl TaskRunner {
             let mut result = if let Some(budget) = &job.query_budget
                 && budget.exhausted()
             {
-                execution.history.resource_page(req, project, "", budget)?
+                execution
+                    .history
+                    .resource_page(req, project, None, budget)?
             } else {
                 let capture = capture.transpose()?;
                 match req.operation {
@@ -704,13 +723,11 @@ fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(PathBuf, St
     Ok((root, project))
 }
 
-fn task_failure(e: anyhow::Error) -> TaskResult {
+pub(super) fn task_failure(e: anyhow::Error) -> TaskResult {
     let message = format!("{e:#}");
-    let code = e
-        .downcast_ref::<DomainError>()
-        .map(|e| e.code.as_str())
-        .unwrap_or("FAILED");
-    TaskResult::failure(
+    let domain = e.downcast_ref::<DomainError>();
+    let code = domain.map(|e| e.code.as_str()).unwrap_or("FAILED");
+    let mut result = TaskResult::failure(
         code,
         &message,
         if code == "CANCELLED" {
@@ -720,7 +737,13 @@ fn task_failure(e: anyhow::Error) -> TaskResult {
         } else {
             1
         },
-    )
+    );
+    result.revision_change = domain.and_then(|error| error.revision_change.as_deref().cloned());
+    if matches!(result.code, ErrorCode::RevisionChanged | ErrorCode::NoIndex) {
+        result.publication = PublicationState::NotRequested;
+        result.output.delivery.state = DeliveryState::Failed;
+    }
+    result
 }
 
 fn enforce_strict(req: &Request, result: &mut TaskResult) {
@@ -777,6 +800,7 @@ fn execute_live_text(
                 .read(MAX_FRAME)
         },
         cancel,
+        false,
     )
 }
 
@@ -862,7 +886,7 @@ pub(super) async fn direct_query(
                             execute_live_text(&history, &worker_request, capture, &budget, &check)
                         }
                         Err(_error) if budget.exhausted() => {
-                            history.resource_page(&worker_request, &project, "", &budget)
+                            history.resource_page(&worker_request, &project, None, &budget)
                         }
                         Err(error) => Err(error),
                     };
@@ -978,7 +1002,7 @@ fn capture_worktree(
                 "index_input_changed",
                 None,
                 Clock::start(),
-                serde_json::Value::Null,
+                serde_json::json!({"evidence": "recorded_input_witness"}),
             );
         }
     }
@@ -1167,6 +1191,7 @@ impl TaskService {
                 t.assessment = Assessment::Unknown;
                 t.execution = ExecutionState::Failed;
                 t.publication = PublicationState::Published;
+                t.manifest = Some(r.revision().manifest.id());
                 t.message = "Recovered durable publication; output was not delivered".into();
                 t.output.delivery.state = DeliveryState::Failed;
                 t.code = "DAEMON_RESTARTED".into();

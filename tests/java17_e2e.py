@@ -74,7 +74,7 @@ class Java17(JavaProductHarness):
         self.assertIn('formatted', text)
         self.assertFalse(self.cli('search-code', 'lambda隔离', '--in', 'comments')[0])
         records, unchanged = self.cli('index', timeout=180)
-        self.assertEqual(unchanged['publication'], 'retained')
+        self.assertEqual(unchanged['publication'], 'unchanged')
         self.assertEqual(unchanged['revision'], revision)
         self.assertEqual(self.cli('calls', method[0]['id'])[0], calls)
         resources = self.cli('report', unchanged['report'])[0][0]['analysis_resources']

@@ -146,6 +146,27 @@ class WorktreeIndex(MockProductHarness):
                       self.cli('search-code', 'absolutelyMissing', '--format', 'text', raw=True))
         saved = json.loads(self.cli('resolve', 'greet', '--revision', 'snapshot:before', raw=True))
         self.assertNotIn('stale', saved['delivery']['context'])
+
+        config = self.project / '.code-ana/config.toml'
+        original = config.read_text()
+        config.write_text(original + '\n[resources.query]\nmax_work=1\n')
+        try:
+            limited = json.loads(self.cli('search-code', 'greet', raw=True))
+            self.assertEqual(limited['result']['code'], 'COMPUTATION_LIMIT')
+            self.assertEqual(limited['result']['revision'], old)
+            self.assertTrue(limited['delivery']['context']['stale'])
+            self.assertEqual(limited['records'], [])
+
+            config.write_text(original + '\n[resources.query]\nmax_payload_bytes=1\n')
+            for at in (old, 'snapshot:before'):
+                with self.subTest(at=at):
+                    unbound = json.loads(self.cli('search-code', 'greet', '--revision', at, raw=True))
+                    self.assertEqual(unbound['result']['code'], 'COMPUTATION_LIMIT')
+                    self.assertEqual(unbound['result']['revision'], '')
+                    self.assertNotIn('stale', unbound['delivery']['context'])
+                    self.assertEqual(unbound['records'], [])
+        finally:
+            config.write_text(original)
         plan = self.root / 'batch.json'
         plan.write_text(json.dumps({'branches': [
             {'name': 'lookup', 'operation': 'resolve', 'selector': 'greet'}
@@ -168,6 +189,41 @@ class WorktreeIndex(MockProductHarness):
         saved_page = json.loads(self.cli('call-sites', '--cursor', cursor, raw=True))
         self.assertTrue(saved_page['delivery']['context']['stale'])
         self.assertEqual(saved_page['result']['revision'], old)
+
+    def test_manual_index_captures_its_own_inputs_after_a_periodic_capture(self):
+        self.require_debug_faults()
+        baseline = self.cli('index')[1]
+        self.stop()
+        (self.home / 'config.toml').write_text(
+            'schema_version=1\nkind="user"\n[[daemon.index_refresh]]\n'
+            f'project={json.dumps(str(self.project))}\ninterval_seconds=4\n')
+        self.state('edited')
+        self.start('pause:before_publish')
+        try:
+            self.wait_until((self.home / 'test-fault-reached').exists, 'periodic capture reached publication')
+            with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+                [(periodic,)] = db.execute("SELECT id FROM tasks WHERE request_id LIKE 'periodic-index_%'").fetchall()
+            response = json.loads(self.cli('call-sites', 'greet', '--direction', 'in', raw=True))
+            self.assertEqual(response['result']['revision'], baseline['revision'])
+            self.assertTrue(response['delivery']['context']['stale'])
+            self.assertEqual(len(response['records']), 2)
+
+            self.state('base')
+            manual = self.cli_record('index', '--background', '--request-id', 'manual-after-periodic')['task']
+            self.assertEqual(self.task(manual)['state'], 'queued')
+        finally:
+            (self.home / 'test-fault-release').touch()
+
+        observed = self.wait_task(periodic, 'terminal')['terminal']
+        requested = self.wait_task(manual, 'terminal')['terminal']
+        self.assertEqual(observed['publication'], 'published')
+        self.assertNotEqual(observed['manifest'], baseline['manifest'])
+        self.assertEqual(requested['publication'], 'published')
+        self.assertNotEqual(requested['revision'], observed['revision'])
+        self.assertEqual(requested['manifest'], baseline['manifest'])
+        rows, terminal = self.cli('source', 'greet', '--revision', requested['revision'])
+        self.assertEqual(terminal['revision'], requested['revision'])
+        self.assertIn('hello', rows[0]['text'])
 
     def test_timer_schedules_two_worktrees_and_keeps_daemon_resident(self):
         another = self.root / 'another'
@@ -245,7 +301,7 @@ class WorktreeIndex(MockProductHarness):
             with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
                 tasks = db.execute("SELECT result FROM tasks WHERE state='terminal' AND request_id LIKE 'periodic-index_%'")
                 observed[:] = [json.loads(body) for (body,) in tasks if body]
-                return any(result['publication'] in ('published', 'retained') for result in observed)
+                return any(result['publication'] in ('published', 'unchanged') for result in observed)
 
         self.wait_until(refreshed, lambda: f'timer resumes after lease release: {observed}')
 
@@ -274,14 +330,16 @@ class PeriodicIndex(RustHarness):
         self.fail(self.daemon_log())
 
     def test_periodic_noop_and_uncommitted_edit(self):
-        first = self.cli('index', timeout=90)[1]['revision']
+        first = self.cli('index', timeout=90)[1]
         self.periodic()
-        same = self.await_index(lambda result: result['publication'] == 'retained')
-        self.assertEqual(same['revision'], first)
+        same = self.await_index(lambda result: result['publication'] == 'unchanged')
+        self.assertEqual(same['revision'], first['revision'])
+        self.assertEqual(same['manifest'], first['manifest'])
         source = self.project / 'app/src/main.rs'
         source.write_text(source.read_text() + '\nfn newly_indexed() {}\n')
         changed = self.await_index(lambda result: result['publication'] == 'published')
-        self.assertNotEqual(changed['revision'], first)
+        self.assertNotEqual(changed['revision'], first['revision'])
+        self.assertNotEqual(changed['manifest'], first['manifest'])
         self.assertTrue(self.cli('resolve', 'newly_indexed')[0])
         self.cli('gc', '--execute')
         self.assertEqual([p.name for p in (self.home / 'revisions').iterdir()], [changed['revision']])

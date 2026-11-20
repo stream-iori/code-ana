@@ -46,5 +46,5 @@ pub(super) async fn execute(cli: &Cli, path: &Path) -> Result<i32> {
     }
     .into_inner();
     std::io::stdout().lock().write_all(&response.json)?;
-    Ok(0)
+    Ok(response.exit_code)
 }

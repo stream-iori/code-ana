@@ -34,7 +34,7 @@ message QueryBatchBranch {
 }
 message QueryBatchJoin { string calls = 1; string call_sites = 2; }
 // The batch receipt is already projected and measured in its public JSON format.
-message QueryBatchReply { bytes json = 1; }
+message QueryBatchReply { bytes json = 1; int32 exit_code = 2; }
 message Stage { string operation = 1; string selector = 2; string direction = 3; string relation = 4; bool unique = 5; uint32 depth = 6; string endpoint = 7; bool meta = 8; string instantiability = 9; bool transitive = 10; string algorithm = 11; string analysis_world = 12; }
 message TaskRequest {
  string request_id = 1; string project = 2; string operation = 3; string selector = 4; string revision = 5;
@@ -72,7 +72,10 @@ message Terminal {
  string revision = 6; string producer = 7; string code = 8; string message = 9; int32 exit_code = 10;
  Evidence evidence = 11; string cursor = 12;
  Delivery delivery = 13;
+ optional string manifest = 14;
+ RevisionChange revision_change = 15;
 }
+message RevisionChange { string expected = 1; string current = 2; }
 message Delivery { string state = 1; uint32 projection_version = 2; uint64 returned = 3; uint64 offset = 4; optional uint64 total = 5; bool strict_rejected = 6; string output_format = 7; bool detail = 8; string operation = 9; uint64 max_output_bytes = 10; bool historical = 11; bool range_known = 12; ComparisonContext comparison = 13; bool stale = 14; }
 message ComparisonContext { string section = 1; string base = 2; string target = 3; string base_kind = 4; string target_kind = 5; string base_identity = 6; string target_identity = 7; }
 message TaskEvent { string task_id = 1; uint64 seq = 2; reserved 4; reserved "output"; oneof event { Progress progress = 3; Terminal terminal = 5; OutputRecord record = 6; } }

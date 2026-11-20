@@ -27,6 +27,19 @@
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
 
+## 工作区索引一致性（2026-11-20）
+
+工作区语义查询在绑定时固定已发布图。首次发布前返回 `NO_INDEX`，候选构建期间继续读取已有的发布图。批次、pipeline 和续页沿用各自固定的版本。跨命令使用裸 `--revision` 守卫活动版本，换代时返回 `REVISION_CHANGED`。同一工作区的主动索引与定时刷新串行，各任务捕获自己的输入。`published` 和 `unchanged` 回执提供版本与清单摘要。见 [设计原则](principles.md#已发布证据版本与新鲜度)。
+
+| 验证 | 本机结果 | `target/index-consistency/` 中的证据 |
+|---|---|---|
+| 快速门禁 | Cargo 583 项与 95 项产品及工具用例通过。补入的提交后恢复用例随最终 PR 和完整门禁验证。 | `fast/receipt.json` |
+| PR 门禁 | 快速用例 96 项，Java 8／17、Rust、Python、JS/TS 和混合项目的真实后端用例 6 项。应用层改动行覆盖率 148/163（90.80%），契约、模型和存储均为 100%。 | `pr-final/receipt.json`、`pr-final/coverage/changed.json` |
+| 完整门禁 | Java JVM fixture 727 项，完整产品用例 193 项。JS/TS 专项、G1 isolate、真实 Java Native 崩溃恢复通过。Rust、Java、Python、Go 共 25 个模块生成覆盖率报告。 | `full/receipt.json`、`full/coverage/summary.json` |
+| 分发门禁 | Rust 34 项、Python 55 项、JS/TS 35 项、安装包组合 26 项、Java 分发 8 组用例通过。Java 分发测试结束后校验并恢复了原二进制。 | `release/receipt.json`、`release/java-package/receipt.json` |
+
+PR 首轮应用层改动行覆盖率为 88.96%。补测覆盖了绑定前预算耗尽和提交后恢复清单身份。一次复跑的 LLVM 原始采样损坏，原文件保存在 `pr-verified/coverage/rejected/`，最终原门禁重新采样并通过。
+
 ## 本地测试门禁与覆盖率（2026-11-20）
 
 | 验证 | 本机结果 | `target/testing-plan/` 中的证据 |

@@ -321,7 +321,7 @@ impl Engine {
         .await??
         .context("manual task must be accepted or return an error")
     }
-    pub async fn query_batch(&self, req: p::QueryBatchRequest) -> Result<Vec<u8>> {
+    pub async fn query_batch(&self, req: p::QueryBatchRequest) -> Result<p::QueryBatchReply> {
         query_batch::run(self, req).await
     }
     pub fn query_token(&self) -> CancellationToken {

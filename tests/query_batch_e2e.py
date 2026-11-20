@@ -22,7 +22,7 @@ class QueryBatch(MockProductHarness):
     def batch(self, plan, code=0):
         process = subprocess.run(self.request(plan), capture_output=True, timeout=15)
         self.assertEqual(process.returncode, code, (process.stderr, self.daemon_log()))
-        return json.loads(process.stdout) if code == 0 else process.stderr.decode()
+        return json.loads(process.stdout) if process.stdout else process.stderr.decode()
 
     def resolve_plan(self, **options):
         return dict(branches=[
@@ -87,6 +87,67 @@ class QueryBatch(MockProductHarness):
         self.assertTrue(all(link['site_id'] in delivered for link in limited['links']))
         plan['branches'][1]['name'] = 'relations'
         self.assertIn('BATCH_INVALID_PLAN', self.batch(plan, code=2))
+
+    def test_revision_guard_rejects_a_moved_head_through_all_query_entries(self):
+        first = self.cli('index')[1]['revision']
+        self.state('edited')
+        current = self.cli('index', '--full')[1]['revision']
+        changed = {'expected': first, 'current': current}
+        self.assertNotEqual(first, current)
+
+        query = ('resolve', 'greet', '--revision', first)
+        records, direct = self.cli(*query, code=1)
+        self.assertEqual(records, [])
+        task = self.cli_record(*query, '--background')['task']
+        records, watched = self.cli('task', 'watch', task, code=1)
+        self.assertEqual(records, [])
+        batch = self.batch(self.resolve_plan(revision=first, request_id='guarded-batch'), code=1)
+        self.assertEqual((batch['branches'], batch['links'], batch['revision']), ([], [], ''))
+        for terminal in (direct, watched, self.task(task)['terminal'], batch['result']):
+            self.assertEqual(terminal['code'], 'REVISION_CHANGED')
+            self.assertEqual(terminal['revision_change'], changed)
+            self.assertEqual(terminal['exit_code'], 1)
+            self.assertEqual(terminal['revision'], '')
+
+        text = self.cli(*query, '--format', 'text', raw=True, code=1)
+        self.assertIn(f'expected-revision: {first}\n', text)
+        self.assertIn(f'current-revision: {current}\n', text)
+        self.assertEqual(self.batch(self.resolve_plan(revision=current))['revision'], current)
+
+        events = []
+        log = self.home / 'logs/daemon.jsonl'
+
+        def batch_finished():
+            if log.is_file():
+                events[:] = [json.loads(line) for line in log.read_bytes().splitlines(keepends=True)
+                             if line.endswith(b'\n') and b'"guarded-batch"' in line]
+            return any(event['event'] == 'request_end' for event in events)
+
+        self.wait_until(batch_finished, 'revision guard trace')
+        self.assertEqual([event['data'] for event in events if event['event'] == 'revision_changed'], [changed])
+        self.assertFalse(any(event['event'] == 'branch_end' for event in events))
+
+    def test_first_index_exposes_no_graph_until_publication(self):
+        self.require_debug_faults()
+        first_query = self.batch(self.resolve_plan(), code=1)
+        self.assertEqual(first_query['result']['code'], 'NO_INDEX')
+        self.assertFalse(first_query['branches'])
+        self.stop()
+        self.start('pause:before_publish')
+        task = self.cli_record('index', '--full', '--background')['task']
+        try:
+            self.wait_until((self.home / 'test-fault-reached').exists, 'first index ready to publish')
+            self.assertEqual(self.cli('resolve', 'greet', code=1)[1]['code'], 'NO_INDEX')
+            pending = self.batch(self.resolve_plan(), code=1)
+            self.assertEqual(pending['result']['code'], 'NO_INDEX')
+            self.assertFalse(pending['branches'])
+            self.assertTrue(self.cli('search-text', 'hello')[0])
+        finally:
+            (self.home / 'test-fault-release').touch()
+        receipt = self.wait_task(task, 'terminal')['terminal']
+        self.assertEqual(receipt['publication'], 'published')
+        self.assertTrue(receipt['manifest'])
+        self.assertEqual(self.batch(self.resolve_plan())['revision'], receipt['revision'])
 
     def test_diagnostics_records_batch_branches_and_background_windows(self):
         self.stop()

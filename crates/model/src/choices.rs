@@ -132,6 +132,7 @@ choice!(
     InvalidTaskState,
     NotRequested = "not_requested",
     Published = "published",
+    Unchanged = "unchanged",
     Retained = "retained"
 );
 

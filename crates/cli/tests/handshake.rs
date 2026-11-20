@@ -110,7 +110,7 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
             "TEST_BATCH_REACHED",
             1,
         ),
-        (batch, &[], "query-batch-v1", 0),
+        (batch, &[], "query-batch-v2", 0),
     ] {
         let daemon = Daemon {
             handshakes: Arc::new(AtomicUsize::new(0)),

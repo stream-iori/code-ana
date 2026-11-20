@@ -33,9 +33,7 @@ impl QueryService {
             {
                 Ok(snapshot) => snapshot,
                 Err(e) if resource_error(&e) => {
-                    return self
-                        .history
-                        .resource_page(req, &project, &req.revision, &budget);
+                    return self.history.resource_page(req, &project, None, &budget);
                 }
                 Err(e) => return Err(e),
             };
@@ -72,6 +70,7 @@ impl QueryService {
                         &reader,
                         &|unit| source.bytes(unit),
                         cancel,
+                        false,
                     );
                 }
                 let out = codeana_query::run_files_verified(&reader, req, source)?;
@@ -89,9 +88,7 @@ impl QueryService {
         }) {
             Ok(lease) => lease,
             Err(e) if resource_error(&e) => {
-                return self
-                    .history
-                    .resource_page(req, &project, requested, &budget);
+                return self.history.resource_page(req, &project, None, &budget);
             }
             Err(e) => return Err(e),
         };
@@ -111,15 +108,26 @@ impl QueryService {
             }) {
                 Ok(reader) => reader,
                 Err(e) if resource_error(&e) => {
-                    return self.history.resource_page(req, &project, &id, &budget);
+                    return self
+                        .history
+                        .resource_page(req, &project, Some((&id, stale)), &budget);
                 }
                 Err(e) => return Err(e),
             };
             self.read_graph(req, root, &project, stale, &reader, cancel)
-                .inspect_err(|error| {
-                    if !cancel.is_cancelled() && !resource_error(error) {
+                .or_else(|error| {
+                    if resource_error(&error) {
+                        return self.history.resource_page(
+                            req,
+                            &project,
+                            Some((&id, stale)),
+                            &budget,
+                        );
+                    }
+                    if !cancel.is_cancelled() {
                         reader.discard_query_connection();
                     }
+                    Err(error)
                 })
         })
     }
@@ -147,9 +155,13 @@ impl QueryService {
             read: &|unit, location| read_source(&self.store, unit, location, cancel),
         };
         if req.operation == codeana_model::Operation::SearchText {
-            return self
-                .history
-                .text_page(req, &guarded, &|unit| source.bytes(unit), cancel);
+            return self.history.text_page(
+                req,
+                &guarded,
+                &|unit| source.bytes(unit),
+                cancel,
+                stale,
+            );
         }
         let mut out = timings::query_phase("query_execute", || {
             codeana_query::run_verified(&guarded, req, source)

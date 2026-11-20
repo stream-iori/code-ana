@@ -8,7 +8,7 @@ FILES 快照现在允许无语言配置，并保存本次 EffectiveConfig/捕获
 
 当前 files/analysis、冻结 diff、源码 blob 与引用保护已实现；D03/D10/D11 的未完成能力仍按实际支持范围披露。
 
-活动图按工作区保留一份。显式 `snapshot NAME --target REF --kind analysis` 将 branch 或 commit 解析成固定提交，在历史命名空间建独立图。用两个快照名称执行 `diff --base NAME_A --target NAME_B`。历史查询选 `--revision snapshot:NAME`，裸 revision ID 只能选择当前活跃版本。续页和报告保存自己的数据，新一代图库发布后仍可读取。
+活动图按工作区保留一份。显式 `snapshot NAME --target REF --kind analysis` 将 branch 或 commit 解析成固定提交，在历史命名空间建独立图。用两个快照名称执行 `diff --base NAME_A --target NAME_B`。历史查询选 `--revision snapshot:NAME`。裸 revision ID 守卫当前活跃版本，版本已切换时返回 `REVISION_CHANGED`。续页和报告保存自己的数据，新一代图库发布后仍可读取。
 
 Python 和 JS/TS 声明式快照在固定 Git 树内静态准备。任务私有目录承载准备产物和冻结输入。外部编译输入由用户显式准备，缺失时报告 `BUILD_INPUT_REQUIRED`。快照名以项目为作用域，catalog 4 需使用新应用 home 重建。
 

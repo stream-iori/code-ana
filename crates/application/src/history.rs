@@ -306,7 +306,7 @@ impl HistoryService {
         let [(base, _base_pin), (target, _target_pin)] = match endpoints {
             Ok(pair) => pair,
             Err(e) if resource_error(&e) => {
-                return Ok(self.resource_page(req, project, "", &budget)?.output);
+                return Ok(self.resource_page(req, project, None, &budget)?.output);
             }
             Err(e) => return Err(e),
         };
@@ -575,21 +575,20 @@ impl HistoryService {
         &self,
         req: &Request,
         project: &str,
-        revision: &str,
+        binding: Option<(&str, bool)>,
         budget: &ResourceBudget,
     ) -> Result<TaskResult> {
+        let (revision, stale) = binding.unwrap_or_default();
         let mut evidence = Evidence::complete();
         budget.apply(&mut evidence);
-        self.page(
-            req,
-            project,
-            Output {
-                revision: revision.into(),
-                producer: "rust-query-v1".into(),
-                evidence,
-                ..Default::default()
-            },
-        )
+        let mut output = Output {
+            revision: revision.into(),
+            producer: "rust-query-v1".into(),
+            evidence,
+            ..Default::default()
+        };
+        output.delivery.context.stale = stale;
+        self.page(req, project, output)
     }
     pub(crate) fn page(&self, req: &Request, project: &str, output: Output) -> Result<TaskResult> {
         let limit = page_record_limit(req)?;
@@ -663,6 +662,7 @@ impl HistoryService {
         reader: &dyn SourceContext,
         source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
         cancel: &CancellationToken,
+        stale: bool,
     ) -> Result<TaskResult> {
         codeana_query::preflight(req)?;
         let owned_budget;
@@ -720,6 +720,7 @@ impl HistoryService {
                             ..Default::default()
                         };
                         budget.apply(&mut output.evidence);
+                        output.delivery.context.stale = stale;
                         return self.page(req, &reader.revision().project, output);
                     }
                     return Err(error);
@@ -733,7 +734,7 @@ impl HistoryService {
         };
         let mut records = PageRecords::default();
         let limit = page_record_limit(req)?;
-        let output = codeana_query::stream_text_candidates(
+        let mut output = codeana_query::stream_text_candidates(
             reader,
             req,
             source,
@@ -750,6 +751,7 @@ impl HistoryService {
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
+        output.delivery.context.stale = stale;
         self.stream_page(req, &reader.revision().project, output, records)
     }
     fn freeze_page(

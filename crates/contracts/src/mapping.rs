@@ -505,13 +505,15 @@ mod tests {
             evidence: m::Evidence::complete(),
             ..Default::default()
         });
-        result.publication = m::PublicationState::Published;
+        result.publication = m::PublicationState::Unchanged;
+        result.manifest = Some("capture-digest".into());
         result.gate = m::GateState::Unknown;
         result.report = m::ReportState::Unknown;
         result.output.delivery.state = m::DeliveryState::Partial;
         result.output.delivery.strict_rejected = true;
         result.output.delivery.projection_version = m::PUBLIC_PROJECTION_VERSION;
         result.output.delivery.context.format = m::OutputFormat::Json;
+        result.output.delivery.context.stale = true;
         result.output.delivery.context.comparison = Some(m::ComparisonContext {
             section: "files".into(),
             base: "before".into(),
@@ -524,7 +526,15 @@ mod tests {
         let restored = crate::task_result(&crate::terminal(&result)).unwrap();
         assert_eq!(restored.output.delivery, result.output.delivery);
         assert_eq!(restored.publication, result.publication);
+        assert_eq!(restored.manifest, result.manifest);
         assert_eq!(restored.gate, result.gate);
+
+        let error = m::DomainError::revision_changed("old-revision", "new-revision");
+        let mut rejection = m::TaskResult::failure(error.code.as_str(), error.to_string(), 1);
+        rejection.revision_change = error.revision_change.map(|change| *change);
+        let restored = crate::task_result(&crate::terminal(&rejection)).unwrap();
+        assert_eq!(restored.code, m::ErrorCode::RevisionChanged);
+        assert_eq!(restored.revision_change, rejection.revision_change);
     }
     #[test]
     fn context_wrapping_preserves_cancellation_identity() {

@@ -468,7 +468,7 @@ impl Store {
         requested: &str,
         budget: &ResourceBudget,
     ) -> Result<RevisionLease> {
-        self.coordinated("coord_wait", "coord_hold", |lock| {
+        self.coordinated("coord_wait", "coord_hold", |lock| -> Result<_> {
             let id;
             let stale;
             if let Some(name) = requested.strip_prefix("snapshot:") {
@@ -482,7 +482,7 @@ impl Store {
                 stale = false;
             } else {
                 (id, stale) = diagnostics::measure("select_head", || self.worktree_head(project, checkout))?;
-                ensure!(requested.is_empty() || requested == id, DomainError::new(ErrorCode::RevisionNotFound, "select a named snapshot for historical queries"));
+                ensure!(requested.is_empty() || requested == id, DomainError::revision_changed(requested, &id));
             }
             let id = id.as_str();
             let Some(pool) = &self.query_readers else {
@@ -520,6 +520,18 @@ impl Store {
                 query_metadata: Some(metadata),
                 stale,
             })
+        })
+        .inspect_err(|error| {
+            if let Some(change) = error.downcast_ref::<DomainError>()
+                .and_then(|error| error.revision_change.as_deref())
+            {
+                diagnostics::current().project(project).revision(&change.current).event(
+                    "revision_changed",
+                    Some("select_head"),
+                    Clock::start(),
+                    serde_json::json!({"expected": diagnostics::safe_id(&change.expected), "current": &change.current}),
+                );
+            }
         })
     }
 
@@ -723,26 +735,51 @@ mod tests {
         let store = Store::open(directory.path()).unwrap().with_query_readers(2);
         let mut proposed = revision();
         proposed.target = worktree_target(&proposed.project, &proposed.checkout);
+        let budget = ResourceBudget::new(ResourceLimits::default());
+        let pin = |requested| {
+            store.pin_query_revision(&proposed.project, &proposed.checkout, requested, &budget)
+        };
+        assert_eq!(
+            pin("")
+                .err()
+                .unwrap()
+                .downcast::<DomainError>()
+                .unwrap()
+                .code,
+            ErrorCode::NoIndex
+        );
         let first = store
             .publish(proposed.clone(), &result(), "", "first")
             .unwrap();
-        let budget = ResourceBudget::new(ResourceLimits::default());
-        let pin = || {
-            store
-                .pin_query_revision(&proposed.project, &proposed.checkout, "", &budget)
-                .unwrap()
-        };
-        let before = pin();
+        let before = pin(&first.id).unwrap();
         store.set_stale(&proposed.target, &first.id, true).unwrap();
-        let stale = pin();
+        let stale = pin("").unwrap();
         assert!(!before.stale());
         assert!(stale.stale());
         let second = store
             .publish(proposed.clone(), &result(), &first.id, "second")
             .unwrap();
         store.set_stale(&proposed.target, &first.id, true).unwrap();
-        assert!(!pin().stale());
-        assert_eq!(pin().revision().id, second.id);
+        let changed = pin(&first.id)
+            .err()
+            .unwrap()
+            .downcast::<DomainError>()
+            .unwrap();
+        assert_eq!(changed.code, ErrorCode::RevisionChanged);
+        assert_eq!(
+            *changed.revision_change.unwrap(),
+            codeana_model::RevisionChange {
+                expected: first.id.clone(),
+                current: second.id.clone(),
+            }
+        );
+        let active = pin(&second.id).unwrap();
+        assert!(!active.stale());
+        assert_eq!(active.revision().id, second.id);
+        store.set_stale(&proposed.target, &second.id, true).unwrap();
+        store.set_stale(&proposed.target, &first.id, false).unwrap();
+        assert!(pin("").unwrap().stale());
+        assert!(!active.stale());
         assert!(store.has_retired_index(&proposed.target).unwrap());
         store.reclaim_ready().unwrap();
         assert!(store.home.join("revisions").join(&first.id).is_dir());

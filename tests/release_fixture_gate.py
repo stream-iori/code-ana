@@ -16,7 +16,8 @@ DEBUG_ONLY={
  'test_cancel_before_commit_retains_head','test_timeout_before_commit_retains_head',
  'test_cancel_during_commit_reports_publication','test_cancel_after_commit_reports_publication',
  'test_duplicate_can_cancel_a_capture_before_first_submit_returns','test_candidate_sync_crash',
- 'test_revision_rename_crash','test_catalog_commit_crash','test_report_write_failure_after_publication'}
+ 'test_revision_rename_crash','test_catalog_commit_crash','test_report_write_failure_after_publication',
+ 'test_post_commit_error_recovers_capture_identity'}
 
 def main():
     parser=argparse.ArgumentParser()
@@ -43,6 +44,8 @@ def main():
             if test._testMethodName in DEBUG_ONLY:exclusions[test.id()]='debug fault hook; covered by debug product gate'
             else:tests.append(test)
         tests.extend(evidence.flatten(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module('rust_language_e2e'))))
+        batch = importlib.import_module('query_batch_e2e')
+        tests.append(batch.QueryBatch('test_revision_guard_rejects_a_moved_head_through_all_query_entries'))
     else:
         module=importlib.import_module('python_language_e2e')
         tests.extend(evidence.flatten(unittest.defaultTestLoader.loadTestsFromTestCase(module.PythonLanguage)))

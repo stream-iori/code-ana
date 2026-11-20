@@ -29,6 +29,8 @@ resolve、源码、注释检索和已记录关系的遍历继续使用公共事�
 
 工作区查询只在实际读取的图已确认落后时显示 `stale`。JSON 在 `delivery.context.stale` 提供该标记，批次在顶层给一次，续页继承原首屏。文本过期空结果仅说明当前索引中无匹配。若刚编辑过相关文件，或看到 `stale`，用读文件、`rg` 或 `search-text` 核对当前工作区。需要完整的语义关系时刷新后再查。历史快照和实时文本搜索各有明确的输入范围。
 
+已绑定图库的默认文本回执在头部显示一次 `revision`。跨命令组合证据时，把首条响应的版本传给后续的 `--revision`。发生 `REVISION_CHANGED` 时，响应给出期望和当前活动版本，重新执行有依赖的查询。一个批次或 pipeline 可以直接固定所有查询的版本。见 [设计原则](../principles.md#已发布证据版本与新鲜度)。
+
 ## 1. 查询上下文
 
 ```text
@@ -103,12 +105,13 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 }
 ```
 
-运行 `codeana-cli --project . query-batch plan.json`。也可在计划中填 `project`。使用 `revision` 固定具体 revision 或 `snapshot:NAME`，省略时在批次开始只读一次 head。有多个分析 world 时，在计划里指定 `world`，也可以用共享 `scope`、`module` 缩小到唯一 world。
+运行 `codeana-cli --project . query-batch plan.json`。也可在计划中填 `project`。使用裸 `revision` 守卫当前活动版本，使用 `snapshot:NAME` 读取命名分析快照。省略时在批次开始只读一次 head。有多个分析 world 时，在计划里指定 `world`，也可以用共享 `scope`、`module` 缩小到唯一 world。
 
 | 项目 | 约束 |
 |---|---|
 | 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、历史 `source`。单批最多两个分支并发，共享全局查询槽、截止时间和预分配的 work／payload。 |
 | 交付 | JSON 包含 revision、world、按声明顺序排列的 branches 和 links。每个分支保留标准 records、result、evidence、delivery。单分支超时、失败或受限时，保留其他已完成分支并标记 partial。 |
+| 根级失败 | 活动图不存在或版本换代时，CLI 退出 1。根级 `result` 给出错误和可用的版本冲突详情，分支和 links 为空。 |
 | 组合 | links 按公开调用点 ID 关联调用关系和实际交付的调用点。同一关系的不同源码位置各有一条链接。链接身份由 from、to、kind、site_id 组成。 |
 | 限额 | `max_records` 默认且最多每分支 100 条。整体 `max_output_bytes` 默认 32 KiB，包含终态和 links。超限按分支声明顺序保留可交付前缀，`delivery_limit` 区分记录数与字节限制。批次无 cursor，按相同 revision 重发细化查询。 |
 

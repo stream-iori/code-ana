@@ -183,11 +183,16 @@ impl IndexTask {
                     evidence,
                     ..Default::default()
                 });
-                result.publication = codeana_model::PublicationState::Retained;
                 result.message = "Index inputs unchanged".into();
-                if req.strict && !result.output.evidence.semantic {
+                if req.strict
+                    && (!result.output.evidence.semantic || !result.output.evidence.enumeration)
+                {
+                    result.publication = codeana_model::PublicationState::Retained;
                     result.gate = codeana_model::GateState::Rejected;
                     result.exit_code = 3;
+                } else {
+                    result.publication = codeana_model::PublicationState::Unchanged;
+                    result.manifest = Some(old.manifest.id());
                 }
                 self.task
                     .diagnostic("index_unchanged", serde_json::json!({"revision": old.id}));
@@ -357,7 +362,7 @@ impl IndexTask {
         if let Some(old) = baseline
             && (old.profile != revision.profile || old.unit_ownership != revision.unit_ownership)
         {
-            self.index.set_stale(&revision.target, &old.id, true)?;
+            self.mark_stale(&revision.target, &old.id, "analysis_context")?;
         }
         let before = baseline
             .filter(|r| {

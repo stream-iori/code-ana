@@ -52,7 +52,11 @@ class CliContract(MockProductHarness):
         text = indexed.stdout.decode()
         self.assertTrue(text.endswith('end\n'))
         self.assertIn('index: published\n', text)
-        for field in ('codeana-text-v1', 'record {', 'revision:', 'producer:', 'manifest:', 'profile:'):
+        revision = self.cli('overview')[1]['revision']
+        self.assertEqual(text.count('revision: '), 1)
+        self.assertIn(f'revision: {revision}\n', text)
+        self.assertRegex(text, r'manifest: [0-9a-f]{64}\n')
+        for field in ('codeana-text-v1', 'record {', 'producer:', 'profile:'):
             self.assertNotIn(field, text)
         rows = self.cli('search-code', 'greet')[0]
         source = self.invoke('source', rows[0]['id'])
@@ -62,6 +66,9 @@ class CliContract(MockProductHarness):
         self.assertNotIn(' | ', text)
         self.assertTrue(text.endswith('end\n'))
         rendered = self.invoke('search-code', 'greet').stdout.decode()
+        self.assertTrue(rendered.startswith(f'revision: {revision}\n'))
+        self.assertEqual(rendered.count('revision: '), 1)
+        self.assertNotIn('stale:', rendered)
         self.assertEqual(rendered.count('src/App.java'), 1)
         self.assertNotIn('display_name', rendered)
         self.assertNotIn('package: \"\"', rendered)

@@ -483,17 +483,40 @@ fn diff_record_text(
 }
 
 #[derive(Serialize)]
-struct ResultFields<'a> {
+pub(super) struct ResultFields<'a> {
     execution: ExecutionState,
     assessment: Assessment,
     gate: GateState,
     publication: PublicationState,
     report: &'a ReportState,
     revision: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    manifest: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    revision_change: Option<&'a RevisionChange>,
     producer: &'a str,
     code: &'a ErrorCode,
     message: &'a str,
     exit_code: i32,
+}
+
+impl<'a> From<&'a TaskResult> for ResultFields<'a> {
+    fn from(result: &'a TaskResult) -> Self {
+        Self {
+            execution: result.execution,
+            assessment: result.assessment,
+            gate: result.gate,
+            publication: result.publication,
+            report: &result.report,
+            revision: &result.revision,
+            manifest: result.manifest.as_deref(),
+            revision_change: result.revision_change.as_ref(),
+            producer: &result.producer,
+            code: &result.code,
+            message: &result.message,
+            exit_code: result.exit_code,
+        }
+    }
 }
 #[derive(Serialize)]
 pub(super) struct JsonReceipt<'a, R> {
@@ -512,18 +535,7 @@ struct JsonDelivery<'a> {
 pub(super) fn json_receipt<R>(result: &TaskResult, records: R) -> JsonReceipt<'_, R> {
     JsonReceipt {
         records,
-        result: ResultFields {
-            execution: result.execution,
-            assessment: result.assessment,
-            gate: result.gate,
-            publication: result.publication,
-            report: &result.report,
-            revision: &result.revision,
-            producer: &result.producer,
-            code: &result.code,
-            message: &result.message,
-            exit_code: result.exit_code,
-        },
+        result: result.into(),
         evidence: &result.output.evidence,
         delivery: JsonDelivery {
             status: &result.output.delivery,
@@ -638,6 +650,16 @@ fn text(request: &Request, result: &TaskResult) -> Result<String> {
 }
 fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<String> {
     let mut out = comparison_header(result.output.delivery.context.comparison.as_ref());
+    // Worktree text captures and files-only snapshots have separate ID namespaces.
+    let graph_revision = result.revision.starts_with("rev_")
+        && codeana_query::OPERATIONS.contains(&request.operation.as_str());
+    let show_revision = footer && (graph_revision || result.manifest.is_some());
+    if show_revision {
+        let _ = writeln!(out, "revision: {}", result.revision);
+    }
+    if let Some(manifest) = result.manifest.as_deref() {
+        let _ = writeln!(out, "manifest: {manifest}");
+    }
     if result.output.delivery.context.stale {
         out.push_str("stale: workspace has changes that are not indexed\n");
     }
@@ -1151,9 +1173,13 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
             out.push_str("execution: completed\n");
         }
         let _ = writeln!(out, "error: {}: {}", result.code, scalar(&result.message));
+        if let Some(change) = &result.revision_change {
+            let _ = writeln!(out, "expected-revision: {}", scalar(&change.expected));
+            let _ = writeln!(out, "current-revision: {}", scalar(&change.current));
+        }
     }
     if request.delivery.detail() || !request.revision.is_empty() {
-        if !result.revision.is_empty() {
+        if !show_revision && !result.revision.is_empty() {
             let _ = writeln!(out, "revision: {}", result.revision);
         }
         if !result.producer.is_empty() {

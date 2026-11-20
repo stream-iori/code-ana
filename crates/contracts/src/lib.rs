@@ -24,7 +24,7 @@ pub mod worker_diagnostics {
     tonic::include_proto!("codeana.diagnostics.v1");
     pub const MAX_FRAME: usize = 4096;
 }
-pub const QUERY_BATCH_CAPABILITY: &str = "query-batch-v1";
+pub const QUERY_BATCH_CAPABILITY: &str = "query-batch-v2";
 pub mod analysis_budget;
 pub mod bundle;
 pub mod diagnostics;
@@ -92,6 +92,11 @@ pub fn terminal(r: &m::TaskResult) -> v1::Terminal {
         publication: r.publication.to_string(),
         report: r.report.to_string(),
         revision: r.revision.clone(),
+        manifest: r.manifest.clone(),
+        revision_change: r.revision_change.as_ref().map(|change| v1::RevisionChange {
+            expected: change.expected.clone(),
+            current: change.current.clone(),
+        }),
         producer: r.producer.clone(),
         code: r.code.to_string(),
         message: r.message.clone(),
@@ -109,6 +114,14 @@ pub fn task_result(value: &v1::Terminal) -> Result<m::TaskResult> {
         publication: value.publication.parse()?,
         report: value.report.clone().into(),
         revision: value.revision.clone(),
+        manifest: value.manifest.clone(),
+        revision_change: value
+            .revision_change
+            .as_ref()
+            .map(|change| m::RevisionChange {
+                expected: change.expected.clone(),
+                current: change.current.clone(),
+            }),
         producer: value.producer.clone(),
         code: value.code.clone().into(),
         message: value.message.clone(),

@@ -519,6 +519,7 @@ codes! {
     RequestIdRequired = "REQUEST_ID_REQUIRED",
     ResultChecksumMismatch = "RESULT_CHECKSUM_MISMATCH",
     ResultIdentityMismatch = "RESULT_IDENTITY_MISMATCH",
+    RevisionChanged = "REVISION_CHANGED",
     RevisionNotFound = "REVISION_NOT_FOUND",
     RuntimeImplementationsRequiresType = "RUNTIME_IMPLEMENTATIONS_REQUIRES_TYPE",
     RuntimeRelationNotSupported = "RUNTIME_RELATION_NOT_SUPPORTED",
@@ -609,16 +610,36 @@ codes! {
     WorkerStderr = "WORKER_STDERR",
     WorkerVersionMismatch = "WORKER_VERSION_MISMATCH",
 }
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RevisionChange {
+    pub expected: String,
+    pub current: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DomainError {
     pub code: ErrorCode,
     pub context: String,
+    pub revision_change: Option<Box<RevisionChange>>,
 }
 impl DomainError {
     pub fn new(code: ErrorCode, context: impl Into<String>) -> Self {
         Self {
             code,
             context: context.into(),
+            revision_change: None,
+        }
+    }
+    pub fn revision_changed(expected: &str, current: &str) -> Self {
+        Self {
+            revision_change: Some(Box::new(RevisionChange {
+                expected: expected.into(),
+                current: current.into(),
+            })),
+            ..Self::new(
+                ErrorCode::RevisionChanged,
+                "repeat the query sequence on one revision",
+            )
         }
     }
     pub fn analysis(failure: crate::AnalysisFailure) -> Self {

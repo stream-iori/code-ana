@@ -346,8 +346,7 @@ impl task_service_server::TaskService for Service {
                 json!({"code": diagnostics::safe_id(diagnostics::error_code(error))}),
             );
         }
-        let json = result.map_err(failure)?;
-        Ok(Response::new(QueryBatchReply { json }))
+        Ok(Response::new(result.map_err(failure)?))
     }
     async fn cancel_task(&self, r: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         let id = r.into_inner().task_id;

@@ -31,14 +31,12 @@ use tokio_util::sync::CancellationToken;
 pub(super) type StagedCandidate = <IndexAdapter as IndexRepository>::Candidate;
 #[derive(Serialize)]
 struct IndexReceipt<'a> {
-    revision: &'a str,
     mode: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     analysis_mode: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     classpath_status: Option<&'a str>,
     facts: u64,
-    manifest: String,
     profile: &'a str,
     producer: &'a str,
     ack_warning: Option<&'a str>,
@@ -78,6 +76,17 @@ pub(super) struct IndexTask {
 }
 
 impl IndexTask {
+    fn mark_stale(&self, target: &str, revision: &str, evidence: &'static str) -> Result<()> {
+        self.index.set_stale(target, revision, true)?;
+        self.task.trace.clone().revision(revision).event(
+            "index_input_changed",
+            None,
+            codeana_contracts::diagnostics::Clock::start(),
+            serde_json::json!({"evidence": evidence}),
+        );
+        Ok(())
+    }
+
     fn analysis_admission_report(&self) -> Option<reports::AnalysisAdmissionReport> {
         self.task.analysis.analysis_admission_report()
     }
@@ -268,7 +277,7 @@ impl IndexTask {
         if let Some(old) = baseline.as_ref()
             && !old.manifest.same_captured_inputs(&c.manifest)
         {
-            self.index.set_stale(&c.target, &old.id, true)?;
+            self.mark_stale(&c.target, &old.id, "captured_inputs")?;
         }
         let mut plan = {
             let admission = self.task.analysis.admission.lock().unwrap().clone();
@@ -358,12 +367,10 @@ impl IndexTask {
             producer: revision.producer.clone(),
             evidence,
             records: vec![Record::display(&IndexReceipt {
-                revision: &revision.id,
                 mode: result_mode.as_str(),
                 analysis_mode: summary.analysis_mode.as_deref(),
                 classpath_status: summary.classpath_status.as_deref(),
                 facts: summary.fact_count,
-                manifest: revision.manifest.id(),
                 profile: &revision.profile,
                 producer: &revision.producer,
                 ack_warning: ack.as_deref(),
@@ -372,6 +379,7 @@ impl IndexTask {
             cursor: String::new(),
         });
         t.publication = codeana_model::PublicationState::Published;
+        t.manifest = Some(revision.manifest.id());
         if c.effective.config.observability.mode != "off" {
             t.report = self.task.id.as_str().into();
             let report_summary = ReportSummary {

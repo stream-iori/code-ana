@@ -257,9 +257,11 @@ class GraphProduct(product_support.MockProductHarness):
         if published:
             self.assertNotEqual(head, old)
             self.assertEqual((status['publication'], status['revision']), ('published', head))
+            self.assertRegex(status['manifest'], r'^[0-9a-f]{64}$')
         else:
             self.assertEqual(head, old)
             self.assertEqual(status['code'], 'TIMEOUT' if timeout else 'CANCELLED')
+            self.assertIsNone(status.get('manifest'))
         self.stop()
         self.start()
         self.assertEqual(self.task(task)['terminal'], status)
@@ -363,6 +365,22 @@ class GraphProduct(product_support.MockProductHarness):
                          ('published', 'REPORT_WRITE_FAILED', 'pending'))
         self.assertNotEqual(terminal['revision'], old)
         self.assertEqual(self.cli('overview')[1]['revision'], terminal['revision'])
+        self.assertRegex(terminal['manifest'], r'^[0-9a-f]{64}$')
+
+    def test_post_commit_error_recovers_capture_identity(self):
+        self.require_debug_faults()
+        baseline = self.cli('index')[1]
+        self.stop()
+        self.state('edited')
+        self.start('error:catalog_committed')
+        _, terminal = self.cli('index', '--full')
+        self.assertEqual(terminal['publication'], 'published')
+        self.assertNotEqual(terminal['revision'], baseline['revision'])
+        self.assertNotEqual(terminal['manifest'], baseline['manifest'])
+        self.assertRegex(terminal['manifest'], r'^[0-9a-f]{64}$')
+        self.assertIn('post_publication_interruption', terminal['evidence']['reasons'])
+        self.assertEqual(self.cli('overview', '--revision', terminal['revision'])[1]['revision'],
+                         terminal['revision'])
 
 
 

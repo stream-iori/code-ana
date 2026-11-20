@@ -147,7 +147,10 @@ impl Plan {
     }
 }
 
-pub(super) async fn run(engine: &Engine, mut input: p::QueryBatchRequest) -> Result<Vec<u8>> {
+pub(super) async fn run(
+    engine: &Engine,
+    mut input: p::QueryBatchRequest,
+) -> Result<p::QueryBatchReply> {
     if input.request_id.is_empty() {
         input.request_id = new_id("query");
     }
@@ -183,6 +186,8 @@ pub(super) async fn run(engine: &Engine, mut input: p::QueryBatchRequest) -> Res
             tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)).await;
             expiry.cancel();
         });
+        let request_id = input.request_id.clone();
+        let byte_limit = plan.byte_limit;
         let result = trace
             .clone()
             .scope(execute(
@@ -190,11 +195,21 @@ pub(super) async fn run(engine: &Engine, mut input: p::QueryBatchRequest) -> Res
             ))
             .await;
         timer.abort();
-        if let Err(error) = &result {
-            let code = diagnostics::error_code(error);
-            trace.terminal(started, trace_outcome(code), code, serde_json::Value::Null);
+        match result {
+            Ok(json) => Ok(p::QueryBatchReply { json, exit_code: 0 }),
+            Err(error) => {
+                let code = diagnostics::error_code(&error);
+                trace.terminal(started, trace_outcome(code), code, serde_json::Value::Null);
+                if matches!(code, "REVISION_CHANGED" | "NO_INDEX") {
+                    return binding_failure(
+                        &request_id,
+                        &task_runner::task_failure(error),
+                        byte_limit,
+                    );
+                }
+                Err(error)
+            }
         }
-        result
     })
     .await?
 }
@@ -216,7 +231,13 @@ fn bind(store: &Store, input: &p::QueryBatchRequest, cancel: &CancellationToken)
     let path = root
         .to_str()
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
-    let (project, checkout) = store.project_path(path)?;
+    let (project, checkout) = store.known_project_path(path)?.with_context(|| {
+        if root.is_dir() && !input.revision.starts_with("snapshot:") {
+            DomainError::new(ErrorCode::NoIndex, "")
+        } else {
+            DomainError::new(ErrorCode::ProjectNotRegistered, "")
+        }
+    })?;
     let budget = ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
     let lease = timings::query_phase("pin_revision", || {
         store.pin_query_revision(&project, &checkout, &input.revision, &budget)
@@ -650,6 +671,40 @@ struct Projected {
     result: TaskResult,
     rows: Vec<Box<RawValue>>,
     computed: usize,
+}
+
+fn binding_failure(
+    request_id: &str,
+    result: &TaskResult,
+    limit: usize,
+) -> Result<p::QueryBatchReply> {
+    #[derive(Serialize)]
+    struct Receipt<'a> {
+        request_id: &'a str,
+        revision: &'static str,
+        world: &'static str,
+        partial: bool,
+        branches: [(); 0],
+        links: [(); 0],
+        result: presentation::ResultFields<'a>,
+    }
+    let receipt = Receipt {
+        request_id,
+        revision: "",
+        world: "",
+        partial: false,
+        branches: [],
+        links: [],
+        result: result.into(),
+    };
+    let json = bounded_json(&receipt, limit)?.context(DomainError::new(
+        ErrorCode::BatchOutputBudget,
+        "batch binding failure exceeds the byte budget",
+    ))?;
+    Ok(p::QueryBatchReply {
+        json,
+        exit_code: result.exit_code,
+    })
 }
 
 fn render(

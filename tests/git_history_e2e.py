@@ -145,8 +145,9 @@ class Periodic:
         rows, _ = self.cli('resolve', selector)
         self.assertTrue(rows, selector)
         self.assertEqual(manifest.read_bytes(), before)
-        self.wait_refresh(lambda result: result['publication'] == 'retained'
-                          and result['revision'] == published['revision'])
+        unchanged = self.wait_refresh(lambda result: result['publication'] == 'unchanged'
+                                      and result['revision'] == published['revision'])
+        self.assertEqual(unchanged['manifest'], published['manifest'])
         response = json.loads(self.cli('overview', raw=True))
         self.assertNotIn('stale', response['delivery']['context'])
         return published['revision']
@@ -199,7 +200,7 @@ class PythonHistory(History, Periodic, python_product_support.PythonHarness):
         value = json.loads(self.cli('overview', raw=True))
         self.assertTrue(value['delivery']['context']['stale'])
         control.write_text(initial)
-        self.wait_refresh(lambda result: result['publication'] == 'retained'
+        self.wait_refresh(lambda result: result['publication'] == 'unchanged'
                           and result['revision'] == old)
         restored = json.loads(self.cli('overview', raw=True))
         self.assertEqual(restored['result']['revision'], old)

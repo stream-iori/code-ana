@@ -30,7 +30,7 @@ class PythonLanguage(PythonHarness):
         self.assertTrue(self.cli('resolve', 'factory')[0])
         self.assertTrue(self.cli('calls', 'exercise')[0])
         rows, reused = self.cli('index', timeout=90)
-        self.assertEqual(reused['publication'], 'retained')
+        self.assertEqual(reused['publication'], 'unchanged')
         self.assertEqual(reused['revision'], first)
         self.assertEqual(self.canonical(first), self.canonical(reused['revision']))
         first = reused['revision']
@@ -94,7 +94,7 @@ class PythonLanguage(PythonHarness):
         self.assertEqual(json.loads(path.read_text())['schema_version'], 3)
         self.cli('index', timeout=90)
         unchanged = self.cli('index', timeout=90)[1]
-        self.assertEqual(unchanged['publication'], 'retained')
+        self.assertEqual(unchanged['publication'], 'unchanged')
 
     def test_rust_python_publish_and_failure_are_atomic(self):
         self.add_rust()

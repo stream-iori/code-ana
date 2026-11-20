@@ -36,7 +36,7 @@ level = "integration"
 selector = "maven_inputs::tests::timeout_after_metadata_never_becomes_source_only"
 
 [[scenario]]
-id = "short-query-under-publish"
+id = "short-query-during-analysis"
 group = "fast"
 level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_analysis_saturation_preserves_query_and_idempotency"
@@ -52,6 +52,18 @@ id = "batch-holds-revision"
 group = "fast"
 level = "integration"
 selector = "query_batch_e2e.QueryBatch.test_runtime_uses_pinned_revision_across_publication_and_gc"
+
+[[scenario]]
+id = "query-guard-after-publication"
+group = "fast"
+level = "integration"
+selector = "query_batch_e2e.QueryBatch.test_revision_guard_rejects_a_moved_head_through_all_query_entries"
+
+[[scenario]]
+id = "query-first-publication"
+group = "fast"
+level = "integration"
+selector = "query_batch_e2e.QueryBatch.test_first_index_exposes_no_graph_until_publication"
 
 [[scenario]]
 id = "batch-partial"
@@ -72,10 +84,22 @@ level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_cancel_after_commit_reports_publication"
 
 [[scenario]]
-id = "publication-ack-failure"
+id = "publication-report-failure"
 group = "fast"
 level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_report_write_failure_after_publication"
+
+[[scenario]]
+id = "publication-post-commit-error"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_post_commit_error_recovers_capture_identity"
+
+[[scenario]]
+id = "publication-restart-receipt"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_catalog_commit_crash"
 
 [[scenario]]
 id = "history-diff-keeps-both-revisions"
@@ -94,6 +118,12 @@ id = "refresh-timer-manual-collision"
 group = "fast"
 level = "integration"
 selector = "live_index_e2e.WorktreeIndex.test_timer_schedules_two_worktrees_and_keeps_daemon_resident"
+
+[[scenario]]
+id = "manual-capture-after-periodic"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_manual_index_captures_its_own_inputs_after_a_periodic_capture"
 
 [[scenario]]
 id = "refresh-waits-for-retired-lease"

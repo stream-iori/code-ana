@@ -224,12 +224,14 @@ class MockProductHarness(ProductHarness):
             self.assertNotEqual(head, old)
             self.assertEqual(status['terminal']['publication'], 'published')
             self.assertEqual(status['terminal']['revision'], head)
+            self.assertRegex(status['terminal']['manifest'], r'^[0-9a-f]{64}$')
             self.assertEqual(status['terminal']['execution'], 'failed')
             self.assertEqual(status['terminal']['assessment'], 'unknown')
             self.assertEqual(status['terminal']['gate'], 'unknown')
         else:
             self.assertEqual(head, old)
             self.assertEqual(status['terminal']['code'], 'DAEMON_RESTARTED')
+            self.assertIsNone(status['terminal'].get('manifest'))
         self.assertFalse(list((self.home / 'candidates').iterdir()))
         self.assertEqual(len(list((self.home / 'revisions').iterdir())), 2 if committed else 1)
 

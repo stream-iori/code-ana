@@ -19,7 +19,9 @@ pub fn command() -> clap::Command {
         root = root.mut_subcommand(&name, |sub| {
             let sub = sub.about(description(&name));
             if name == "query-batch" || name.parse().is_ok_and(codeana_application::is_query_operation) {
-                sub.after_help("If the index is stale, or you just edited related files, read those files and use rg or search-text. Refresh the index before relying on complete semantic relations.")
+                sub.after_help("If the index is stale, or you just edited related files, read those files and use rg or search-text. Wait for your index task before verifying changed semantic relations. If a revision guard returns REVISION_CHANGED, rerun dependent queries together.")
+            } else if name == "index" {
+                sub.after_help("A published or unchanged result supplies the revision and manifest to use in follow-up queries. With --background, wait for the task's terminal result.")
             } else {
                 sub
             }
@@ -47,7 +49,7 @@ pub fn command() -> clap::Command {
                 });
             }
             if allowed.contains(&"revision") {
-                sub = sub.mut_arg("revision", |a| a.help("Current revision ID or a named snapshot:NAME"));
+                sub = sub.mut_arg("revision", |a| a.help("Expected active revision ID or a named snapshot:NAME"));
             }
             if name == "diff" {
                 sub = sub.mut_arg("depth", |arg| arg.help("Incoming-call depth for impact only"))

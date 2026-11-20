@@ -20,7 +20,7 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 9 |
+| daemon | 10 |
 | worker | 25 |
 | graph model | 7 |
 | 图库物理 schema | 18 |
@@ -166,17 +166,21 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 diff 的 DeliveryContext.comparison 冻结双方名称、快照类型、revision 或 manifest 身份，续页不读取同名快照的新值。impact 仅从变更关系涉及的声明/外部目标反向传播调用，保留 static_possible_impact / relation_change_roots_only；--depth 仅用于 impact，尚未实现的 world/module/scope 筛选拒绝。
 
-TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。daemon 握手协议现为 9。
+TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。daemon 握手协议现为 10。
 
 前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回 `QueryFrame` 中的类型化记录与一个终态。CLI 校验流闭合后交付。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
 
-工作区查询的交付元数据只在已确认过期时包含 `stale: true`。该标记对应查询实际固定的 revision。批次在顶层输出一次，冻结页复用首屏元数据。字段省略表示目前没有已确认的过期信号。
+工作区语义查询在绑定时选择最新已发布的活动图。裸 `--revision R` 指定期望的活动版本，`snapshot:NAME` 选择独立历史快照。守卫冲突返回 `REVISION_CHANGED`、退出码 1、空记录，以及 `result.revision_change` 中的 `expected` 和 `current`。首次发布前语义查询返回 `NO_INDEX`。已绑定图库的文本查询头显示一次 `revision`，JSON 用 `result.revision`，批次用顶层 `revision`。
+
+工作区查询的交付元数据只在已确认过期时包含 `stale: true`。该标记和版本一起绑定，空结果和预算受限结果沿用所绑定的元数据。批次在顶层输出一次，冻结页复用首屏元数据。字段省略表示目前没有已确认的过期信号。
+
+索引终态的 `publication=published` 表示新图已提交，`unchanged` 表示已验证输入等价并复用，`retained` 表示本次没有通过这两项确认。已发布或验证未变的终态带 `result.revision` 和 `result.manifest`。两者对应可读图库的身份和捕获清单摘要，文本回执各显示一次。收尾失败和启动恢复按持久提交事实保留已发布状态及其身份。
 
 查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。分页器使用最终格式编码计量，包含 header、必要状态、cursor 和 end，不按 JSON 估算 text 大小。
 
 pipeline 固定一个 ReadContext；分页固定结果对象，24 小时内续页不重新读取当前工作区。普通 source 验证当前源码 hash，显式历史 source 读捕获 blob。兼容图历史查询无需 JDK；旧物理格式仍要求重建。
 
-握手能力 `query-batch-v1` 对应只读 `QueryBatch` RPC。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。protobuf 请求包含命名分支和可选调用点关联，回复内的 JSON 已按公开投影和总字节预算编码。批次返回每个分支的执行、语义证据和交付状态，正常生成回执时 CLI 退出 0，即使部分分支失败。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
+握手能力 `query-batch-v2` 对应只读 `QueryBatch` RPC。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。protobuf 请求包含命名分支和可选调用点关联，回复内的 JSON 已按公开投影和总字节预算编码。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED` 或 `NO_INDEX` 时，回复的 `exit_code` 为 1，JSON 根级 `result` 记录错误，`branches` 和 `links` 为空。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
 
 新查询按业务字段稳定排序，不将整条记录序列化为 JSON 比较。跨记录族顺序为 Fact、Call、Trace、Dispatch、Source、Text、Project、Group、Display；同键保留原顺序与重复次数，可选字段 None 在 Some 之前。
 

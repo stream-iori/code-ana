@@ -214,7 +214,7 @@ class PreparedInputs(PreparedHarness):
         self.assertTrue(self.cli('resolve', 'from_a')[0])
         self.assertTrue(self.cli('resolve', 'from_b')[0])
         _, second = self.cli('index', timeout=120)
-        self.assertEqual(second['publication'], 'retained')
+        self.assertEqual(second['publication'], 'unchanged')
         self.assertEqual(second['revision'], first)
         report = self.cli('report', result['report'])[0][0]
         self.assertEqual(report['schema_version'], 5)
@@ -260,7 +260,7 @@ source_roots=[{path=".",scope="MAIN"}]
             self.assertEqual({r[0] for r in db.execute("SELECT DISTINCT module FROM nodes")}, {'custom-owner'})
         self.assertTrue(self.cli('resolve', 'from_b')[0])
         _, unchanged = self.cli('index', timeout=120)
-        self.assertEqual(unchanged['publication'], 'retained')
+        self.assertEqual(unchanged['publication'], 'unchanged')
         self.assertEqual(unchanged['revision'], result['revision'])
 
     def test_shared_environment_keeps_file_ownership_and_rejects_conflicts(self):
