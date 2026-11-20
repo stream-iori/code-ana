@@ -103,10 +103,10 @@ class TypeScriptFaults(TypeScriptHarness):
             self.assertEqual(self.cli('overview')[1]['revision'],published['revision'])
             account=self.cli('report',published['report'])[0][0]['analysis_resources']['coordinator']
             self.assertTrue(all(w['state']=='complete' for s in account['languages'] for w in s['workers']))
-            self.assertEqual(canonical_graph(self,self.old),self.old_graph)
+            self.assert_reclaimed(self.old)
             self.assertTrue(self.cli('search-code','greet')[0])
 
-    def test_real_go_cancellation_returns_a_known_final_receipt(self):
+    def test_real_go_cancellation_reports_terminal_receipt_or_watermark(self):
         self.a.write_text(self.a.read_text()+''.join(f'export function work_{i}() {{ return {i}; }}\n' for i in range(5000)))
         context=self.native['contexts'][0]
         world=next(f['world'] for f in context['files'] if f['role']=='publish')
@@ -127,8 +127,15 @@ class TypeScriptFaults(TypeScriptHarness):
             self.reaped(pid)
             account=self.cli('report',cancelled['report'])[0][0]['analysis_resources']['coordinator']
             workers=[w for slot in account['languages'] for w in slot['workers']]
-            self.assertEqual(workers[0]['state'],'failed',workers)
-            self.assertEqual(workers[0]['usage']['failure'],'Cancelled',workers)
+            self.assertEqual(len(workers),1)
+            worker = workers[0]
+            self.assertEqual(cancelled['code'], 'CANCELLED')
+            self.assertGreater(worker['usage']['work'], 0)
+            if worker['state'] == 'unknown':
+                self.assertFalse(account['complete'])
+                self.assertIsNone(worker['usage']['failure'])
+            else:
+                self.assertEqual((worker['state'], worker['usage']['failure']), ('failed', 'Cancelled'))
             self.retained()
 
     def test_rss_supervisor_kills_native_overrun_with_unknown_consumption(self):

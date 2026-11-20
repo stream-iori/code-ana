@@ -264,6 +264,7 @@ pub(super) fn prepare_units(
     entry: &InputEntry,
     members: &[String],
     directory: &Path,
+    paths: &ArtifactPaths<'_>,
     cancel: &AtomicBool,
 ) -> Result<Vec<PreparedUnit>> {
     let mut queue = vec![entry.clone()];
@@ -297,7 +298,7 @@ pub(super) fn prepare_units(
             vec![]
         };
         let mut child = child_config(config, &selected.language, &selected.root);
-        let normalized_path = artifact(project, &normalized)?.path;
+        let normalized_path = paths.artifact(&normalized)?.path;
         for language in [
             &mut child.languages.javascript,
             &mut child.languages.typescript,
@@ -341,9 +342,9 @@ pub(super) fn prepare_units(
                 .collect(),
             mode: InputMode::Semantic,
             reason: None,
-            log: Some(artifact(project, &log)?.path),
-            config: Some(artifact(project, &child_path)?),
-            artifacts: vec![artifact(project, &raw)?, artifact(project, &normalized)?],
+            log: Some(paths.artifact(&log)?.path),
+            config: Some(paths.artifact(&child_path)?),
+            artifacts: vec![paths.artifact(&raw)?, paths.artifact(&normalized)?],
         });
         let mut targets = Vec::new();
         for reference in references {

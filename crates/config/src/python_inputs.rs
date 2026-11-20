@@ -41,12 +41,7 @@ pub(crate) fn discover_using(
         .as_deref()
         .context("PYTHON_INPUTS_REQUIRED: prepare an explicit inputs_manifest")?;
     ensure!(safe_path(path), "PYTHON_MANIFEST_PATH");
-    let file = project.join(path);
-    ensure!(
-        !file.is_symlink() && file.canonicalize()?.starts_with(project),
-        "PYTHON_MANIFEST_PATH"
-    );
-    let inputs: Inputs = serde_json::from_slice(&reader.read(&file, 32 << 20)?)?;
+    let inputs: Inputs = serde_json::from_slice(&reader.preparation(project, path, 32 << 20)?)?;
     inputs.validate().map_err(anyhow::Error::msg)?;
     Ok(Some(inputs))
 }
@@ -94,26 +89,28 @@ pub(super) fn capture(
         .unwrap();
     let bytes = reader
         .borrow_mut()
-        .read(&project.join(inventory), 32 << 20)?;
+        .read_preparation(project, inventory, 32 << 20)?;
     let current: Inputs = serde_json::from_slice(&bytes)?;
     ensure!(
         digest(&current) == digest(inputs),
         "PYTHON_MANIFEST_CHANGED"
     );
-    add_captured(
-        manifest,
-        blobs,
-        total,
-        spool,
-        inventory.clone(),
-        bytes,
-        (
-            String::new(),
-            "PREPARATION".into(),
-            String::new(),
-            String::new(),
-        ),
-    )?;
+    if !reader.borrow().private_preparation() {
+        add_captured(
+            manifest,
+            blobs,
+            total,
+            spool,
+            inventory.clone(),
+            bytes,
+            (
+                String::new(),
+                "PREPARATION".into(),
+                String::new(),
+                String::new(),
+            ),
+        )?;
+    }
     for control in &inputs.controls {
         ensure!(
             !excludes.is_match(&control.path),
@@ -133,8 +130,7 @@ pub(super) fn capture(
         let bytes = reader.borrow_mut().read(&path, 8 << 20)?;
         ensure!(
             bytes.len() as u64 == control.bytes && hash(&bytes) == control.sha256,
-            "PYTHON_CONTROL_STALE: {}",
-            control.path
+            PreparationRequired::at("PYTHON_CONTROL_STALE", &path)
         );
         add_captured(
             manifest,
@@ -184,8 +180,7 @@ pub(super) fn capture(
             let bytes = reader.borrow_mut().read(&live, MAX_FRAME)?;
             ensure!(
                 bytes.len() as u64 == file.bytes && hash(&bytes) == file.sha256,
-                "PYTHON_INPUTS_STALE: {}",
-                file.path
+                PreparationRequired::at("PYTHON_INPUTS_STALE", &live)
             );
             let source = source_path(input_root, &file.path);
             ensure!(safe_path(&source), "PYTHON_SOURCE_PATH");

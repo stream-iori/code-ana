@@ -1,4 +1,5 @@
 use super::*;
+mod git;
 use std::collections::BTreeSet;
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -206,88 +207,23 @@ impl HistoryService {
             let request = req.clone();
             let project = project.clone();
             let cancellation = cancel.clone();
-            let (capture, commit) =
-                tokio::task::spawn_blocking(move || -> Result<(Capture, String)> {
-                    ensure!(
-                        !cancellation.is_cancelled(),
-                        codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-                    );
-                    ensure!(
-                        !request.target.starts_with('-'),
-                        codeana_model::DomainError::new(
-                            codeana_model::ErrorCode::InvalidGitSelector,
-                            ""
-                        )
-                    );
-                    let commit = String::from_utf8(git_output(
-                        &root,
-                        &[
-                            "rev-parse",
-                            "--verify",
-                            &format!("{}^{{commit}}", request.target),
-                        ],
-                    )?)?
-                    .trim()
-                    .to_owned();
-                    ensure!(
-                        commit.len() == 40 || commit.len() == 64,
-                        codeana_model::DomainError::new(
-                            codeana_model::ErrorCode::InvalidCommit,
-                            ""
-                        )
-                    );
-                    let temp = tempfile::tempdir()?;
-                    let paths =
-                        git_output(&root, &["ls-tree", "-r", "-z", "--name-only", &commit])?;
-                    let mut total = 0usize;
-                    for path in paths.split(|b| *b == 0).filter(|b| !b.is_empty()) {
-                        ensure!(
-                            !cancellation.is_cancelled(),
-                            codeana_model::DomainError::new(
-                                codeana_model::ErrorCode::Cancelled,
-                                ""
-                            )
-                        );
-                        let path = std::str::from_utf8(path)?;
-                        ensure!(
-                            safe_path(path),
-                            codeana_model::DomainError::new(
-                                codeana_model::ErrorCode::UnsafeGitPath,
-                                ""
-                            )
-                        );
-                        if path.starts_with(".git/") {
-                            continue;
-                        }
-                        let bytes = git_output(&root, &["show", &format!("{commit}:{path}")])?;
-                        total += bytes.len();
-                        ensure!(
-                            total <= MAX_RESULT,
-                            codeana_model::DomainError::new(
-                                codeana_model::ErrorCode::GitCaptureBudget,
-                                ""
-                            )
-                        );
-                        let target = temp.path().join(path);
-                        std::fs::create_dir_all(target.parent().context(
-                            codeana_model::DomainError::new(
-                                codeana_model::ErrorCode::GitPathParent,
-                                "",
-                            ),
-                        )?)?;
-                        std::fs::write(target, bytes)?;
-                    }
-                    let mut c = codeana_config::capture_controlled(
-                        temp.path(),
-                        &request,
-                        None,
-                        std::sync::Arc::new(move || cancellation.is_cancelled()),
-                    )?;
-                    c.root = root;
-                    c.project = project.clone();
-                    Ok((c, commit))
-                })
-                .await??;
+            let (capture, commit) = tokio::task::spawn_blocking(move || {
+                let deadline = Instant::now()
+                    + Duration::from_secs(if request.deadline_seconds == 0 {
+                        120
+                    } else {
+                        request.deadline_seconds
+                    });
+                let (temporary, commit) = git::stage(&root, &request, &cancellation, deadline)?;
+                let source = temporary.path().canonicalize()?;
+                let mut capture =
+                    crate::inputs::capture_history(&source, &request, &cancellation, deadline)
+                        .with_context(|| format!("Git commit {commit}"))?;
+                capture.project = project;
+                capture.source_tree = Some(Arc::new(temporary));
+                Ok::<_, anyhow::Error>((capture, commit))
+            })
+            .await??;
             selector = commit;
             capture
         };
@@ -374,6 +310,7 @@ impl HistoryService {
             }
             Err(e) => return Err(e),
         };
+        codeana_storage::test_fault(&self.store.home, "diff_bound")?;
         let section = if req.name.is_empty() {
             "files"
         } else {
@@ -1094,41 +1031,6 @@ fn set_delivery_page(result: &mut TaskResult, id: &str, offset: usize, total: us
         strict_rejected: false,
         context: std::mem::take(&mut result.output.delivery.context),
     };
-}
-
-fn git_output(root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    use std::io::Read;
-    let mut child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()?;
-    let mut bytes = Vec::new();
-    child
-        .stdout
-        .take()
-        .context(codeana_model::DomainError::new(
-            codeana_model::ErrorCode::GitStdout,
-            "",
-        ))?
-        .take(MAX_RESULT as u64 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > MAX_RESULT {
-        let _ = child.kill();
-        let _ = child.wait();
-        bail!(codeana_model::DomainError::new(
-            codeana_model::ErrorCode::GitOutputBudget,
-            ""
-        ));
-    }
-    ensure!(
-        child.wait()?.success(),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::GitReadFailed, "")
-    );
-    Ok(bytes)
 }
 
 #[cfg(test)]

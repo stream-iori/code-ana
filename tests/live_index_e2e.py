@@ -3,6 +3,7 @@
 import json
 import contextlib
 import sqlite3
+import shutil
 import subprocess
 import time
 import unittest
@@ -52,6 +53,84 @@ class WorktreeIndex(MockProductHarness):
         self.cli('gc', '--execute')
         self.assertEqual([p.name for p in (self.home / 'revisions').iterdir()], [current])
 
+    def test_equal_snapshot_names_are_scoped_by_project_and_gc(self):
+        first = self.project
+        other = self.root / 'other'
+        shutil.copytree(first, other)
+        original = self.cli('snapshot', 'before', '--kind', 'analysis')[1]['revision']
+        self.project = other
+        second = self.cli('snapshot', 'before', '--kind', 'analysis')[1]['revision']
+        self.project = first
+        self.assertEqual(self.cli('overview', '--revision', 'snapshot:before')[1]['revision'], original)
+
+        self.stop()
+        self.start('error:before_catalog_commit')
+        self.cli('snapshot', 'before', '--kind', 'analysis', code=1)
+        self.assertEqual(self.cli('overview', '--revision', 'snapshot:before')[1]['revision'], original)
+        self.stop()
+        self.start()
+
+        replacement = self.cli('snapshot', 'before', '--kind', 'analysis')[1]['revision']
+        self.assertNotEqual(original, replacement)
+        self.assert_reclaimed(original)
+        self.cli('snapshot-remove', 'before')
+        self.assert_reclaimed(replacement)
+        self.project = other
+        self.assertEqual(self.cli('overview', '--revision', 'snapshot:before')[1]['revision'], second)
+
+    def test_diff_keeps_both_graphs_until_its_reader_finishes(self):
+        self.require_debug_faults()
+        before = self.cli('snapshot', 'before', '--kind', 'analysis')[1]['revision']
+        self.state('edited')
+        after = self.cli('snapshot', 'after', '--kind', 'analysis')[1]['revision']
+        args = ('diff', '--base', 'before', '--target', 'after', '--section', 'declarations')
+        expected = json.loads(self.cli(*args, raw=True))['records']
+        self.assertTrue(expected)
+        self.stop()
+        self.start('pause:diff_bound')
+        argv = [str(BIN/'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
+                *args, '--format', 'json', '--detail']
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            release = self.home/'test-fault-release'
+            try:
+                self.wait_until(lambda: (self.home/'test-fault-reached').exists(), 'diff endpoints pinned')
+                self.cli('snapshot', 'before', '--kind', 'analysis')
+                self.cli('snapshot-remove', 'after')
+                self.cli('gc', '--execute')
+                for revision in (before, after):
+                    self.assertTrue((self.home/'revisions'/revision/'facts.db').is_file())
+            finally:
+                release.touch()
+                stdout, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, (stdout, stderr))
+            self.assertEqual(json.loads(stdout)['records'], expected)
+        self.assertEqual(self.cli(*args, code=1)[1]['code'], 'OBJECT_NOT_FOUND_OR_EXPIRED')
+        for revision in (before, after):
+            self.assert_reclaimed(revision)
+
+    def test_git_subproject_snapshot_with_large_excluded_blob(self):
+        repository = self.project
+        files = list(repository.iterdir())
+        nested = repository / 'nested'
+        nested.mkdir()
+        for file in files:
+            file.rename(nested / file.name)
+        (nested / 'target').mkdir()
+        with (nested / 'target/asset.bin').open('wb') as asset:
+            asset.truncate(65 * 1024 * 1024)
+        (repository / 'sibling.txt').write_text('not in the selected project')
+        self.git('init', '-b', 'main')
+        self.git('add', '-A', '-f')
+        self.git('commit', '-m', 'nested project')
+        sha = self.git('rev-parse', 'HEAD')
+        self.project = nested
+        for kind in ('analysis', 'files'):
+            rows, _ = self.cli('snapshot', kind, '--kind', kind, '--target', sha)
+            selected = {file['path'] for file in rows[0]['manifest']['files']}
+            self.assertTrue(any(path.startswith('src/') for path in selected))
+            self.assertNotIn('target/asset.bin', selected)
+            self.assertNotIn('sibling.txt', selected)
+
     def test_failed_refresh_reports_stale_across_restart_and_batch(self):
         self.require_debug_faults()
         old = self.cli('index')[1]['revision']
@@ -89,6 +168,87 @@ class WorktreeIndex(MockProductHarness):
         saved_page = json.loads(self.cli('call-sites', '--cursor', cursor, raw=True))
         self.assertTrue(saved_page['delivery']['context']['stale'])
         self.assertEqual(saved_page['result']['revision'], old)
+
+    def test_timer_schedules_two_worktrees_and_keeps_daemon_resident(self):
+        another = self.root / 'another'
+        shutil.copytree(self.project, another)
+        first = self.project
+        self.cli('index')
+        self.stop()
+        (self.home / 'config.toml').write_text(
+            'schema_version=1\nkind="user"\n[daemon]\nidle_timeout_seconds=1\n' +
+            ''.join('[[daemon.index_refresh]]\nproject=' + json.dumps(str(path)) +
+                    '\ninterval_seconds=2\n' for path in (first, another))
+        )
+        self.start('pause:before_publish')
+
+        def jobs():
+            with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+                return [json.loads(row[0]) for row in db.execute(
+                    "SELECT request FROM tasks WHERE request_id LIKE 'periodic-index_%'"
+                )]
+
+        paused = self.home / 'test-fault-reached'
+        # Hold a manual refresh while the timer checks both worktrees.
+        self.cli('index', '--full', '--background')
+        try:
+            self.wait_until(paused.exists, 'manual refresh ready to publish')
+            for reason in ('refresh_in_progress', 'unindexed'):
+                self.wait_until(lambda: self.refresh_skipped(reason), reason)
+            self.assertIsNone(self.daemon.poll())
+            self.assertEqual(jobs(), [])
+        finally:
+            (self.home / 'test-fault-release').write_text('release')
+        self.project = another
+        self.cli('index')
+        deadline = time.monotonic() + 10
+        while len({job['project'] for job in jobs()}) < 2:
+            self.assertLess(time.monotonic(), deadline, self.daemon_log())
+            time.sleep(.05)
+        self.cli('daemon', 'stop')
+        self.daemon.wait(timeout=10)
+        self.stop()
+        self.start()
+        self.cli('overview')
+
+    def test_refresh_waits_for_retired_query_lease(self):
+        old = self.cli('index')[1]['revision']
+        self.stop()
+        (self.home/'config.toml').write_text(
+            'schema_version=1\nkind="user"\n[[daemon.index_refresh]]\n'
+            f'project={json.dumps(str(self.project))}\ninterval_seconds=2\n')
+        self.start('pause:query_batch_bound')
+        plan = self.root/'batch.json'
+        plan.write_text(json.dumps({'branches': [
+            {'name': 'read', 'operation': 'resolve', 'selector': 'greet'},
+        ]}))
+        argv = [str(BIN/'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
+                'query-batch', str(plan)]
+        with subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            try:
+                self.wait_until((self.home/'test-fault-reached').exists, 'batch acquired its lease')
+                self.state('edited')
+                active = self.cli('index', '--full')[1]['revision']
+                self.assertNotEqual(active, old)
+                self.wait_until(lambda: self.refresh_skipped('retired_pending'), 'refresh skips the pinned generation')
+                self.assertTrue((self.home/'revisions'/old/'facts.db').is_file())
+            finally:
+                (self.home/'test-fault-release').touch()
+                stdout, stderr = proc.communicate(timeout=10)
+            self.assertEqual(proc.returncode, 0, stderr)
+            self.assertEqual(json.loads(stdout)['revision'], old)
+        self.assert_reclaimed(old)
+
+        observed = []
+
+        def refreshed():
+            with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
+                tasks = db.execute("SELECT result FROM tasks WHERE state='terminal' AND request_id LIKE 'periodic-index_%'")
+                observed[:] = [json.loads(body) for (body,) in tasks if body]
+                return any(result['publication'] in ('published', 'retained') for result in observed)
+
+        self.wait_until(refreshed, lambda: f'timer resumes after lease release: {observed}')
+
 
 
 class PeriodicIndex(RustHarness):

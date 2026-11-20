@@ -93,6 +93,7 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 | 批次与结果 | `branch_end` 独立记录起止、错误码及分支。`delivery_encode`、`persist_events` 和终态记录交付过程。批次各分支按真实重叠区间对照。 |
 | 图库与源码 | `connection_pool` 记录命中、打开、归还或关闭。`source_metrics` 记录应用读取字节、SHA-256 次数、位置表准备和缓存命中。 |
 | 后台工作 | 捕获、分析、候选、`publication` 及 `gc` 的时间区间。发布记录另含协调锁与提交点。`worker_attempt` 记录后端、尝试编号和采样进程组 RSS。 |
+| 周期刷新 | `index_refresh_submitted` 关联任务，`index_refresh_skipped` 给出跳过原因。`index_refresh_prepare` 记录准备耗时，`index_input_changed` 关联已确认落后的 revision。任务终态的 `trigger` 区分 `periodic` 和 `manual`。 |
 
 `utc_ms` 用于按记录时间过滤。同机单次采集的 `start_ns`、`end_ns` 可对齐并发，`elapsed_us` 用于阶段分布。同步阶段在同一线程上采样时才有 `cpu_ns`。进程组 RSS 峰值来自 worker 启动以来的采样。物理磁盘 I/O 和 OS 调度等待当前为 `null`。应用层读取与图流队列分别计量。
 

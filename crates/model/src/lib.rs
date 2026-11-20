@@ -227,6 +227,16 @@ pub struct Manifest {
     pub files: Vec<SourceUnit>,
 }
 impl Manifest {
+    pub fn same_captured_inputs(&self, other: &Self) -> bool {
+        self.files
+            .iter()
+            .filter(|file| file.scope != "PREPARATION")
+            .eq(other
+                .files
+                .iter()
+                .filter(|file| file.scope != "PREPARATION"))
+    }
+
     pub fn id(&self) -> String {
         digest(self)
     }
@@ -794,11 +804,39 @@ impl TaskResult {
         r
     }
 }
+/// Frozen observations used by a refresh to prove that an active graph is stale.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum InputWitness {
+    File {
+        path: String,
+        sha256: String,
+    },
+    Directory {
+        path: String,
+        entries: String,
+    },
+    Entry {
+        path: String,
+        expected: Option<String>,
+    },
+    Link {
+        path: String,
+        target: String,
+    },
+    PythonInventory {
+        path: String,
+        files: String,
+    },
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IndexSource {
     pub capture_policy: String,
     pub git_ref: Option<String>,
     pub git_commit: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<InputWitness>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -55,7 +55,7 @@ PY_MANIFEST
 
 (cd "$package_dir" && {
   shasum -a 256 bin/* modules/* manifest.json README.md
-  find fixtures -type f -print | LC_ALL=C sort | while IFS= read -r fixture; do
+  find fixtures docs -type f -print | LC_ALL=C sort | while IFS= read -r fixture; do
     shasum -a 256 "$fixture"
   done
 } > SHA256SUMS)

@@ -10,6 +10,9 @@ pub(crate) trait InputReader {
     }
     fn leave_unit(&self) {}
     fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>>;
+    fn preparation(&self, root: &Path, logical: &str, limit: usize) -> Result<Vec<u8>> {
+        self.read(&inputs::checked_path(root, logical)?, limit)
+    }
     /// Identity-only external controls must never enter the captured content store.
     fn identity(&self, path: &Path, limit: usize) -> Result<String>;
 }
@@ -34,6 +37,9 @@ impl InputReader for std::cell::RefCell<capture::CaptureReader> {
     }
     fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>> {
         self.borrow_mut().read(path, limit)
+    }
+    fn preparation(&self, root: &Path, logical: &str, limit: usize) -> Result<Vec<u8>> {
+        self.borrow_mut().read_preparation(root, logical, limit)
     }
     fn identity(&self, path: &Path, limit: usize) -> Result<String> {
         let mut reader = self.borrow_mut();

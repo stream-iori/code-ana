@@ -141,7 +141,9 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         _,recovered=case.cli('index','--full',timeout=150)
         assert recovered['publication']=='published',recovered
         assert recovered['revision']!=good,recovered
-        assert case.cli('overview','--revision',good)[1]['revision']==good
+        assert case.cli('overview')[1]['revision']==recovered['revision']
+        assert case.cli('overview','--revision',good,code=1)[1]['code']=='REVISION_NOT_FOUND'
+        case.assert_reclaimed(good)
         assert case.cli('resolve','App')[0]
         resources=case.cli('report',recovered['report'])[0][0]['analysis_resources']['coordinator']
         assert resources['complete'],resources

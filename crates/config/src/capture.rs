@@ -2,7 +2,9 @@
 use super::*;
 mod blob;
 pub use blob::CapturedBlob;
+mod freshness;
 mod java;
+pub use freshness::{inputs_changed, python_inventory_changed};
 mod reader;
 pub use reader::{
     CaptureReader, DeclaredLink, EntryKind, FileIdentity, ResolutionObservation, SealedCapture,
@@ -157,6 +159,7 @@ struct CaptureSelection<'a> {
     text_include: globset::GlobSet,
     text_search: bool,
     files_only: bool,
+    historical: bool,
     started: std::time::Instant,
     deadline: std::time::Duration,
 }
@@ -167,6 +170,27 @@ struct CaptureAccumulator {
     scanned: usize,
     spool: std::sync::Arc<tempfile::TempDir>,
 }
+/// Read only the policy needed before the rest of a Git tree exists.
+pub fn git_staging_policy(config: &Path) -> Result<(u64, impl Fn(&str) -> bool + use<>)> {
+    let bytes = bounded_read(config, 1 << 20)?;
+    let mut config = parse_project(std::str::from_utf8(&bytes)?)?;
+    resolution::resolve_common(&mut config)?;
+    resolution::validate_index_resources(&config.resources.index)?;
+    let scan = &config.scan;
+    let includes = glob(&scan.include)?;
+    let excludes = glob(&scan.exclude)?;
+    let text_only = glob(&scan.text_only)?;
+    let budget = config.resources.index.host_scratch_bytes.unwrap_or(2 << 30);
+    Ok((budget, move |path: &str| {
+        !path
+            .split('/')
+            .any(|part| matches!(part, ".git" | "target" | "node_modules" | ".code-ana"))
+            && includes.is_match(path)
+            && !excludes.is_match(path)
+            && !text_only.is_match(path)
+    }))
+}
+
 fn capture_workspace(
     policy: &CaptureSelection<'_>,
     accumulator: &mut CaptureAccumulator,
@@ -190,26 +214,30 @@ fn capture_workspace(
         spool,
         ..
     } = accumulator;
-    let ignored_output = git(
-        root,
-        &[
-            "ls-files",
-            "--others",
-            "--ignored",
-            "--exclude-standard",
-            "-z",
-        ],
-    );
-    let in_git = git(root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
-    ensure!(
-        !in_git || ignored_output.is_some(),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::GitIgnoredEnumerationFailed, "")
-    );
-    let ignored: BTreeSet<String> = ignored_output
-        .unwrap_or_default()
-        .split('\0')
-        .map(str::to_owned)
-        .collect();
+    let ignored: BTreeSet<String> = if policy.historical {
+        BTreeSet::new()
+    } else {
+        let ignored_output = git(
+            root,
+            &[
+                "ls-files",
+                "--others",
+                "--ignored",
+                "--exclude-standard",
+                "-z",
+            ],
+        );
+        let in_git = git(root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
+        ensure!(
+            !in_git || ignored_output.is_some(),
+            DomainError::new(ErrorCode::GitIgnoredEnumerationFailed, "")
+        );
+        ignored_output
+            .unwrap_or_default()
+            .split('\0')
+            .map(str::to_owned)
+            .collect()
+    };
     let include_ignored = glob(&c.versions.capture.include_ignored)?;
     for entry in walkdir::WalkDir::new(root)
         .follow_links(false)
@@ -342,10 +370,10 @@ fn capture_workspace(
 pub type CaptureCancellation = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub fn capture(root: &Path, request: &Request) -> Result<Capture> {
-    capture_metered(root, request, None, None)
+    capture_metered(root, request, None, None, None)
 }
 pub fn capture_query(root: &Path, request: &Request, budget: &ResourceBudget) -> Result<Capture> {
-    capture_metered(root, request, Some(budget), None)
+    capture_metered(root, request, Some(budget), None, None)
 }
 pub fn capture_controlled(
     root: &Path,
@@ -353,13 +381,23 @@ pub fn capture_controlled(
     budget: Option<&ResourceBudget>,
     cancelled: CaptureCancellation,
 ) -> Result<Capture> {
-    capture_metered(root, request, budget, Some(cancelled))
+    capture_metered(root, request, budget, Some(cancelled), None)
 }
+pub fn capture_with_preparation(
+    root: &Path,
+    request: &Request,
+    private: &inputs::PrivateInputs,
+    cancelled: CaptureCancellation,
+) -> Result<Capture> {
+    capture_metered(root, request, None, Some(cancelled), Some(private))
+}
+
 fn capture_metered(
     root: &Path,
     request: &Request,
     budget: Option<&ResourceBudget>,
     cancelled: Option<CaptureCancellation>,
+    private: Option<&inputs::PrivateInputs>,
 ) -> Result<Capture> {
     if let Some(cancelled) = &cancelled {
         ensure!(!cancelled(), DomainError::new(ErrorCode::Cancelled, ""));
@@ -371,7 +409,10 @@ fn capture_metered(
         request.deadline_seconds.min(MAX_TASK_DEADLINE_SECONDS)
     });
     let root = root.canonicalize()?;
-    let text_search = request.operation == codeana_model::Operation::SearchText;
+    let text_search = request.operation == Operation::SearchText;
+    let historical = request.operation == Operation::Snapshot
+        && !request.target.is_empty()
+        && request.target != "WORKTREE";
     let files_only = text_search
         || (request.operation == codeana_model::Operation::Snapshot && request.name != "analysis");
     let spool = std::sync::Arc::new(
@@ -387,6 +428,9 @@ fn capture_metered(
         budget.cloned(),
         cancelled,
     )?);
+    if let Some(private) = private {
+        reader.borrow_mut().use_private(private);
+    }
     let effective = if files_only {
         resolution::resolve_using(&root, request, false, &reader)?
     } else {
@@ -412,6 +456,7 @@ fn capture_metered(
         text_include,
         text_search,
         files_only,
+        historical,
         started,
         deadline,
     };
@@ -424,7 +469,7 @@ fn capture_metered(
     };
     capture_workspace(&policy, &mut accumulator)?;
     let plans = if !files_only {
-        views::unit_plans(&effective)?
+        views::unit_plans(&effective, &root)?
     } else {
         vec![]
     };
@@ -471,7 +516,10 @@ fn capture_metered(
             },
         )?;
     }
-    if !files_only && let Some(preparation) = &c.inputs {
+    if !files_only
+        && private.is_none()
+        && let Some(preparation) = &c.inputs
+    {
         let path = &preparation.manifest;
         ensure!(!excludes.is_match(path), "CONTROL_INPUT_EXCLUDED: {path}");
         let bytes = reader.borrow_mut().read(&root.join(path), 32 << 20)?;
@@ -532,7 +580,10 @@ fn capture_metered(
     }
     // These bytes authenticate preparation, not compiler semantics. Parsed native
     // metadata and every real control/source remain in the semantic profile/view.
-    if !files_only && let Some(preparation) = &c.inputs {
+    if !files_only
+        && private.is_none()
+        && let Some(preparation) = &c.inputs
+    {
         let integrity_paths = std::iter::once(preparation.manifest.as_str())
             .chain(effective.input_units.iter().flat_map(|unit| {
                 unit.prepared
@@ -599,10 +650,20 @@ fn capture_metered(
         );
     }
     let observations = observation_index.all();
-    let (project, checkout) = identity(&root);
+    let (project, checkout) = if historical {
+        let path = root.to_string_lossy();
+        (key("project", &[&path]), key("checkout", &[&path]))
+    } else {
+        identity(&root)
+    };
     let target = codeana_model::worktree_target(&project, &checkout);
     let mut index_source = codeana_model::IndexSource {
         capture_policy: effective.capture_digest.clone(),
+        inputs: if request.operation == Operation::Index {
+            freshness::witnesses(&root, &effective, &manifest, &observations)
+        } else {
+            Vec::new()
+        },
         ..Default::default()
     };
     if request.operation == codeana_model::Operation::Index
@@ -614,6 +675,8 @@ fn capture_metered(
         }
     }
     Ok(Capture {
+        automatically_prepared: private.is_some(),
+        source_tree: None,
         index_source,
         scope: CaptureScope::Task,
         root,

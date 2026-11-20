@@ -65,6 +65,7 @@ DOCS
 cp -R tests/fixtures/java-native/base "$package_dir/fixtures/"
 cp -R tests/fixtures/java-native/java17 "$package_dir/fixtures/"
 cp -R lang-java-adaptor/fixtures/comment-indexing "$package_dir/fixtures/"
+cp -R fixtures/rust "$package_dir/fixtures/"
 python3 - "$package_dir" <<'PY'
 import hashlib,json,pathlib,sys
 root=pathlib.Path(sys.argv[1])

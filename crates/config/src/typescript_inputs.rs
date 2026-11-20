@@ -74,12 +74,7 @@ fn read_inventory(
     reader: &dyn InputReader,
 ) -> Result<(Vec<u8>, Inputs)> {
     ensure!(safe_path(path), "TYPESCRIPT_MANIFEST_PATH");
-    let file = project.join(path);
-    ensure!(
-        !file.is_symlink() && file.canonicalize()?.starts_with(project),
-        "TYPESCRIPT_MANIFEST_PATH"
-    );
-    let bytes = reader.read(&file, 32 << 20)?;
+    let bytes = reader.preparation(project, path, 32 << 20)?;
     let inputs: Inputs = serde_json::from_slice(&bytes)?;
     inputs.validate().map_err(anyhow::Error::msg)?;
     Ok((bytes, inputs))
@@ -100,7 +95,7 @@ pub(crate) fn discover_using(
     let mut inventories = manifest_paths(config).into_iter();
     let first = inventories
         .next()
-        .context("TYPESCRIPT_INPUTS_REQUIRED: run explicit input preparation")?;
+        .context(PreparationRequired::new("TYPESCRIPT_INPUTS_REQUIRED"))?;
     let (_, inputs) = read_inventory(project, first, reader)?;
     let identity = inputs.semantic_digest();
     for path in inventories {
@@ -126,7 +121,7 @@ pub(crate) fn discover_using(
         ensure!(
             Path::new(&context.root).starts_with(project)
                 && Path::new(&context.config_path).starts_with(project),
-            "TYPESCRIPT_PROJECT_ROOT"
+            PreparationRequired::new("TYPESCRIPT_PROJECT_ROOT")
         );
         ensure!(
             context
@@ -229,20 +224,22 @@ pub(super) fn capture(
             current.semantic_digest() == inputs.semantic_digest(),
             "TYPESCRIPT_MANIFEST_CHANGED"
         );
-        add_captured(
-            manifest,
-            blobs,
-            total,
-            spool,
-            descriptor.into(),
-            bytes,
-            (
-                String::new(),
-                "PREPARATION".into(),
-                String::new(),
-                String::new(),
-            ),
-        )?;
+        if !reader.borrow().private_preparation() {
+            add_captured(
+                manifest,
+                blobs,
+                total,
+                spool,
+                descriptor.into(),
+                bytes,
+                (
+                    String::new(),
+                    "PREPARATION".into(),
+                    String::new(),
+                    String::new(),
+                ),
+            )?;
+        }
     }
     let dependencies = discovery
         .dependency_roots
@@ -287,7 +284,10 @@ pub(super) fn capture(
                 .borrow_mut()
                 .case_sensitive(Path::new(&context.config_path))?
                 == context.case_sensitive,
-            "TYPESCRIPT_CASE_RULES_STALE"
+            PreparationRequired::at(
+                "TYPESCRIPT_CASE_RULES_STALE",
+                Path::new(&context.config_path)
+            )
         );
         for link in &context.links {
             ensure!(
@@ -326,8 +326,7 @@ pub(super) fn capture(
             }
             ensure!(
                 reader.borrow_mut().entry_kind(path)? == Some(EntryKind::Directory),
-                "TYPESCRIPT_DIRECTORY_STALE: {}",
-                path.display()
+                PreparationRequired::at("TYPESCRIPT_DIRECTORY_STALE", path)
             );
             if inside && !context.case_sensitive {
                 validate_spelling(reader, path, project, &dependencies)?;
@@ -349,7 +348,7 @@ pub(super) fn capture(
                         let target = reader.borrow_mut().entry_kind(&path.join(&name))?;
                         ensure!(
                             matches!(target, Some(EntryKind::File | EntryKind::Directory)),
-                            "TYPESCRIPT_DIRECTORY_STALE"
+                            PreparationRequired::at("TYPESCRIPT_DIRECTORY_STALE", path)
                         );
                         target == Some(EntryKind::Directory)
                     } else {
@@ -374,8 +373,7 @@ pub(super) fn capture(
                             .iter()
                             .collect::<BTreeSet<_>>()
                             .into_iter()),
-                    "TYPESCRIPT_DIRECTORY_STALE: {}",
-                    path.display()
+                    PreparationRequired::at("TYPESCRIPT_DIRECTORY_STALE", path)
                 );
             }
         }
@@ -396,8 +394,7 @@ pub(super) fn capture(
             };
             ensure!(
                 actual != Some(wanted),
-                "TYPESCRIPT_MISSING_LOOKUP_STALE: {}",
-                path.display()
+                PreparationRequired::at("TYPESCRIPT_MISSING_LOOKUP_STALE", path)
             );
         }
         for file in &context.files {
@@ -416,8 +413,7 @@ pub(super) fn capture(
             let (blob, digest, size) = reader.borrow_mut().file(path, 32 << 20)?;
             ensure!(
                 digest == file.sha256 && size as u64 == file.bytes,
-                "TYPESCRIPT_INPUT_STALE: {}",
-                path.display()
+                PreparationRequired::at("TYPESCRIPT_INPUT_STALE", path)
             );
             capture::registry::retain_blob(blobs, total, digest.clone(), blob, size)?;
             let publish = file.role == FileRole::Publish;

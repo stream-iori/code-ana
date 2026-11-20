@@ -27,6 +27,18 @@ smoke:
 check-docs:
   python3 scripts/check-docs.py
 
+test-fast evidence:
+  python3 tests/local_test_gate.py fast {{quote(evidence)}}
+
+test-pr base evidence:
+  python3 tests/local_test_gate.py pr {{quote(base)}} {{quote(evidence)}}
+
+test-full evidence:
+  python3 tests/local_test_gate.py full {{quote(evidence)}}
+
+test-release evidence rust_package python_package ts_package java_sdk:
+  python3 tests/local_test_gate.py release {{quote(evidence)}} {{quote(rust_package)}} {{quote(python_package)}} {{quote(ts_package)}} {{quote(java_sdk)}}
+
 # Rust product checks; no JDK required.
 check-architecture:
   python3 scripts/check-architecture.py
@@ -66,6 +78,12 @@ demo-rust:
 
 package-rust:
   ./scripts/package-rust.sh
+
+# Installed Native Java 8/17, Python and JS/TS SDKs are required.
+test-git-history:
+  cargo build --workspace --locked
+  ./scripts/build-python.sh
+  CODEANA_JAVA_BACKEND=native python3 tests/git_history_e2e.py
 
 # Java bridge and model checks use SDKMAN Java 8 and the pinned GraalVM 25.
 test-java:

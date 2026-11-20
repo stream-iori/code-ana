@@ -217,17 +217,20 @@ def prepare(request):
                     roots.append(dict(id=root_id, path=relative, publish=True, module=owner, files=files))
                 selected.append(root_id)
             per_entry[name][scope] = selected
-    for index, value in enumerate(options[0].get('dependency_roots', [])):
-        path = pathlib.Path(value)
-        if not path.is_absolute():
+    for value in options[0].get('dependency_roots', []):
+        declared = pathlib.Path(value)
+        path = declared
+        if not declared.is_absolute():
             path = project / path
         if not path.exists():
             gaps.append('PYTHON_DEPENDENCY_ROOT_MISSING')
             continue
         if path.is_symlink():
             raise ValueError('PYTHON_ROOT_SYMLINK')
-        roots.append(dict(id='dependency-'+hashlib.sha256(str(path).encode()).hexdigest()[:20],
-                          path=str(path.resolve()), publish=False, files=inventory(path)))
+        real = path.resolve()
+        logical = real.relative_to(project).as_posix() if not declared.is_absolute() and real.is_relative_to(project) else str(real)
+        roots.append(dict(id='dependency-'+hashlib.sha256(logical.encode()).hexdigest()[:20],
+                          path=logical, publish=False, files=inventory(path)))
     contexts = []
     for scope in scopes:
         published = list(dict.fromkeys(r for name in members for r in per_entry[name][scope]))

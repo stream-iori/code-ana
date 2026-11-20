@@ -1535,9 +1535,10 @@ mod tests {
             "-c",
             "import time; print('CODEANA_MAVEN_INPUTS_READY:nonce',flush=True); time.sleep(30)",
         ]);
-        let mut session = Session::start(&mut command, "nonce", 1).unwrap();
+        let mut session = Session::start(&mut command, "nonce", 15).unwrap();
         let cancel = AtomicBool::new(false);
         session.ready(&cancel).unwrap();
+        session.deadline = Instant::now();
         assert!(
             session
                 .classpath_ready(0, &cancel)

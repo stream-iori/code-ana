@@ -1,0 +1,327 @@
+# Stable requirements checked independently of test discovery.
+[[scenario]]
+id = "query-two-parallel-ordered"
+group = "rust"
+level = "integration"
+selector = "query_batch::scheduling_tests::two_branches_run_in_parallel_and_results_keep_request_order"
+
+[[scenario]]
+id = "query-panic-drains-peers"
+group = "rust"
+level = "integration"
+selector = "query_batch::scheduling_tests::panicking_branch_cancels_and_joins_its_peer"
+
+[[scenario]]
+id = "refresh-structural-proof"
+group = "rust"
+level = "unit"
+selector = "capture::freshness::tests::structural_witnesses_distinguish_changes_from_incomplete_proof"
+
+[[scenario]]
+id = "refresh-first-tick-and-backlog"
+group = "rust"
+level = "unit"
+selector = "refresh_tests::timer_waits_one_interval_and_skips_missed_checks"
+
+[[scenario]]
+id = "process-cancellation-reaps"
+group = "rust"
+level = "integration"
+selector = "input_process::tests::cancellation_reaps_the_metadata_process_group"
+
+[[scenario]]
+id = "maven-timeout-after-metadata"
+group = "rust"
+level = "integration"
+selector = "maven_inputs::tests::timeout_after_metadata_never_becomes_source_only"
+
+[[scenario]]
+id = "short-query-under-publish"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_analysis_saturation_preserves_query_and_idempotency"
+
+[[scenario]]
+id = "short-query-no-catalog-writes"
+group = "fast"
+level = "integration"
+selector = "cli_contract_e2e.CliContract.test_direct_query_bypasses_the_catalog_writer_and_background_is_replayable"
+
+[[scenario]]
+id = "batch-holds-revision"
+group = "fast"
+level = "integration"
+selector = "query_batch_e2e.QueryBatch.test_runtime_uses_pinned_revision_across_publication_and_gc"
+
+[[scenario]]
+id = "batch-partial"
+group = "fast"
+level = "integration"
+selector = "query_batch_e2e.QueryBatch.test_limited_branch_keeps_the_other_branches_and_evidence"
+
+[[scenario]]
+id = "publication-before-commit"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_cancel_before_commit_retains_head"
+
+[[scenario]]
+id = "publication-after-commit"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_cancel_after_commit_reports_publication"
+
+[[scenario]]
+id = "publication-ack-failure"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_report_write_failure_after_publication"
+
+[[scenario]]
+id = "history-diff-keeps-both-revisions"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_diff_keeps_both_graphs_until_its_reader_finishes"
+
+[[scenario]]
+id = "refresh-stale-restart"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_failed_refresh_reports_stale_across_restart_and_batch"
+
+[[scenario]]
+id = "refresh-timer-manual-collision"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_timer_schedules_two_worktrees_and_keeps_daemon_resident"
+
+[[scenario]]
+id = "refresh-waits-for-retired-lease"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_refresh_waits_for_retired_query_lease"
+
+[[scenario]]
+id = "diagnostics-correlate-and-reuse-sqlite"
+group = "fast"
+level = "integration"
+selector = "cli_contract_e2e.CliContract.test_query_trace_links_direct_execution_and_worker_reports_without_selector"
+
+[[scenario]]
+id = "diagnostics-receiver-disconnect"
+group = "fast"
+level = "integration"
+selector = "cli_contract_e2e.CliContract.test_worker_can_publish_after_the_diagnostic_receiver_disconnects"
+
+[[scenario]]
+id = "backend-java8"
+group = "smoke"
+level = "e2e"
+selector = "git_history_e2e.JavaHistory.test_pair"
+backends = ["java"]
+
+[[scenario]]
+id = "backend-java17"
+group = "smoke"
+level = "e2e"
+selector = "git_history_e2e.Java17History.test_pair"
+backends = ["java"]
+
+[[scenario]]
+id = "backend-rust"
+group = "smoke"
+level = "e2e"
+selector = "git_history_e2e.RustHistory.test_pair"
+backends = ["rust"]
+
+[[scenario]]
+id = "backend-python"
+group = "smoke"
+level = "e2e"
+selector = "git_history_e2e.PythonHistory.test_pair"
+backends = ["python"]
+
+[[scenario]]
+id = "backend-js-ts"
+group = "smoke"
+level = "e2e"
+selector = "git_history_e2e.TypeScriptHistory.test_pair"
+backends = ["typescript"]
+
+[[scenario]]
+id = "backend-mixed-history"
+group = "smoke"
+level = "e2e"
+selector = "git_history_e2e.MixedHistory.test_prepared_external_and_static_backends_share_each_snapshot"
+backends = ["java", "rust", "python", "typescript"]
+
+[[scenario]]
+id = "refresh-python-inventory"
+group = "full"
+level = "e2e"
+selector = "git_history_e2e.PythonHistory.test_addition_refresh"
+backends = ["python"]
+
+[[scenario]]
+id = "refresh-python-recovery"
+group = "full"
+level = "e2e"
+selector = "git_history_e2e.PythonHistory.test_failed_static_preparation_retries_after_restart"
+backends = ["python"]
+
+[[scenario]]
+id = "refresh-standalone-proof"
+group = "full"
+level = "e2e"
+selector = "git_history_e2e.PythonHistory.test_stale_standalone_manifest"
+backends = ["python"]
+
+[[scenario]]
+id = "refresh-ts-edit"
+group = "full"
+level = "e2e"
+selector = "git_history_e2e.TypeScriptHistory.test_edit_refresh"
+backends = ["typescript"]
+
+[[scenario]]
+id = "mixed-full-delta-equivalence"
+group = "full"
+level = "e2e"
+selector = "multilang_analysis_e2e.OrdinaryMatrix.test_java_rust_python_typescript"
+backends = ["java", "rust", "python", "typescript"]
+
+[[scenario]]
+id = "mixed-unit-quota-recovery"
+group = "full"
+level = "e2e"
+selector = "analysis_resources_e2e.PythonBudget.test_python_rust_failure_keeps_both_published_graphs"
+backends = ["python", "rust"]
+
+[[scenario]]
+id = "ts-broken-gra1"
+group = "full"
+level = "e2e"
+selector = "typescript_faults_e2e.TypeScriptFaults.test_real_fact_archive_truncation_append_and_checksum_corruption_never_commit"
+backends = ["typescript"]
+
+[[scenario]]
+id = "ts-real-cancel-usage"
+group = "full"
+level = "e2e"
+selector = "typescript_faults_e2e.TypeScriptFaults.test_real_go_cancellation_reports_terminal_receipt_or_watermark"
+backends = ["typescript"]
+
+[[scenario]]
+id = "go-cancel-preserves-seed"
+group = "go"
+level = "unit"
+selector = "TestSemanticExtractionKeepsSeedAndReturnsNoPartialFactsOnRefusal"
+backends = ["typescript"]
+platform = "darwin-arm64"
+
+[[scenario]]
+id = "go-cancel-typed-failure"
+group = "go"
+level = "unit"
+selector = "TestCancellationAndDeadlineHaveDifferentWireFailures"
+backends = ["typescript"]
+platform = "darwin-arm64"
+
+[[scenario]]
+id = "java-g1-host-isolate"
+group = "g1"
+level = "integration"
+selector = "native::bootstrap_tests::real_g1_recreation_returns_error_after_teardown"
+backends = ["java"]
+platform = "darwin-arm64"
+
+[[scenario]]
+id = "java-exclusive-native-crash"
+group = "native-crash"
+level = "e2e"
+selector = "tests/java_native_crash_e2e.py"
+backends = ["java"]
+platform = "darwin-arm64"
+exclusive = true
+
+[[scenario]]
+id = "ts-package-java"
+group = "release-ts"
+level = "e2e"
+selector = "multilang_analysis_e2e.OrdinaryMatrix.test_java_typescript"
+backends = ["java", "typescript"]
+
+[[scenario]]
+id = "ts-package-rust"
+group = "release-ts"
+level = "e2e"
+selector = "multilang_analysis_e2e.OrdinaryMatrix.test_rust_typescript"
+backends = ["rust", "typescript"]
+
+[[scenario]]
+id = "ts-package-python"
+group = "release-ts"
+level = "e2e"
+selector = "multilang_analysis_e2e.OrdinaryMatrix.test_python_typescript"
+backends = ["python", "typescript"]
+
+[[scenario]]
+id = "ts-package-mixed"
+group = "release-ts"
+level = "e2e"
+selector = "multilang_analysis_e2e.OrdinaryMatrix.test_java_rust_python_typescript"
+backends = ["java", "rust", "python", "typescript"]
+
+[[scenario]]
+id = "ts-package-quota"
+group = "release-ts"
+level = "e2e"
+selector = "multilang_analysis_e2e.OrdinaryMatrix.test_four_backend_inherited_quota_retains_head"
+backends = ["java", "rust", "python", "typescript"]
+
+[[scenario]]
+id = "ts-package-prepared"
+group = "release-ts"
+level = "e2e"
+selector = "multilang_analysis_e2e.PreparedTypeScriptMatrix.test_all_backends_share_prepared_units_and_one_publication"
+backends = ["java", "rust", "python", "typescript"]
+
+[[scenario]]
+id = "ts-inputs"
+group = "ts-inputs"
+level = "integration"
+selector = "actual_compiler_inventory_uses_public_capture_without_live_fallback"
+backends = ["typescript"]
+platform = "darwin-arm64"
+
+[[scenario]]
+id = "ts-handoff"
+group = "ts-handoff"
+level = "integration"
+selector = "actual_capture_handoff_survives_deleted_live_inputs"
+backends = ["typescript"]
+platform = "darwin-arm64"
+
+[[scenario]]
+id = "ts-resolution"
+group = "ts-resolution"
+level = "integration"
+selector = "actual_resolution_inventories_freeze_roles_and_reject_stale_observations"
+backends = ["typescript"]
+platform = "darwin-arm64"
+
+[[scenario]]
+id = "ts-spelling"
+group = "ts-spelling"
+level = "integration"
+selector = "actual_physical_spelling_inventory_is_captured_and_sealed"
+backends = ["typescript"]
+platform = "darwin-arm64"
+
+[[scenario]]
+id = "ts-graph"
+group = "ts-graph"
+level = "integration"
+selector = "actual_typescript_archive_publishes_and_queries_real_declarations_and_calls"
+backends = ["typescript"]
+platform = "darwin-arm64"

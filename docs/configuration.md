@@ -59,7 +59,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `toolchains.<alias>.language` | 已知语言 ID，别名匹配时检查语言一致 |
 | `toolchains.<alias>.home` | 已安装工具链的绝对根目录；解析后记录实际版本/产物身份，而不只记录路径 |
 
-周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新已有索引，跳过已有刷新任务的工作区。持续后台运行可把 `daemon.idle_timeout_seconds` 设为 0。
+周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新已有索引，跳过已有刷新任务的工作区。配置周期刷新后 daemon 保持驻留。空闲退出适用于未配置周期刷新的 daemon。Python 和 JS/TS 的声明式 `[[inputs.entries]]` 清单缺失或过期时，daemon 在任务内静态准备。独立 `discovery.inputs_manifest` 由用户重新导出。
 
 ```toml
 [[daemon.index_refresh]]

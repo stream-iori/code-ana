@@ -36,8 +36,8 @@ impl Store {
         let tx = c.transaction()?;
         for r in revisions {
             let exists: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM revisions WHERE id=?)",
-                [r],
+                "SELECT EXISTS(SELECT 1 FROM revisions WHERE id=? AND project=?)",
+                params![r, project],
                 |row| row.get(0),
             )?;
             ensure!(exists, DomainError::new(ErrorCode::RevisionNotFound, ""));
@@ -47,12 +47,18 @@ impl Store {
             params![kind, id, project, json(value)?],
         )?;
         if kind == "snapshot" {
-            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND r.project=?",
+            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND f.project=?",
                 params![id, project])?;
         }
-        tx.execute("DELETE FROM refs WHERE kind=? AND id=? AND revision IN (SELECT id FROM revisions WHERE project=?)", params![kind, id, project])?;
+        tx.execute(
+            "DELETE FROM refs WHERE kind=? AND id=? AND project=?",
+            params![kind, id, project],
+        )?;
         for r in revisions {
-            tx.execute("INSERT INTO refs VALUES(?,?,?)", params![kind, id, r])?;
+            tx.execute(
+                "INSERT INTO refs VALUES(?,?,?,?)",
+                params![kind, id, project, r],
+            )?;
         }
         tx.commit()?;
         #[derive(serde::Deserialize)]
@@ -136,10 +142,13 @@ impl Store {
             codeana_model::DomainError::new(codeana_model::ErrorCode::ObjectNotFound, "")
         );
         if kind == "snapshot" {
-            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND r.project=?",
+            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND f.project=?",
                 params![id, project])?;
         }
-        tx.execute("DELETE FROM refs WHERE kind=? AND id=? AND revision IN (SELECT id FROM revisions WHERE project=?)", params![kind, id, project])?;
+        tx.execute(
+            "DELETE FROM refs WHERE kind=? AND id=? AND project=?",
+            params![kind, id, project],
+        )?;
         tx.commit()?;
         if kind == "page" {
             self.remove_page(id)?;

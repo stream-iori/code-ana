@@ -31,6 +31,7 @@ impl TaskControl {
 struct Submission {
     id: TaskId,
     root: PathBuf,
+    periodic: bool,
     project: String,
     request: Request,
     command: TaskCommand,
@@ -40,7 +41,7 @@ struct Submission {
 }
 
 enum Registration {
-    Skipped,
+    Skipped(&'static str),
     Existing(TaskId),
     New(Box<Submission>),
 }
@@ -87,7 +88,15 @@ impl TaskRunner {
         })
         .await??;
         let submission = match registered {
-            Registration::Skipped => return Ok(None),
+            Registration::Skipped(reason) => {
+                trace.event(
+                    "index_refresh_skipped",
+                    None,
+                    started,
+                    serde_json::json!({"reason": reason}),
+                );
+                return Ok(None);
+            }
             Registration::Existing(id) => {
                 if diagnostics::detailed() {
                     trace.task(id.as_str()).event(
@@ -176,13 +185,14 @@ impl TaskRunner {
                 .to_str()
                 .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
             let Some((project, checkout)) = runtime.store.known_project_path(normalized)? else {
-                return Ok(Registration::Skipped);
+                return Ok(Registration::Skipped("unindexed"));
             };
             let target = worktree_target(&project, &checkout);
-            if runtime.store.head(&target)?.is_empty()
-                || runtime.store.has_retired_index(&target)?
-            {
-                return Ok(Registration::Skipped);
+            if runtime.store.head(&target)?.is_empty() {
+                return Ok(Registration::Skipped("unindexed"));
+            }
+            if runtime.store.has_retired_index(&target)? {
+                return Ok(Registration::Skipped("retired_pending"));
             }
         }
         runtime.touch();
@@ -192,6 +202,16 @@ impl TaskRunner {
         );
         let (root, project) = bind_request(runtime, &mut req)?;
         let admission = runtime.submissions.lock().unwrap();
+        if periodic {
+            let (_, checkout) = runtime.store.project_path(&req.project)?;
+            if runtime
+                .store
+                .head(&worktree_target(&project, &checkout))?
+                .is_empty()
+            {
+                return Ok(Registration::Skipped("unindexed"));
+            }
+        }
         if periodic
             && runtime
                 .jobs
@@ -200,7 +220,7 @@ impl TaskRunner {
                 .values()
                 .any(|job| job.refresh_root.as_ref() == Some(&root))
         {
-            return Ok(Registration::Skipped);
+            return Ok(Registration::Skipped("refresh_in_progress"));
         }
         if let Some(id) = runtime.tasks.find(&req)? {
             return Ok(Registration::Existing(id));
@@ -267,6 +287,7 @@ impl TaskRunner {
         Ok(Registration::New(Box::new(Submission {
             id,
             root,
+            periodic,
             project,
             request: req,
             command,
@@ -339,8 +360,10 @@ impl TaskRunner {
         submission.job.trace.phase("capture_queue", waiting);
         let root = submission.root.clone();
         let req = req.clone();
-        let home = runtime.store.home.clone();
+        let store = runtime.store.clone();
+        let home = store.home.clone();
         let job = submission.job.clone();
+        let periodic = submission.periodic;
         if submission.command.requires_analysis() {
             job.control.phase(&job.trace, Some("capture"));
         }
@@ -354,6 +377,9 @@ impl TaskRunner {
                         !token.is_cancelled(),
                         DomainError::new(ErrorCode::Cancelled, "")
                     );
+                    if req.operation == Operation::Index {
+                        return capture_worktree(&store, &root, &req, &token, periodic);
+                    }
                     codeana_config::capture_controlled(
                         &root,
                         &req,
@@ -384,6 +410,7 @@ impl TaskRunner {
         let Submission {
             id: task,
             request: req,
+            periodic,
             job,
             admission: _admission,
             _activity,
@@ -464,6 +491,7 @@ impl TaskRunner {
         trace.terminal(job.started, outcome, code, serde_json::json!({
             "exit_code": result.exit_code,
             "persisted": persisted.is_ok(), "publication": result.publication,
+            "trigger": if periodic {"periodic"} else {"manual"},
             "enumeration": result.output.evidence.enumeration, "semantic": result.output.evidence.semantic,
             "limits": result.output.evidence.limits,
         }));
@@ -892,6 +920,86 @@ pub(super) async fn direct_query(
     })
 }
 
+fn capture_worktree(
+    store: &Store,
+    root: &Path,
+    request: &Request,
+    token: &CancellationToken,
+    periodic: bool,
+) -> Result<Capture> {
+    let deadline = Instant::now() + task_duration(request);
+    let cancel = crate::inputs::cancellation(token, deadline);
+    let (project, checkout) = store.project_path(&request.project)?;
+    let target = worktree_target(&project, &checkout);
+    let head = store.head(&target)?;
+    let captured = codeana_config::capture_controlled(root, request, None, cancel.clone());
+    let error = match captured {
+        Ok(capture)
+            if periodic
+                && (codeana_config::python_inventory_changed(&capture, &cancel)
+                    || capture.effective.input_units.iter().any(|unit| {
+                        matches!(
+                            unit.prepared.backend,
+                            AnalysisBackend::Python | AnalysisBackend::TypeScript
+                        ) && (unit.context.is_none()
+                            || unit.prepared.reason.as_deref()
+                                == Some("PYTHON_DEPENDENCY_ROOT_MISSING"))
+                    })) =>
+        {
+            DomainError::new(
+                ErrorCode::BuildInputRequired,
+                "Python file inventory changed; run index --prepare",
+            )
+            .into()
+        }
+        Ok(capture) => return Ok(capture),
+        Err(error) => error,
+    };
+    if token.is_cancelled() {
+        bail!(DomainError::new(ErrorCode::Cancelled, ""));
+    }
+    if Instant::now() >= deadline {
+        bail!(DomainError::new(ErrorCode::Timeout, ""));
+    }
+    let preparation_needed = error
+        .downcast_ref::<codeana_config::PreparationRequired>()
+        .is_some()
+        || error
+            .downcast_ref::<DomainError>()
+            .is_some_and(|error| error.code == ErrorCode::BuildInputRequired)
+        || error
+            .downcast_ref::<std::io::Error>()
+            .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
+    if preparation_needed && !head.is_empty() {
+        let source = store.index_source(&head)?;
+        if codeana_config::inputs_changed(root, &source, &cancel)? {
+            store.set_stale(&target, &head, true)?;
+            diagnostics::current().revision(&head).event(
+                "index_input_changed",
+                None,
+                Clock::start(),
+                serde_json::Value::Null,
+            );
+        }
+    }
+    if preparation_needed && periodic {
+        let prepared = diagnostics::measure("index_refresh_prepare", || {
+            crate::inputs::capture_static(root, request, token, deadline, false)
+        })?;
+        if let Some(capture) = prepared {
+            ensure!(
+                !codeana_config::python_inventory_changed(&capture, &cancel),
+                DomainError::new(
+                    ErrorCode::BuildInputRequired,
+                    "Python inventory changed during static preparation"
+                )
+            );
+            return Ok(capture);
+        }
+    }
+    Err(crate::inputs::preparation_error(error))
+}
+
 fn task_duration(req: &Request) -> Duration {
     Duration::from_secs(if req.deadline_seconds == 0 {
         120
@@ -1036,7 +1144,11 @@ impl TaskService {
             })),
             work_cancel: CancellationToken::new(),
             shutdown: CancellationToken::new(),
-            idle_seconds: user.daemon.idle_timeout_seconds.unwrap_or(600),
+            idle_seconds: if user.daemon.index_refresh.is_empty() {
+                user.daemon.idle_timeout_seconds.unwrap_or(600)
+            } else {
+                0
+            },
         })
     }
     pub(super) fn recover_unfinished(&self) -> Result<()> {

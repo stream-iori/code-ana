@@ -1,6 +1,6 @@
 # 实施与验收
 
-对齐 2026-10-16：先 Java fixture，再冻结真实项目；开发构建、产品回归、真实项目观测与正式验收分开。已执行范围、测量口径及原回执路径见 [当前实现](current-state.md)。
+对齐日期为 2026-11-20。开发构建、产品回归、真实项目观测与正式验收分别记录。已执行范围、测量口径及原回执路径见 [当前实现](current-state.md)。
 
 ## 1. 当前状态
 
@@ -8,7 +8,7 @@
 |---|---|
 | Rust CLI/daemon/gRPC、任务与取消、不可变 revision/CAS | 规模化公平性、内核级资源隔离 |
 | Java 8／17 javac、Java 25 Native/G1、C ABI、NoCode、框架静态图 | 目标 Java 25、Gradle、Linux、完整框架覆盖 |
-| GRA1 行交付、物理 schema 14、逻辑 schema 36、FTS | 当前版本完整语义/来源覆盖验收；过期 raw transport 测试已删除 |
+| GRA1 行交付、紧凑图、单活 catalog、FTS，版本见 [公共契约](contracts.md#现行版本) | 当前版本完整语义和来源覆盖验收 |
 | 查询/pipeline、源码、快照/diff、报告、GC | 跨语言语义 |
 | 冻结 iopengw 单轮观测，逐轮输入和产物见当前实现 | 独占容量/稳定性能承诺；native_accepted/performance_accepted 仍 false |
 | 独立 mock、真实 Rust fixture、一层依赖与过滤/预算回归 | 完整 Rust sysroot/过程宏/动态派发；Linux、稳定性能 |
@@ -16,6 +16,23 @@
 旧版本 complete 回执不能放行新版本。图 fixture 不替代 raw model/AST 门禁；Hello 只证明接入，build-only 只证明构建与其实际运行过的测试。
 
 ## 2. 验证入口与顺序
+
+| 本地入口 | 验证范围 |
+|---|---|
+| `just test-fast EVIDENCE` | 文档、架构、DDL、Rust 单测和集成、mock CLI 以及独立 Rust 后端。无需 JDK。 |
+| `just test-pr BASE EVIDENCE` | 同一快速门禁，加受影响后端、真实历史索引和增量源码覆盖率。`BASE` 是可解析的 Git commit，比较当前工作区（含暂存和未跟踪文件）。公共链路变更跑 Java 8/17、Rust、Python、JS/TS 和混合 fixture。 |
+| `just test-full EVIDENCE` | 先跑 Java fixture，再跑局部及产品门禁、真实后端和 prepared、资源与生命周期、覆盖基线。当前完整环境为 macOS ARM64。 |
+| `just test-release EVIDENCE RUST_PACKAGE PYTHON_PACKAGE TS_PACKAGE JAVA_SDK` | 运行本轮 release 坐标对应的实际包。Java 使用原 Cargo 路径暂存并恢复，JS/TS 组合使用单独 Java SDK。`JAVA_SDK` 指安装后的 Java bundle 根目录。 |
+
+`EVIDENCE` 使用 `target/` 下的新目录。运行前退出使用 `target/debug/codeana-*` 的 daemon 和 worker。同一轮独占共享构建路径，各用例使用独立 home。快速门禁把真实 SDK 专项列为范围排除；完整门禁执行对应 Rust `ignored` 用例。`tests/scenarios.toml` 登记必测 ID，适用用例必须各通过一次。用例发现之外另核对该清单，空套件、缺项、重复、跳过及缺工具都返回非零。
+
+Rust 覆盖率需要 `cargo-llvm-cov` 与当前工具链的 `llvm-tools-preview`。门禁在 `target/coverage-build/` 复用编译缓存，每轮先清除上轮采样。产品测试把带覆盖率的产物装入原 `target/debug/codeana-*` 路径，测试后恢复并核对原产物摘要。
+
+Java 使用固定 GraalVM 25 的 JVM fixture 和 JaCoCo 0.8.14，可用 `CODEANA_JAVA8_HOME`、`CODEANA_JAVA17_HOME` 定位目标 JDK。Go 覆盖率使用固定上游和工具链，可用 `CODEANA_TEST_TS_SOURCE`、`CODEANA_TEST_GO_HOME`、`CODEANA_TEST_PROTOC` 指定本地路径，默认取 `target/ts-facts-tools/`。真实 JS/TS SDK 和 ABI fixture SDK 可通过 `CODEANA_TYPESCRIPT_SDK`、`CODEANA_TEST_TS_FIXTURE_SDK` 指定，完整门禁还需已安装的 Native/G1 Java SDK。
+
+公共 Rust 模块、语言适配器和 Java JVM 生产模块按改动的可执行行卡 90%，Go 按改动命中的块内语句卡 90%。范围与口径定义在测试代码中。报告保留覆盖分子、分母和缺失映射。完整门禁产出各模块基线，产品、分发与 Native 生命周期的通过范围以各自回执为准。
+
+总回执记录命令、产物和 fixture 摘要，以及每个子门禁的日志。发生产品用例失败时保留 CLI 记录、脱敏的 daemon JSONL 和可提取的故障轮廓。按 trace、task 和 attempt 关联原始证据。轮廓格式见 [诊断](modules/operations.md#抽取排查轮廓)。
 
 | 顺序 | 命令 | 验证内容 / 前提 |
 |---|---|---|
@@ -48,7 +65,7 @@ JVM 图产品门禁同样使用原 `target/debug/codeana-*` 路径；新构建�
 | G1 / 取消 / OOM / 真实崩溃 | 每进程一次 isolate；失败换进程，旧 head 保留，所属 javac 回收 |
 | 提交窗口/断连/重复请求 | catalog commit 裁决；发布后故障不伪称未提交，不重复写入 |
 | 普通/历史 source | 普通当前文件 hash 不匹配拒绝；兼容历史图读捕获 blob，无需当前 JDK |
-| 旧 graph schema | 查询/delta 明确要求 index --full；全量成功再切 head，旧文件保留 |
+| 旧 graph schema | 查询/delta 明确要求 index --full；全量成功再切 head，已有读者释放后旧文件可回收 |
 | GC / 报告 | 引用保护；报告失败与 publication 分开 |
 | 输入准备 | index 不运行目标构建/处理器；缺输入给 BuildAdvice；外部准备后重新捕获 |
 

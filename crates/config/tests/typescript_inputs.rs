@@ -392,7 +392,10 @@ fn actual_compiler_inventory_uses_public_capture_without_live_fallback() -> Resu
         .join("../..")
         .canonicalize()?;
     anyhow::ensure!(
-        path.starts_with(repository.join("target/typescript-c-abi")),
+        path.starts_with(repository.join("target"))
+            && path
+                .file_name()
+                .is_some_and(|name| name == "native-inputs.json"),
         "NEW_COMPONENT_FIXTURE_REQUIRED"
     );
     let evidence = path.parent().unwrap();
@@ -423,7 +426,12 @@ fn actual_compiler_inventory_uses_public_capture_without_live_fallback() -> Resu
     )?;
     let mut bodies = std::collections::BTreeMap::new();
     for file in &original.contexts[0].files {
-        bodies.insert(file.sha256.clone(), std::fs::read(&file.path)?);
+        let source = Path::new(&file.path).canonicalize()?;
+        anyhow::ensure!(
+            source.starts_with(&root),
+            "COMPONENT_SOURCE_OUTSIDE_FIXTURE"
+        );
+        bodies.insert(file.sha256.clone(), std::fs::read(source)?);
     }
     let frozen = capture(&root, &Request::default())?;
     assert_eq!(frozen.unit_views.len(), 1);

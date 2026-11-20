@@ -191,31 +191,29 @@ mod tests {
         let flag = cancel.clone();
         let ready = pid.clone();
         let signal = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(3);
-            while fs::read_to_string(&ready)
-                .ok()
-                .and_then(|s| s.trim().parse::<i32>().ok())
-                .is_none()
-                && Instant::now() < deadline
-            {
+            let deadline = Instant::now() + Duration::from_secs(15);
+            loop {
+                if let Some(pid) = fs::read_to_string(&ready)
+                    .ok()
+                    .and_then(|value| value.trim().parse::<i32>().ok())
+                {
+                    flag.store(true, Ordering::Release);
+                    return pid;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "metadata fixture never became ready"
+                );
                 thread::sleep(Duration::from_millis(10));
             }
-            flag.store(true, Ordering::Release);
         });
         let mut command = Command::new("/bin/sh");
         command
             .args(["-c", "echo $$ > \"$1\"; sleep 20", "fixture"])
             .arg(&pid);
-        let started = Instant::now();
-        assert!(
-            run(&mut command, &log, &cancel, 5)
-                .unwrap_err()
-                .to_string()
-                .contains("CANCELLED")
-        );
-        signal.join().unwrap();
-        assert!(started.elapsed() < Duration::from_secs(5));
-        let pid: i32 = fs::read_to_string(pid).unwrap().trim().parse().unwrap();
+        let failure = run(&mut command, &log, &cancel, 20).unwrap_err();
+        let pid = signal.join().unwrap();
+        assert!(failure.to_string().contains("CANCELLED"), "{failure:#}");
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
     #[test]

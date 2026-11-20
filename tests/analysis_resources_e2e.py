@@ -197,7 +197,8 @@ class PythonBudget(BudgetCases, python.PythonLanguage):
             config.write_text(original)
         _, recovered = self.cli('index', '--full', timeout=180)
         self.graph(recovered['revision'])
-        self.assertEqual(self.graph(old), before)
+        self.assertEqual(self.cli('overview')[1]['revision'], recovered['revision'])
+        self.assert_reclaimed(old)
 
 
 class PreparedPythonBudget(prepared.PreparedInputs):

@@ -21,7 +21,7 @@ def main():
     parser.add_argument('--binary',type=Path,default=ROOT/'target/debug/codeana-typescript-worker')
     parser.add_argument('--handoff',action='store_true',help='Also pass real public captured bytes through the Go ABI')
     args=parser.parse_args();sdk=args.sdk.resolve();binary=args.binary.resolve();output=args.evidence.resolve()
-    if not output.is_relative_to(ROOT/'target/typescript-c-abi'):parser.error('evidence must be new under target/typescript-c-abi')
+    if not output.is_relative_to(ROOT/'target'):parser.error('evidence must be new under target/')
     output.mkdir(parents=True,exist_ok=False)
     paths=[ROOT/name for name in subprocess.check_output(['git','ls-files','-co','--exclude-standard'],cwd=ROOT,text=True).splitlines()]
     paths += [binary,*[path for path in sdk.rglob('*') if path.is_file()]]

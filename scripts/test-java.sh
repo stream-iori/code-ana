@@ -7,4 +7,4 @@ cd "$repo_root/lang-java-adaptor"
 sdk env
 set -u
 export ANATOMIST_HOME="${ANATOMIST_HOME:-$PWD/target/reference-test-home}"
-exec "$repo_root/scripts/build-java-jvm.sh"
+exec "$repo_root/scripts/build-java-jvm.sh" "$@"

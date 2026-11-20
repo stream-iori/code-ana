@@ -27,6 +27,32 @@
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
 
+## 本地测试门禁与覆盖率（2026-11-20）
+
+| 验证 | 本机结果 | `target/testing-plan/` 中的证据 |
+|---|---|---|
+| 快速门禁 | Cargo 583 项和产品及工具 92 项通过。6 项 SDK 依赖用例由完整门禁执行。 | `fast-1/receipt.json` |
+| PR 门禁 | 相对 `HEAD` 的 92 项快速用例和 6 项真实后端用例通过。改动行覆盖率为 application 73.01%、storage 82.76%、config 91.51%、model 100%。前两个模块低于 90%，门禁返回非零。 | `pr-clean/receipt.json`、`pr-clean/coverage/changed.json` |
+| 完整验证 | Java JVM fixture、193 项完整产品用例、JS/TS 专项和 Java G1／真崩溃恢复分阶段复验通过。四种覆盖率来源共 25 个模块。完整产品轮次的 application 改动行覆盖率为 86.36%。 | `full-1/java-fixtures-coverage.log`、`full-product-retry/full/receipt.json`、`components-verified/receipt.json`、`isolated-full-coverage/summary.json` |
+| 实际分发包 | Rust 33 项、Python 55 项、JS/TS 35 项及组合 26 项通过。Java 独立复验通过。 | `release-1/` 中各成功子回执、`java-release-verified/receipt.json` |
+
+门禁用独立应用 home 和原开发产物路径。运行命令、覆盖口径与故障产物见 [实施与验收](delivery.md#2-验证入口与顺序)。
+
+## Git 双版本与周期刷新（2026-11-20）
+
+每个命名快照从 Git 原始提交独立建图，忽略本地替换引用。捕获从仓库根映射项目子目录，Git blob 流式写入有界暂存。FILES 先筛选，分析保留编译器需要观察的树。快照和引用以项目为作用域，替换和删除与退役登记同事务提交。Catalog 4 使用新应用 home 重建。
+
+Git 分析快照和周期刷新共用声明式 Python、JS/TS 静态准备，生成物写入任务目录。周期刷新配置启用后 daemon 保持驻留。准备失败时对照活跃图保存的输入证据，确认落后才设置 `stale`。缺外部输入时终态报告 `BUILD_INPUT_REQUIRED`，原图继续提供查询。
+
+回归入口为 `just test-rust` 和 `just test-git-history`。历史回归检查 Git 子目录、大文件、跨项目同名快照、事务失败和真实后端双图。刷新回归检查定时驻留、多个工作区、输入变化及失败后的重启与重试。
+
+| 验证 | 本机结果 | `target/worktree-review/` 中的证据 |
+|---|---|---|
+| Rust 门禁 | Cargo 579 项通过，6 项按现有环境专项入口忽略。图产品 23 项、CLI 20 项、批次 7 项、单活与历史 6 项通过。Clippy 通过。 | `implementation-rust-gate.log` |
+| Java fixture 与真实历史回归 | Java fixture 通过。Java 8／17 Native、Rust、Python、JS/TS 和四后端组合共 10 项通过。 | `implementation-java-verified.log`、`implementation-history-pinned.log` |
+| 多后端产品 | Java、Rust、Python、JS/TS 的组合回归 16 项通过。Java、Rust、Python 的 prepared 回归 19 项通过。 | `implementation-mixed-verified/receipt.json`、`implementation-prepared-final/receipt.json` |
+| 边界专项 | Git 原始对象、暂存预算、取消和路径约束通过。Python 定时新增与删除通过。 | `implementation-git-units.log`、`implementation-python-delete.log` |
+
 ## 单活工作区索引与显式历史（2026-11-20）
 
 同一 worktree 只有一个活跃图库。普通刷新复用相同输入的有效图库，`index --full` 强制生成候选。发布时切换活跃入口，已在读的旧图由租约保护。后台在租约释放后回收退役图。命名快照独立持有历史图，仍可按两个 Git ref 建图后比较。分页和报告携带原版本身份并保存自身数据。

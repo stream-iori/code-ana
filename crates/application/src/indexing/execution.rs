@@ -376,7 +376,9 @@ impl IndexTask {
         )?;
         let unchanged = !req.full
             && baseline.is_some_and(|old| {
-                old.manifest == revision.manifest
+                (old.manifest == revision.manifest
+                    || capture.automatically_prepared
+                        && old.manifest.same_captured_inputs(&revision.manifest))
                     && old.profile == revision.profile
                     && old.producer == revision.producer
                     && old.unit_ownership == revision.unit_ownership

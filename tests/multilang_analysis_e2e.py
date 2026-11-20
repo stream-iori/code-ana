@@ -290,7 +290,7 @@ class PreparedTypeScriptMatrix(PreparedHarness):
     copy_fixture = False
     required_backends = frozenset({'java','rust','python','typescript'})
 
-    def test_all_backends_share_prepared_units_and_one_publication(self):
+    def prepare_fixture(self):
         for name in ('java','rust','python','script'):
             (self.project/name).mkdir()
         (self.project/'java/src/main/java').mkdir(parents=True)
@@ -313,6 +313,11 @@ class PreparedTypeScriptMatrix(PreparedHarness):
             self.config += f'[[inputs.entries]]\nid="{name}"\nlanguage="{language}"\nroot="{name}"\n'
             if name == 'java': self.config += '[inputs.entries.java]\noffline=true\n'
         self.write_config()
+        return js
+
+    def test_all_backends_share_prepared_units_and_one_publication(self):
+        js = self.prepare_fixture()
+
         def publish(*flags):
             with self.db_catalog() as db:
                 before = {r[0] for r in db.execute('SELECT id FROM revisions')}

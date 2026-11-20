@@ -266,7 +266,7 @@ impl IndexTask {
             }
         }
         if let Some(old) = baseline.as_ref()
-            && old.manifest != c.manifest
+            && !old.manifest.same_captured_inputs(&c.manifest)
         {
             self.index.set_stale(&c.target, &old.id, true)?;
         }

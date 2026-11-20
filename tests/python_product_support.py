@@ -87,6 +87,8 @@ class PythonHarness(ProductHarness):
     def add_java(self):
         config = self.project/'.code-ana/config.toml'
         fixture = FIX/'java-native/base'
+        if not fixture.exists() and (FIX/'base/.code-ana/config.toml').is_file():
+            fixture = FIX/'base'
         if not fixture.exists() and 'CODEANA_TEST_FIXTURES' not in os.environ:
             fixture = ROOT/'tests/fixtures/java-native/base'
         java_config = (fixture/'.code-ana/config.toml').read_text()

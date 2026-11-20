@@ -142,12 +142,14 @@ impl Capture {
         // context identity is frozen, while every unit uses that current policy.
         context.config.task = self.effective.config.task.clone();
         context.config_digest = digest(&context.config);
-        context.semantic_digest = semantic::context(&context.config, &context.inputs);
+        context.semantic_digest = semantic::context(&self.root, &context.config, &context.inputs);
         ensure!(
             context.inputs.len() == 1 && context.inputs[0].backend() == view.backend,
             "CAPTURE_UNIT_BACKEND_MISMATCH"
         );
         Ok(Self {
+            automatically_prepared: self.automatically_prepared,
+            source_tree: self.source_tree.clone(),
             index_source: self.index_source.clone(),
             scope: CaptureScope::Unit(unit.clone()),
             root: self.root.clone(),
@@ -285,7 +287,10 @@ pub(super) struct CapturePlan<'a> {
     pub context: std::borrow::Cow<'a, ResolvedContext>,
     preparation: Option<&'a inputs::PreparedUnit>,
 }
-pub(super) fn unit_plans(effective: &Effective) -> Result<Vec<CapturePlan<'_>>> {
+pub(super) fn unit_plans<'a>(
+    effective: &'a Effective,
+    root: &Path,
+) -> Result<Vec<CapturePlan<'a>>> {
     if !effective.input_units.is_empty() {
         Ok(effective
             .input_units
@@ -301,7 +306,7 @@ pub(super) fn unit_plans(effective: &Effective) -> Result<Vec<CapturePlan<'_>>> 
     } else {
         let mut plans = Vec::new();
         for input in &effective.inputs {
-            let context = effective.for_backend(input.backend())?;
+            let context = effective.for_backend(input.backend(), root)?;
             if let UnitInput::TypeScript { metadata } = input {
                 for native in &metadata.contexts {
                     let mut context = context.clone();
@@ -312,7 +317,8 @@ pub(super) fn unit_plans(effective: &Effective) -> Result<Vec<CapturePlan<'_>>> 
                             contexts: vec![native.clone()],
                         }),
                     }];
-                    context.semantic_digest = semantic::context(&context.config, &context.inputs);
+                    context.semantic_digest =
+                        semantic::context(root, &context.config, &context.inputs);
                     plans.push(CapturePlan {
                         unit: native.unit.clone(),
                         context: std::borrow::Cow::Owned(context),
@@ -430,10 +436,15 @@ pub(super) fn capture_units(
                 !policy.excludes.is_match(path),
                 "CONTROL_INPUT_EXCLUDED: {path}"
             );
+            // The private catalog and its artifacts were verified when the
+            // unit was resolved. Their temporary names are not graph inputs.
+            if policy.reader.borrow().private_artifact(path)? {
+                continue;
+            }
             let bytes = policy
                 .reader
                 .borrow_mut()
-                .read(&policy.root.join(path), 32 << 20)?;
+                .read_preparation(policy.root, path, 32 << 20)?;
             add_captured(
                 &mut local.manifest,
                 &mut local.blobs,

@@ -25,16 +25,17 @@ def main():
     os.environ.update(CODEANA_TEST_BIN=str(prefix/'bin'),CODEANA_TEST_FIXTURES=str(package/'fixtures'),
                       CODEANA_TYPESCRIPT_SDK=str(prefix/'lib/typescript/current'),CODEANA_JAVA_BACKEND='native',CODEANA_TEST_REAL_JAVA='1')
     # Import fixtures only after binding every executable and fixture directory.
-    from multilang_analysis_e2e import OrdinaryMatrix,PreparedTypeScriptMatrix
     from typescript_resources_e2e import TypeScriptResources
     from typescript_faults_e2e import TypeScriptFaults
     from backend_test_support import run_cases
+    from scenario_support import group_cases, registered_cases, scenarios
     import unittest
-    tests=[OrdinaryMatrix(name) for name in ['test_java_typescript','test_rust_typescript','test_python_typescript','test_java_rust_python_typescript','test_four_backend_default_quota_retains_head']]
-    tests.append(PreparedTypeScriptMatrix('test_all_backends_share_prepared_units_and_one_publication'))
+    backends = ['java','rust','python','typescript']
+    required, excluded = group_cases(scenarios(), {'release-ts'}, backends)
+    tests = registered_cases(required)
     tests+=list(unittest.defaultTestLoader.loadTestsFromTestCase(TypeScriptResources))
     tests+=list(unittest.defaultTestLoader.loadTestsFromTestCase(TypeScriptFaults))
-    status=run_cases(tests,['java','rust','python','typescript'],{},output/'gate')
+    status=run_cases(tests,backends,excluded,output/'gate')
     after=identities(p for p in package.rglob('*') if p.is_file())
     drift=[p for p in before.keys()|after.keys() if before.get(p)!=after.get(p)]
     receipt={'status':'passed' if status==0 and not drift else 'failed','package':str(package),

@@ -400,14 +400,15 @@ source_roots=[{path=".",scope="MAIN"}]
         java = [c for c in report['contexts'] if c['details']['backend']=='java']
         self.assertEqual({c['unit'] for c in java}, {'first','second'})
         self.assertTrue(all(w['phase']=='reused' for slot in report['analysis_resources']['coordinator']['languages'] for w in slot['workers']))
+        original = {u['unit']:u for u in self.ownership(repeated['revision'])['units']}
+        self.assertTrue(original['second']['sources'])
         # Removing one instance must keep the shared physical source in the other.
         self.config = self.config[:self.config.index('\n[[inputs.entries]]\nid="second"')]
         self.write_config()
         _, removed = self.cli('index', '--prepare', timeout=180)
         owners = self.ownership(removed['revision'])['units']
         self.assertNotIn('second', {u['unit'] for u in owners})
-        original = {u['unit']:u for u in self.ownership(initial['revision'])['units']}
-        self.assertTrue(original['second']['sources'])
+        self.assert_reclaimed(repeated['revision'])
         report = self.cli('report', removed['report'])[0][0]
         java_slot = next(slot for slot in report['analysis_resources']['coordinator']['languages'] if slot['allocation']['language']=='java')
         deleted = next(w for w in java_slot['workers'] if w['grant']['id'].endswith('/instance/second'))
@@ -469,7 +470,7 @@ vm_classpath=true
         with sqlite3.connect(self.home/'catalog.db') as catalog:
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_result java-left delta%'").fetchone()[0], 0)
         check(changed, 'ChangedMarker')
-        check(first, 'LeftMarker')
+        self.assert_reclaimed(repeated['revision'])
         full = self.cli('index', '--full', timeout=180)[1]['revision']
         check(full, 'ChangedMarker')
         self.assertFalse(list(self.project.rglob('*.class')), 'index must not compile the fixture project')

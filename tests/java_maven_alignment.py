@@ -3,6 +3,7 @@
 import importlib.util
 import json
 import hashlib
+import os
 import shutil
 import pathlib
 import tempfile
@@ -10,6 +11,7 @@ import unittest
 import zipfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+WORKER = pathlib.Path(os.environ.get('CODEANA_TEST_MAVEN_WORKER', ROOT/'lang-java-adaptor/target/maven-input-worker.jar'))
 import subprocess
 class Exporter:
     @staticmethod
@@ -88,7 +90,7 @@ class MavenAlignment(unittest.TestCase):
 
     def export(self, **options):
         output = self.project / ('out-' + str(len(list(self.project.glob('out-*')))) + '.json')
-        return EXPORTER.export(self.project, output, 'mvn', settings=self.settings, offline=True, extension=ROOT / 'lang-java-adaptor/target/maven-input-worker.jar', **options)
+        return EXPORTER.export(self.project, output, 'mvn', settings=self.settings, offline=True, extension=WORKER, **options)
 
     def app(self, result):
         return next(m for m in result['modules'] if m['id'] == 'app')

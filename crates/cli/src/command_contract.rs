@@ -120,12 +120,12 @@ fn description(name: &str) -> &'static str {
         }
         "query-batch" => "Run independent queries against one revision and combine their evidence",
         "snapshot" => {
-            "Save named files or analysis state; --kind files requires no language adapter"
+            "Save a project-scoped snapshot; --target accepts a Git ref or commit and --kind files captures files only"
         }
         "snapshot-list" => "List this project's saved snapshots",
         "snapshot-remove" => "Remove one named snapshot while retaining referenced assets",
         "diff" => {
-            "Compare frozen --base and --target; --section selects files/declarations/relations/impact"
+            "Compare two named snapshots; --section selects files/declarations/relations/impact"
         }
         "report" => "Read a stored report; Markdown requires --format markdown --export NEWPATH",
         "gc" => "Preview unreferenced project assets; --execute performs collection",

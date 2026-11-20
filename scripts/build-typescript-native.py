@@ -33,8 +33,11 @@ def main():
     parser.add_argument('--output', type=Path, required=True, help='New absolute SDK directory')
     parser.add_argument('--evidence', type=Path, required=True, help='New directory under target')
     parser.add_argument('--prepare-only', action='store_true', help='Validate sources, generate bindings and test Go packages; do not create an SDK')
+    parser.add_argument('--coverage', action='store_true', help='Collect statement coverage for the checked-in Go overlay')
     parser.add_argument('--dev-abi-fixture',action='store_true',help='Build an isolated marked SDK with explicit Go panic/close barriers; never a distribution SDK')
     args = parser.parse_args()
+    if args.coverage and not args.prepare_only:
+        parser.error('--coverage requires --prepare-only')
     if not args.prepare_only and not (ADAPTOR/'overlay/bridge').is_dir():
         parser.error('production bridge is not present; --prepare-only validates the current component foundations')
     if platform.system() != 'Darwin' or platform.machine() != 'arm64':
@@ -166,7 +169,9 @@ def main():
                       WorkerProtocol=str(worker), GraphModel=str(graph_model), GraphSchema=str(schema))
         ldflags = ' '.join('-X github.com/microsoft/typescript-go/codeana/engine.'+key+'='+value for key,value in values.items())
         parameters = ['-modfile='+str(module_file), '-mod=readonly', '-trimpath', '-ldflags='+ldflags]
-        command('go-tests', [go, 'test', '-v', *parameters, './codeana/...'], source, timeout=600)
+        coverage = ['-covermode=atomic', '-coverpkg=./codeana/...',
+                    '-coverprofile=' + str(evidence/'go-coverage.out')] if args.coverage else []
+        command('go-tests', [go, 'test', '-v', *parameters, *coverage, './codeana/...'], source, timeout=600)
         if args.prepare_only:
             receipt.update(status='prepared', sdk_created=False,
                            source_files={str(p.relative_to(source)):sha(p) for p in overlay.rglob('*') if p.is_file()},

@@ -205,7 +205,7 @@ impl Store {
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(schema, 0 | 3),
+            matches!(schema, 0 | 4),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::UnsupportedCatalogSchema,
                 "rebuild the index in a new app home"
@@ -217,13 +217,14 @@ impl Store {
  CREATE TABLE IF NOT EXISTS heads(target TEXT PRIMARY KEY,revision TEXT NOT NULL,stale INTEGER NOT NULL DEFAULT 0,evidence TEXT NOT NULL DEFAULT '{}');
  CREATE TABLE IF NOT EXISTS revision_sources(revision TEXT PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS retired_indexes(target TEXT NOT NULL,revision TEXT PRIMARY KEY);
- CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,id));
- CREATE TABLE IF NOT EXISTS refs(kind TEXT NOT NULL,id TEXT NOT NULL,revision TEXT NOT NULL,PRIMARY KEY(kind,id,revision));
+ CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,project,id));
+ CREATE UNIQUE INDEX IF NOT EXISTS page_id ON objects(id) WHERE kind='page';
+ CREATE TABLE IF NOT EXISTS refs(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,revision TEXT NOT NULL,PRIMARY KEY(kind,project,id,revision));
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,request_hash TEXT NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,result TEXT,created INTEGER NOT NULL);
  CREATE TABLE IF NOT EXISTS events(task TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(task,seq));
  CREATE TABLE IF NOT EXISTS commits(task TEXT PRIMARY KEY,revision TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS cleanup_pending(kind TEXT NOT NULL,id TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(kind,id));
- PRAGMA user_version=3; COMMIT;")?;
+ PRAGMA user_version=4; COMMIT;")?;
         Ok(s)
     }
     pub fn with_query_readers(mut self, capacity: usize) -> Self {
@@ -328,6 +329,19 @@ impl Store {
             params![stale, target, revision, stale],
         )?;
         Ok(())
+    }
+
+    pub fn index_source(&self, id: &str) -> Result<IndexSource> {
+        let raw: Option<String> = self
+            .catalog()?
+            .query_row(
+                "SELECT body FROM revision_sources WHERE revision=?",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        raw.map(|body| serde_json::from_str(&body).map_err(Into::into))
+            .unwrap_or_else(|| Ok(IndexSource::default()))
     }
 
     pub fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {

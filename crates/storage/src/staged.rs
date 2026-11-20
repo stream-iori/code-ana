@@ -286,13 +286,15 @@ impl Store {
                 "INSERT OR REPLACE INTO objects(kind,id,project,body) VALUES('snapshot',?,?,?)",
                 params![snapshot.name, revision.project, json(&snapshot.body)?],
             )?;
-            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND r.project=?",
-                params![snapshot.name, revision.project])?;
-            tx.execute("DELETE FROM refs WHERE kind='snapshot' AND id=? AND revision IN (SELECT id FROM revisions WHERE project=?)",
+            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND f.project=?",
                 params![snapshot.name, revision.project])?;
             tx.execute(
-                "INSERT INTO refs VALUES('snapshot',?,?)",
-                params![snapshot.name, revision.id],
+                "DELETE FROM refs WHERE kind='snapshot' AND id=? AND project=?",
+                params![snapshot.name, revision.project],
+            )?;
+            tx.execute(
+                "INSERT INTO refs VALUES('snapshot',?,?,?)",
+                params![snapshot.name, revision.project, revision.id],
             )?;
         } else {
             tx.execute(

@@ -35,4 +35,13 @@ class BackendGates(unittest.TestCase):
             status=run_cases([MissingBackend('test_required')],['java'],{})
         self.assertEqual(status,1)
 
+    def test_empty_and_duplicate_suites_fail_without_a_receipt(self):
+        class PassingCase(unittest.TestCase):
+            def test_example(self):
+                pass
+
+        with contextlib.redirect_stdout(io.StringIO()),contextlib.redirect_stderr(io.StringIO()):
+            self.assertEqual(run_cases([], ['rust'], {}), 1)
+            self.assertEqual(run_cases([PassingCase('test_example')]*2, ['rust'], {}), 1)
+
 if __name__=='__main__':unittest.main(verbosity=2)

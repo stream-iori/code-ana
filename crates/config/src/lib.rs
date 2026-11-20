@@ -19,11 +19,46 @@ use capture::add_captured;
 use capture::source_ownership;
 pub use capture::{
     CaptureCancellation, CapturedBlob, DeclaredLink, EntryKind, FileIdentity, FrozenUnitView,
-    ObservationSet, ResolutionObservation, capture, capture_controlled, capture_query, identity,
-    require_java,
+    ObservationSet, ResolutionObservation, capture, capture_controlled, capture_query,
+    capture_with_preparation, git_staging_policy, identity, inputs_changed,
+    python_inventory_changed, require_java,
 };
 pub use capture::{CaptureReader as InputCaptureReader, SealedCapture as SealedInputs};
 use codeana_model::*;
+#[derive(Debug)]
+pub struct PreparationRequired {
+    code: &'static str,
+    path: Option<PathBuf>,
+}
+
+impl PreparationRequired {
+    pub(crate) fn new(code: &'static str) -> Self {
+        Self { code, path: None }
+    }
+
+    pub(crate) fn at(code: &'static str, path: &Path) -> Self {
+        Self {
+            code,
+            path: Some(path.into()),
+        }
+    }
+
+    pub fn code(&self) -> &'static str {
+        self.code
+    }
+}
+
+impl std::fmt::Display for PreparationRequired {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}: run index --prepare", self.code)?;
+        if let Some(path) = &self.path {
+            write!(f, " ({})", path.display())?;
+        }
+        Ok(())
+    }
+}
+impl std::error::Error for PreparationRequired {}
+
 pub use execution::{analysis_limits, query_limits};
 use java_inputs::JavaInputs;
 pub use resolution::{load_user, resolve, resolve_files};
@@ -86,7 +121,7 @@ impl UnitInput {
     }
 }
 impl ResolvedContext {
-    pub(crate) fn for_backend(&self, backend: AnalysisBackend) -> Result<Self> {
+    pub(crate) fn for_backend(&self, backend: AnalysisBackend, root: &Path) -> Result<Self> {
         let input = self
             .inputs
             .iter()
@@ -126,7 +161,7 @@ impl ResolvedContext {
             inputs: vec![input.clone()],
         };
         context.config_digest = digest(&context.config);
-        context.semantic_digest = semantic::context(&context.config, &context.inputs);
+        context.semantic_digest = semantic::context(root, &context.config, &context.inputs);
         Ok(context)
     }
     pub fn typescript_inputs(&self) -> Option<&codeana_model::typescript::Inputs> {
@@ -184,6 +219,8 @@ impl std::ops::DerefMut for Effective {
 }
 #[derive(Debug, Clone)]
 pub struct Capture {
+    pub automatically_prepared: bool,
+    pub source_tree: Option<std::sync::Arc<tempfile::TempDir>>,
     pub index_source: codeana_model::IndexSource,
     pub scope: CaptureScope,
     pub root: PathBuf,

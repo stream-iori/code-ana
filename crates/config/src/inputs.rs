@@ -402,6 +402,73 @@ pub fn checked_path(project: &Path, path: &str) -> Result<PathBuf> {
     );
     Ok(current)
 }
+/// Paths reserved by one internally generated preparation. The catalog may
+/// also reference ordinary artifacts that are still validated in the project.
+#[derive(Clone, Debug)]
+pub struct PrivateInputs {
+    pub directory: PathBuf,
+    pub prefix: PathBuf,
+    pub manifest: String,
+}
+
+impl PrivateInputs {
+    pub(super) fn path(&self, logical: &str) -> Result<Option<PathBuf>> {
+        ensure!(safe_path(logical), "INPUT_PATH");
+        if logical == self.manifest {
+            return Ok(Some(self.directory.join("catalog.json")));
+        }
+        let Ok(relative) = Path::new(logical).strip_prefix(&self.prefix) else {
+            return Ok(None);
+        };
+        Ok(Some(checked_path(
+            &self.directory,
+            relative.to_str().context("INPUT_PATH_UTF8")?,
+        )?))
+    }
+}
+
+struct PrivateReader<'a>(&'a PrivateInputs);
+impl InputReader for PrivateReader<'_> {
+    fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>> {
+        bounded_read(path, limit)
+    }
+    fn identity(&self, path: &Path, limit: usize) -> Result<String> {
+        LiveInputs.identity(path, limit)
+    }
+    fn preparation(&self, root: &Path, logical: &str, limit: usize) -> Result<Vec<u8>> {
+        if let Some(path) = self.0.path(logical)? {
+            return bounded_read(&path, limit);
+        }
+        LiveInputs.preparation(root, logical, limit)
+    }
+}
+
+pub fn resolve_prepared_unit(
+    project: &Path,
+    parent: &ResolvedContext,
+    artifact: &InputArtifact,
+    private: Option<&PrivateInputs>,
+) -> Result<ResolvedContext> {
+    let private_reader = private.map(PrivateReader);
+    let reader: &dyn InputReader = match &private_reader {
+        Some(reader) => reader,
+        None => &LiveInputs,
+    };
+    let bytes = read_artifact_using(project, artifact, reader)?;
+    resolve_unit_using(
+        project,
+        &Request::default(),
+        parent,
+        std::str::from_utf8(&bytes)?,
+        reader,
+    )
+}
+
+pub fn read_catalog(project: &Path, manifest: &str) -> Result<InputCatalog> {
+    let path = checked_path(project, manifest)?;
+    Ok(serde_json::from_slice(&bounded_read(&path, 32 << 20)?)?)
+}
+
 pub fn read_artifact(project: &Path, artifact: &InputArtifact) -> Result<Vec<u8>> {
     read_artifact_using(project, artifact, &LiveInputs)
 }
@@ -410,13 +477,11 @@ fn read_artifact_using(
     artifact: &InputArtifact,
     reader: &dyn InputReader,
 ) -> Result<Vec<u8>> {
-    let path = checked_path(project, &artifact.path)?;
     ensure!(artifact.bytes <= 32 << 20, "INPUT_ARTIFACT_BUDGET");
-    let bytes = reader.read(&path, 32 << 20)?;
+    let bytes = reader.preparation(project, &artifact.path, 32 << 20)?;
     ensure!(
         bytes.len() as u64 == artifact.bytes && hash(&bytes) == artifact.sha256,
-        "INPUT_ARTIFACT_STALE: {}",
-        artifact.path
+        crate::PreparationRequired::new("INPUT_ARTIFACT_STALE")
     );
     Ok(bytes)
 }
@@ -453,16 +518,27 @@ pub(super) fn resolve_using(
         return Ok(effective);
     }
     let preparation = config.inputs.as_ref().unwrap();
-    let path = checked_path(project, &preparation.manifest)
-        .context("INPUT_PREPARATION_REQUIRED: run index --prepare")?;
-    let catalog_bytes = reader.read(&path, 32 << 20)?;
+    let catalog_bytes = reader
+        .preparation(project, &preparation.manifest, 32 << 20)
+        .map_err(|error| {
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound)
+            {
+                error.context(crate::PreparationRequired::new(
+                    "INPUT_PREPARATION_REQUIRED",
+                ))
+            } else {
+                error
+            }
+        })?;
     #[derive(Deserialize)]
     struct CatalogVersion {
         schema_version: u32,
     }
     ensure!(
         serde_json::from_slice::<CatalogVersion>(&catalog_bytes)?.schema_version == 3,
-        "INPUT_CATALOG_STALE: run index --prepare"
+        crate::PreparationRequired::new("INPUT_CATALOG_STALE")
     );
     let catalog: InputCatalog = serde_json::from_slice(&catalog_bytes)?;
     ensure!(
@@ -470,7 +546,7 @@ pub(super) fn resolve_using(
             && matches_configuration(&catalog, &config, &effective.input_hash)
             && !catalog.units.is_empty()
             && catalog.units.len() <= 256,
-        "INPUT_CATALOG_STALE: run index --prepare"
+        crate::PreparationRequired::new("INPUT_CATALOG_STALE")
     );
     let mut seen = BTreeSet::new();
     effective.config.modules.clear();

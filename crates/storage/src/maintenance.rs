@@ -84,7 +84,7 @@ impl Store {
             let created = value.created.unwrap_or_else(now);
             let ttl = if kind == "page" { 86400 } else { 30 * 86400 };
             if now().saturating_sub(created) >= ttl {
-                expired.insert((kind, id));
+                expired.insert((kind, id, p));
             }
         }
         drop(q);
@@ -98,19 +98,20 @@ impl Store {
             }
         }
         let mut snapshots = BTreeSet::new();
-        let mut q = c.prepare("SELECT kind,id,revision FROM refs")?;
+        let mut q = c.prepare("SELECT kind,id,project,revision FROM refs")?;
         for row in q.query_map([], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
                 r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
             ))
         })? {
-            let (k, id, r) = row?;
+            let (k, id, p, r) = row?;
             if k == "snapshot" {
                 snapshots.insert(r.clone());
             }
-            if !expired.contains(&(k, id)) {
+            if !expired.contains(&(k, id, p)) {
                 protected.insert(r);
             }
         }
@@ -143,9 +144,15 @@ impl Store {
             .sum();
         if execute {
             let tx = c.transaction()?;
-            for (k, id) in &expired {
-                tx.execute("DELETE FROM refs WHERE kind=? AND id=?", params![k, id])?;
-                tx.execute("DELETE FROM objects WHERE kind=? AND id=?", params![k, id])?;
+            for (k, id, p) in &expired {
+                tx.execute(
+                    "DELETE FROM refs WHERE kind=? AND id=? AND project=?",
+                    params![k, id, p],
+                )?;
+                tx.execute(
+                    "DELETE FROM objects WHERE kind=? AND id=? AND project=?",
+                    params![k, id, p],
+                )?;
             }
             // Task identities and terminal decisions remain; only replay payloads expire.
             let cutoff = now().saturating_sub(86400) as i64;
@@ -155,7 +162,7 @@ impl Store {
                 [cutoff],
             )?;
             tx.commit()?;
-            for (kind, id) in &expired {
+            for (kind, id, _) in &expired {
                 if kind == "page" {
                     self.remove_page(id)?;
                 }
@@ -215,7 +222,10 @@ impl Store {
                 protected,
                 revisions: removals,
                 blobs,
-                expired_objects: expired,
+                expired_objects: expired
+                    .into_iter()
+                    .map(|(kind, id, _)| (kind, id))
+                    .collect(),
                 retained_graph_bytes: retained_bytes,
                 snapshot_graph_bytes: snapshot_bytes,
             },

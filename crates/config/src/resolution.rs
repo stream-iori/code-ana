@@ -37,6 +37,9 @@ pub fn load_user(home: &Path) -> Result<UserConfig> {
         ensure!(
             path.is_absolute()
                 && entry.interval_seconds > 0
+                && std::time::Instant::now()
+                    .checked_add(std::time::Duration::from_secs(entry.interval_seconds))
+                    .is_some()
                 && refresh_paths.insert(path.canonicalize().unwrap_or_else(|_| path.to_owned())),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::InvalidUserConfig,
@@ -231,7 +234,7 @@ pub(crate) fn resolve_config_using(
             metadata: std::sync::Arc::new(metadata),
         });
     }
-    let semantic_digest = semantic::context(&c, &inputs);
+    let semantic_digest = semantic::context(root, &c, &inputs);
     Ok(Effective::from_context(ResolvedContext {
         config: c,
         origins,
@@ -253,7 +256,7 @@ fn resolve_discovery(c: &mut ProjectConfig, origins: &mut BTreeMap<String, Strin
     );
     Ok(())
 }
-fn resolve_common(c: &mut ProjectConfig) -> Result<()> {
+pub(super) fn resolve_common(c: &mut ProjectConfig) -> Result<()> {
     if c.scan.scopes.is_empty() {
         c.scan.scopes = vec!["MAIN".into()];
     }
@@ -281,7 +284,7 @@ fn resolve_common(c: &mut ProjectConfig) -> Result<()> {
     Ok(())
 }
 
-fn validate_index_resources(limits: &IndexResources) -> Result<()> {
+pub(super) fn validate_index_resources(limits: &IndexResources) -> Result<()> {
     limits.analysis.validate()?;
     if let Some(memory) = limits.worker_memory_bytes {
         ensure!(

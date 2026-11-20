@@ -98,7 +98,7 @@ Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使�
 
 ## 2. 输入与分析
 
-显式 `index --prepare` 在 CLI 本地通过类型化 provider 准备 Java/Rust/Python/JS/TS 输入，保留各原生工作区回执并原子更新公共清单。daemon 不运行这些工具；捕获阶段验证公共清单及各配置视图，分析单元各持上下文，全部验证后一次 CAS。上下文不可得的入口只保留文件/文本及不可用 coverage；新模式保守全量或相同输入复用。见 [统一输入准备](modules/inputs.md)。
+显式 `index --prepare` 在 CLI 本地通过类型化 provider 准备 Java/Rust/Python/JS/TS 输入，保留各原生工作区回执并原子更新公共清单。Maven/Cargo 准备由显式 CLI 命令执行。Git 分析快照与周期刷新可在 daemon 的任务目录静态准备声明式 Python、JS/TS 输入。捕获阶段验证公共清单及各配置视图，分析单元各持上下文，全部验证后一次 CAS。上下文不可得的入口只保留文件/文本及不可用 coverage；新模式保守全量或相同输入复用。见 [统一输入准备](modules/inputs.md)。
 
 | 阶段 | 实现 |
 |---|---|

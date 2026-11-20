@@ -6,9 +6,11 @@ import hashlib
 import json
 import os
 import pathlib
+import re
 import shutil
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -23,6 +25,36 @@ MAVEN = pathlib.Path(os.environ.get('CODEANA_TEST_MAVEN',
 
 
 class ProductHarness(unittest.TestCase):
+    def preserve_failure(self, case_dir):
+        case_dir.mkdir(parents=True, exist_ok=True)
+        home = getattr(self, 'home', None)
+        token = None
+        if home is not None:
+            try:
+                token = json.loads((home/'endpoint.json').read_text()).get('token')
+            except (OSError, ValueError):
+                pass
+
+        def redacted(value):
+            text = value.decode(errors='replace') if isinstance(value, bytes) else value
+            if token:
+                text = text.replace(token, '<redacted>')
+            text = re.sub(r'(?i)\bBearer [\w.+/=~-]+', 'Bearer <redacted>', text)
+            return re.sub(r'(https?://)[^/@\s]+:[^/@\s]+@', r'\1<redacted>@', text)
+
+        (case_dir/'cli.json').write_text(redacted(json.dumps(getattr(self, '_cli_evidence', []), indent=2)))
+        if home is None:
+            return
+        for log in [self.root/'daemon.log', home/'daemon.log', *sorted((home/'logs').glob('daemon.jsonl*'))]:
+            if log.is_file():
+                name = f'{log.parent.name}-{log.name}'
+                (case_dir/name).write_text(redacted(log.read_bytes()))
+        logs = sorted(case_dir.glob('logs-daemon.jsonl*'))
+        if logs:
+            with (case_dir/'profile.json').open('w') as stream:
+                subprocess.run([sys.executable, str(ROOT/'scripts/summarize-diagnostics.py'), *map(str, logs)],
+                               stdout=stream, stderr=subprocess.DEVNULL, timeout=15, check=False)
+
     def cleanup(self):
         self.stop()
         self.temp.cleanup()
@@ -54,9 +86,13 @@ class ProductHarness(unittest.TestCase):
             at = args.index('--') if '--' in args else len(args)
             args[at:at] = ['--format', 'json', '--detail']
         project_args = [] if args[0] in ('task', 'daemon', 'hello', 'recover') else ['--project', str(self.project)]
-        p = subprocess.run(
-            [str(BIN / 'codeana-cli'), '--home', str(self.home), *project_args, *args],
-            capture_output=True, text=True, timeout=timeout)
+        command = [str(BIN / 'codeana-cli'), '--home', str(self.home), *project_args, *args]
+        p = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        if os.environ.get('CODEANA_TEST_FAILURE_EVIDENCE'):
+            evidence = getattr(self, '_cli_evidence', [])[-19:]
+            evidence.append(dict(argv=command, exit_code=p.returncode,
+                                 stdout=p.stdout[-65536:], stderr=p.stderr[-65536:]))
+            self._cli_evidence = evidence
         self.assertEqual(p.returncode, code,
                          f'args={args}\nstdout={p.stdout}\nstderr={p.stderr}\n{self.daemon_log()}')
         if raw:
@@ -99,6 +135,25 @@ class ProductHarness(unittest.TestCase):
                 return status
             time.sleep(.03)
         self.fail(f'task {task_id} did not reach {state}: {self.task(task_id)}')
+
+    def wait_until(self, predicate, description, timeout=8):
+        deadline = time.monotonic() + timeout
+        while not predicate():
+            if time.monotonic() >= deadline:
+                reason = description() if callable(description) else description
+                self.fail(f'{reason}\n{self.daemon_log()}')
+            time.sleep(.03)
+
+    def refresh_skipped(self, reason):
+        log = self.home/'logs/daemon.jsonl'
+        if not log.exists():
+            return False
+        for line in log.read_bytes().splitlines(keepends=True):
+            if line.endswith(b'\n'):
+                event = json.loads(line)
+                if event['event'] == 'index_refresh_skipped' and event['data']['reason'] == reason:
+                    return True
+        return False
 
 
 

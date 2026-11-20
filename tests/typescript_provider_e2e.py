@@ -17,7 +17,7 @@ def main():
     parser.add_argument('--sdk',type=Path,required=True)
     parser.add_argument('--evidence',type=Path,required=True)
     args=parser.parse_args();sdk=args.sdk.resolve();output=args.evidence.resolve()
-    if not output.is_relative_to(ROOT/'target/typescript-c-abi'):parser.error('new evidence under target/typescript-c-abi required')
+    if not output.is_relative_to(ROOT/'target'):parser.error('new evidence under target/ required')
     output.mkdir(parents=True,exist_ok=False);home=output/'home';home.mkdir(mode=0o700);project=output/'project';project.mkdir();state=project/'.code-ana';state.mkdir()
     (project/'a.ts').write_text('export function greet(value: number) {return value + 1;}\n')
     (project/'b.js').write_text('import {greet} from "./a"; greet(1);\n')

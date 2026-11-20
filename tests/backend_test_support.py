@@ -31,9 +31,13 @@ def run_cases(tests, backends, excluded, evidence_directory=None):
     import unittest
     from product_support import ROOT, BIN
     if evidence_directory is None:
+        from acceptance_support import summarize
+        from java_jvm_product_gate import ReceiptResult
+        tests = list(tests)
+        expected = [test.id() for test in tests]
         print(json.dumps({'required_backends':list(backends), 'declared_scope_exclusions':excluded}), flush=True)
-        result = unittest.TextTestRunner(verbosity=2).run(unittest.TestSuite(tests))
-        return 0 if result.wasSuccessful() and not result.skipped else 1
+        result = unittest.TextTestRunner(verbosity=2, resultclass=ReceiptResult).run(unittest.TestSuite(tests))
+        return 0 if summarize(expected, result.cases, {}, {})['status']=='passed' else 1
     from acceptance_support import identities, summarize
     import java_jvm_product_gate as evidence
     output = pathlib.Path(evidence_directory).resolve()
@@ -52,7 +56,8 @@ def run_cases(tests, backends, excluded, evidence_directory=None):
     expected = [test.id() for test in tests]
     (output/'expected-cases.json').write_text(json.dumps(expected,indent=2)+'\n')
     started = time.monotonic()
-    with (output/'tests.log').open('w') as log:
+    from unittest.mock import patch
+    with (output/'tests.log').open('w') as log, patch.dict(os.environ, CODEANA_TEST_FAILURE_EVIDENCE=str(output/'failures')):
         result = unittest.TextTestRunner(stream=log,verbosity=2,resultclass=evidence.ReceiptResult).run(unittest.TestSuite(tests))
     receipt = summarize(expected,result.cases,before,identities(paths))
     receipt.update(required_backends=list(backends),declared_scope_exclusions=excluded,seconds=time.monotonic()-started,complete_plan=False,native_accepted=False,release_accepted=False,performance_accepted=False)

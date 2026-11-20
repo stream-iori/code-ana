@@ -114,6 +114,7 @@ pub struct SealedCapture {
     pub(crate) unit_paths: BTreeMap<AnalysisUnitId, BTreeSet<PathBuf>>,
 }
 pub struct CaptureReader {
+    private_inputs: Option<inputs::PrivateInputs>,
     links: links::LinkStore,
     active_unit: Option<AnalysisUnitId>,
     unit_paths: BTreeMap<AnalysisUnitId, BTreeSet<PathBuf>>,
@@ -268,6 +269,7 @@ impl CaptureReader {
         cancelled: Option<CaptureCancellation>,
     ) -> Result<Self> {
         let mut value = Self {
+            private_inputs: None,
             links: links::LinkStore::default(),
             active_unit: None,
             unit_paths: BTreeMap::new(),
@@ -615,6 +617,35 @@ impl CaptureReader {
         );
         Ok(digest)
     }
+    pub(super) fn use_private(&mut self, private: &inputs::PrivateInputs) {
+        self.private_inputs = Some(private.clone());
+    }
+
+    pub(crate) fn read_preparation(
+        &mut self,
+        root: &Path,
+        logical: &str,
+        limit: usize,
+    ) -> Result<Vec<u8>> {
+        self.checkpoint()?;
+        if let Some(private) = &self.private_inputs
+            && let Some(path) = private.path(logical)?
+        {
+            return bounded_read(&path, limit);
+        }
+        self.read(&inputs::checked_path(root, logical)?, limit)
+    }
+
+    pub(super) fn private_artifact(&self, logical: &str) -> Result<bool> {
+        self.private_inputs
+            .as_ref()
+            .map_or(Ok(false), |private| Ok(private.path(logical)?.is_some()))
+    }
+
+    pub(crate) fn private_preparation(&self) -> bool {
+        self.private_inputs.is_some()
+    }
+
     pub fn read(&mut self, path: &Path, limit: usize) -> Result<Vec<u8>> {
         self.file(path, limit)?.0.read(limit)
     }
@@ -866,6 +897,7 @@ mod tests {
             text_include: glob(&c.search.text.include)?,
             text_search: false,
             files_only: false,
+            historical: false,
             started: std::time::Instant::now(),
             deadline: std::time::Duration::from_secs(10),
         };

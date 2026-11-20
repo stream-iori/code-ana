@@ -5,6 +5,7 @@ import importlib
 import json
 import os
 import pathlib
+import subprocess
 import sys
 import time
 import unittest
@@ -23,7 +24,8 @@ class ReceiptResult(unittest.TextTestResult):
 
     def stopTest(self, test):
         super().stopTest(test)
-        PROGRESS_FILE.write_text(json.dumps(dict(status='running', cases=self.cases), indent=2) + '\n')
+        if PROGRESS_FILE is not None:
+            PROGRESS_FILE.write_text(json.dumps(dict(status='running', cases=self.cases), indent=2) + '\n')
 
     def addSuccess(self, test):
         super().addSuccess(test)
@@ -32,12 +34,14 @@ class ReceiptResult(unittest.TextTestResult):
     def addFailure(self, test, err):
         super().addFailure(test, err)
         self.cases.append(dict(id=test.id(), status='failed', error=self._exc_info_to_string(err, test)))
+        self.preserve_failure(test)
         self.stream.writeln(self.cases[-1]['error'])
         self.stream.flush()
 
     def addError(self, test, err):
         super().addError(test, err)
         self.cases.append(dict(id=test.id(), status='failed', error=self._exc_info_to_string(err, test)))
+        self.preserve_failure(test)
         self.stream.writeln(self.cases[-1]['error'])
         self.stream.flush()
 
@@ -52,6 +56,16 @@ class ReceiptResult(unittest.TextTestResult):
     def addUnexpectedSuccess(self, test):
         super().addUnexpectedSuccess(test)
         self.cases.append(dict(id=test.id(), status='failed', error='unexpected_success'))
+
+    def preserve_failure(self, test):
+        output = os.environ.get('CODEANA_TEST_FAILURE_EVIDENCE')
+        if output and hasattr(test, 'preserve_failure'):
+            case_dir = pathlib.Path(output) / test.id().replace('/', '_')
+            try:
+                test.preserve_failure(case_dir)
+                self.cases[-1]['evidence'] = str(case_dir)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                self.cases[-1]['evidence_error'] = str(error)
 
 
 def flatten(suite):

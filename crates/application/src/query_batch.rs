@@ -294,70 +294,42 @@ async fn execute(
         .world(&bound.world)
         .project(&bound.lease.revision().project);
     let count = plan.branches.len();
-    let mut pending = plan.branches.into_iter().enumerate();
-    let mut results = std::iter::repeat_with(|| None)
-        .take(count)
-        .collect::<Vec<_>>();
-    let mut active = tokio::task::JoinSet::new();
-    loop {
-        while active.len() < MAX_PARALLEL {
-            let Some((ordinal, mut branch)) = pending.next() else {
-                break;
+    let results = run_bounded(plan.branches, &cancel, |ordinal, mut branch| {
+        branch.request.revision = bound.lease.revision().id.clone();
+        branch.request.world = bound.world.clone();
+        let branch_trace = trace
+            .clone()
+            .branch(&branch.name)
+            .operation(branch.request.operation.as_str());
+        if cancel.is_cancelled() {
+            let error = interrupted(deadline);
+            let result = Finished::failure(branch, &bound, error.into());
+            observe_branch(&branch_trace, Clock::start(), &result);
+            return BranchJob::Complete(result);
+        }
+        let runtime = runtime.clone();
+        let store = store.clone();
+        let bound = bound.clone();
+        let cancel = cancel.clone();
+        BranchJob::Run(async move {
+            let limits = ResourceLimits {
+                max_work: share(bound.work, ordinal, count),
+                max_payload_bytes: share(bound.bytes, ordinal, count),
             };
-            branch.request.revision = bound.lease.revision().id.clone();
-            branch.request.world = bound.world.clone();
-            let branch_trace = trace
-                .clone()
-                .branch(&branch.name)
-                .operation(branch.request.operation.as_str());
-            if cancel.is_cancelled() {
-                let error = interrupted(deadline);
-                let result = Finished::failure(branch, &bound, error.into());
-                observe_branch(&branch_trace, Clock::start(), &result);
-                results[ordinal] = Some(result);
-                continue;
-            }
-            let runtime = runtime.clone();
-            let store = store.clone();
-            let bound = bound.clone();
-            let cancel = cancel.clone();
-            active.spawn(async move {
-                let limits = ResourceLimits {
-                    max_work: share(bound.work, ordinal, count),
-                    max_payload_bytes: share(bound.bytes, ordinal, count),
-                };
-                (
-                    ordinal,
-                    run_branch(
-                        &runtime,
-                        store,
-                        bound,
-                        branch,
-                        limits,
-                        cancel,
-                        deadline,
-                        branch_trace,
-                    )
-                    .await,
-                )
-            });
-        }
-        match active.join_next().await {
-            Some(Ok((ordinal, finished))) => {
-                results[ordinal] = Some(finished);
-            }
-            Some(Err(error)) => {
-                cancel.cancel();
-                while active.join_next().await.is_some() {}
-                return Err(error.into());
-            }
-            None => break,
-        }
-    }
-    let results = results
-        .into_iter()
-        .collect::<Option<Vec<_>>>()
-        .context("BATCH_RESULT_INCOMPLETE")?;
+            run_branch(
+                &runtime,
+                store,
+                bound,
+                branch,
+                limits,
+                cancel,
+                deadline,
+                branch_trace,
+            )
+            .await
+        })
+    })
+    .await?;
     let id = bound.lease.revision().id.clone();
     let world = bound.world.clone();
     let stale = bound.lease.stale();
@@ -386,6 +358,53 @@ async fn execute(
         }),
     );
     Ok(json)
+}
+
+enum BranchJob<T, F> {
+    Complete(T),
+    Run(F),
+}
+
+async fn run_bounded<I, T, F>(
+    inputs: Vec<I>,
+    cancel: &CancellationToken,
+    mut launch: impl FnMut(usize, I) -> BranchJob<T, F>,
+) -> Result<Vec<T>>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = T> + Send + 'static,
+{
+    let mut results = std::iter::repeat_with(|| None)
+        .take(inputs.len())
+        .collect::<Vec<_>>();
+    let mut pending = inputs.into_iter().enumerate();
+    let mut active = tokio::task::JoinSet::new();
+    loop {
+        while active.len() < MAX_PARALLEL {
+            let Some((ordinal, input)) = pending.next() else {
+                break;
+            };
+            match launch(ordinal, input) {
+                BranchJob::Complete(value) => results[ordinal] = Some(value),
+                BranchJob::Run(job) => {
+                    active.spawn(async move { (ordinal, job.await) });
+                }
+            }
+        }
+        match active.join_next().await {
+            Some(Ok((ordinal, finished))) => results[ordinal] = Some(finished),
+            Some(Err(error)) => {
+                cancel.cancel();
+                while active.join_next().await.is_some() {}
+                return Err(error.into());
+            }
+            None => break,
+        }
+    }
+    results
+        .into_iter()
+        .collect::<Option<Vec<_>>>()
+        .context("BATCH_RESULT_INCOMPLETE")
 }
 
 fn share(total: u64, ordinal: usize, count: usize) -> u64 {
@@ -816,5 +835,76 @@ fn bounded_json(value: &impl Serialize, limit: usize) -> Result<Option<Vec<u8>>>
         }
         Err(_) if writer.exceeded => Ok(None),
         Err(error) => Err(error.into()),
+    }
+}
+
+#[cfg(test)]
+mod scheduling_tests {
+    use super::*;
+    use tokio::sync::{mpsc, oneshot};
+    use tokio::time::timeout;
+
+    #[tokio::test(start_paused = true)]
+    async fn two_branches_run_in_parallel_and_results_keep_request_order() {
+        let (first, wait_first) = oneshot::channel();
+        let (second, wait_second) = oneshot::channel();
+        let (third, wait_third) = oneshot::channel();
+        let (entered, mut starts) = mpsc::unbounded_channel();
+        let limit = Duration::from_secs(1);
+        let task = tokio::spawn(async move {
+            run_bounded(
+                vec![wait_first, wait_second, wait_third],
+                &CancellationToken::new(),
+                |ordinal, done| {
+                    let entered = entered.clone();
+                    BranchJob::Run(async move {
+                        entered.send(ordinal).unwrap();
+                        done.await.unwrap()
+                    })
+                },
+            )
+            .await
+            .unwrap()
+        });
+        let first_pair = [
+            timeout(limit, starts.recv()).await.unwrap().unwrap(),
+            timeout(limit, starts.recv()).await.unwrap().unwrap(),
+        ];
+        assert_eq!(BTreeSet::from(first_pair), BTreeSet::from([0, 1]));
+        assert!(timeout(limit, starts.recv()).await.is_err());
+        second.send("second").unwrap();
+        assert_eq!(timeout(limit, starts.recv()).await.unwrap(), Some(2));
+        third.send("third").unwrap();
+        assert!(!task.is_finished());
+        first.send("first").unwrap();
+        assert_eq!(
+            timeout(limit, task).await.unwrap().unwrap(),
+            ["first", "second", "third"]
+        );
+    }
+
+    #[tokio::test]
+    async fn panicking_branch_cancels_and_joins_its_peer() {
+        let cancel = CancellationToken::new();
+        let (peer_started, peer_ready) = oneshot::channel();
+        let result = run_bounded(vec![Some(peer_ready), None], &cancel, {
+            let mut peer_started = Some(peer_started);
+            let peer_cancel = cancel.clone();
+            move |_, ready| {
+                let peer_started = ready.is_none().then(|| peer_started.take().unwrap());
+                let cancel = peer_cancel.clone();
+                BranchJob::Run(async move {
+                    if let Some(ready) = ready {
+                        ready.await.unwrap();
+                        panic!("fixture branch failure");
+                    }
+                    peer_started.unwrap().send(()).unwrap();
+                    cancel.cancelled().await;
+                })
+            }
+        })
+        .await;
+        assert!(result.is_err());
+        assert!(cancel.is_cancelled());
     }
 }
