@@ -5,11 +5,15 @@ import contextlib
 import sqlite3
 import shutil
 import subprocess
+import sys
 import time
 import unittest
 
-from product_support import BIN, MockProductHarness
+from product_support import BIN, ROOT, MockProductHarness
 from rust_language_e2e import RustHarness
+
+sys.path.insert(0, str(ROOT / 'scripts'))
+from diagnostic_log import daemon_records
 
 
 class WorktreeIndex(MockProductHarness):
@@ -131,6 +135,123 @@ class WorktreeIndex(MockProductHarness):
             self.assertNotIn('target/asset.bin', selected)
             self.assertNotIn('sibling.txt', selected)
 
+    def test_history_uses_daemon_limits_when_project_config_breaks(self):
+        self.cli('index')
+        self.cli('snapshot', 'before', '--kind', 'analysis')
+        self.cli('snapshot', 'files', '--kind', 'files')
+        self.state('edited')
+        self.cli('snapshot', 'after', '--kind', 'analysis')
+        source = ('source', 'greet', '--revision', 'snapshot:before')
+        diff = ('diff', '--base', 'before', '--target', 'after', '--section', 'files')
+        expected_source = self.cli(*source)[0]
+        expected_diff = self.cli(*diff)[0]
+        self.assertTrue(expected_diff)
+        cursor = self.cli('call-sites', 'greet', '--direction', 'in', '--max-records', '1')[1]['cursor']
+        plan = self.root / 'history-batch.json'
+        plan.write_text(json.dumps({'revision': 'snapshot:before', 'branches': [
+            {'name': 'definition', 'operation': 'resolve', 'selector': 'greet'},
+        ]}))
+        batch = [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
+                 'query-batch', str(plan)]
+        config = self.project / '.code-ana/config.toml'
+        config.write_text('schema_version = [\n')
+        self.assertEqual(self.cli(*source)[0], expected_source)
+        self.assertEqual(self.cli(*diff)[0], expected_diff)
+        self.assertTrue(self.cli('source', 'src/App.java', '--revision', 'snapshot:files')[0])
+        self.assertTrue(json.loads(subprocess.check_output(batch))['branches'][0]['records'])
+        self.assertIn('TOML parse error', self.cli('resolve', 'greet', code=1, raw=True))
+        self.stop()
+        (self.home / 'config.toml').write_text(
+            'schema_version=1\nkind="user"\n[resources.query]\nmax_payload_bytes=1\n')
+        self.start()
+        for command in (source, diff):
+            with self.subTest(command=command):
+                records, terminal = self.cli(*command)
+                self.assertEqual(terminal['code'], 'COMPUTATION_LIMIT')
+                self.assertFalse(records)
+        rejected = subprocess.run(batch, capture_output=True, timeout=10)
+        self.assertEqual(rejected.returncode, 1, rejected.stdout)
+        self.assertIn(b'COMPUTATION_LIMIT', rejected.stderr)
+        self.assertTrue(self.cli('call-sites', '--cursor', cursor)[0])
+
+    def test_retired_graph_deletion_runs_outside_publication_and_reader_locks(self):
+        self.require_debug_faults()
+        first = self.project
+        second = self.root / 'second-worktree'
+        shutil.copytree(first, second)
+        previous = self.cli('index')[1]['revision']
+        self.project = second
+        self.cli('index')
+        self.project = first
+        self.stop()
+        self.start('pause:revision_cleanup')
+        try:
+            self.state('edited')
+            latest = self.cli('index', '--full', timeout=5)[1]['revision']
+            self.wait_until((self.home / 'test-fault-reached').exists, 'retired graph ready for deletion')
+            self.assertTrue((self.home / 'revisions' / previous / 'facts.db').exists())
+            self.assertEqual(self.cli('resolve', 'greet', '--deadline-seconds', '2')[1]['revision'], latest)
+            self.project = second
+            self.assertEqual(self.cli('index', '--full', timeout=5)[1]['publication'], 'published')
+            self.assertTrue(self.cli('resolve', 'greet', '--deadline-seconds', '2')[0])
+        finally:
+            (self.home / 'test-fault-release').touch()
+        self.wait_until(lambda: not (self.home / 'revisions' / previous).exists(), 'retired directory removed')
+        self.project = first
+        self.assertEqual(self.cli('index', '--full', timeout=5)[1]['publication'], 'published')
+
+    def test_retention_windows_and_quota_keep_committed_graphs_readable(self):
+        request = ('index', '--background', '--request-id', 'retained-request')
+        task = self.cli_record(*request)['task']
+        terminal = self.wait_task(task, 'terminal')['terminal']
+        now = int(time.time())
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
+            db.execute('UPDATE tasks SET finished=? WHERE id=?', (now - 2 * 86400, task))
+        self.assertEqual(self.task(task)['state'], 'expired')
+        self.assertIn('TASK_EVENTS_EXPIRED', self.cli('task', 'watch', task, code=1, raw=True))
+        self.assertEqual(self.cli_record(*request)['task'], task)
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
+            db.execute('UPDATE tasks SET finished=? WHERE id=?', (now - 31 * 86400, task))
+        self.assertIn('TASK_NOT_FOUND', self.cli('task', 'status', task, code=1, raw=True))
+        self.assertEqual(self.cli('resolve', 'greet')[1]['revision'], terminal['revision'])
+        fresh = self.cli_record(*request)['task']
+        self.assertNotEqual(fresh, task)
+        updated = self.wait_task(fresh, 'terminal')['terminal']
+        self.assertEqual(updated['manifest'], terminal['manifest'])
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
+            self.assertFalse(db.execute('SELECT 1 FROM commits WHERE task=?', (task,)).fetchone())
+            db.execute("UPDATE retention_usage SET bytes=? WHERE kind='task'", (512 << 20,))
+            db.execute("UPDATE retention_usage SET bytes=? WHERE kind='page'", (1 << 30,))
+        self.assertIn('TASK_RETENTION_BUDGET', self.cli('index', code=1, raw=True))
+        _, rejected_page = self.cli('call-sites', 'greet', '--direction', 'in', '--max-records', '1', code=1)
+        self.assertEqual((rejected_page['code'], rejected_page['cursor']), ('PAGE_RETENTION_BUDGET', ''))
+        self.assertEqual(self.cli('resolve', 'greet')[1]['revision'], updated['revision'])
+
+    def test_replay_over_quota_saves_a_compact_receipt(self):
+        self.require_debug_faults()
+        for index in range(450):
+            path = self.project / 'src' / f'Extra{index}.java'
+            path.write_text(f'class Extra{index} {{}}\n')
+        self.stop()
+        self.start('pause:before_capture')
+        command = [str(BIN / 'codeana-cli'), '--home', str(self.home),
+                   '--project', str(self.project), 'snapshot', 'many', '--kind', 'files',
+                   '--background', '--format', 'json', '--max-output-bytes', '1048576']
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                self.wait_until((self.home / 'test-fault-reached').exists, 'snapshot registered before capture')
+                with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
+                    db.execute("UPDATE retention_usage SET bytes=? WHERE kind='task'", (512 << 20,))
+            finally:
+                (self.home / 'test-fault-release').touch()
+                stdout, stderr = process.communicate(timeout=30)
+            self.assertEqual(process.returncode, 0, (stdout, stderr))
+        task = json.loads(stdout)['records'][0]['task']
+        terminal = self.wait_task(task, 'terminal')['terminal']
+        self.assertEqual(terminal['code'], 'TASK_REPLAY_BUDGET')
+        self.assertIn('TASK_REPLAY_BUDGET', self.cli('task', 'watch', task, code=1, raw=True))
+        self.assertTrue(self.cli('source', 'src/Extra0.java', '--revision', 'snapshot:many')[0])
+
     def test_failed_refresh_reports_stale_across_restart_and_batch(self):
         self.require_debug_faults()
         old = self.cli('index')[1]['revision']
@@ -158,13 +279,11 @@ class WorktreeIndex(MockProductHarness):
             self.assertEqual(limited['records'], [])
 
             config.write_text(original + '\n[resources.query]\nmax_payload_bytes=1\n')
-            for at in (old, 'snapshot:before'):
-                with self.subTest(at=at):
-                    unbound = json.loads(self.cli('search-code', 'greet', '--revision', at, raw=True))
-                    self.assertEqual(unbound['result']['code'], 'COMPUTATION_LIMIT')
-                    self.assertEqual(unbound['result']['revision'], '')
-                    self.assertNotIn('stale', unbound['delivery']['context'])
-                    self.assertEqual(unbound['records'], [])
+            unbound = json.loads(self.cli('search-code', 'greet', '--revision', old, raw=True))
+            self.assertEqual(unbound['result']['code'], 'COMPUTATION_LIMIT')
+            self.assertEqual(unbound['result']['revision'], '')
+            self.assertNotIn('stale', unbound['delivery']['context'])
+            self.assertEqual(unbound['records'], [])
         finally:
             config.write_text(original)
         plan = self.root / 'batch.json'
@@ -257,10 +376,10 @@ class WorktreeIndex(MockProductHarness):
             (self.home / 'test-fault-release').write_text('release')
         self.project = another
         self.cli('index')
-        deadline = time.monotonic() + 10
-        while len({job['project'] for job in jobs()}) < 2:
-            self.assertLess(time.monotonic(), deadline, self.daemon_log())
-            time.sleep(.05)
+        def submitted_worktrees():
+            return {e['data']['worktree'] for e in daemon_records(self.home)
+                    if e['event'] == 'index_refresh_submitted'}
+        self.wait_until(lambda: len(submitted_worktrees()) == 2, 'both refresh timers submitted', timeout=12)
         self.cli('daemon', 'stop')
         self.daemon.wait(timeout=10)
         self.stop()
@@ -301,7 +420,8 @@ class WorktreeIndex(MockProductHarness):
             with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
                 tasks = db.execute("SELECT result FROM tasks WHERE state='terminal' AND request_id LIKE 'periodic-index_%'")
                 observed[:] = [json.loads(body) for (body,) in tasks if body]
-                return any(result['publication'] in ('published', 'unchanged') for result in observed)
+                return (bool(db.execute("SELECT 1 FROM periodic_refresh").fetchone())
+                        or any(result['publication'] == 'published' for result in observed))
 
         self.wait_until(refreshed, lambda: f'timer resumes after lease release: {observed}')
 
@@ -332,9 +452,16 @@ class PeriodicIndex(RustHarness):
     def test_periodic_noop_and_uncommitted_edit(self):
         first = self.cli('index', timeout=90)[1]
         self.periodic()
-        same = self.await_index(lambda result: result['publication'] == 'unchanged')
-        self.assertEqual(same['revision'], first['revision'])
-        self.assertEqual(same['manifest'], first['manifest'])
+        def summary():
+            with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+                return db.execute("SELECT revision,manifest,unchanged_count FROM periodic_refresh").fetchone()
+        self.wait_until(lambda: (summary() or ('','',0))[2] >= 3, 'three coalesced refreshes', timeout=25)
+        self.assertEqual(summary()[:2], (first['revision'], first['manifest']))
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            self.assertEqual(db.execute(
+                "SELECT count(*) FROM tasks WHERE request_id LIKE 'periodic-index_%' AND finished IS NOT NULL"
+            ).fetchone()[0], 0)
+            self.assertEqual(db.execute("SELECT count(*) FROM objects WHERE kind='report'").fetchone()[0], 1)
         source = self.project / 'app/src/main.rs'
         source.write_text(source.read_text() + '\nfn newly_indexed() {}\n')
         changed = self.await_index(lambda result: result['publication'] == 'published')

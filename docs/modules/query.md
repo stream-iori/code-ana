@@ -109,7 +109,7 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 | 项目 | 约束 |
 |---|---|
-| 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、历史 `source`。单批最多两个分支并发，共享全局查询槽、截止时间和预分配的 work／payload。 |
+| 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、历史 `source`。单批最多两个分支并发，共享重查执行槽、截止时间和预分配的 work／payload。默认一次执行一支，至少三个查询槽时可同时执行两支。 |
 | 交付 | JSON 包含 revision、world、按声明顺序排列的 branches 和 links。每个分支保留标准 records、result、evidence、delivery。单分支超时、失败或受限时，保留其他已完成分支并标记 partial。 |
 | 根级失败 | 活动图不存在或版本换代时，CLI 退出 1。根级 `result` 给出错误和可用的版本冲突详情，分支和 links 为空。 |
 | 组合 | links 按公开调用点 ID 关联调用关系和实际交付的调用点。同一关系的不同源码位置各有一条链接。链接身份由 from、to、kind、site_id 组成。 |

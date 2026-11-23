@@ -44,6 +44,8 @@ def validate(event):
         raise ValueError("invalid diagnostic loss counter")
     if kind == "worker_attempt" and data.get("peak_rss_bytes") is not None and not natural(data["peak_rss_bytes"]):
         raise ValueError("invalid peak memory")
+    if kind == "index_refresh_skipped" and not isinstance(data.get("reason"), str):
+        raise ValueError("invalid refresh skip reason")
     for field in ("outcome", "action", "backend", "code"):
         if data.get(field) is not None and not isinstance(data[field], str):
             raise ValueError("invalid diagnostic classification")

@@ -13,8 +13,8 @@ from product_support import BIN, FIX, MockProductHarness
 
 
 class QueryBatch(MockProductHarness):
-    def request(self, plan):
-        path = self.root / 'batch.json'
+    def request(self, plan, filename='batch.json'):
+        path = self.root / filename
         path.write_text(json.dumps(plan))
         return [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
                 'query-batch', str(path)]
@@ -50,6 +50,85 @@ class QueryBatch(MockProductHarness):
             (self.home / 'test-fault-release').write_text('release')
             process.kill()
             process.communicate(timeout=10)
+
+    def diagnostic_events(self):
+        path = self.home / 'logs/daemon.jsonl'
+        if not path.is_file():
+            return []
+        return [json.loads(line) for line in path.read_bytes().splitlines(keepends=True)
+                if line.endswith(b'\n')]
+
+    def test_short_reads_survive_batch_admission_and_execution_saturation(self):
+        self.require_debug_faults()
+        revision = self.cli('index')[1]['revision']
+        for point, slots, running in [('query_batch_bound', 2, 0),
+                                      ('query_batch_branch', 2, 1),
+                                      ('query_batch_branch', 3, 2)]:
+            with self.subTest(point=point, slots=slots):
+                self.stop()
+                (self.home / 'test-fault-release').unlink(missing_ok=True)
+                (self.home / 'test-fault-reached').unlink(missing_ok=True)
+                (self.home / 'config.toml').write_text(
+                    f'schema_version=1\nkind="user"\n[limits]\nmax_query_tasks={slots}\n')
+                with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root / 'timings')):
+                    self.start(f'pause:{point}')
+                children = []
+                prefix = f'saturation-{point}-{slots}-'
+                try:
+                    for n in range(4):
+                        plan = self.resolve_plan(revision=revision, request_id=f'{prefix}{n}')
+                        children.append(subprocess.Popen(self.request(plan, f'hold-{n}.json'),
+                                                         stdout=subprocess.PIPE, stderr=subprocess.PIPE))
+
+                    def events():
+                        return [e for e in self.diagnostic_events()
+                                if (e.get('request_id') or '').startswith(prefix)]
+
+                    self.wait_until(lambda: sum(e['event'] == 'request_start' for e in events()) == 4,
+                                    'four admitted batches')
+                    self.wait_until((self.home / 'test-fault-reached').exists, 'batch reached its barrier')
+                    if running:
+                        self.wait_until(lambda: sum(e.get('phase') == 'branch_queue' for e in events()) >= running,
+                                        'branches acquired their execution slots')
+                    self.assertIn('QUEUE_BUDGET', self.batch(self.resolve_plan(), code=1))
+                    self.assertEqual(self.cli('resolve', 'greet', '--deadline-seconds', '2')[1]['revision'], revision)
+                    self.assertEqual(sum(e.get('phase') == 'branch_queue' for e in events()), running)
+                    self.assertFalse(any(e['event'] == 'branch_end' for e in events()))
+                finally:
+                    (self.home / 'test-fault-release').touch()
+                    for child in children:
+                        stdout, stderr = child.communicate(timeout=12)
+                        self.assertEqual(child.returncode, 0, stderr)
+                        self.assertEqual(json.loads(stdout)['revision'], revision)
+
+    def test_index_deadline_includes_retired_reader_wait(self):
+        old = self.cli('index')[1]['revision']
+        with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root / 'timings')):
+            process = self.batch_in_progress(self.resolve_plan(revision=old))
+        self.state('edited')
+        published = self.cli('index', '--full')[1]['revision']
+        self.state('hang')
+        task = self.cli_record('index', '--full', '--background', '--deadline-seconds', '3',
+                               '--request-id', 'index-root-deadline')['task']
+        try:
+            self.assertEqual(self.task(task)['state'], 'queued')
+            time.sleep(1.2)
+        finally:
+            (self.home / 'test-fault-release').touch()
+        _, stderr = process.communicate(timeout=10)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.cli('gc', '--execute')
+        _, terminal = self.cli('task', 'watch', task, code=124)
+        self.assertEqual((terminal['code'], terminal['publication']), ('TIMEOUT', 'retained'))
+        self.assertEqual(self.cli('overview')[1]['revision'], published)
+
+        def events(kind):
+            return [e for e in self.diagnostic_events() if e['event'] == kind and e.get('task_id') == task]
+
+        self.wait_until(lambda: events('task_deadline'), 'deadline phase recorded')
+        start, = events('request_start')
+        deadline, = events('task_deadline')
+        self.assertLess((deadline['end_ns'] - start['start_ns']) / 1e9, 3.8)
 
     def test_batch_orders_branches_joins_sites_and_leaves_no_tasks_or_pages(self):
         first = self.cli('index')[1]['revision']

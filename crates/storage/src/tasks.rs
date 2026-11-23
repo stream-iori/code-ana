@@ -1,152 +1,247 @@
 //! Tasks persistence over the shared catalog coordination.
 use super::*;
+use crate::retention::{RECEIPT_TTL, REPLAY_TTL, Retained, TASK_RESERVE, TERMINAL_RESERVE};
+
+fn request_hash(request: &Request) -> String {
+    let mut normalized = request.clone();
+    normalized.request_id.clear();
+    normalized.delivery.normalize_identity();
+    digest(&normalized)
+}
+
+fn check_request_hash(request: &Request, hash: &str) -> Result<()> {
+    ensure!(
+        hash == request_hash(request),
+        DomainError::new(ErrorCode::RequestIdConflict, "")
+    );
+    Ok(())
+}
+
+fn observed_state(state: String, finished: Option<i64>) -> Result<String> {
+    if let Some(finished) = finished {
+        let age = now().saturating_sub(finished as u64);
+        ensure!(
+            age < RECEIPT_TTL,
+            DomainError::new(ErrorCode::TaskNotFound, "")
+        );
+        if age >= REPLAY_TTL {
+            return Ok("expired".into());
+        }
+    }
+    Ok(state)
+}
+
 impl Store {
     pub fn find_task(&self, request: &Request) -> Result<Option<String>> {
-        let mut normalized = request.clone();
-        normalized.request_id.clear();
-        normalized.delivery.normalize_identity();
-        let found: Option<(String, String)> = self
-            .catalog()?
-            .query_row(
-                "SELECT id,request_hash FROM tasks WHERE request_id=?",
-                [request.request_id.as_str()],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?;
+        let found: Option<(String, String)> = self.catalog()?.query_row(
+            "SELECT id,request_hash FROM tasks WHERE request_id=? AND (finished IS NULL OR finished>?)",
+            params![request.request_id.as_str(), now().saturating_sub(RECEIPT_TTL) as i64],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        ).optional()?;
         found
             .map(|(id, hash)| {
-                ensure!(
-                    hash == digest(&normalized),
-                    DomainError::new(ErrorCode::RequestIdConflict, "")
-                );
+                check_request_hash(request, &hash)?;
                 Ok(id)
             })
             .transpose()
     }
-    pub fn register_task(&self, id: &str, r: &Request) -> Result<(String, bool)> {
-        let mut normalized = r.clone();
-        normalized.request_id.clear();
-        normalized.delivery.normalize_identity();
-        let h = digest(&normalized);
-        let c = self.catalog()?;
-        c.execute(
-            "INSERT OR IGNORE INTO tasks VALUES(?,?,?,?,'queued',NULL,?)",
-            params![id, r.request_id.as_str(), h, json(r)?, now() as i64],
+
+    pub fn register_task(&self, id: &str, request: &Request) -> Result<(String, bool)> {
+        let body = json(request)?;
+        let hash = request_hash(request);
+        let readers = self.replay_readers.lock().unwrap();
+        let mut catalog = self.catalog()?;
+        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let existing: Option<(String, String, Option<i64>)> = tx
+            .query_row(
+                "SELECT id,request_hash,finished FROM tasks WHERE request_id=?",
+                [request.request_id.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        if let Some((existing, previous_hash, finished)) = existing {
+            if finished.is_none_or(|value| now().saturating_sub(value as u64) < RECEIPT_TTL) {
+                check_request_hash(request, &previous_hash)?;
+                return Ok((existing, false));
+            }
+            ensure!(
+                !readers.contains_key(&existing),
+                DomainError::new(
+                    ErrorCode::TaskRetentionBudget,
+                    "expired replay is still open"
+                )
+            );
+            Self::remove_task(&tx, &existing)?;
+        }
+        // Account for the request and a small receipt/commit slot at admission.
+        let bytes = (body.len()
+            + id.len()
+            + hash.len()
+            + request.request_id.as_str().len()
+            + TASK_RESERVE
+            + 256) as i64;
+        Retained::Task.charge(&tx, 0, bytes)?;
+        tx.execute(
+            "INSERT INTO tasks(id,request_id,request_hash,request,state,created,retained_bytes,reserved)
+             VALUES(?,?,?,?,'queued',?,?,?)",
+            params![id, request.request_id.as_str(), hash, body, now() as i64, bytes, TASK_RESERVE as i64],
         )?;
-        let (existing, old): (String, String) = c.query_row(
-            "SELECT id,request_hash FROM tasks WHERE request_id=?",
-            [r.request_id.as_str()],
-            |r| Ok((r.get(0)?, r.get(1)?)),
-        )?;
-        ensure!(
-            h == old,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdConflict, "")
-        );
-        Ok((existing.clone(), existing == id))
+        tx.commit()?;
+        Ok((id.into(), true))
     }
+
+    pub(crate) fn replay_position(&self, id: &str) -> Result<(bool, u64)> {
+        let (state, finished, seq) = self
+            .catalog()?
+            .query_row(
+                "SELECT state,finished,
+                 (SELECT coalesce(max(seq),0) FROM events WHERE task=t.id)
+                 FROM tasks t WHERE t.id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)?)),
+            )
+            .optional()?
+            .context(DomainError::new(ErrorCode::TaskNotFound, ""))?;
+        let state = observed_state(state, finished)?;
+        ensure!(
+            state != "expired",
+            DomainError::new(ErrorCode::TaskEventsExpired, "")
+        );
+        Ok((state == "terminal", seq as u64))
+    }
+
     pub fn task(&self, id: &str) -> Result<(String, Option<TaskResult>, u64)> {
-        let c = self.catalog()?;
-        let (state, result): (String, Option<String>) = c
-            .query_row("SELECT state,result FROM tasks WHERE id=?", [id], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::TaskNotFound,
-                "",
-            ))?;
-        let seq: i64 = c.query_row(
-            "SELECT COALESCE(MAX(seq),0) FROM events WHERE task=?",
-            [id],
-            |r| r.get(0),
-        )?;
+        let catalog = self.catalog()?;
+        // A single statement sees either side of the terminal and expiration commits.
+        let (state, result, finished, seq): (String, Option<String>, Option<i64>, i64) =
+            catalog.query_row(
+                "SELECT t.state,t.result,t.finished,
+                 (SELECT COALESCE(MAX(seq),0) FROM events WHERE task=t.id) FROM tasks t WHERE t.id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+            ).optional()?.context(DomainError::new(ErrorCode::TaskNotFound, ""))?;
+        let state = observed_state(state, finished)?;
+        let seq = if state == "expired" { 0 } else { seq as u64 };
         Ok((
             state,
-            result.map(|r| serde_json::from_str(&r)).transpose()?,
-            seq as u64,
+            result.map(|body| serde_json::from_str(&body)).transpose()?,
+            seq,
         ))
     }
+
     pub fn task_operation(&self, id: &str) -> Result<Operation> {
         #[derive(serde::Deserialize)]
         struct OriginalOperation {
             operation: Operation,
         }
-        let body: String =
-            self.catalog()?
-                .query_row("SELECT request FROM tasks WHERE id=?", [id], |row| {
-                    row.get(0)
-                })?;
+        let body: String = self
+            .catalog()?
+            .query_row("SELECT request FROM tasks WHERE id=?", [id], |row| {
+                row.get(0)
+            })
+            .optional()?
+            .context(DomainError::new(ErrorCode::TaskNotFound, ""))?;
         Ok(serde_json::from_str::<OriginalOperation>(&body)?.operation)
     }
+
     pub fn running<T: Serialize>(&self, id: &str, event: &T) -> Result<()> {
+        let body = json(event)?;
         let mut catalog = self.catalog()?;
         let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         tx.execute(
             "UPDATE tasks SET state='running' WHERE id=? AND state='queued'",
             [id],
         )?;
-        tx.execute(
-            "INSERT INTO events SELECT ?,coalesce(max(seq),0)+1,? FROM events WHERE task=?",
-            params![id, json(event)?, id],
-        )?;
+        let _ = Self::append_events(&tx, id, &[body])?;
         tx.commit()?;
         Ok(())
     }
+
     pub fn event<T: Serialize>(&self, id: &str, event: &T) -> Result<u64> {
         self.event_batch(id, std::iter::once(event))?
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::EmptyEventBatch,
-                "",
-            ))
+            .context(DomainError::new(ErrorCode::EmptyEventBatch, ""))
     }
-    /// Persist a rendered output atomically; serialization failures roll back the batch.
+
+    /// Persist a contiguous batch. Serialization errors have no catalog side effects.
     pub fn event_batch<T: Serialize>(
         &self,
         id: &str,
         events: impl IntoIterator<Item = T>,
     ) -> Result<Option<u64>> {
-        let mut events = events.into_iter().peekable();
-        if events.peek().is_none() {
+        let bodies = events
+            .into_iter()
+            .map(|event| json(&event))
+            .collect::<Result<Vec<_>>>()?;
+        if bodies.is_empty() {
             return Ok(None);
         }
-        let mut c = self.catalog()?;
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let mut seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE task=?",
-            [id],
-            |r| r.get(0),
-        )?;
-        let mut last = None;
-        {
-            let mut insert = tx.prepare("INSERT INTO events VALUES(?,?,?)")?;
-            for event in events {
-                insert.execute(params![id, seq, json(&event)?])?;
-                last = Some(u64::try_from(seq)?);
-                seq = seq.checked_add(1).context(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::EventSequenceOverflow,
-                    "",
-                ))?;
-            }
-        }
+        let mut catalog = self.catalog()?;
+        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let last = Self::append_events(&tx, id, &bodies)?;
         tx.commit()?;
-        Ok(last)
+        Ok(Some(last))
     }
-    pub fn events<T: DeserializeOwned>(&self, id: &str, after: u64) -> Result<Vec<(u64, T)>> {
-        let c = self.catalog()?;
-        let mut q =
-            c.prepare("SELECT seq,body FROM events WHERE task=? AND seq>? ORDER BY seq LIMIT 64")?;
-        let rows = q.query_map(params![id, i64::try_from(after)?], |r| {
-            Ok((r.get::<_, i64>(0)? as u64, r.get::<_, String>(1)?))
-        })?;
-        let mut out = Vec::new();
-        for r in rows {
-            let (s, b) = r?;
-            out.push((s, serde_json::from_str(&b)?));
+
+    fn task_reservation(catalog: &Connection, id: &str) -> Result<i64> {
+        catalog
+            .query_row(
+                "SELECT reserved FROM tasks WHERE id=? AND finished IS NULL",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .context(DomainError::new(
+                ErrorCode::InvalidTaskState,
+                "task is no longer active",
+            ))
+    }
+
+    fn append_events(catalog: &Connection, id: &str, bodies: &[String]) -> Result<u64> {
+        let reserve = Self::task_reservation(catalog, id)?;
+        let bytes = bodies.iter().map(|body| body.len() as i64).sum();
+        let release = (reserve - TERMINAL_RESERVE as i64).max(0).min(bytes);
+        Retained::Task.charge(catalog, release, bytes)?;
+        catalog.execute(
+            "UPDATE tasks SET reserved=reserved-?1,retained_bytes=retained_bytes-?1+?2 WHERE id=?3",
+            params![release, bytes, id],
+        )?;
+        Self::insert_events(catalog, id, bodies)
+    }
+
+    fn insert_events(catalog: &Connection, id: &str, bodies: &[String]) -> Result<u64> {
+        let mut last: i64 = catalog.query_row(
+            "SELECT COALESCE(MAX(seq),0) FROM events WHERE task=?",
+            [id],
+            |row| row.get(0),
+        )?;
+        let mut insert = catalog.prepare("INSERT INTO events VALUES(?,?,?)")?;
+        for body in bodies {
+            last = last
+                .checked_add(1)
+                .context(DomainError::new(ErrorCode::EventSequenceOverflow, ""))?;
+            insert.execute(params![id, last, body])?;
         }
-        Ok(out)
+        Ok(last as u64)
     }
+
+    pub fn events<T: DeserializeOwned>(&self, id: &str, after: u64) -> Result<Vec<(u64, T)>> {
+        let catalog = self.catalog()?;
+        let mut q = catalog
+            .prepare("SELECT seq,body FROM events WHERE task=? AND seq>? ORDER BY seq LIMIT 64")?;
+        let rows = q.query_map(params![id, i64::try_from(after)?], |row| {
+            Ok((row.get::<_, i64>(0)? as u64, row.get::<_, String>(1)?))
+        })?;
+        rows.map(|row| {
+            let (seq, body) = row?;
+            Ok((seq, serde_json::from_str(&body)?))
+        })
+        .collect()
+    }
+
     pub fn finish<T: Serialize>(&self, id: &str, result: &TaskResult, event: &T) -> Result<()> {
         self.finish_with_events(id, result, &[], event)
     }
+
     pub fn finish_with_events<T: Serialize>(
         &self,
         id: &str,
@@ -154,42 +249,48 @@ impl Store {
         records: &[T],
         event: &T,
     ) -> Result<()> {
-        let mut c = self.catalog()?;
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let mut seq: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(seq),0)+1 FROM events WHERE task=?",
-            [id],
-            |r| r.get(0),
-        )?;
-        {
-            let mut insert = tx.prepare("INSERT INTO events VALUES(?,?,?)")?;
-            for record in records {
-                insert.execute(params![id, seq, json(record)?])?;
-                seq = seq
-                    .checked_add(1)
-                    .context(DomainError::new(ErrorCode::EventSequenceOverflow, ""))?;
-            }
-            insert.execute(params![id, seq, json(event)?])?;
-        }
+        let body = json(result)?;
+        let events = records
+            .iter()
+            .chain(std::iter::once(event))
+            .map(json)
+            .collect::<Result<Vec<_>>>()?;
+        let bytes = body.len() as i64 + events.iter().map(|event| event.len() as i64).sum::<i64>();
+        let mut catalog = self.catalog()?;
+        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let reserve = Self::task_reservation(&tx, id)?;
+        Retained::Task
+            .charge(&tx, reserve, bytes)
+            .map_err(|error| {
+                if diagnostics::error_code(&error) == ErrorCode::TaskRetentionBudget.as_str() {
+                    DomainError::new(ErrorCode::TaskReplayBudget, "").into()
+                } else {
+                    error
+                }
+            })?;
+        Self::insert_events(&tx, id, &events)?;
         tx.execute(
-            "UPDATE tasks SET state='terminal',result=? WHERE id=?",
-            params![json(result)?, id],
+            "UPDATE tasks SET state='terminal',result=?1,finished=?2,retained_bytes=retained_bytes-reserved+?3,
+             reserved=0 WHERE id=?4",
+            params![body, now() as i64, bytes, id],
         )?;
         tx.commit()?;
         Ok(())
     }
+
     pub fn committed(&self, task: &str) -> Result<Option<String>> {
         Ok(self
             .catalog()?
-            .query_row("SELECT revision FROM commits WHERE task=?", [task], |r| {
-                r.get(0)
+            .query_row("SELECT revision FROM commits WHERE task=?", [task], |row| {
+                row.get(0)
             })
             .optional()?)
     }
+
     pub fn unfinished(&self) -> Result<Vec<(String, Option<String>)>> {
-        let c = self.catalog()?;
-        let mut q=c.prepare("SELECT t.id,c.revision FROM tasks t LEFT JOIN commits c ON c.task=t.id WHERE state NOT IN ('terminal','expired')")?;
-        Ok(q.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
-            .collect::<std::result::Result<_, _>>()?)
+        let catalog = self.catalog()?;
+        let mut q = catalog.prepare("SELECT t.id,c.revision FROM tasks t LEFT JOIN commits c ON c.task=t.id WHERE t.finished IS NULL")?;
+        Ok(q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 }

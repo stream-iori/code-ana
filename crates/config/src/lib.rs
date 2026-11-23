@@ -59,7 +59,7 @@ impl std::fmt::Display for PreparationRequired {
 }
 impl std::error::Error for PreparationRequired {}
 
-pub use execution::{analysis_limits, query_limits};
+pub use execution::{analysis_limits, query_limits, user_query_limits};
 use java_inputs::JavaInputs;
 pub use resolution::{load_user, resolve, resolve_files};
 pub use schema::*;

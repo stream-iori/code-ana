@@ -95,6 +95,10 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 | 后台工作 | 捕获、分析、候选、`publication` 及 `gc` 的时间区间。发布记录另含协调锁与提交点。`worker_attempt` 记录后端、尝试编号和采样进程组 RSS。 |
 | 索引与定时刷新 | `index_refresh_submitted` 关联任务，`index_refresh_skipped` 给出跳过原因，`index_refresh_prepare` 记录准备耗时。详情中的 `index_capture` 记录捕获清单和触发来源。任务终态的 `trigger` 区分 `periodic` 和 `manual`，已提交或验证未变时包含清单摘要。 |
 | 新鲜度与版本守卫 | `index_input_changed` 关联已确认落后的 revision，`evidence` 给出捕获输入、分析上下文或已保存的输入观察证据。 `revision_changed` 记录期望和活动版本。 |
+| 查询容量 | `query_admission` 记录短查或重查的准入和占用，`query_execution` 记录执行槽中的短查、重查数量及本次排队耗时。详细模式记录成功准入和执行，默认也记录准入拒绝。 |
+| 截止时间和回执 | `task_deadline` 记录耗尽阶段，`post_publication_interrupted` 记录已提交的版本和中断原因，`task_replay_budget` 记录终态缩减。 |
+| 回收与留存 | `cleanup_queue` 记录待删除对象数及最早等待，`cleanup_retry` 给出对象、工作区和退避，`cleanup_complete` 确认移除。 `retention` 记录已用字节与清理数量，`retention_budget` 记录拒绝类别、请求字节和容量。 |
+| 定时器 | 提交、跳过、失败和确认未变事件带工作区标识，可直接定位只跳过而未创建任务的定时器。 |
 
 `utc_ms` 用于按记录时间过滤。同机单次采集的 `start_ns`、`end_ns` 可对齐并发，`elapsed_us` 用于阶段分布。同步阶段在同一线程上采样时才有 `cpu_ns`。进程组 RSS 峰值来自 worker 启动以来的采样。物理磁盘 I/O 和 OS 调度等待当前为 `null`。应用层读取与图流队列分别计量。
 
@@ -110,7 +114,7 @@ python3 scripts/summarize-diagnostics.py "$APP_HOME" /tmp/codeana-cli.jsonl \
   --operation resolve > /tmp/codeana-profile.json
 ```
 
-输入支持应用 home、日志目录或指定日志文件。用 `--from` 和 `--to` 限定带时区的 ISO 8601 时间区间。先读 `coverage`，再看 `operations`、`slow_requests`、`failed_requests` 和 `workers`。CLI 与 daemon 的成功耗时按各自样本计算 P50/P95/P99。关联条目的 `evidence.file` 和 `evidence.line` 指回原始记录，归档时复制对应轮转段以保留行号。后台重叠列出同窗事实，耗时归因以锁等待、同步 CPU 或同一请求的资源计数为依据。
+输入支持应用 home、日志目录或指定日志文件。用 `--from` 和 `--to` 限定带时区的 ISO 8601 时间区间。先读 `coverage`，再看 `operations`、`slow_requests`、`failed_requests` 和 `workers`。 `lifecycle` 从原始事件提取查询槽、截止阶段、提交后中断、工作区刷新、回收和留存。即使没有 `request_end`，也能按原始事件排查。CLI 与 daemon 成功耗时各自计算 P50/P95/P99，证据的 `file` 和 `line` 指向原始记录。后台重叠列出同窗事实，耗时归因以锁等待、同步 CPU 或同一请求的资源计数为依据。
 
 ### 单轮对照
 

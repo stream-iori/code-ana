@@ -236,15 +236,13 @@ impl task_service_server::TaskService for Service {
         // represented either in the first replay or in the watch generation.
         let engine = self.0.clone();
         let mut watch = engine.watch_task(&r.task_id);
-        let initial = self.clone();
+        let initial = engine.clone();
         let id = r.task_id.clone();
-        let status = tokio::task::spawn_blocking(move || initial.status(&id))
+        let replay = tokio::task::spawn_blocking(move || initial.pin_task_replay(&id))
             .await
-            .map_err(failure)??;
-        if status.state == "expired" {
-            return Err(Status::failed_precondition("TASK_EVENTS_EXPIRED"));
-        }
-        if r.after_seq > status.last_seq {
+            .map_err(failure)?
+            .map_err(failure)?;
+        if r.after_seq > replay.last_seq() {
             return Err(Status::invalid_argument("EVENT_CURSOR_AHEAD"));
         }
         let (tx, rx) = tokio::sync::mpsc::channel(8);
@@ -291,22 +289,12 @@ impl task_service_server::TaskService for Service {
                     continue;
                 }
                 if finished {
-                    if status.state == "terminal" && seq == status.last_seq {
-                        break;
-                    }
-                    let reader = engine.clone();
-                    let id = r.task_id.clone();
-                    match tokio::task::spawn_blocking(move || reader.task(&id)).await {
-                        Ok(Ok(snapshot))
-                            if snapshot.state.as_str() == "terminal"
-                                && seq == snapshot.last_seq => {}
-                        _ => {
-                            let _ = tx
-                                .send(Err(Status::failed_precondition(
-                                    "TASK_TERMINAL_UNAVAILABLE",
-                                )))
-                                .await;
-                        }
+                    if !replay.was_terminal() || seq != replay.last_seq() {
+                        let _ = tx
+                            .send(Err(Status::failed_precondition(
+                                "TASK_TERMINAL_UNAVAILABLE",
+                            )))
+                            .await;
                     }
                     break;
                 }

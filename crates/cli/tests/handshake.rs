@@ -155,7 +155,8 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && stderr.contains(expected),
-            "{arguments:?}: {stderr}"
+            "{arguments:?}: status={}, stderr={stderr}",
+            output.status
         );
         assert_eq!(
             daemon.handshakes.load(Ordering::Relaxed),

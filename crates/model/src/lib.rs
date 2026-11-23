@@ -55,7 +55,7 @@ pub const GRAPH_SCHEMA_VERSION: u32 = 37;
 pub const GRAPH_SEMANTICS_VERSION: u32 = 29;
 pub const WORKER_PROTOCOL_VERSION: u32 = 25;
 pub const JAVA_ANALYSIS_VERSION: u32 = 13;
-pub const DAEMON_PROTOCOL_VERSION: u32 = 10;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 11;
 
 pub fn worktree_target(project: &str, checkout: &str) -> String {
     key("target", &[project, checkout])

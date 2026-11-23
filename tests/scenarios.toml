@@ -42,6 +42,48 @@ level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_analysis_saturation_preserves_query_and_idempotency"
 
 [[scenario]]
+id = "short-query-during-batch-saturation"
+group = "fast"
+level = "integration"
+selector = "query_batch_e2e.QueryBatch.test_short_reads_survive_batch_admission_and_execution_saturation"
+
+[[scenario]]
+id = "index-deadline-includes-retired-reader-wait"
+group = "fast"
+level = "integration"
+selector = "query_batch_e2e.QueryBatch.test_index_deadline_includes_retired_reader_wait"
+
+[[scenario]]
+id = "history-budget-independent-of-live-config"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_history_uses_daemon_limits_when_project_config_breaks"
+
+[[scenario]]
+id = "retired-file-removal-releases-coordination-lock"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_retired_graph_deletion_runs_outside_publication_and_reader_locks"
+
+[[scenario]]
+id = "retention-windows-and-quotas"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_retention_windows_and_quota_keep_committed_graphs_readable"
+
+[[scenario]]
+id = "task-replay-quota-preserves-terminal"
+group = "fast"
+level = "integration"
+selector = "live_index_e2e.WorktreeIndex.test_replay_over_quota_saves_a_compact_receipt"
+
+[[scenario]]
+id = "diagnostic-lifecycle-without-task-terminal"
+group = "fast"
+level = "integration"
+selector = "diagnostics_profile_tests.DiagnosticsProfileTests.test_lifecycle_retains_evidence_without_request_terminals"
+
+[[scenario]]
 id = "short-query-no-catalog-writes"
 group = "fast"
 level = "integration"

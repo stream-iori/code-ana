@@ -6,7 +6,6 @@ use crate::reports::{
 };
 use crate::{
     Event,
-    maintenance::MaintenanceService,
     ports::{IndexRepository, IndexService, storage::IndexAdapter},
     reports,
     task_runner::TaskContext,
@@ -72,7 +71,6 @@ pub(super) struct IndexTask {
     pub task: TaskContext,
     pub workers: Arc<WorkerService>,
     pub reports: reports::ReportService,
-    pub maintenance: MaintenanceService,
 }
 
 impl IndexTask {
@@ -219,7 +217,7 @@ impl IndexTask {
                 .index
                 .analysis
                 .index_accounting(&user.resources.index.analysis)?;
-            let deadline = *self.task.control.deadline.lock().unwrap();
+            let deadline = self.task.control.deadline;
             let budget = AnalysisContext::new(limits, deadline)?;
             *self.task.analysis.admission.lock().unwrap() = Some((mode, limits, budget.clone()));
             let admit = || -> Result<()> {
@@ -328,7 +326,7 @@ impl IndexTask {
                     *limits,
                     budget.usage(),
                     participants,
-                    *self.task.control.deadline.lock().unwrap(),
+                    self.task.control.deadline,
                 )
                 .map_err(|failure| {
                     budget.fail(failure.clone());
@@ -447,13 +445,6 @@ impl IndexTask {
                     t.exit_code = 1;
                 }
             }
-        }
-        if let Err(e) = self
-            .maintenance
-            .after_publish(revision.project.clone())
-            .await?
-        {
-            t.message = format!("Published; GC pending: {e}");
         }
         Ok(t)
     }

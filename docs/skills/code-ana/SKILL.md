@@ -11,4 +11,6 @@ When a query reports `stale`, or you just edited related files, read those files
 
 Refresh with `index` when you need to verify a change you made. Wait for your own task to return `published` or `unchanged`, then use its revision in follow-up queries. The receipt covers the inputs captured by that task. Check files again after further edits. Use named analysis snapshots and `diff` when comparing two Git refs.
 
+If a refresh exits with an error and reports `publication=published`, use its revision to verify what committed. Check the task code for the interrupted step. If a frozen cursor expires, start a new query and check its revision before combining results.
+
 If refresh reports `BUILD_INPUT_REQUIRED`, check the task message for the failing input. A standalone input manifest may need to be exported again before indexing.

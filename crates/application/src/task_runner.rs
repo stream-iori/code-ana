@@ -5,20 +5,58 @@ use scheduler::{Admission, QueryClass};
 #[derive(Default)]
 pub(super) struct TaskControl {
     pub(super) token: CancellationToken,
-    pub(super) deadline: Mutex<Option<Instant>>,
+    pub(super) deadline: Option<Instant>,
     pub(super) publication: Arc<PublicationFence>,
     index_phase: Mutex<Option<(&'static str, Clock)>>,
     pub(super) read_pressure: Arc<AtomicUsize>,
 }
 impl TaskControl {
     pub(super) fn cancel(&self) {
+        let _ = self.publication.check();
         self.publication.cancel();
         self.token.cancel();
     }
-    fn phase(&self, trace: &Trace, next: Option<&'static str>) {
-        if !diagnostics::detailed() {
-            return;
+    fn deadline(&self) -> tokio::time::Instant {
+        tokio::time::Instant::from_std(self.deadline.expect("accepted task has a deadline"))
+    }
+    fn check(&self) -> Result<()> {
+        self.publication.check()?;
+        ensure!(
+            !self.token.is_cancelled(),
+            DomainError::new(ErrorCode::Cancelled, "")
+        );
+        Ok(())
+    }
+    fn interrupt(&self, trace: &Trace, phase: &'static str) -> DomainError {
+        self.cancel();
+        let error = self.publication.check().err().unwrap_or_else(|| {
+            let code = if tokio::time::Instant::now() >= self.deadline() {
+                ErrorCode::Timeout
+            } else {
+                ErrorCode::Cancelled
+            };
+            DomainError::new(code, "")
+        });
+        if error.code == ErrorCode::Timeout {
+            let phase = if phase == "execute" {
+                self.index_phase
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map_or(phase, |(name, _)| *name)
+            } else {
+                phase
+            };
+            trace.event(
+                "task_deadline",
+                Some(phase),
+                Clock::start(),
+                serde_json::Value::Null,
+            );
         }
+        error
+    }
+    fn phase(&self, trace: &Trace, next: Option<&'static str>) {
         let mut phase = self.index_phase.lock().unwrap();
         let ended = phase.take().map(|(name, clock)| (name, clock.stop()));
         *phase = next.map(|name| (name, Clock::start()));
@@ -33,6 +71,7 @@ struct Submission {
     root: PathBuf,
     periodic: bool,
     project: String,
+    worktree: Option<String>,
     request: Request,
     command: TaskCommand,
     job: Arc<Job>,
@@ -41,7 +80,7 @@ struct Submission {
 }
 
 enum Registration {
-    Skipped(&'static str),
+    Skipped(&'static str, String),
     Existing(TaskId),
     New(Box<Submission>),
 }
@@ -55,6 +94,11 @@ impl TaskRunner {
         periodic: bool,
     ) -> Result<Option<String>> {
         let started = Clock::start();
+        ensure!(
+            req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
+            DomainError::new(ErrorCode::DeadlineBudget, "")
+        );
+        let deadline = Instant::now() + task_duration(&req);
         let operation = req.operation.to_string();
         let current = diagnostics::current();
         let trace = if current.trace_id.is_some() {
@@ -83,17 +127,18 @@ impl TaskRunner {
                     started,
                     activity,
                     periodic,
+                    deadline,
                 )
             })
         })
         .await??;
         let submission = match registered {
-            Registration::Skipped(reason) => {
+            Registration::Skipped(reason, worktree) => {
                 trace.event(
                     "index_refresh_skipped",
                     None,
                     started,
-                    serde_json::json!({"reason": reason}),
+                    serde_json::json!({"reason": reason, "worktree": worktree}),
                 );
                 return Ok(None);
             }
@@ -112,6 +157,14 @@ impl TaskRunner {
         };
         let id = submission.id.to_string();
         submission.job.trace.phase("admission", started);
+        if periodic {
+            submission.job.trace.event(
+                "index_refresh_submitted",
+                None,
+                started,
+                serde_json::json!({"worktree": submission.worktree}),
+            );
+        }
         if diagnostics::detailed() {
             submission
                 .job
@@ -125,18 +178,19 @@ impl TaskRunner {
         let eager = !worktree
             || refresh.is_some()
                 && Self::retired(&runtime, &submission).is_ok_and(|retired| !retired);
-        let captured = if eager {
-            Some(Self::capture(&runtime, &submission).await)
-        } else {
-            None
-        };
+        // The runner owns eager capture even if its Submit RPC disconnects.
+        let (accepted, ready) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let (_refresh, capture) = match captured {
-                Some(capture) => (refresh, capture),
-                None => match Self::await_refresh(&runtime, &submission, refresh).await {
+            let (_refresh, capture) = if eager {
+                let capture = Self::capture(&runtime, &submission).await;
+                let _ = accepted.send(());
+                (refresh, capture)
+            } else {
+                let _ = accepted.send(());
+                match Self::await_refresh(&runtime, &submission, refresh).await {
                     Ok(permit) => (Some(permit), Self::capture(&runtime, &submission).await),
                     Err(error) => (None, Some(Err(error))),
-                },
+                }
             };
             *submission.job.disconnected.lock().unwrap() = Instant::now();
             submission.job.submitting.store(false, Ordering::SeqCst);
@@ -168,6 +222,7 @@ impl TaskRunner {
                 runtime.jobs.lock().unwrap().remove(&id);
             }
         });
+        let _ = ready.await;
         Ok(Some(id))
     }
 
@@ -178,6 +233,7 @@ impl TaskRunner {
         started: Clock,
         activity: Option<Activity>,
         periodic: bool,
+        deadline: Instant,
     ) -> Result<Registration> {
         if periodic {
             let path = project_path(Path::new(&req.project))?;
@@ -185,14 +241,17 @@ impl TaskRunner {
                 .to_str()
                 .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
             let Some((project, checkout)) = runtime.store.known_project_path(normalized)? else {
-                return Ok(Registration::Skipped("unindexed"));
+                return Ok(Registration::Skipped(
+                    "unindexed",
+                    key("worktree_path", &[normalized]),
+                ));
             };
             let target = worktree_target(&project, &checkout);
             if runtime.store.head(&target)?.is_empty() {
-                return Ok(Registration::Skipped("unindexed"));
+                return Ok(Registration::Skipped("unindexed", target));
             }
             if runtime.store.has_retired_index(&target)? {
-                return Ok(Registration::Skipped("retired_pending"));
+                return Ok(Registration::Skipped("retired_pending", target));
             }
         }
         runtime.touch();
@@ -201,16 +260,18 @@ impl TaskRunner {
             codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdRequired, "")
         );
         let (root, project) = bind_request(runtime, &mut req)?;
+        let worktree = (req.operation == Operation::Index)
+            .then(|| {
+                let (_, checkout) = runtime.store.project_path(&req.project)?;
+                Ok::<_, anyhow::Error>(worktree_target(&project, &checkout))
+            })
+            .transpose()?;
         let admission = runtime.submissions.lock().unwrap();
-        if periodic {
-            let (_, checkout) = runtime.store.project_path(&req.project)?;
-            if runtime
-                .store
-                .head(&worktree_target(&project, &checkout))?
-                .is_empty()
-            {
-                return Ok(Registration::Skipped("unindexed"));
-            }
+        if periodic
+            && let Some(target) = &worktree
+            && runtime.store.head(target)?.is_empty()
+        {
+            return Ok(Registration::Skipped("unindexed", target.clone()));
         }
         if periodic
             && runtime
@@ -220,7 +281,12 @@ impl TaskRunner {
                 .values()
                 .any(|job| job.refresh_root.as_ref() == Some(&root))
         {
-            return Ok(Registration::Skipped("refresh_in_progress"));
+            return Ok(Registration::Skipped(
+                "refresh_in_progress",
+                worktree
+                    .clone()
+                    .expect("periodic refresh targets a worktree"),
+            ));
         }
         if let Some(id) = runtime.tasks.find(&req)? {
             return Ok(Registration::Existing(id));
@@ -253,11 +319,17 @@ impl TaskRunner {
             None
         };
         let id = TaskId::from(new_id("task"));
+        ensure!(
+            Instant::now() < deadline,
+            DomainError::new(ErrorCode::Timeout, "admission")
+        );
         let (id, new) = runtime.tasks.register(&id, &req)?;
         if !new {
             return Ok(Registration::Existing(id));
         }
         let is_index = command.requires_analysis();
+        let publication = Arc::new(PublicationFence::default());
+        publication.tighten_deadline(deadline);
         let job = Arc::new(Job {
             refresh_root: (req.operation == Operation::Index).then(|| root.clone()),
             analysis: Arc::new(AnalysisTaskState::default()),
@@ -267,12 +339,10 @@ impl TaskRunner {
             events: tokio::sync::watch::Sender::new(false),
             control: Arc::new(TaskControl {
                 token: runtime.work_cancel.child_token(),
-                index_phase: Mutex::new(
-                    (is_index && diagnostics::detailed())
-                        .then(|| ("awaiting_capture", Clock::start())),
-                ),
+                publication,
+                deadline: Some(deadline),
+                index_phase: Mutex::new(is_index.then(|| ("awaiting_capture", Clock::start()))),
                 read_pressure: runtime.scheduler.read_pressure(),
-                ..Default::default()
             }),
             submitting: AtomicBool::new(true),
             watchers: AtomicUsize::new(0),
@@ -289,6 +359,7 @@ impl TaskRunner {
             root,
             periodic,
             project,
+            worktree,
             request: req,
             command,
             job,
@@ -298,10 +369,12 @@ impl TaskRunner {
     }
 
     fn retired(runtime: &TaskService, submission: &Submission) -> Result<bool> {
-        let (_, checkout) = runtime.store.project_path(&submission.request.project)?;
-        runtime
-            .store
-            .has_retired_index(&worktree_target(&submission.project, &checkout))
+        runtime.store.has_retired_index(
+            submission
+                .worktree
+                .as_deref()
+                .expect("worktree refresh target"),
+        )
     }
 
     async fn await_refresh(
@@ -309,8 +382,10 @@ impl TaskRunner {
         submission: &Submission,
         permit: Option<OwnedSemaphorePermit>,
     ) -> Result<OwnedSemaphorePermit> {
-        let cancel = &submission.job.control.token;
+        let control = &submission.job.control;
+        let cancel = &control.token;
         let wait = async {
+            control.check()?;
             let permit = match permit {
                 Some(permit) => permit,
                 None => {
@@ -326,16 +401,28 @@ impl TaskRunner {
                     _ = tokio::time::sleep(Duration::from_millis(100)) => {}
                 }
             }
+            control.check()?;
             Ok(permit)
         };
-        tokio::time::timeout(task_duration(&submission.request), wait)
-            .await
-            .map_err(|_| DomainError::new(ErrorCode::Timeout, "waiting to refresh worktree"))?
+        match tokio::time::timeout_at(control.deadline(), wait).await {
+            Ok(result)
+                if result
+                    .as_ref()
+                    .err()
+                    .is_none_or(|e| diagnostics::error_code(e) != "TIMEOUT") =>
+            {
+                result
+            }
+            _ => Err(control
+                .interrupt(&submission.job.trace, "awaiting_refresh")
+                .into()),
+        }
     }
 
     async fn capture(runtime: &TaskService, submission: &Submission) -> Option<Result<Capture>> {
         let req = &submission.request;
-        let cancel = &submission.job.control.token;
+        let control = &submission.job.control;
+        let cancel = &control.token;
         let capture = matches!(req.operation, Operation::Index | Operation::Snapshot)
             || req.operation == Operation::SearchText
                 && req.revision.is_empty()
@@ -345,7 +432,8 @@ impl TaskRunner {
         }
         let waiting = Clock::start();
         let permit =
-            match tokio::time::timeout(task_duration(req), runtime.scheduler.capture(cancel)).await
+            match tokio::time::timeout_at(control.deadline(), runtime.scheduler.capture(cancel))
+                .await
             {
                 Ok(Ok(permit)) => permit,
                 Ok(Err(error)) => {
@@ -354,7 +442,9 @@ impl TaskRunner {
                 }
                 Err(_) => {
                     submission.job.trace.phase("capture_queue", waiting);
-                    return Some(Err(DomainError::new(ErrorCode::Timeout, "").into()));
+                    return Some(Err(control
+                        .interrupt(&submission.job.trace, "capture_queue")
+                        .into()));
                 }
             };
         submission.job.trace.phase("capture_queue", waiting);
@@ -364,6 +454,7 @@ impl TaskRunner {
         let home = store.home.clone();
         let job = submission.job.clone();
         let periodic = submission.periodic;
+        let deadline = control.deadline().into_std();
         if submission.command.requires_analysis() {
             job.control.phase(&job.trace, Some("capture"));
         }
@@ -373,12 +464,10 @@ impl TaskRunner {
                 diagnostics::measure("capture_work", || {
                     codeana_storage::test_fault(&home, "before_capture")?;
                     let token = job.control.token.clone();
-                    ensure!(
-                        !token.is_cancelled(),
-                        DomainError::new(ErrorCode::Cancelled, "")
-                    );
+                    job.control.check()?;
                     if req.operation == Operation::Index {
-                        let capture = capture_worktree(&store, &root, &req, &token, periodic)?;
+                        let capture =
+                            capture_worktree(&store, &root, &req, &token, deadline, periodic)?;
                         if diagnostics::detailed() {
                             job.trace.event(
                                 "index_capture",
@@ -396,7 +485,7 @@ impl TaskRunner {
                         &root,
                         &req,
                         job.query_budget.as_ref(),
-                        Arc::new(move || token.is_cancelled()),
+                        crate::inputs::cancellation(&token, deadline),
                     )
                 })
             })
@@ -410,7 +499,10 @@ impl TaskRunner {
                 .control
                 .phase(&submission.job.trace, Some("queued_for_analysis"));
         }
-        Some(capture)
+        Some(match control.check() {
+            Ok(()) => capture,
+            Err(_) => Err(control.interrupt(&submission.job.trace, "capture").into()),
+        })
     }
     fn finish(
         runtime: &TaskService,
@@ -423,6 +515,7 @@ impl TaskRunner {
             id: task,
             request: req,
             periodic,
+            worktree,
             job,
             admission: _admission,
             _activity,
@@ -433,29 +526,31 @@ impl TaskRunner {
         if matches!(req.operation, Operation::Index | Operation::Snapshot)
             && result.publication != PublicationState::Published
             && let Ok(Some(revision)) = runtime.tasks.committed(&task)
-            && let Ok(read) = runtime.store.read(&revision)
+            && let Ok(metadata) = runtime.store.revision_metadata(&revision)
         {
-            let reason = result.message.clone();
-            result = TaskResult::success(Output {
-                revision: revision.into(),
-                producer: read.revision().producer.clone(),
-                evidence: Evidence {
-                    reasons: vec!["post_publication_interruption".into()],
-                    ..Default::default()
-                },
-                ..Default::default()
-            });
-            result.publication = PublicationState::Published;
-            result.manifest = Some(read.revision().manifest.id());
-            result.message = reason;
+            job.trace.clone().revision(&metadata.id).event(
+                "post_publication_interrupted",
+                None,
+                Clock::start(),
+                serde_json::json!({"cause": diagnostics::safe_id(result.code.as_str())}),
+            );
+            result = recovered_publication(
+                &metadata,
+                ErrorCode::PostPublicationInterrupted,
+                result.message,
+            );
         }
-        if let Err(error) = execution.reports.save_unpublished_report(
-            &task,
-            &req,
-            report_capture.as_ref(),
-            job.analysis.analysis_admission_report(),
-            &mut result,
-        ) {
+        let coalesce =
+            periodic && result.exit_code == 0 && result.publication == PublicationState::Unchanged;
+        if !coalesce
+            && let Err(error) = execution.reports.save_unpublished_report(
+                &task,
+                &req,
+                report_capture.as_ref(),
+                job.analysis.analysis_admission_report(),
+                &mut result,
+            )
+        {
             result.report = ReportState::Pending;
             if result.exit_code == 0 {
                 result.code = "REPORT_WRITE_FAILED".into();
@@ -464,7 +559,11 @@ impl TaskRunner {
             }
         }
         let started = Clock::sync();
-        let records = match delivery_events(&req, &mut result) {
+        let records = match if coalesce {
+            Ok(Vec::new())
+        } else {
+            delivery_events(&req, &mut result)
+        } {
             Ok(records) => records,
             Err(error) => {
                 result.output.delivery.state = DeliveryState::Failed;
@@ -476,9 +575,29 @@ impl TaskRunner {
         };
         job.trace.phase("delivery_encode", started);
         let started = Clock::sync();
-        let persisted = runtime
-            .tasks
-            .finish(&task, &result, &records, &Event::result(&result));
+        result.output.records.clear();
+        let persisted =
+            if coalesce && let (Some(worktree), Some(manifest)) = (&worktree, &result.manifest) {
+                runtime
+                    .store
+                    .finish_periodic_unchanged(&task, worktree, &result.revision, manifest)
+                    .inspect(|()| {
+                        job.trace.clone().revision(&result.revision).event(
+                            "index_refresh_unchanged",
+                            None,
+                            started,
+                            serde_json::json!({"worktree": worktree, "manifest": manifest}),
+                        );
+                    })
+            } else {
+                finish_retained_task(
+                    runtime.tasks.as_ref(),
+                    &task,
+                    &mut result,
+                    &records,
+                    &job.trace,
+                )
+            };
         job.trace.phase("persist_events", started);
         job.events.send_replace(true);
         let trace = job
@@ -505,6 +624,7 @@ impl TaskRunner {
             "exit_code": result.exit_code,
             "persisted": persisted.is_ok(), "publication": result.publication,
             "trigger": if periodic {"periodic"} else {"manual"},
+            "worktree": worktree,
             "enumeration": result.output.evidence.enumeration, "semantic": result.output.evidence.semantic,
             "limits": result.output.evidence.limits,
         });
@@ -556,11 +676,9 @@ impl TaskRunner {
         } else {
             project.clone()
         };
-        let deadline = Instant::now() + task_duration(req);
-        *job.control.deadline.lock().unwrap() = Some(deadline);
-        job.control.publication.tighten_deadline(deadline);
         let queued = Clock::start();
         let work = async {
+            job.control.check()?;
             let _analysis = if command.requires_analysis() {
                 Some(
                     runtime
@@ -575,10 +693,7 @@ impl TaskRunner {
                 .scheduler
                 .execute(command, lock_key, QueryClass::of(req), &job.control.token)
                 .await?;
-            ensure!(
-                !job.control.token.is_cancelled(),
-                codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-            );
+            job.control.check()?;
             job.trace.phase("queue", queued);
             runtime
                 .tasks
@@ -663,11 +778,11 @@ impl TaskRunner {
         };
         tokio::pin!(work);
         let reason = tokio::select! {
+            biased;
             result = &mut work => return result,
-            _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => ErrorCode::Timeout,
-            _ = job.control.token.cancelled() => ErrorCode::Cancelled,
+            _ = tokio::time::sleep_until(job.control.deadline()) => job.control.interrupt(&job.trace, "execute"),
+            _ = job.control.token.cancelled() => job.control.interrupt(&job.trace, "execute"),
         };
-        job.control.cancel();
         if let Some((_, _, budget)) = job.analysis.admission.lock().unwrap().as_ref() {
             budget.cancel();
         }
@@ -679,7 +794,7 @@ impl TaskRunner {
         let outcome = work.await;
         match outcome {
             Ok(result) if result.publication == PublicationState::Published => Ok(result),
-            _ => Err(DomainError::new(reason, "").into()),
+            _ => Err(reason.into()),
         }
     }
 }
@@ -743,6 +858,68 @@ pub(super) fn task_failure(e: anyhow::Error) -> TaskResult {
         result.publication = PublicationState::NotRequested;
         result.output.delivery.state = DeliveryState::Failed;
     }
+    result
+}
+
+fn finish_retained_task(
+    tasks: &dyn TaskRepository,
+    task: &TaskId,
+    result: &mut TaskResult,
+    records: &[Event],
+    trace: &Trace,
+) -> Result<()> {
+    let saved = tasks.finish(task, result, records, &Event::result(result));
+    if saved
+        .as_ref()
+        .err()
+        .is_none_or(|error| diagnostics::error_code(error) != ErrorCode::TaskReplayBudget.as_str())
+    {
+        return saved;
+    }
+    trace.event(
+        "task_replay_budget",
+        None,
+        Clock::start(),
+        serde_json::Value::Null,
+    );
+    result.output = Output {
+        revision: result.revision.clone(),
+        producer: result.producer.clone(),
+        evidence: Evidence {
+            reasons: vec!["task_replay_budget".into()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    result.output.delivery.state = DeliveryState::Failed;
+    result.message = "Task replay exceeded its retention budget".into();
+    if result.exit_code == 0 {
+        result.code = ErrorCode::TaskReplayBudget;
+        result.exit_code = 1;
+    }
+    tasks.finish(task, result, &[], &Event::result(result))
+}
+
+fn recovered_publication(
+    revision: &Revision,
+    code: ErrorCode,
+    message: impl Into<String>,
+) -> TaskResult {
+    let mut result = TaskResult::failure(code.as_str(), message, 1);
+    result.revision = revision.id.clone();
+    result.output.revision.clone_from(&result.revision);
+    result.producer = revision.producer.clone();
+    result.output.producer.clone_from(&result.producer);
+    result.manifest = Some(revision.manifest.id());
+    result.publication = PublicationState::Published;
+    result.gate = GateState::Unknown;
+    result.report = ReportState::Unknown;
+    result.output.delivery.state = DeliveryState::Failed;
+    result
+        .output
+        .evidence
+        .reasons
+        .push("post_publication_interruption".into());
     result
 }
 
@@ -949,9 +1126,9 @@ fn capture_worktree(
     root: &Path,
     request: &Request,
     token: &CancellationToken,
+    deadline: Instant,
     periodic: bool,
 ) -> Result<Capture> {
-    let deadline = Instant::now() + task_duration(request);
     let cancel = crate::inputs::cancellation(token, deadline);
     let (project, checkout) = store.project_path(&request.project)?;
     let target = worktree_target(&project, &checkout);
@@ -1145,14 +1322,15 @@ pub(super) struct TaskService {
     jobs: Mutex<BTreeMap<TaskId, Arc<Job>>>,
     submissions: Mutex<()>,
     pub(super) scheduler: scheduler::Scheduler,
+    pub(super) history_limits: ResourceLimits,
     lifecycle: Arc<Mutex<Lifecycle>>,
     work_cancel: CancellationToken,
     shutdown: CancellationToken,
     idle_seconds: u64,
 }
 impl TaskService {
-    pub(super) fn new(store: Store, user: &codeana_config::UserConfig) -> Arc<Self> {
-        Arc::new(Self {
+    pub(super) fn new(store: Store, user: &codeana_config::UserConfig) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
             tasks: Arc::new(store.clone()),
             store,
             jobs: Mutex::default(),
@@ -1161,6 +1339,7 @@ impl TaskService {
                 user.limits.max_workers.unwrap_or(1),
                 user.limits.max_query_tasks.unwrap_or(2),
             ),
+            history_limits: codeana_config::user_query_limits(user)?,
             lifecycle: Arc::new(Mutex::new(Lifecycle {
                 last_activity: Instant::now(),
                 active: 0,
@@ -1173,30 +1352,22 @@ impl TaskService {
             } else {
                 0
             },
-        })
+        }))
     }
     pub(super) fn recover_unfinished(&self) -> Result<()> {
         for (id, published) in self.tasks.unfinished()? {
             let mut result = if let Some(rev) = published {
-                let r = self.store.read(&rev)?;
-                let mut t = TaskResult::success(Output {
-                    revision: rev.into(),
-                    producer: r.revision().producer.clone(),
-                    evidence: Evidence {
-                        reasons: vec!["Recovered publication has no durable task evidence".into()],
-                        ..Default::default()
-                    },
-                    ..Default::default()
-                });
-                t.assessment = Assessment::Unknown;
-                t.execution = ExecutionState::Failed;
-                t.publication = PublicationState::Published;
-                t.manifest = Some(r.revision().manifest.id());
-                t.message = "Recovered durable publication; output was not delivered".into();
-                t.output.delivery.state = DeliveryState::Failed;
-                t.code = "DAEMON_RESTARTED".into();
-                t.exit_code = 1;
-                t
+                Trace::default().task(id.as_str()).revision(&rev).event(
+                    "post_publication_interrupted",
+                    Some("recovery"),
+                    Clock::start(),
+                    serde_json::json!({"cause": ErrorCode::DaemonRestarted.as_str()}),
+                );
+                recovered_publication(
+                    &self.store.revision_metadata(&rev)?,
+                    ErrorCode::DaemonRestarted,
+                    "Recovered durable publication; output was not delivered",
+                )
             } else {
                 TaskResult::failure("DAEMON_RESTARTED", "Task interrupted before publication", 1)
             };
@@ -1205,7 +1376,14 @@ impl TaskService {
             self.tasks
                 .finish(&id, &result, &[], &Event::result(&result))?;
         }
-        self.store.recover(true)?;
+        if let Err(error) = self.store.recover(true) {
+            Trace::default().event(
+                "recovery_cleanup_failed",
+                None,
+                Clock::start(),
+                serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}),
+            );
+        }
         Ok(())
     }
     pub fn is_draining(&self) -> bool {
@@ -1273,6 +1451,9 @@ impl TaskService {
     pub fn task_events(&self, id: &str, after: u64) -> Result<Vec<(u64, Event)>> {
         self.tasks.events(&TaskId::from(id), after)
     }
+    pub fn pin_task_replay(&self, id: &str) -> Result<codeana_storage::ReplayLease> {
+        self.store.pin_replay(id)
+    }
     pub fn watch_task(&self, id: &str) -> Option<TaskWatch> {
         let job = self.jobs.lock().unwrap().get(id).cloned()?;
         job.watchers.fetch_add(1, Ordering::SeqCst);
@@ -1320,6 +1501,21 @@ impl TaskService {
         Ok(())
     }
     pub fn maintenance(self: &Arc<Self>) {
+        self.background_cleanup(
+            Duration::from_secs(1),
+            Store::reclaim_ready,
+            "index_reclaim_failed",
+        );
+        self.background_cleanup(
+            Duration::from_secs(60),
+            Store::maintain_retention,
+            "retention_failed",
+        );
+        self.background_cleanup(
+            Duration::from_secs(60),
+            Store::sweep_blobs,
+            "blob_sweep_failed",
+        );
         let e = self.clone();
         tokio::spawn(async move {
             loop {
@@ -1336,13 +1532,6 @@ impl TaskService {
                         j.control.cancel();
                     }
                 }
-                let store = e.store.clone();
-                let _ = tokio::task::spawn_blocking(move || {
-                    if let Err(error) = store.reclaim_ready() {
-                        Trace::default().event("index_reclaim_failed", None, Clock::start(),
-                            serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}));
-                    }
-                }).await;
                 if e.should_exit() {
                     e.shutdown.cancel();
                     break;
@@ -1350,10 +1539,37 @@ impl TaskService {
             }
         });
     }
+    fn background_cleanup(
+        &self,
+        interval: Duration,
+        run: fn(&Store) -> Result<()>,
+        event: &'static str,
+    ) {
+        let store = self.store.clone();
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(interval) => {}
+                }
+                let store = store.clone();
+                let result = tokio::task::spawn_blocking(move || run(&store)).await;
+                if let Err(error) = result
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result)
+                {
+                    Trace::default().event(event, None, Clock::start(),
+                        serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}));
+                }
+            }
+        });
+    }
 }
 
 pub(super) struct BatchAdmission {
-    _permit: OwnedSemaphorePermit,
+    _permit: Admission,
     _activity: Activity,
 }
 
@@ -1397,7 +1613,7 @@ mod lifecycle_tests {
         let root = project.path().canonicalize().unwrap();
         let store = Store::open(home.path()).unwrap();
         let user = codeana_config::load_user(home.path()).unwrap();
-        let runtime = TaskService::new(store.clone(), &user);
+        let runtime = TaskService::new(store.clone(), &user).unwrap();
         store
             .register_project(
                 root.to_str().unwrap(),
@@ -1422,7 +1638,8 @@ mod lifecycle_tests {
     #[test]
     fn idle_exit_and_admission_share_the_active_work_gate() {
         let home = tempfile::tempdir().unwrap();
-        let runtime = TaskService::new(Store::open(home.path()).unwrap(), &Default::default());
+        let runtime =
+            TaskService::new(Store::open(home.path()).unwrap(), &Default::default()).unwrap();
         assert_eq!(runtime.idle_seconds, 600);
         let activity = runtime.begin_activity().unwrap();
         let backdate = || {
@@ -1444,7 +1661,7 @@ mod lifecycle_tests {
         let home = tempfile::tempdir().unwrap();
         let mut user = codeana_config::UserConfig::default();
         user.daemon.idle_timeout_seconds = Some(0);
-        let runtime = TaskService::new(Store::open(home.path()).unwrap(), &user);
+        let runtime = TaskService::new(Store::open(home.path()).unwrap(), &user).unwrap();
         runtime.lifecycle.lock().unwrap().last_activity = Instant::now() - Duration::from_secs(601);
         assert!(!runtime.should_exit());
         let activity = runtime.begin_activity().unwrap();

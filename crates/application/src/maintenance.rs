@@ -33,12 +33,4 @@ impl MaintenanceService {
             ..Default::default()
         })
     }
-    pub(super) async fn after_publish(&self, project: String) -> Result<Result<()>> {
-        let store = self.store.clone();
-        let trace = codeana_contracts::diagnostics::current();
-        Ok(tokio::task::spawn_blocking(move || {
-            trace.sync(|| store.gc_project(true, Some(&project)).map(|_| ()))
-        })
-        .await?)
-    }
 }

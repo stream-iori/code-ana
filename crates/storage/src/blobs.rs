@@ -48,7 +48,14 @@ impl Store {
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect::<Vec<_>>();
-        let mut lock = self.coord.lock().unwrap();
+        self.register_blob_pins(&mut self.coord.lock().unwrap(), hashes)
+    }
+
+    pub(super) fn register_blob_pins(
+        &self,
+        lock: &mut Coordination,
+        hashes: Vec<String>,
+    ) -> BlobPins {
         for h in &hashes {
             *lock.active_blobs.entry(h.clone()).or_default() += 1;
         }

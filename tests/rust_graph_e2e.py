@@ -81,8 +81,10 @@ class GraphProduct(product_support.MockProductHarness):
         original_config = config.read_bytes()
         config.write_text('[invalid TOML\n')
         (self.project / 'src/App.java').write_text('active workspace changed\n')
-        for selector in (revision, 'snapshot:before'):
-            self.cli(*args, '--revision', selector, code=1)
+        self.cli(*args, '--revision', revision, code=1)
+        historical, terminal = self.cli(*args, '--revision', 'snapshot:before')
+        self.assertEqual(historical, frozen)
+        self.assertEqual(terminal['revision'], snapshot_revision)
         config.unlink()  # missing current configuration uses user/default execution limits
         for selector, expected_revision in ((revision, revision), ('snapshot:before', snapshot_revision)):
             rows, terminal = self.cli(*args, '--revision', selector)
@@ -373,8 +375,12 @@ class GraphProduct(product_support.MockProductHarness):
         self.stop()
         self.state('edited')
         self.start('error:catalog_committed')
-        _, terminal = self.cli('index', '--full')
+        records, terminal = self.cli('index', '--full', code=1)
+        self.assertFalse(records)
         self.assertEqual(terminal['publication'], 'published')
+        self.assertEqual(terminal['code'], 'POST_PUBLICATION_INTERRUPTED')
+        self.assertEqual(terminal['execution'], 'failed')
+        self.assertEqual({terminal[field] for field in ('assessment', 'gate', 'report')}, {'unknown'})
         self.assertNotEqual(terminal['revision'], baseline['revision'])
         self.assertNotEqual(terminal['manifest'], baseline['manifest'])
         self.assertRegex(terminal['manifest'], r'^[0-9a-f]{64}$')

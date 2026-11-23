@@ -89,6 +89,39 @@ class DiagnosticsProfileTests(unittest.TestCase):
         self.assertEqual(report["requests"]["error_codes"], {"FAILED": 1})
         self.assertEqual(report["failed_requests"][0]["terminal"]["evidence"]["line"], 3)
 
+    def test_lifecycle_retains_evidence_without_request_terminals(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "daemon.jsonl"
+            write(path, [
+                record("index_refresh_skipped", operation="index",
+                       data={"worktree": "worktree-1", "reason": "read_pressure"}),
+                record("index_refresh_skipped", operation="index",
+                       data={"worktree": "worktree-2", "reason": "manual_active"}),
+                record("task_deadline", operation="index", phase="retired_reader_wait"),
+                record("query_execution", operation="query-batch", data={
+                    "query_slots": 2, "short_running": 0, "bulk_running": 1}),
+                record("cleanup_queue", data={"pending": 2, "oldest_seconds": 30}),
+                record("cleanup_retry", data={"worktree": "worktree-1", "id": "revision-1"}),
+                record("retention_budget", data={"kind": "report", "limit_bytes": 1024}),
+                record("post_publication_interrupted", operation="index", revision="revision-2"),
+            ])
+            report = self.summarize(path)
+            filtered = self.summarize(path, "--operation", "query-batch")
+        self.assertEqual(report["requests"]["requests"], 0)
+        result = report["lifecycle"]
+        self.assertEqual(result["deadlines"]["phases"], {"retired_reader_wait": 1})
+        self.assertEqual(result["query_slots"]["max_bulk_running"], 1)
+        self.assertEqual(result["query_slots"]["queue_latency"]["p95_ms"], 0.01)
+        self.assertEqual(result["cleanup"]["max_pending"], 2)
+        self.assertEqual(result["cleanup"]["max_pending_seconds"], 30)
+        latest = result["refresh"]["worktrees"]["worktree-2"]["latest"]
+        self.assertEqual(latest["evidence"]["line"], 2)
+        self.assertEqual(result["refresh"]["worktrees"]["worktree-1"]["skips"], {"read_pressure": 1})
+        self.assertEqual(result["post_publication"]["evidence"][0]["revision"], "revision-2")
+        self.assertEqual(result["retention"]["evidence"][0]["evidence"]["line"], 7)
+        self.assertEqual(filtered["lifecycle"]["refresh"]["worktrees"], {})
+        self.assertEqual(filtered["lifecycle"]["cleanup"]["max_pending"], 2)
+
 
 if __name__ == "__main__":
     unittest.main()

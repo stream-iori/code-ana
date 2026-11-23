@@ -1,5 +1,6 @@
 //! Private, bounded result spooling; frozen results have independent lifetimes.
 use super::*;
+use crate::retention::{Retained, artifact_expiration};
 use serde_json::Value;
 use tempfile::NamedTempFile;
 
@@ -83,7 +84,7 @@ impl Store {
         spool.connection = Some(connection);
         Ok(spool)
     }
-    fn page_path(&self, id: &str) -> Result<PathBuf> {
+    pub(crate) fn page_path(&self, id: &str) -> Result<PathBuf> {
         ensure!(
             !id.is_empty()
                 && id
@@ -113,14 +114,24 @@ impl Store {
             codeana_model::ErrorCode::PageSpoolClosed,
             "",
         ))?;
+        let bytes = body.len() as i64 + i64::try_from(file.as_file().metadata()?.len())?;
+        let expires = artifact_expiration("page", &body)?.map(|(_, expires)| expires);
         file.as_file().sync_all()?;
         let _guard = self.coord.lock().unwrap();
         let path = self.page_path(id)?;
         let mut catalog = self.catalog()?;
-        let transaction = catalog.transaction()?;
+        let transaction =
+            catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let removing: bool = transaction.query_row(
+            "SELECT EXISTS(SELECT 1 FROM cleanup_pending WHERE kind='page' AND id=?)",
+            [id],
+            |row| row.get(0),
+        )?;
+        ensure!(!removing, DomainError::new(ErrorCode::InvalidPageId, ""));
+        Retained::Page.charge(&transaction, 0, bytes)?;
         transaction.execute(
-            "INSERT INTO objects VALUES('page',?,?,?)",
-            params![id, project, body],
+            "INSERT INTO objects(kind,id,project,body,expires,retained_bytes) VALUES('page',?,?,?,?,?)",
+            params![id, project, body, expires, bytes],
         )?;
         file.persist_noclobber(&path).map_err(|error| error.error)?;
         let result = (|| -> Result<()> {
@@ -153,26 +164,25 @@ impl Store {
         )?;
         page_rows(&connection, offset, limit)
     }
-    pub(crate) fn remove_page(&self, id: &str) -> Result<()> {
-        let path = self.page_path(id)?;
-        if path.exists() {
-            std::fs::remove_file(path)?;
-        }
-        Ok(())
-    }
-    pub(crate) fn remove_orphan_pages(&self, catalog: &Connection) -> Result<()> {
+    pub(crate) fn queue_orphan_pages(&self, catalog: &Connection) -> Result<()> {
         let mut statement = catalog.prepare("SELECT id FROM objects WHERE kind='page'")?;
         let live: BTreeSet<String> = statement
             .query_map([], |row| row.get(0))?
             .collect::<rusqlite::Result<_>>()?;
+        let mut pending = catalog.prepare("SELECT id FROM cleanup_pending WHERE kind='page'")?;
+        let queued = pending
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<BTreeSet<_>>>()?;
         for entry in std::fs::read_dir(self.home.join("pages"))? {
             let entry = entry?;
             let path = entry.path();
             if path.extension().is_some_and(|value| value == "db")
                 && let Some(id) = path.file_stem().and_then(|value| value.to_str())
                 && !live.contains(id)
+                && !queued.contains(id)
             {
-                self.remove_page(id)?;
+                self.page_path(id)?;
+                Self::queue_page_cleanup(catalog, id, 0)?;
             }
         }
         Ok(())

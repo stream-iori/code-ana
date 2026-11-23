@@ -6,7 +6,6 @@ pub(super) struct TaskExecution {
     pub workers: Arc<worker_service::WorkerService>,
     pub history: history::HistoryService,
     pub reports: reports::ReportService,
-    pub maintenance: maintenance::MaintenanceService,
     pub operations: operation_router::OperationRouter,
 }
 impl TaskExecution {
@@ -24,7 +23,6 @@ impl TaskExecution {
             task,
             workers: self.workers.clone(),
             reports: self.reports.clone(),
-            maintenance: self.maintenance.clone(),
         }
         .index(req, capture, cancel)
         .await
@@ -36,17 +34,27 @@ impl TaskExecution {
         capture: Option<Capture>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
+        let deadline = task
+            .control
+            .deadline
+            .expect("accepted snapshot has a deadline");
         self.history
-            .snapshot(req, capture, cancel, |capture, snapshot| async move {
-                self.index(
-                    task,
-                    &IndexCommand::from(req),
-                    capture,
-                    Some(snapshot),
-                    cancel,
-                )
-                .await
-            })
+            .snapshot(
+                req,
+                capture,
+                cancel,
+                deadline,
+                |capture, snapshot| async move {
+                    self.index(
+                        task,
+                        &IndexCommand::from(req),
+                        capture,
+                        Some(snapshot),
+                        cancel,
+                    )
+                    .await
+                },
+            )
             .await
     }
 }

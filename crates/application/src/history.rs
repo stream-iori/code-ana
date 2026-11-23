@@ -143,10 +143,11 @@ fn options(req: &Request) -> String {
 #[derive(Clone)]
 pub(super) struct HistoryService {
     store: Store,
+    pub(super) limits: ResourceLimits,
 }
 impl HistoryService {
-    pub(super) fn new(store: Store) -> Self {
-        Self { store }
+    pub(super) fn new(store: Store, limits: ResourceLimits) -> Self {
+        Self { store, limits }
     }
     pub(super) fn project_identity(&self, path: &str) -> Result<(String, String)> {
         self.store.project_path(path)
@@ -176,6 +177,7 @@ impl HistoryService {
         req: &Request,
         capture: Option<Capture>,
         cancel: &CancellationToken,
+        deadline: Instant,
         index: F,
     ) -> Result<TaskResult>
     where
@@ -197,7 +199,7 @@ impl HistoryService {
                         &root,
                         &request,
                         None,
-                        std::sync::Arc::new(move || cancellation.is_cancelled()),
+                        crate::inputs::cancellation(&cancellation, deadline),
                     )
                 })
                 .await??
@@ -208,12 +210,6 @@ impl HistoryService {
             let project = project.clone();
             let cancellation = cancel.clone();
             let (capture, commit) = tokio::task::spawn_blocking(move || {
-                let deadline = Instant::now()
-                    + Duration::from_secs(if request.deadline_seconds == 0 {
-                        120
-                    } else {
-                        request.deadline_seconds
-                    });
                 let (temporary, commit) = git::stage(&root, &request, &cancellation, deadline)?;
                 let source = temporary.path().canonicalize()?;
                 let mut capture =
@@ -276,8 +272,17 @@ impl HistoryService {
         } else {
             let store = self.store.clone();
             let saved = snapshot.clone();
+            let cancelled = cancel.clone();
             tokio::task::spawn_blocking(move || {
                 store.put_blob_files(&c.blobs)?;
+                ensure!(
+                    Instant::now() < deadline,
+                    DomainError::new(ErrorCode::Timeout, "snapshot publication")
+                );
+                ensure!(
+                    !cancelled.is_cancelled(),
+                    DomainError::new(ErrorCode::Cancelled, "snapshot publication")
+                );
                 store.put_object("snapshot", &saved.id, &saved.project, &saved, &[])
             })
             .await??;
@@ -293,10 +298,7 @@ impl HistoryService {
         if !req.cursor.is_empty() {
             return Ok(self.continue_page(req, project)?.output);
         }
-        let budget = ResourceBudget::new(codeana_config::query_limits(
-            Path::new(&req.project),
-            &self.store.home,
-        )?);
+        let budget = ResourceBudget::new(self.limits);
         let endpoints = self.store.pin_comparison(
             project,
             [&req.base, &req.target],
@@ -1041,7 +1043,8 @@ mod tests {
     #[tokio::test]
     async fn limited_pages_replay_identical_usage_without_refilling() {
         let dir = tempfile::tempdir().unwrap();
-        let engine = HistoryService::new(Store::open(dir.path()).unwrap());
+        let engine =
+            HistoryService::new(Store::open(dir.path()).unwrap(), ResourceLimits::default());
         let budget = ResourceBudget::new(ResourceLimits {
             max_work: 1,
             max_payload_bytes: 100,
@@ -1085,7 +1088,10 @@ mod tests {
     #[tokio::test]
     async fn frozen_pages_store_only_metadata_and_allow_different_page_sizes() {
         let directory = tempfile::tempdir().unwrap();
-        let engine = HistoryService::new(Store::open(directory.path()).unwrap());
+        let engine = HistoryService::new(
+            Store::open(directory.path()).unwrap(),
+            ResourceLimits::default(),
+        );
         let mut request = Request {
             operation: codeana_model::Operation::SearchCode,
             selector: "same".into(),

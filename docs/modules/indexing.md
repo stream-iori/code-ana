@@ -10,7 +10,7 @@
 
 当前使用固定基线、归属替换、私有 candidate 和 CAS；语言失效在 adapter，引用/交付/发布校验在 Rust，关联 D05/D07/D09/D11。
 
-索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份；公共 indexing/execution 准备 RunningUnit、选择逐单元意图、验证原始交付并暂存一个候选，再经过质量门禁和一次 CAS。删除 ExecutionPolicy、JavaAttempt/RustAttempt 及 Java/Rust/Python/prepared 组合执行函数。TaskContext 绑定唯一任务身份，任务事件、预算和发布均使用该绑定。基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告与维护；确认失败记录 warning，继续处理其他实例，不撤销提交。
+索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份，公共 indexing/execution 准备 RunningUnit、选择逐单元意图、验证交付并暂存候选，再经过质量门禁和一次 CAS。TaskContext 绑定任务事件、预算、截止时间和发布屏障。基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告，退役回收由 daemon 独立执行。
 
 Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只使自己的单元 Full。Java bundle/捕获输入/工具链、Rust frozen inputs、Python 描述符均由对应 RunningUnit 持有。临时目录、会话与候选的生命周期覆盖最终消费者，失败清理等待进程回收。
 
@@ -174,7 +174,7 @@ Java 输入准备统一经 prepare_java_unit 进入受限 blocking 工作，使�
 
 运行结束和失败清理增加显式异步回收：普通/混合/prepared 执行的输入 guard 保留在 fallible 执行体之外，结束后等待所属 worker 进程退出，再释放输入。Hello/Discover 启动校验失败、Java warm rediscover 失败、Rust 基线准备失败也等待回收；已确认且符合条件的 Java worker 继续进入健康池。清理 warning 独立于原执行错误和已提交 revision。
 
-A5 服务边界：索引策略实现于 `IndexTask`，只拿本任务状态、IndexService、WorkerService、ReportService 与发布后维护能力；不读取全局 jobs，也不持有原始 Store。健康 Java 池与 60 秒回收由 WorkerService 拥有；报告与 GC 的异步 join 错误边界、发布后失败结果和原确认顺序保留。
+`IndexTask` 持有本任务状态、IndexService、WorkerService 和 ReportService。健康 Java 池与 60 秒回收由 WorkerService 拥有。提交后等待 worker 确认、报告与任务终态，退役图库由独立的持久删除队列处理。
 
 普通、混合及 prepared 的语言输入均使用 config 的单元视图，Analyze/Discover 共用同一单元 manifest。worker 请求绑定逐单元 semantic_profile，候选绑定项目汇总 profile；交付策略 6 纳入两者身份，旧策略先重分析。Java 的增量 descriptor.files 只列可发布源码/资源，避免把控制文件和只读依赖误报成删除 owner；绑定节点、上下文及失效查询仍来自全部声明输入。
 

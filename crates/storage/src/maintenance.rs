@@ -1,22 +1,34 @@
-//! Maintenance persistence over the shared catalog coordination.
+//! Reference checks and durable deletion queues for catalog-owned files.
 use super::*;
+use crate::retention::{RETENTION_BATCH, Retained};
+use anyhow::bail;
+
 impl Store {
     pub fn gc(&self, execute: bool) -> Result<GcResult> {
         self.gc_project(execute, None)
     }
+
     pub fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult> {
         let clock = Clock::start();
         let trace = diagnostics::current();
-        let _reaper = self.reaper.lock().unwrap();
-        let result = self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
-            self.gc_locked(guard, execute, project)
-        });
-        let result = result.and_then(|(result, evicted)| {
-            if execute {
-                self.finish_retired_cleanup()?;
-            }
-            Ok((result, evicted))
-        });
+        let result = {
+            let _sweep = self.reaper.lock().unwrap();
+            self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
+                self.gc_locked(guard, execute, project)
+            })
+        };
+        let result = if execute {
+            // General blob failures cannot prevent processing durable file removals.
+            let tasks = self.prune_tasks(now(), RETENTION_BATCH);
+            let cleanup = self.reclaim_ready();
+            result.and_then(|value| {
+                tasks?;
+                cleanup?;
+                Ok(value)
+            })
+        } else {
+            result
+        };
         let record = match &result {
             Ok((result, evicted)) => serde_json::json!({
                 "execute": execute, "outcome": "ok", "revisions": result.revisions.len(),
@@ -38,183 +50,90 @@ impl Store {
         execute: bool,
         project: Option<&str>,
     ) -> Result<(GcResult, usize)> {
-        // A task may take up to one hour. Keep its staged bytes for another hour,
-        // then let ordinary reachability reclaim abandoned captures.
-        guard
-            .staged_blobs
-            .retain(|_, at| now().saturating_sub(*at) < 7200);
-        let mut c = self.catalog()?;
+        let mut catalog = self.catalog()?;
+        let expired = Self::expired_objects(&catalog, now(), project, i64::MAX as usize)?;
+        let expired_names = expired
+            .iter()
+            .map(|(kind, id, project, _)| (kind, id, project))
+            .collect::<BTreeSet<_>>();
         let mut protected: BTreeSet<String> = guard.readers.keys().cloned().collect();
-        let mut q = c.prepare("SELECT id,body FROM revisions ORDER BY rowid DESC")?;
-        let all = q
-            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
-            .collect::<std::result::Result<Vec<_>, _>>()?;
-        drop(q);
-        let mut sizes = BTreeMap::new();
-        for (id, body) in &all {
-            let r: Revision = serde_json::from_str(body)?;
-            let bytes =
-                std::fs::metadata(self.home.join("revisions").join(id).join("facts.db"))?.len();
-            sizes.insert(id.clone(), bytes);
-            if project.is_some_and(|p| p != r.project) {
-                protected.insert(id.clone());
-                continue;
-            }
-        }
-        let mut expired = BTreeSet::new();
-        let mut q =
-            c.prepare("SELECT kind,id,project,body FROM objects WHERE kind IN ('page','report')")?;
-        for row in q.query_map([], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-            ))
-        })? {
-            let (kind, id, p, body) = row?;
-            if project.is_some_and(|selected| selected != p) {
-                continue;
-            }
-            #[derive(serde::Deserialize)]
-            struct ObjectAge {
-                created: Option<u64>,
-            }
-            let value: ObjectAge = serde_json::from_str(&body)?;
-            let created = value.created.unwrap_or_else(now);
-            let ttl = if kind == "page" { 86400 } else { 30 * 86400 };
-            if now().saturating_sub(created) >= ttl {
-                expired.insert((kind, id, p));
-            }
-        }
-        drop(q);
         for sql in [
             "SELECT revision FROM heads",
-            "SELECT revision FROM commits JOIN tasks ON commits.task=tasks.id WHERE tasks.state!='terminal' AND tasks.state!='expired'",
+            "SELECT revision FROM commits JOIN tasks ON commits.task=tasks.id WHERE tasks.finished IS NULL",
         ] {
-            let mut q = c.prepare(sql)?;
-            for r in q.query_map([], |r| r.get::<_, String>(0))? {
-                protected.insert(r?);
+            let mut query = catalog.prepare(sql)?;
+            for row in query.query_map([], |row| row.get::<_, String>(0))? {
+                protected.insert(row?);
             }
         }
         let mut snapshots = BTreeSet::new();
-        let mut q = c.prepare("SELECT kind,id,project,revision FROM refs")?;
-        for row in q.query_map([], |r| {
+        let mut query = catalog.prepare("SELECT kind,id,project,revision FROM refs")?;
+        for row in query.query_map([], |row| {
             Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
             ))
         })? {
-            let (k, id, p, r) = row?;
-            if k == "snapshot" {
-                snapshots.insert(r.clone());
+            let (kind, id, owner, revision) = row?;
+            if kind == "snapshot" {
+                snapshots.insert(revision.clone());
             }
-            if !expired.contains(&(k, id, p)) {
-                protected.insert(r);
+            if !expired_names.contains(&(&kind, &id, &owner)) {
+                protected.insert(revision);
             }
         }
-        drop(q);
-        let removals: Vec<_> = all
+        drop(query);
+        let all = Self::catalog_revisions(&catalog)?;
+        for revision in &all {
+            if project.is_some_and(|p| p != revision.project) {
+                protected.insert(revision.id.clone());
+            }
+        }
+        let mut retained_graph_bytes = 0;
+        let mut snapshot_graph_bytes = 0;
+        for revision in all
             .iter()
-            .map(|(id, _)| id.clone())
-            .filter(|id| !protected.contains(id))
-            .collect();
-        let retained_bytes: u64 = all
+            .filter(|revision| project.is_none_or(|p| p == revision.project))
+        {
+            let bytes = std::fs::metadata(
+                self.home
+                    .join("revisions")
+                    .join(&revision.id)
+                    .join("facts.db"),
+            )?
+            .len();
+            if protected.contains(&revision.id) {
+                retained_graph_bytes += bytes;
+            }
+            if snapshots.contains(&revision.id) {
+                snapshot_graph_bytes += bytes;
+            }
+        }
+        let removals = all
             .iter()
-            .filter(|(id, _)| protected.contains(id))
-            .filter_map(|(id, body)| {
-                let r: Revision = serde_json::from_str(body).ok()?;
-                if project.is_none_or(|p| p == r.project) {
-                    sizes.get(id).copied()
-                } else {
-                    None
-                }
-            })
-            .sum();
-        let snapshot_bytes = all
-            .iter()
-            .filter_map(|(id, body)| {
-                let r: Revision = serde_json::from_str(body).ok()?;
-                (snapshots.contains(id) && project.is_none_or(|p| p == r.project))
-                    .then(|| sizes.get(id).copied())
-                    .flatten()
-            })
-            .sum();
-        if execute {
-            let tx = c.transaction()?;
-            for (k, id, p) in &expired {
-                tx.execute(
-                    "DELETE FROM refs WHERE kind=? AND id=? AND project=?",
-                    params![k, id, p],
-                )?;
-                tx.execute(
-                    "DELETE FROM objects WHERE kind=? AND id=? AND project=?",
-                    params![k, id, p],
-                )?;
-            }
-            // Task identities and terminal decisions remain; only replay payloads expire.
-            let cutoff = now().saturating_sub(86400) as i64;
-            tx.execute("DELETE FROM events WHERE task IN (SELECT id FROM tasks WHERE state='terminal' AND created<?)",[cutoff])?;
-            tx.execute(
-                "UPDATE tasks SET state='expired' WHERE state='terminal' AND created<?",
-                [cutoff],
-            )?;
-            tx.commit()?;
-            for (kind, id, _) in &expired {
-                if kind == "page" {
-                    self.remove_page(id)?;
-                }
-            }
-            self.remove_orphan_pages(&c)?;
-        }
-        let mut blob_roots: BTreeSet<String> = guard
-            .staged_blobs
-            .keys()
-            .chain(guard.active_blobs.keys())
-            .cloned()
-            .collect();
-        for id in &protected {
-            if let Ok(r) = self.revision_unlocked(id) {
-                blob_roots.extend(r.manifest.files.into_iter().map(|s| s.hash));
-            }
-        }
-        let mut q = c.prepare("SELECT body FROM objects WHERE kind='snapshot'")?;
-        for row in q.query_map([], |r| r.get::<_, String>(0))? {
-            #[derive(serde::Deserialize)]
-            struct SnapshotRoots {
-                manifest: Manifest,
-            }
-            let snapshot: SnapshotRoots = serde_json::from_str(&row?)?;
-            blob_roots.extend(snapshot.manifest.files.into_iter().map(|s| s.hash));
-        }
-        drop(q);
-        let mut blobs = Vec::new();
-        for entry in std::fs::read_dir(self.home.join("blobs"))? {
-            let e = entry?;
-            let h = e.file_name().to_string_lossy().into_owned();
-            if h.len() == 64 && !blob_roots.contains(&h) {
-                blobs.push(h);
-            }
-        }
-        blobs.sort();
+            .filter(|revision| !protected.contains(&revision.id))
+            .map(|revision| revision.id.clone())
+            .collect::<Vec<_>>();
+        let roots = Self::blob_roots(
+            &catalog,
+            guard,
+            all.iter()
+                .filter(|revision| protected.contains(&revision.id)),
+        )?;
+        let blobs = self.orphan_blobs(&roots, usize::MAX)?;
         let mut evicted = 0;
         if execute {
+            Self::expire_objects(&mut catalog, &expired)?;
+            let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
             for id in &removals {
                 evicted += self.evict_query_readers(Some(id));
-                let tx = c.transaction()?;
-                tx.execute(
-                    "INSERT OR IGNORE INTO cleanup_pending(kind,id,created) VALUES('revision',?,?)",
-                    params![id, now() as i64],
-                )?;
-                tx.execute("DELETE FROM revision_sources WHERE revision=?", [id])?;
-                tx.execute("DELETE FROM revisions WHERE id=?", [id])?;
-                tx.commit()?;
+                Self::queue_revision_cleanup(&tx, id)?;
             }
-            for h in &blobs {
-                std::fs::remove_file(self.home.join("blobs").join(h))?;
-            }
+            tx.commit()?;
+            self.queue_orphan_pages(&catalog)?;
+            self.remove_blobs(&blobs)?;
         }
         Ok((
             GcResult {
@@ -224,114 +143,312 @@ impl Store {
                 blobs,
                 expired_objects: expired
                     .into_iter()
-                    .map(|(kind, id, _)| (kind, id))
+                    .map(|(kind, id, _, _)| (kind, id))
                     .collect(),
-                retained_graph_bytes: retained_bytes,
-                snapshot_graph_bytes: snapshot_bytes,
+                retained_graph_bytes,
+                snapshot_graph_bytes,
             },
             evicted,
         ))
     }
-    pub fn reclaim_ready(&self) -> Result<()> {
-        let c = self.catalog()?;
-        let mut q = c.prepare("SELECT revision FROM retired_indexes UNION SELECT id FROM cleanup_pending WHERE kind='revision'")?;
-        let ids = q
-            .query_map([], |row| row.get::<_, String>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let ready = !ids.is_empty() && {
-            let guard = self.coord.lock().unwrap();
-            ids.iter().any(|id| !guard.readers.contains_key(id))
-        };
-        if ready {
-            self.gc(true)?;
+
+    fn catalog_revisions(catalog: &Connection) -> Result<Vec<Revision>> {
+        let mut q = catalog.prepare("SELECT body FROM revisions ORDER BY rowid DESC")?;
+        q.query_map([], |row| row.get::<_, String>(0))?
+            .map(|row| Ok(serde_json::from_str(&row?)?))
+            .collect()
+    }
+
+    fn blob_roots<'a>(
+        catalog: &Connection,
+        guard: &mut Coordination,
+        revisions: impl Iterator<Item = &'a Revision>,
+    ) -> Result<BTreeSet<String>> {
+        let now = now();
+        // Keep captured but uncommitted bytes for up to two hours.
+        guard
+            .staged_blobs
+            .retain(|_, at| now.saturating_sub(*at) < 7200);
+        let mut roots: BTreeSet<_> = guard
+            .staged_blobs
+            .keys()
+            .chain(guard.active_blobs.keys())
+            .cloned()
+            .collect();
+        for revision in revisions {
+            roots.extend(
+                revision
+                    .manifest
+                    .files
+                    .iter()
+                    .map(|source| source.hash.clone()),
+            );
         }
+        #[derive(serde::Deserialize)]
+        struct SnapshotRoots {
+            manifest: Manifest,
+        }
+        let mut q = catalog.prepare("SELECT body FROM objects WHERE kind='snapshot'")?;
+        for row in q.query_map([], |row| row.get::<_, String>(0))? {
+            let snapshot: SnapshotRoots = serde_json::from_str(&row?)?;
+            roots.extend(
+                snapshot
+                    .manifest
+                    .files
+                    .into_iter()
+                    .map(|source| source.hash),
+            );
+        }
+        Ok(roots)
+    }
+
+    fn orphan_blobs(&self, roots: &BTreeSet<String>, limit: usize) -> Result<Vec<String>> {
+        let mut blobs = Vec::new();
+        for entry in std::fs::read_dir(self.home.join("blobs"))? {
+            let name = entry?.file_name().to_string_lossy().into_owned();
+            if name.len() == 64 && !roots.contains(&name) {
+                blobs.push(name);
+                if blobs.len() >= limit {
+                    break;
+                }
+            }
+        }
+        blobs.sort();
+        Ok(blobs)
+    }
+
+    fn remove_blobs(&self, ids: &[String]) -> Result<()> {
+        let mut failure = None;
+        for id in ids {
+            match std::fs::remove_file(self.home.join("blobs").join(id)) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => {
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        failure.map_or(Ok(()), |error| Err(error.into()))
+    }
+
+    pub fn sweep_blobs(&self) -> Result<()> {
+        let clock = Clock::start();
+        let _sweep = self.reaper.lock().unwrap();
+        let result = self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
+            let catalog = self.catalog()?;
+            let revisions = Self::catalog_revisions(&catalog)?;
+            let roots = Self::blob_roots(&catalog, guard, revisions.iter())?;
+            let blobs = self.orphan_blobs(&roots, RETENTION_BATCH)?;
+            self.remove_blobs(&blobs)?;
+            Ok::<_, anyhow::Error>(blobs.len())
+        });
+        diagnostics::current().event("blob_sweep", None, clock, match &result {
+            Ok(removed) => serde_json::json!({"removed": removed}),
+            Err(error) => serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(error))}),
+        });
+        result.map(|_| ())
+    }
+
+    fn queue_revision_cleanup(catalog: &Connection, revision: &str) -> Result<()> {
+        catalog.execute(
+            "INSERT OR IGNORE INTO cleanup_pending(kind,id,created) VALUES('revision',?,?)",
+            params![revision, now() as i64],
+        )?;
+        catalog.execute("DELETE FROM revision_sources WHERE revision=?", [revision])?;
+        catalog.execute("DELETE FROM revisions WHERE id=?", [revision])?;
         Ok(())
     }
 
-    fn finish_retired_cleanup(&self) -> Result<()> {
-        let c = self.catalog()?;
-        let mut q =
-            c.prepare("SELECT id FROM cleanup_pending WHERE kind='revision' ORDER BY id")?;
-        let ids = q
-            .query_map([], |row| row.get::<_, String>(0))?
+    pub fn reclaim_ready(&self) -> Result<()> {
+        let _files = self.file_reaper.lock().unwrap();
+        self.coordinated("reclaim_coord_wait", "reclaim_coord_hold", |guard| {
+            let mut catalog = self.catalog()?;
+            let mut query = catalog.prepare(
+                "SELECT retired.revision FROM retired_indexes retired
+                 WHERE NOT EXISTS(SELECT 1 FROM cleanup_pending p WHERE p.kind='revision' AND p.id=retired.revision)
+                 AND NOT EXISTS(SELECT 1 FROM heads WHERE revision=retired.revision)
+                 AND NOT EXISTS(SELECT 1 FROM refs WHERE revision=retired.revision)
+                 AND NOT EXISTS(SELECT 1 FROM commits c JOIN tasks t ON t.id=c.task
+                     WHERE c.revision=retired.revision AND t.finished IS NULL)
+                 ORDER BY retired.rowid LIMIT ?",
+            )?;
+            let candidates = query.query_map(
+                [(RETENTION_BATCH.saturating_add(guard.readers.len())) as i64],
+                |row| row.get::<_,String>(0),
+            )?.collect::<rusqlite::Result<Vec<_>>>()?;
+            drop(query);
+            let mut candidates = candidates.iter().filter(|id| !guard.readers.contains_key(*id)).take(RETENTION_BATCH).peekable();
+            if candidates.peek().is_some() {
+                let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+                for id in candidates {
+                    self.evict_query_readers(Some(id));
+                    Self::queue_revision_cleanup(&tx, id)?;
+                }
+                tx.commit()?;
+            }
+            Ok::<_,anyhow::Error>(())
+        })?;
+        self.finish_file_cleanup()
+    }
+
+    // The file reaper is serial. Coordination and catalog transactions are
+    // released before deleting a directory or frozen page.
+    fn finish_file_cleanup(&self) -> Result<()> {
+        let mut catalog = self.catalog()?;
+        let mut q = catalog.prepare(
+            "SELECT p.kind,p.id,p.created,p.attempts,p.retained_bytes,r.target
+             FROM cleanup_pending p LEFT JOIN retired_indexes r ON p.kind='revision' AND r.revision=p.id
+             WHERE p.retry_at<=? ORDER BY p.created,p.id LIMIT ?",
+        )?;
+        let at = now();
+        let (pending, oldest): (i64, Option<i64>) = catalog.query_row(
+            "SELECT count(*),min(created) FROM cleanup_pending",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        if let Some(oldest) = oldest {
+            diagnostics::current().event(
+                "cleanup_queue",
+                None,
+                Clock::start(),
+                serde_json::json!({
+                    "pending": pending, "oldest_seconds": at.saturating_sub(oldest as u64),
+                }),
+            );
+        }
+        let items = q
+            .query_map(params![at as i64, RETENTION_BATCH as i64], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, u32>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                ))
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         drop(q);
-        for id in ids {
-            ensure!(
-                id.starts_with("rev_") && safe_path(&id),
-                DomainError::new(ErrorCode::InvalidCleanupId, "")
-            );
-            let path = self.home.join("revisions").join(&id);
-            match std::fs::remove_dir_all(path) {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error.into()),
+        let mut failure = None;
+        for (kind, id, created, attempts, bytes, target) in items {
+            let clock = Clock::start();
+            let result = self.remove_cleanup_file(&kind, &id);
+            let trace = diagnostics::current();
+            if let Err(error) = result {
+                let retry = 1_u64.checked_shl(attempts).unwrap_or(u64::MAX).min(60);
+                catalog.execute(
+                    "UPDATE cleanup_pending SET attempts=attempts+1,retry_at=? WHERE kind=? AND id=?",
+                    params![now().saturating_add(retry) as i64,kind,id],
+                )?;
+                trace.event("cleanup_retry", None, clock, serde_json::json!({
+                    "kind": kind,"id": id,"worktree": target,"pending_seconds": at.saturating_sub(created as u64),
+                    "retry_seconds": retry,"code": diagnostics::safe_id(diagnostics::error_code(&error)),
+                }));
+                failure.get_or_insert(error);
+                continue;
             }
-            let mut c = self.catalog()?;
-            let tx = c.transaction()?;
-            tx.execute("DELETE FROM retired_indexes WHERE revision=?", [&id])?;
+            let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            if kind == "revision" {
+                tx.execute("DELETE FROM retired_indexes WHERE revision=?", [&id])?;
+            } else {
+                Retained::Page.charge(&tx, bytes, 0)?;
+            }
             tx.execute(
-                "DELETE FROM cleanup_pending WHERE kind='revision' AND id=?",
-                [&id],
+                "DELETE FROM cleanup_pending WHERE kind=? AND id=?",
+                params![kind, id],
             )?;
             tx.commit()?;
+            trace.event("cleanup_complete", None, clock, serde_json::json!({
+                "kind": kind,"id":id,"worktree":target,"pending_seconds":at.saturating_sub(created as u64),
+            }));
         }
-        Ok(())
+        failure.map_or(Ok(()), Err)
+    }
+
+    fn remove_cleanup_file(&self, kind: &str, id: &str) -> Result<()> {
+        let (removed, parent) = match kind {
+            "revision" => {
+                ensure!(
+                    id.starts_with("rev_") && safe_path(id),
+                    DomainError::new(ErrorCode::InvalidCleanupId, "")
+                );
+                test_fault(&self.home, "revision_cleanup")?;
+                (
+                    std::fs::remove_dir_all(self.home.join("revisions").join(id)),
+                    "revisions",
+                )
+            }
+            "page" => (std::fs::remove_file(self.page_path(id)?), "pages"),
+            _ => bail!(DomainError::new(ErrorCode::InvalidCleanupId, kind)),
+        };
+        match removed {
+            Ok(()) => sync_dir(&self.home.join(parent)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                sync_dir(&self.home.join(parent))
+            }
+            Err(error) => Err(error.into()),
+        }
     }
 
     pub fn recover(&self, execute: bool) -> Result<RecoveryResult> {
-        let _reaper = self.reaper.lock().unwrap();
-        let _guard = self.coord.lock().unwrap();
-        let c = self.catalog()?;
-        let mut orphan = Vec::new();
-        let mut pending = Vec::new();
-        let mut q =
-            c.prepare("SELECT id FROM cleanup_pending WHERE kind='revision' ORDER BY id")?;
-        for row in q.query_map([], |r| r.get::<_, String>(0))? {
-            let id = row?;
-            ensure!(
-                id.starts_with("rev_") && safe_path(&id),
-                codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidCleanupId, "")
-            );
-            pending.push(id.clone());
-        }
-        drop(q);
-        for dir in ["candidates", "revisions"] {
-            for e in std::fs::read_dir(self.home.join(dir))? {
-                let e = e?;
-                let id = e.file_name().to_string_lossy().into_owned();
-                if !(id.starts_with("rev_") || dir == "candidates" && id.starts_with("page-spool-"))
-                    || dir == "candidates" && _guard.staged_candidates.contains(&id)
-                {
-                    continue;
-                }
-                let known = dir == "revisions"
-                    && c.query_row("SELECT 1 FROM revisions WHERE id=?", [&id], |_| Ok(()))
-                        .optional()?
-                        .is_some();
-                if !known {
+        let result = {
+            let _sweep = self.reaper.lock().unwrap();
+            let guard = self.coord.lock().unwrap();
+            let catalog = self.catalog()?;
+            let mut orphan = Vec::new();
+            let mut q = catalog
+                .prepare("SELECT id FROM cleanup_pending WHERE kind='revision' ORDER BY id")?;
+            let pending = q
+                .query_map([], |row| row.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+            for dir in ["candidates", "revisions"] {
+                for entry in std::fs::read_dir(self.home.join(dir))? {
+                    let entry = entry?;
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    if !(id.starts_with("rev_")
+                        || dir == "candidates" && id.starts_with("page-spool-"))
+                        || dir == "candidates" && guard.staged_candidates.contains(&id)
+                    {
+                        continue;
+                    }
+                    let known = dir == "revisions"
+                        && catalog.query_row(
+                            "SELECT EXISTS(SELECT 1 FROM revisions WHERE id=?)",
+                            [&id],
+                            |row| row.get::<_, bool>(0),
+                        )?;
+                    if known {
+                        continue;
+                    }
                     orphan.push(format!("{dir}/{id}"));
                     if execute {
                         if dir == "revisions" {
-                            self.evict_query_readers(Some(&id));
-                        }
-                        if e.file_type()?.is_dir() {
-                            std::fs::remove_dir_all(e.path())?;
+                            ensure!(
+                                safe_path(&id),
+                                DomainError::new(ErrorCode::InvalidCleanupId, "")
+                            );
+                            Self::queue_revision_cleanup(&catalog, &id)?;
+                        } else if entry.file_type()?.is_dir() {
+                            std::fs::remove_dir_all(entry.path())?;
                         } else {
-                            std::fs::remove_file(e.path())?;
+                            std::fs::remove_file(entry.path())?;
                         }
                     }
                 }
             }
-        }
-        drop(_guard);
+            if execute {
+                self.queue_orphan_pages(&catalog)?;
+            }
+            RecoveryResult {
+                execute,
+                orphans: orphan,
+                pending,
+            }
+        };
         if execute {
-            self.finish_retired_cleanup()?;
+            let _files = self.file_reaper.lock().unwrap();
+            self.finish_file_cleanup()?;
         }
-        Ok(RecoveryResult {
-            execute,
-            orphans: orphan,
-            pending,
-        })
+        Ok(result)
     }
 }

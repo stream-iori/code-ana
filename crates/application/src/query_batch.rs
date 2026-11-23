@@ -221,7 +221,12 @@ struct Bound {
     bytes: u64,
 }
 
-fn bind(store: &Store, input: &p::QueryBatchRequest, cancel: &CancellationToken) -> Result<Bound> {
+fn bind(
+    store: &Store,
+    input: &p::QueryBatchRequest,
+    cancel: &CancellationToken,
+    history_limits: ResourceLimits,
+) -> Result<Bound> {
     ensure!(
         !cancel.is_cancelled(),
         DomainError::new(ErrorCode::Cancelled, "")
@@ -238,7 +243,11 @@ fn bind(store: &Store, input: &p::QueryBatchRequest, cancel: &CancellationToken)
             DomainError::new(ErrorCode::ProjectNotRegistered, "")
         }
     })?;
-    let budget = ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
+    let budget = ResourceBudget::new(if input.revision.starts_with("snapshot:") {
+        history_limits
+    } else {
+        codeana_config::query_limits(&root, &store.home)?
+    });
     let lease = timings::query_phase("pin_revision", || {
         store.pin_query_revision(&project, &checkout, &input.revision, &budget)
     })?;
@@ -302,9 +311,10 @@ async fn execute(
     let timing_pin = trace.clone();
     let input = Arc::new(input);
     let request = input.clone();
+    let history_limits = runtime.history_limits;
     let bound = Arc::new(
         tokio::task::spawn_blocking(move || {
-            let bound = timing_pin.sync(|| bind(&lookup, &request, &pin_cancel))?;
+            let bound = timing_pin.sync(|| bind(&lookup, &request, &pin_cancel, history_limits))?;
             codeana_storage::test_fault(&lookup.home, "query_batch_bound")?;
             Ok::<_, anyhow::Error>(bound)
         })
@@ -479,11 +489,7 @@ async fn run_branch(
     trace: Trace,
 ) -> Finished {
     let started = Clock::start();
-    let permit = match runtime
-        .scheduler
-        .query(QueryClass::of(&branch.request), &cancel)
-        .await
-    {
+    let permit = match runtime.scheduler.query(QueryClass::Heavy, &cancel).await {
         Ok(permit) => permit,
         Err(_) => {
             trace.phase("branch_queue", started);
@@ -562,6 +568,7 @@ fn query_branch(
 ) -> Result<Output> {
     let revision = lease.revision();
     let token = cancel.clone();
+    codeana_storage::test_fault(&store.home, "query_batch_branch")?;
     match timings::query_phase("open_reader", || {
         store.read_query_lease(
             lease.clone(),

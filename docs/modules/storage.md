@@ -1,6 +1,6 @@
 # 存储与原子发布
 
-对齐 2026-11-18：图库物理 `user_version=18`、Anatomist 逻辑 schema 37；catalog 为 3。实现见 [graph_store.rs](../../crates/storage/src/graph_store.rs) 和 [graph_compact.rs](../../crates/storage/src/graph_compact.rs)，测量及验证记录见 [当前实现](../current-state.md)。
+图库物理 `user_version=18`，Anatomist 逻辑 schema 37，catalog 5。实现见 [graph_store.rs](../../crates/storage/src/graph_store.rs) 和 [graph_compact.rs](../../crates/storage/src/graph_compact.rs)，测量及验证记录见 [当前实现](../current-state.md)。
 
 Rust 存储按 blob、task、object、maintenance、page、graph 分模块，共享协调状态、读者引用、候选封存及 CAS 事务。派生缓存位于独立 codeana-derived-cache crate，文本搜索与 Java worker 共享实现，原目录、锁、配额及持久化契约保持。对象使用明确 DTO；分页接收 `Record`，内部编码及旧页兼容见 [公共契约](../contracts.md)。
 
@@ -17,9 +17,9 @@ Rust 存储按 blob、task、object、maintenance、page、graph 分模块，共
   cache/java-signatures/        可重建的有界 NoCode 缓存
 ```
 
-home 共享 catalog，以身份隔离项目；不是每仓库一套 catalog。manifest、snapshot、diff、报告等对象及引用由 catalog 保存。catalog 使用事务升级。
+一个应用 home 共用 catalog，以身份隔离项目。manifest、snapshot、diff、报告等对象及引用由 catalog 保存。旧 catalog 需要新应用 home 重建。
 
-活跃入口按工作区唯一。图切换将旧版登记为退役，旧读者释放后移除连接与文件。工作区有待回收的上一代时，下一轮刷新等其释放候选空间。显式历史图随命名快照保留。查询页与报告只保留自己的数据。
+活跃入口按工作区唯一。图切换将旧版登记为退役。旧读者释放后，后台在协调锁内淘汰空闲连接、撤下 catalog 元数据并写入 `cleanup_pending`，再在锁外移除文件并同步目录。删除成功后才释放该工作区的退役额度。已提交任务的报告和终态可以在物理清理期间完成。命名快照继续保护显式历史图，冻结页与报告独立保留。
 
 ## 2. 物理布局与逻辑读取
 
@@ -39,7 +39,7 @@ home 共享 catalog，以身份隔离项目；不是每仓库一套 catalog。ma
 | metadata_values | metadata 逻辑列 | 仅原始 UTF-8 ≥256 bytes 且重复至少两次共享 |
 | node_names | FTS5 | external-content 为 graph_nodes，以 node_pk 连接；4096 字节页 |
 
-逻辑视图负责恢复字符串列，私有候选的写触发器负责翻译整数引用。查询只读逻辑投影，解码稳定属性时不输出 `site_pk`、`owner_pk` 等物理列。`facts(body)`、整条 Fact JSON、Java raw type/binding/syntax 表均不在产品图库中。schema 11 是 code-ana 的物理格式，不承诺与 Anatomist 物理数据库兼容。
+逻辑视图负责恢复字符串列，私有候选的写触发器负责翻译整数引用。查询只读逻辑投影，解码稳定属性时不输出 `site_pk`、`owner_pk` 等物理列。`facts(body)`、整条 Fact JSON、Java raw type/binding/syntax 表均不在产品图库中。图库物理 schema 18 由 code-ana 管理。
 
 DDL 生成入口：[generate-compact-schema.py](../../scripts/generate-compact-schema.py) 从 [anatomist-schema.sql](../../crates/storage/src/anatomist-schema.sql) 和 [compact-meta.sql](../../crates/storage/src/compact-meta.sql) 生成 [compact-schema.sql](../../crates/storage/src/compact-schema.sql)。修改生成输入并运行生成器，不手改生成文件；`--check` 已纳入 `just test-rust`。
 

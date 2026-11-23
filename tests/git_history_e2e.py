@@ -126,8 +126,12 @@ class Periodic:
                 results = db.execute("""SELECT result FROM tasks
                     WHERE request_id LIKE 'periodic-index_%' AND state='terminal'
                     AND result IS NOT NULL ORDER BY rowid DESC""").fetchall()
-            for (row,) in results:
-                result = json.loads(row)
+                summary = db.execute("SELECT revision,manifest FROM periodic_refresh ORDER BY checked DESC LIMIT 1").fetchone()
+            observed = [json.loads(row) for (row,) in results]
+            if summary:
+                observed.append({'publication': 'unchanged', 'revision': summary[0], 'manifest': summary[1],
+                                 'execution': 'completed', 'code': 'OK'})
+            for result in observed:
                 if predicate(result):
                     self.assertIsNone(self.daemon.poll())
                     return result

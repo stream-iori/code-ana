@@ -11,6 +11,7 @@ mod maintenance;
 mod objects;
 mod pages;
 mod query_readers;
+mod retention;
 mod source_positions;
 mod sql_budget;
 #[cfg(all(test, unix))]
@@ -24,6 +25,7 @@ use codeana_model::*;
 pub use codeana_model::{CandidateStatistics, IndexSummary as StagedSummary};
 pub use pages::PageSpool;
 use query_readers::{GraphConnection, QueryReaders, QueryRevision};
+pub use retention::ReplayLease;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
 pub use staged::{NamedSnapshot, StagedCandidate};
@@ -47,6 +49,8 @@ pub struct Store {
     coord: Arc<Mutex<Coordination>>,
     blob_io: Arc<blobs::IoLimit>,
     reaper: Arc<Mutex<()>>,
+    file_reaper: Arc<Mutex<()>>,
+    replay_readers: Arc<Mutex<BTreeMap<String, usize>>>,
     query_readers: Option<Arc<QueryReaders>>,
 }
 pub type CancellationCheck = dyn Fn() -> bool + Send + Sync;
@@ -108,6 +112,11 @@ pub struct RevisionLease {
     pin: Arc<RevisionPin>,
     query_metadata: Option<Arc<QueryRevision>>,
     stale: bool,
+}
+
+pub enum NamedQuery<T> {
+    Analysis(RevisionLease),
+    Files(T, blobs::BlobPins),
 }
 impl RevisionLease {
     fn new(revision: Revision, pin: RevisionPin) -> Self {
@@ -200,12 +209,14 @@ impl Store {
             coord: Arc::default(),
             blob_io: Arc::default(),
             reaper: Arc::default(),
+            file_reaper: Arc::default(),
+            replay_readers: Arc::default(),
             query_readers: None,
         };
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(schema, 0 | 4),
+            matches!(schema, 0 | 5),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::UnsupportedCatalogSchema,
                 "rebuild the index in a new app home"
@@ -215,16 +226,30 @@ impl Store {
  CREATE TABLE IF NOT EXISTS project_paths(path TEXT PRIMARY KEY,project TEXT NOT NULL,checkout TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS revisions(id TEXT PRIMARY KEY,target TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS heads(target TEXT PRIMARY KEY,revision TEXT NOT NULL,stale INTEGER NOT NULL DEFAULT 0,evidence TEXT NOT NULL DEFAULT '{}');
+ CREATE INDEX IF NOT EXISTS heads_revision ON heads(revision);
  CREATE TABLE IF NOT EXISTS revision_sources(revision TEXT PRIMARY KEY,body TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS retired_indexes(target TEXT NOT NULL,revision TEXT PRIMARY KEY);
- CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,PRIMARY KEY(kind,project,id));
+ CREATE INDEX IF NOT EXISTS retired_target ON retired_indexes(target);
+ CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,
+   expires INTEGER,retained_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,project,id));
  CREATE UNIQUE INDEX IF NOT EXISTS page_id ON objects(id) WHERE kind='page';
+ CREATE INDEX IF NOT EXISTS object_expiration ON objects(expires) WHERE expires IS NOT NULL;
  CREATE TABLE IF NOT EXISTS refs(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,revision TEXT NOT NULL,PRIMARY KEY(kind,project,id,revision));
- CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,request_hash TEXT NOT NULL,request TEXT NOT NULL,state TEXT NOT NULL,result TEXT,created INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS reverse_refs ON refs(revision);
+ CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,request_hash TEXT NOT NULL,request TEXT NOT NULL,
+   state TEXT NOT NULL,result TEXT,created INTEGER NOT NULL,finished INTEGER,retained_bytes INTEGER NOT NULL,reserved INTEGER NOT NULL);
+ CREATE INDEX IF NOT EXISTS task_expiration ON tasks(finished) WHERE finished IS NOT NULL;
  CREATE TABLE IF NOT EXISTS events(task TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(task,seq));
  CREATE TABLE IF NOT EXISTS commits(task TEXT PRIMARY KEY,revision TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS cleanup_pending(kind TEXT NOT NULL,id TEXT NOT NULL,created INTEGER NOT NULL,PRIMARY KEY(kind,id));
- PRAGMA user_version=4; COMMIT;")?;
+ CREATE INDEX IF NOT EXISTS commits_revision ON commits(revision);
+ CREATE TABLE IF NOT EXISTS cleanup_pending(kind TEXT NOT NULL,id TEXT NOT NULL,created INTEGER NOT NULL,
+   attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,retained_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,id));
+ CREATE INDEX IF NOT EXISTS cleanup_created ON cleanup_pending(created,id);
+ CREATE TABLE IF NOT EXISTS retention_usage(kind TEXT PRIMARY KEY,bytes INTEGER NOT NULL CHECK(bytes>=0));
+ INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
+ CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
+   revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
+ PRAGMA user_version=5; COMMIT;")?;
         Ok(s)
     }
     pub fn with_query_readers(mut self, capacity: usize) -> Self {
@@ -361,9 +386,6 @@ impl Store {
         )?)
     }
 
-    fn revision_unlocked(&self, id: &str) -> Result<Revision> {
-        self.revision_metered(id, None)
-    }
     /// Metadata-only access permits an explicit full rebuild of an older graph schema.
     pub fn revision_metadata(&self, id: &str) -> Result<Revision> {
         self.revision_metered(id, None)
@@ -484,42 +506,7 @@ impl Store {
                 (id, stale) = diagnostics::measure("select_head", || self.worktree_head(project, checkout))?;
                 ensure!(requested.is_empty() || requested == id, DomainError::revision_changed(requested, &id));
             }
-            let id = id.as_str();
-            let Some(pool) = &self.query_readers else {
-                let revision = self.revision_metered(id, Some(budget))?;
-                ensure!(
-                    revision.project == project,
-                    DomainError::new(ErrorCode::ProjectMismatch, "")
-                );
-                return Ok(RevisionLease { stale, ..RevisionLease::new(revision, self.add_pin(lock, id)) });
-            };
-            let cached = pool.metadata(id);
-            let metadata = if let Some(cached) = cached {
-                budget.charge(1, cached.catalog_bytes)?;
-                cached
-            } else {
-                let (revision, bytes) = self.revision_with_bytes(id, |bytes| {
-                    budget.charge(1, bytes as u64)?;
-                    Ok(())
-                })?;
-                ensure!(
-                    revision.project == project,
-                    DomainError::new(ErrorCode::ProjectMismatch, "")
-                );
-                let metadata = Arc::new(QueryRevision::new(revision, bytes));
-                pool.remember(&metadata);
-                metadata
-            };
-            ensure!(
-                metadata.revision.project == project,
-                DomainError::new(ErrorCode::ProjectMismatch, "")
-            );
-            Ok(RevisionLease {
-                revision: metadata.revision.clone(),
-                pin: Arc::new(self.add_pin(lock, id)),
-                query_metadata: Some(metadata),
-                stale,
-            })
+            self.query_lease(lock, project, &id, stale, budget)
         })
         .inspect_err(|error| {
             if let Some(change) = error.downcast_ref::<DomainError>()
@@ -532,6 +519,80 @@ impl Store {
                     serde_json::json!({"expected": diagnostics::safe_id(&change.expected), "current": &change.current}),
                 );
             }
+        })
+    }
+
+    pub fn pin_named_query<T: DeserializeOwned>(
+        &self,
+        project: &str,
+        name: &str,
+        budget: &ResourceBudget,
+        describe: impl FnOnce(&T) -> (&str, &Manifest),
+    ) -> Result<NamedQuery<T>> {
+        self.coordinated("coord_wait", "coord_hold", |lock| {
+            let snapshot = self.object_budgeted("snapshot", name, project, budget)?;
+            let (revision, manifest) = describe(&snapshot);
+            if !revision.is_empty() {
+                return Ok(NamedQuery::Analysis(
+                    self.query_lease(lock, project, revision, false, budget)?,
+                ));
+            }
+            let hashes = manifest
+                .files
+                .iter()
+                .map(|source| source.hash.clone())
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect();
+            let pin = self.register_blob_pins(lock, hashes);
+            Ok(NamedQuery::Files(snapshot, pin))
+        })
+    }
+
+    fn query_lease(
+        &self,
+        lock: &mut Coordination,
+        project: &str,
+        id: &str,
+        stale: bool,
+        budget: &ResourceBudget,
+    ) -> Result<RevisionLease> {
+        let Some(pool) = &self.query_readers else {
+            let revision = self.revision_metered(id, Some(budget))?;
+            ensure!(
+                revision.project == project,
+                DomainError::new(ErrorCode::ProjectMismatch, "")
+            );
+            return Ok(RevisionLease {
+                stale,
+                ..RevisionLease::new(revision, self.add_pin(lock, id))
+            });
+        };
+        let metadata = if let Some(cached) = pool.metadata(id) {
+            budget.charge(1, cached.catalog_bytes)?;
+            cached
+        } else {
+            let (revision, bytes) = self.revision_with_bytes(id, |bytes| {
+                budget.charge(1, bytes as u64)?;
+                Ok(())
+            })?;
+            ensure!(
+                revision.project == project,
+                DomainError::new(ErrorCode::ProjectMismatch, "")
+            );
+            let metadata = Arc::new(QueryRevision::new(revision, bytes));
+            pool.remember(&metadata);
+            metadata
+        };
+        ensure!(
+            metadata.revision.project == project,
+            DomainError::new(ErrorCode::ProjectMismatch, "")
+        );
+        Ok(RevisionLease {
+            revision: metadata.revision.clone(),
+            pin: Arc::new(self.add_pin(lock, id)),
+            query_metadata: Some(metadata),
+            stale,
         })
     }
 
@@ -847,6 +908,7 @@ mod tests {
         }
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
+        store.register_task("task", &Request::default()).unwrap();
         assert_eq!(store.event("task", &"queued").unwrap(), 1);
         assert_eq!(store.event_batch("task", ["a", "b", "c"]).unwrap(), Some(4));
         assert!(store.event_batch("task", [Row(false), Row(true)]).is_err());
@@ -871,6 +933,7 @@ mod tests {
     fn concurrent_event_batches_are_contiguous_and_never_interleave() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(Store::open(directory.path()).unwrap());
+        store.register_task("task", &Request::default()).unwrap();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
         let jobs: Vec<_> = (0..4)
             .map(|batch| {
@@ -1196,16 +1259,27 @@ mod tests {
         );
         assert!(store.page_records(id, "different-project", 0, 1).is_err());
         store
-            .put_object(
-                "page",
-                id,
-                "p",
-                &serde_json::json!({"created":now()-86401}),
-                &[],
+            .catalog()
+            .unwrap()
+            .execute(
+                "UPDATE objects SET expires=0 WHERE kind='page' AND id=?",
+                [id],
             )
             .unwrap();
         store.gc(true).unwrap();
         assert!(!directory.path().join("pages/page_saved.db").exists());
+        assert_eq!(
+            store
+                .catalog()
+                .unwrap()
+                .query_row(
+                    "SELECT bytes FROM retention_usage WHERE kind='page'",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .unwrap(),
+            0
+        );
         assert!(store.read(&first.id).is_err());
         let count = std::fs::read_dir(directory.path().join("candidates"))
             .unwrap()
@@ -1229,6 +1303,61 @@ mod tests {
         std::fs::write(directory.path().join("pages/page_orphan.db"), b"orphan").unwrap();
         store.gc(true).unwrap();
         assert!(!directory.path().join("pages/page_orphan.db").exists());
+    }
+
+    #[test]
+    fn named_files_query_pins_the_captured_blob_through_removal_and_sweep() {
+        #[derive(Serialize, serde::Deserialize)]
+        struct NamedFiles {
+            revision: String,
+            manifest: Manifest,
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let store = Store::open(directory.path()).unwrap();
+        let text = b"int sample;";
+        let content = hash(text);
+        store
+            .put_blobs(&BTreeMap::from([(content.clone(), text.to_vec())]))
+            .unwrap();
+        let mut manifest = revision().manifest;
+        manifest.files = vec![SourceUnit {
+            path: "A.java".into(),
+            hash: content.clone(),
+            size: text.len() as u64,
+            module: "app".into(),
+            world: "main".into(),
+            scope: "MAIN".into(),
+            language: "java".into(),
+            auxiliary: false,
+        }];
+        let snapshot = NamedFiles {
+            revision: String::new(),
+            manifest,
+        };
+        store
+            .put_object("snapshot", "A", "p", &snapshot, &[])
+            .unwrap();
+        let read = store
+            .pin_named_query(
+                "p",
+                "A",
+                &ResourceBudget::new(Default::default()),
+                |object: &NamedFiles| (&object.revision, &object.manifest),
+            )
+            .unwrap();
+        let NamedQuery::Files(captured, pins) = read else {
+            panic!("file-only snapshot")
+        };
+        store.delete_object("snapshot", "A", "p").unwrap();
+        store.sweep_blobs().unwrap();
+        let file = store
+            .home
+            .join("blobs")
+            .join(&captured.manifest.files[0].hash);
+        assert_eq!(std::fs::read(&file).unwrap(), text);
+        drop(pins);
+        store.sweep_blobs().unwrap();
+        assert!(!file.exists());
     }
 
     use super::*;
@@ -1453,7 +1582,10 @@ mod tests {
         store
             .catalog()
             .unwrap()
-            .execute("INSERT INTO cleanup_pending VALUES('revision',?,0)", [id])
+            .execute(
+                "INSERT INTO cleanup_pending(kind,id,created) VALUES('revision',?,0)",
+                [id],
+            )
             .unwrap();
         assert_eq!(
             serde_json::to_value(store.recover(false).unwrap()).unwrap()["pending"][0],
@@ -1629,14 +1761,20 @@ mod tests {
         let d = tempfile::tempdir().unwrap();
         let s = Store::open(d.path()).unwrap();
         let first = s.publish(revision(), &result(), "", "a").unwrap();
-        s.put_object(
-            "page",
+        s.freeze_page(
             "expired",
             "p",
             &serde_json::json!({"created":0}),
-            std::slice::from_ref(&first.id),
+            s.page_spool().unwrap(),
         )
         .unwrap();
+        s.catalog()
+            .unwrap()
+            .execute(
+                "INSERT INTO refs VALUES('page','expired','p',?)",
+                [&first.id],
+            )
+            .unwrap();
         s.publish(revision(), &result(), &first.id, "b").unwrap();
         let preview = serde_json::to_value(s.gc_project(false, Some("p")).unwrap()).unwrap();
         assert_eq!(preview["expired_objects"].as_array().unwrap().len(), 1);

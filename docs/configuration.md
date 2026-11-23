@@ -52,7 +52,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `daemon.idle_timeout_seconds` | 整数秒，默认 600。0 关闭空闲退出。预检、待执行任务及在途批次均计为活动。 |
 | `daemon.java_warm_workers` | 布尔值，默认 true；仅复用已确认发布且身份匹配的单个空闲 Java worker，60 秒过期 |
 | `daemon.java_signature_cache` | 布尔值，默认 true；启用安全子集的 NoCode 签名缓存，缺失/损坏自动回退完整源码分析 |
-| `limits.max_query_tasks` | 1–8，默认 2。控制查询执行槽和只读图库连接池的总容量，至少有两槽时留一槽给短查询。 |
+| `limits.max_query_tasks` | 1–8，默认 2。控制查询执行槽和只读图库连接池的总容量，至少有两槽时留一槽给短查询。设为 3 时可同时运行两个批次分支并保留短查槽。 |
 | `limits.max_workers` | 1–8，默认 1；全部项目合计的分析任务槽位。同一任务可持有多个语言单元的独立 worker |
 | `limits.max_worker_memory_bytes` | 正整数字节；每 worker 进程树的最大可申请预算（Java host/原生库与目标 JDK 子进程合计） |
 | `limits.max_total_worker_memory_bytes` | 正整数字节；worker 合计预算，默认 4 GiB，调度时按任务预约；不包含 daemon 自身 RSS |
@@ -262,7 +262,7 @@ EffectiveConfig + 捕获源码/依赖/工具链 + adapter/model/compiler-bridge/
 | Rust target / features / cfg / toolchain / mode | 对应 Rust world/依赖闭包，或创建新 world；旧世界保留为历史 |
 | 关闭语言 / 移除模块或 world | 新 revision 显式替换掉相应 owners，不能继续当作当前结果 |
 | scan/capture 变化 | 输入清单与覆盖变化，重算受影响事实与 snapshot 请求身份 |
-| CLI scopes / output bytes / report / GC / daemon idle / build.suggestions | 改变请求/执行策略，不单独使已发布语义事实失效；TOML query 默认当前未应用 |
+| CLI scopes / output bytes / report / GC / daemon idle / build.suggestions | 请求与执行策略独立于语义事实。查询预算按 [查询累计预算](#查询累计预算) 生效 |
 | javac 线程数、编译器堆/进程回收策略 | 属于执行策略；成功结果必须等价。改变恢复搜索范围的预算属于语义配置，需指纹与限制披露 |
 | 索引内存上限改变 | 记录执行策略；成功结果不应变义；若某分析预算影响求解结果，则必须计入语义指纹并披露 |
 
@@ -399,7 +399,7 @@ Rust 项目 `resources.index.worker_memory_bytes` 默认 268435456（256 MiB）�
 
 分析、只读查询、维护写入各有 8 个在途名额，执行并发分别为 `max_workers`、`max_query_tasks` 和 1。重查询最多 4 个在途，提交采集一次一项。分析饱和不占用其他通道。每项目分析和同目标写入约束继续生效。持久任务按 request ID 和规范化参数查重。前台查询的 request ID 用于诊断关联。
 
-取消和 deadline 停止未开始的工作。发布进入 catalog 提交屏障后等待真实结果；任务仍占用执行许可，直到后台存储操作结束。此时 deadline 不能使任务提前宣告未发布。
+索引从根任务提交开始使用同一个 deadline，包含等待旧图读者、排队、输入捕获、分析和候选。进入 catalog 提交屏障后等待事务结果。任务仍占用许可，直到存储与 worker 收尾完成。
 
 ## Python
 
@@ -409,7 +409,7 @@ Rust 项目 `resources.index.worker_memory_bytes` 默认 268435456（256 MiB）�
 
 ## 查询累计预算
 
-项目和用户配置均支持以下执行策略；每字段按项目、用户、内置默认值选择：
+工作区查询逐字段使用项目、用户和内置默认值。命名快照查询、对应批次及 diff 使用 daemon 启动时读取的用户配置和默认值。
 
 ```toml
 [resources.query]
@@ -417,7 +417,7 @@ max_work = 100000
 max_payload_bytes = 67108864
 ```
 
-两项均要求 `1..=i64::MAX`。根操作开始读取一次，配置修改在下次根查询生效；不进入语义指纹、不要求重建索引。历史查询仍使用当前项目配置，项目目录/配置已消失则使用用户配置或默认值；存在但非法的配置直接报错。续页使用原冻结信息。
+两项均要求 `1..=i64::MAX`。工作区配置修改在下次根查询生效，历史预算通过 `daemon restart` 生效。执行预算独立于语义指纹。续页使用原冻结信息。
 
 查询、FILES、pipeline 所有阶段和 subject、diff 两端和 impact、文本缓存共用一次累计账本。工作区文本查询在捕获前创建账本，目录发现、路径和捕获源码也计费；耗尽后不再读取源码或初始化缓存。revision/snapshot 元数据在反序列化前计费，候选解码前预收读取、过滤、去重、遍历四个工作单位；缓存重用和阶段处理另计工作。载荷在复制前累计，源码按捕获字节计费，结构化副本使用无分配序列化计数作保守上界；行投影为原字段保留两份字节的额度，包含映射副本。释放不返还。这些是逻辑工作/载荷额度，不是 RSS 或 SQLite 内部运算硬限制。
 

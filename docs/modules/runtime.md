@@ -8,11 +8,11 @@ daemon 在有界入口内调度采集、查询、Git 读取和发布。索引默
 
 进程内共享调度器、任务登记、存储协调状态、只读图库连接池及符合条件的空闲 Java worker。查询和批次分支分别独占借用一个连接，读上下文释放后归还。批次共享固定 revision 与 GC 引用。预算、取消、游标和事务状态随各自请求管理。
 
-文本搜索仅在工作区首页捕获当前配置和源码。显式 revision/snapshot 搜索读取冻结版本的源码 blobs；续页读取冻结分页对象，不重新捕获当前工作区。当前配置损坏或源码变化不得影响历史结果。
+工作区文本搜索在首页捕获当前配置和源码。命名快照搜索读取冻结版本的源码 blobs，使用 daemon 启动时的用户查询预算。续页读取冻结分页对象。
 
 **CLI 只表达任务；daemon 管执行、版本句柄和资源。**
 
-D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf，handshake 9。有界调度和进程树 RSS 采样的覆盖范围见 [当前实现](../current-state.md)。协议见 [公共契约](../contracts.md)。
+D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf。有界调度和进程树 RSS 采样的覆盖范围见 [当前实现](../current-state.md)。握手版本见 [公共契约](../contracts.md#现行版本)。
 
 接入 `Request` 经显式映射成为 `TaskCommand`，调度依据命令判断分析与写入许可。任务登记、事件、终态和提交恢复通过 `TaskRepository`；该端口不暴露 SQL 或连接。状态及错误使用枚举，错误分类读取类型化 cause，不拆分错误文案。
 
@@ -68,7 +68,9 @@ worker: starting -> ready -> analyzing -> frozen -> dumping -> idle / stopped
 | `stop` / 终止信号 | 停止新工作准入，请求取消，看最终提交状态，再等待任务落盘或批次读者归还。 |
 
 
-配置周期刷新后，daemon 在每个间隔检查已有活跃图的工作区。手动刷新或上一代等待回收时跳过本轮。Python、JS/TS 声明式输入失效时由任务静态准备，确认输入落后后记录 `stale`，发布或验证未变后清除。
+配置周期刷新后，daemon 在每个间隔检查已有活跃图的工作区。已有刷新或上一代等待回收时跳过本轮。Python、JS/TS 声明式输入失效时由任务静态准备，确认输入落后后记录 `stale`，发布或验证未变后清除。每个工作区的成功未变检查更新一条摘要，成功发布和失败保留任务回执。
+
+活动读者释放后，后台每秒检查可回收的退役图。在协调锁内校验引用并持久登记删除，锁外移除文件。留存过期和孤儿 blob 扫描各在 60 秒后台循环执行。失败的文件删除按对象退避重试。
 
 工作归零后，gRPC 结束已开始的响应，daemon 关闭空闲 SQLite 连接和 Java worker，记录退出原因并尝试在一秒内刷完诊断队列，最后清理自己 generation 的 `endpoint.json` 并释放单实例锁。强制退出后的任务由下一 generation 按持久化记录恢复。握手不兼容时返回升级提示。
 
@@ -78,7 +80,7 @@ worker: starting -> ready -> analyzing -> frozen -> dumping -> idle / stopped
 |---|---|---|
 | 同一 IndexTarget 构建 | 串行；发布仍校验 expected revision | 排队或返回冲突，不覆盖较新入口 |
 | 仓库维护 / GC | 与版本捕获和引用变更协调 | 等待并重新检查引用 |
-| 查询 | 单查询或批次分支使用独立 ReadContext，连接池总容量与 `max_query_tasks` 相同，默认 2 | deadline/工作量耗尽，按契约披露 |
+| 查询 | 总准入 8，重查与批次根合计最多 4。批次分支从重查执行槽取容量。默认 2 槽，其中 1 槽专供短查。单槽先服务已排队的短查 | 拒绝准入返回 `QUEUE_BUDGET`。使用独立读上下文与查询预算。 |
 | 项目间分析 | 全局预算 + 每项目配额 | 公平排队，不允许单项目无限占槽 |
 | CPU 密集解析、遍历、SQLite I/O | 使用受限执行池或 worker | 不阻塞接入和取消控制路径 |
 | 缓存 | key 含 project/revision/profile/world/query policy；字节有界 | LRU/TTL 淘汰，只影响性能 |

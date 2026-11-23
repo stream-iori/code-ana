@@ -13,6 +13,12 @@ from diagnostic_log import daemon_segments, records
 BACKGROUND = {"awaiting_capture", "capture", "queued_for_analysis", "preparing_workers",
               "analyzing", "candidate", "publication"}
 ACTIVITY = {"gc", "publication", "worker_attempt", "worker_report", "stream_metrics", "index_timings"}
+QUEUE_EVENTS = {"query_admission", "query_execution"}
+REFRESH_EVENTS = {"index_refresh_submitted", "index_refresh_skipped",
+                  "index_refresh_failed", "index_refresh_unchanged"}
+CLEANUP_EVENTS = {"cleanup_queue", "cleanup_complete", "cleanup_retry", "blob_sweep",
+                  "index_reclaim_failed", "blob_sweep_failed", "recovery_cleanup_failed"}
+RETENTION_EVENTS = {"retention", "retention_budget", "task_replay_budget", "retention_failed"}
 RANKS = (50, 95, 99)
 TOP = 10
 
@@ -93,6 +99,52 @@ def connection_counts(events):
             "sqlite_opens": sum(e.get("phase") == "sqlite_open" for e in events)}
 
 
+def lifecycle_summary(events):
+    by_name = defaultdict(list)
+    refresh = defaultdict(list)
+    for event in events:
+        name = event["event"]
+        by_name[name].append(event)
+        if name in REFRESH_EVENTS:
+            data = event.get("data", {})
+            worktree = data.get("worktree")
+            if isinstance(worktree, str):
+                refresh[worktree].append(event)
+
+    def examples(names):
+        rows = [event for name in names for event in by_name[name]]
+        rows.sort(key=lambda e: e["utc_ms"], reverse=True)
+        return {"counts": {name: len(by_name[name]) for name in sorted(names) if by_name[name]},
+                "evidence": [point(e) for e in rows[:TOP]]}
+
+    def max_counter(rows, field):
+        return max((value for e in rows if type(value := e.get("data", {}).get(field)) is int),
+                   default=None)
+
+    execution = by_name["query_execution"]
+    deadlines = by_name["task_deadline"]
+    return {
+        "query_slots": dict(examples(QUEUE_EVENTS),
+                            queue_latency=percentiles(e["elapsed_us"] for e in execution if timed(e)),
+                            max_short_running=max_counter(execution, "short_running"),
+                            max_bulk_running=max_counter(execution, "bulk_running")),
+        "deadlines": dict(examples({"task_deadline"}),
+                          phases=dict(Counter(e.get("phase") or "unknown" for e in deadlines))),
+        "post_publication": examples({"post_publication_interrupted"}),
+        "refresh": dict(examples(REFRESH_EVENTS), worktrees={
+            key: {"counts": dict(Counter(e["event"] for e in rows)),
+                  "skips": dict(Counter(e.get("data", {}).get("reason", "unknown") for e in rows
+                                        if e["event"] == "index_refresh_skipped")),
+                  "latest": point(max(rows, key=lambda e: e["utc_ms"]))}
+            for key, rows in sorted(refresh.items())
+        }),
+        "cleanup": dict(examples(CLEANUP_EVENTS),
+                        max_pending=max_counter(by_name["cleanup_queue"], "pending"),
+                        max_pending_seconds=max_counter(by_name["cleanup_queue"], "oldest_seconds")),
+        "retention": examples(RETENTION_EVENTS),
+    }
+
+
 def request_detail(terminal, related, cli, cli_phases, background):
     phases = [e for e in related if e["event"] == "phase" and timed(e)]
     branches = [e for e in related if e["event"] == "branch_end" and timed(e)]
@@ -122,7 +174,8 @@ def request_detail(terminal, related, cli, cli_phases, background):
         "client": point(cli) if cli else None,
         "client_phases": [point(e) for e in cli_phases],
         "observations": [point(e) for e in related if e["event"] == "observation_end"],
-        "activity": [point(e) for e in related if e["event"] in ACTIVITY][:20],
+        "activity": [point(e) for e in related if e["event"] in ACTIVITY | QUEUE_EVENTS
+                     or e["event"] in {"task_deadline", "post_publication_interrupted"}][:20],
         "slowest_phase": point(max(phases, key=lambda e: e["elapsed_us"])) if phases else None,
         "slowest_branch": point(max(branches, key=lambda e: e["elapsed_us"])) if branches else None,
         "branches": [point(e) for e in sorted(branches, key=lambda e: e["start_ns"])],
@@ -152,6 +205,9 @@ def summarize(events, issues, since=None, until=None, operation=None):
     background, starts, ends, instances = [], {}, {}, {}
     attempts = []
     rejected = []
+    lifecycle = []
+    lifecycle_events = QUEUE_EVENTS | REFRESH_EVENTS | CLEANUP_EVENTS | RETENTION_EVENTS | {
+        "task_deadline", "post_publication_interrupted"}
     for event in events:
         name = event["event"]
         if name == "client_end":
@@ -175,6 +231,8 @@ def summarize(events, issues, since=None, until=None, operation=None):
             attempts.append(event)
         if name in ("rpc_rejected", "rpc_error") and requested(event):
             rejected.append(event)
+        if name in lifecycle_events and in_window(event) and (not event.get("operation") or requested(event)):
+            lifecycle.append(event)
 
     selected = [event for event in ends.values() if requested(event)]
     selected_keys = {(event.get("generation"), event.get("trace_id")) for event in selected}
@@ -246,6 +304,7 @@ def summarize(events, issues, since=None, until=None, operation=None):
         "revisions": dict(Counter(e.get("revision") or "unspecified" for e in selected)),
         "worlds": dict(Counter(e.get("world") or "unspecified" for e in selected)),
         "slow_requests": [detail(e) for e in slow],
+        "lifecycle": lifecycle_summary(lifecycle),
         "workers": {
             backend: {
                 "attempts": len(rows),

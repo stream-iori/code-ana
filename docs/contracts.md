@@ -20,13 +20,13 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 10 |
+| daemon | 11 |
 | worker | 25 |
 | graph model | 7 |
 | 图库物理 schema | 18 |
 | 图库逻辑 schema | 37 |
 | graph semantics | 29 |
-| catalog | 4 |
+| catalog | 5 |
 | SDK manifest | 4 |
 | 公开投影 | 4 |
 | 索引报告 | 5 |
@@ -95,7 +95,7 @@ Rust 和 fixture producer 使用 `contracts::graph_rows` 中的具名行结构�
 |---|---|
 | CLI-daemon | HTTP/2 + protobuf gRPC；本机 loopback、token 校验和用户 home 单实例锁 |
 | 任务 | SubmitTask / WatchTask / GetTask / CancelTask；传输失败与执行/发布终态分开 |
-| 幂等 | 同 request ID + 同参数返回原任务；同 ID 改参数拒绝 |
+| 幂等 | 任务运行期间和结束后 30 天内，同 request ID 和参数返回原任务，同 ID 改参数拒绝 |
 | daemon-worker | 独立 FD 上的 u32be 长度前缀 protobuf Envelope；stdout/stderr 不承载协议 |
 | 握手 | Hello 核对 worker/model/producer、签发实例 grant 与 deadline，回传首个用量水位；Discover 返回上下文或 BuildAdvice |
 | 分析 | Analyze → Begin → 连续 Chunk(seq, rows) → End(chunks,count,checksum) |
@@ -156,9 +156,18 @@ Java 成员表达为 `method greet(java.lang.String) -> java.lang.String [public
 
 watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态时不给闭合回执，不用 GetTask 终态代替正文。TaskStatus.operation 保存原业务操作，使运行中的 watch 也能选用正确公开投影。任务事件仅使用 Progress／Record／Result，持久终态不包含 protobuf。
 
+| 数据 | 可读期限 | 应用 home 预算及超限行为 |
+|---|---|---|
+| 任务事件 | 终态后 24 小时，已接入的观察者可完成重放 | 任务区合计 512 MiB。新任务为终态预留空间，额度不足返回 `TASK_RETENTION_BUDGET`。回放结果超额时保存简短终态，报告 `TASK_REPLAY_BUDGET` 或保留原执行错误 |
+| 任务回执、request ID 和提交记录 | 活跃期间及终态后 30 天 | 与事件共用任务区。24 小时后 status 返回 `expired` 和原终态，新的 watch 返回 `TASK_EVENTS_EXPIRED`。30 天后 status 返回 `TASK_NOT_FOUND`，request ID 可重新使用 |
+| 冻结页 | 创建后 24 小时 | 1 GiB，含分页 SQLite 文件与元数据。无法冻结时返回 `PAGE_RETENTION_BUDGET` 且无 cursor |
+| 索引报告 | 创建后 30 天 | 256 MiB，计入保存的报告正文。额度不足时报告写入失败，已提交图库仍可查询 |
+
+预算按留存对象计量，图库、命名快照与相应源码按引用管理。过期时间在读取时检查，删除由后台分批执行。周期刷新成功确认未变时，每工作区只更新一条最近检查记录和累计次数。
+
 语义证据、计算边界、执行、门禁、发布、报告与交付状态独立。分页不修改 `evidence.enumeration`；交付 strict 拒绝不覆盖分析门禁或已提交事实。stdout 放结果/必要观察事件，stderr 放未形成回执的参数/连接/断流错误，不重复打印终态错误。退出码 0 成功、1 错误、2 参数错误、3 strict 拒绝、124 超时、130 取消。
 
-启动恢复若仅能核实 durable commit，则保留 `publication=published` 与真实 revision，同时记录 execution=failed、assessment/gate/report=unknown、delivery=failed、DAEMON_RESTARTED；不能从提交推断原质量或报告成功。`No matches.` 仅在语义充分、计算及交付完整时成立；未完成枚举不提供结果总数。
+收尾或重启时仅能核实持久提交，保留 `publication=published`、`revision` 和 `manifest`。执行与交付记为 `failed`，质量、门禁与报告为 `unknown`。进程内收尾中断用 `POST_PUBLICATION_INTERRUPTED`，重启恢复用 `DAEMON_RESTARTED`，均退出 1。`No matches.` 仅在语义充分、计算及交付完整时成立。未完成枚举时省略结果总数。
 
 数据入口支持 `--format text|json`、`--detail`、`--export NEWPATH`。导出预检先于任务受理；同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出；`java-inputs export --output` 是准备产物，`--export` 是 CLI 回执。后台与导出/查询 cursor 互斥。
 
@@ -166,7 +175,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 diff 的 DeliveryContext.comparison 冻结双方名称、快照类型、revision 或 manifest 身份，续页不读取同名快照的新值。impact 仅从变更关系涉及的声明/外部目标反向传播调用，保留 static_possible_impact / relation_change_roots_only；--depth 仅用于 impact，尚未实现的 world/module/scope 筛选拒绝。
 
-TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。daemon 握手协议现为 10。
+TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。
 
 前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回 `QueryFrame` 中的类型化记录与一个终态。CLI 校验流闭合后交付。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
 
@@ -178,7 +187,7 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 
 查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。分页器使用最终格式编码计量，包含 header、必要状态、cursor 和 end，不按 JSON 估算 text 大小。
 
-pipeline 固定一个 ReadContext；分页固定结果对象，24 小时内续页不重新读取当前工作区。普通 source 验证当前源码 hash，显式历史 source 读捕获 blob。兼容图历史查询无需 JDK；旧物理格式仍要求重建。
+pipeline 固定一个 ReadContext。续页交付冻结结果。普通 source 验证当前源码 hash，显式历史 source 读捕获 blob。命名快照查询及 diff 使用 daemon 启动时的用户查询预算。兼容图历史查询无需 JDK，旧物理格式要求重建。
 
 握手能力 `query-batch-v2` 对应只读 `QueryBatch` RPC。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。protobuf 请求包含命名分支和可选调用点关联，回复内的 JSON 已按公开投影和总字节预算编码。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED` 或 `NO_INDEX` 时，回复的 `exit_code` 为 1，JSON 根级 `result` 记录错误，`branches` 和 `links` 为空。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
 
@@ -245,7 +254,7 @@ Python 当前输入 schema 3，仅接受 3；新增根 module、模块元数据�
 
 daemon 默认以只记账模式建库，覆盖 Java、Rust、Python 和 JS/TS。`Hello`、`Discover`、`Analyze` 继续使用现有 `grant` 和回执。只记账模式采用现有协议支持的计数范围，显式设置累计上限时沿用原分配规则。报告 schema 5 的 `analysis_resources.mode` 取 `meter_only` 或 `enforced`，历史报告缺字段时按 `enforced` 读取。`coordinator.shared_host_usage` 记录只记账模式下共同的合并、写库和临时文件检查用量，汇总时计一次。深度、局部防护、回执校验和发布屏障继续生效。
 
-任务排队、分析和发布共享同一单调截止时间；Hello.deadline_ms、Discover.deadline_ms 与 Analyze.deadline_ms 显式发送剩余时长；三者均用optional字段区分缺失与明确0（无任务截止时间），缺失拒绝。Rust/Python 使用公共 AnalysisTaskMeter 保留 grant、用量和首个截止时间，后续 attempt 不能延长或清除截止时间。TIMEOUT、CANCELLED、ANALYSIS_RESOURCE_LIMIT 维持独立身份。PublicationFence 在提交准入前原子检查截止时间；一旦进入提交，后续取消/超时不能撤销已准入的提交。
+新任务从受理开始使用一个单调截止时间。工作区刷新排队、等待退役图、捕获、Git 暂存、分析和发布共用这段时间。Hello、Discover 和 Analyze 的可选 `deadline_ms` 发送剩余时长，明确的 0 表示无截止时间，缺失拒绝。Rust/Python 的 AnalysisTaskMeter 保留 grant、用量和首个截止时间。`TIMEOUT`、`CANCELLED`、`ANALYSIS_RESOURCE_LIMIT` 保留各自的错误身份。PublicationFence 在提交准入前检查截止时间，已进入提交时按事务结果裁决。
 
 Python 普通/组合/prepared 入口加入 analysis-resources-v1，End/Failure 回传累计用量；显式累计硬限额下，host 与同语言多实例使用各自分片。当前严格使用worker25/Java13；生产Hello/Discover/Analyze拒绝缺失或语言错误的grant，Java生产请求还要求累计seed和deadline。公共 IPC 帧已在分配/解码前准入；语言内部投影与 codec 仍按各自审计边界验收。
 

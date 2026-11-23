@@ -172,6 +172,17 @@ pub struct TaskWatch {
     job: Arc<Job>,
     events: tokio::sync::watch::Receiver<bool>,
 }
+pub struct TaskReplay {
+    lease: codeana_storage::ReplayLease,
+}
+impl TaskReplay {
+    pub fn was_terminal(&self) -> bool {
+        self.lease.was_terminal
+    }
+    pub fn last_seq(&self) -> u64 {
+        self.lease.last_seq
+    }
+}
 impl TaskWatch {
     /// Take the version before reading persisted events so a commit between
     /// the read and the await is still observed.
@@ -230,12 +241,12 @@ impl Engine {
         );
         let store = Store::open(home)?.with_query_readers(user.limits.max_query_tasks.unwrap_or(2));
         let index_refresh = user.daemon.index_refresh.clone();
-        let runtime = task_runner::TaskService::new(store.clone(), &user);
+        let runtime = task_runner::TaskService::new(store.clone(), &user)?;
         let mut worker_service =
             worker_service::WorkerService::new(home.to_path_buf(), mock, user, memory);
         worker_service.diagnostics = diagnostics;
         let workers = Arc::new(worker_service);
-        let history = history::HistoryService::new(store.clone());
+        let history = history::HistoryService::new(store.clone(), runtime.history_limits);
         let reports = reports::ReportService::new(store.clone());
         let maintenance = maintenance::MaintenanceService::new(store.clone());
         let doctor = doctor::DoctorService::new(generation.clone(), workers.clone());
@@ -252,7 +263,6 @@ impl Engine {
             workers,
             history,
             reports,
-            maintenance,
             operations,
         };
         runtime.recover_unfinished()?;
@@ -302,6 +312,11 @@ impl Engine {
     }
     pub fn watch_task(&self, id: &str) -> Option<TaskWatch> {
         self.runtime.watch_task(id)
+    }
+    pub fn pin_task_replay(&self, id: &str) -> Result<TaskReplay> {
+        Ok(TaskReplay {
+            lease: self.runtime.pin_task_replay(id)?,
+        })
     }
     pub fn touch(&self) {
         self.runtime.touch();
@@ -363,17 +378,21 @@ impl Engine {
                         "index",
                         request.request_id.as_str(),
                     );
-                    match trace.clone().scope(task_runner::TaskRunner::submit(
-                        engine.runtime.clone(), engine.execution.clone(), request, true,
-                    )).await {
-                        Ok(Some(task)) => trace.task(&task).event(
-                            "index_refresh_submitted", None, codeana_contracts::diagnostics::Clock::start(),
-                            serde_json::Value::Null),
-                        Ok(None) => {}
-                        Err(error) => trace.event("index_refresh_failed", None,
+                    if let Err(error) = trace
+                        .clone()
+                        .scope(task_runner::TaskRunner::submit(
+                            engine.runtime.clone(),
+                            engine.execution.clone(),
+                            request,
+                            true,
+                        ))
+                        .await
+                    {
+                        trace.event("index_refresh_failed", None,
                             codeana_contracts::diagnostics::Clock::start(), serde_json::json!({
+                                "worktree": key("worktree_path", &[&entry.project]),
                                 "code": codeana_contracts::diagnostics::safe_id(codeana_contracts::diagnostics::error_code(&error))
-                            })),
+                            }));
                     }
                 }
             });

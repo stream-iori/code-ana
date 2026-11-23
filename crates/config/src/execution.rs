@@ -40,8 +40,21 @@ fn execution_project(root: &Path) -> Result<Option<ProjectConfig>> {
 pub fn query_limits(root: &Path, home: &Path) -> Result<ResourceLimits> {
     let user = load_user(home)?;
     let project = execution_project(root)?;
-    let p = project.as_ref().map(|p| &p.resources.query);
-    let u = &user.resources.query;
+    effective_query_limits(
+        project.as_ref().map(|p| &p.resources.query),
+        &user.resources.query,
+    )
+}
+
+/// Frozen once per daemon generation for named history and comparisons.
+pub fn user_query_limits(user: &UserConfig) -> Result<ResourceLimits> {
+    effective_query_limits(None, &user.resources.query)
+}
+
+fn effective_query_limits(
+    p: Option<&QueryResources>,
+    u: &QueryResources,
+) -> Result<ResourceLimits> {
     let defaults = ResourceLimits::default();
     let limits = ResourceLimits {
         max_work: p

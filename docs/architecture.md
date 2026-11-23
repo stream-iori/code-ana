@@ -34,7 +34,7 @@ explicit Git ref --> named snapshot A --+
 explicit Git ref --> named snapshot B --+
 ```
 
-每个规范化工作区有一个活跃入口。捕获策略随版本保存。普通查询在绑定时选择已发布版本，刷新确认输入变化时报告 `stale`。同一工作区的主动索引和定时刷新按写任务串行，候选构建期间查询可继续读已发布图。命名历史图通过快照引用保留，工作区定时刷新只更新活跃入口。旧活跃图在读者释放后回收，冻结页及报告独立存储。见 [设计原则](principles.md#已发布证据版本与新鲜度)。
+每个规范化工作区有一个活跃入口。捕获策略随版本保存。普通查询在绑定时选择已发布版本，刷新确认输入变化时报告 `stale`。同一工作区的主动索引和定时刷新按写任务串行，候选构建期间查询可继续读已发布图。命名历史图通过快照引用保留，工作区定时刷新只更新活跃入口。旧图在读者释放后通过持久删除队列回收。冻结页及报告有独立的有效期和容量预算。见 [设计原则](principles.md#已发布证据版本与新鲜度)。
 
 ## 1. 模块与真实目录
 
@@ -76,7 +76,7 @@ Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使�
 | HistoryService | 历史快照、diff、冻结页及源码引用；分析快照接收显式索引动作 |
 | ReportService | 报告构造/持久化/读取；接收任务资源快照，不查全局任务表 |
 | QueryService / DoctorService | 固定 revision 查询路由与就绪投影；不访问任务调度或索引内部状态 |
-| MaintenanceService | 发布后 GC；索引不直接操作 Store |
+| MaintenanceService | 显式 GC 与恢复。后台退役、留存清理和孤儿 blob 扫描由 daemon 生命周期调度 |
 
 `TaskContext` 只保存本任务的分析账户、取消/发布控制和绑定任务 ID 的事件入口；不会携带 watcher、队列或其他任务。`IndexRepository` / `IndexBaselineReader` 提供公共基线与候选生命周期；Rust 来源/依赖基线独立为 `RustBaselineReader`。SQLite、候选持久化与 CAS 仍在存储适配器。服务没有通过 `Deref<Engine>` 或整机上下文访问无关状态。
 

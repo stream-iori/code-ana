@@ -1,5 +1,6 @@
 //! Objects persistence over the shared catalog coordination.
 use super::*;
+use crate::retention::{Retained, artifact_expiration};
 impl Store {
     pub fn pin_comparison<T: DeserializeOwned>(
         &self,
@@ -31,9 +32,24 @@ impl Store {
         value: &T,
         revisions: &[String],
     ) -> Result<()> {
+        ensure!(
+            kind != "page",
+            DomainError::new(ErrorCode::InvalidPageId, "")
+        );
+        let body = json(value)?;
+        let retention = artifact_expiration(kind, &body)?;
+        #[derive(serde::Deserialize)]
+        struct SnapshotRoots {
+            manifest: Option<Manifest>,
+        }
+        let roots = if kind == "snapshot" {
+            serde_json::from_str::<SnapshotRoots>(&body)?.manifest
+        } else {
+            None
+        };
         let mut guard = self.coord.lock().unwrap();
         let mut c = self.catalog()?;
-        let tx = c.transaction()?;
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for r in revisions {
             let exists: bool = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM revisions WHERE id=? AND project=?)",
@@ -42,9 +58,24 @@ impl Store {
             )?;
             ensure!(exists, DomainError::new(ErrorCode::RevisionNotFound, ""));
         }
+        let bytes = if let Some((budget, _)) = retention {
+            let previous: i64 = tx
+                .query_row(
+                    "SELECT retained_bytes FROM objects WHERE kind=? AND id=? AND project=?",
+                    params![kind, id, project],
+                    |row| row.get(0),
+                )
+                .optional()?
+                .unwrap_or_default();
+            let bytes = body.len() as i64;
+            budget.charge(&tx, previous, bytes)?;
+            bytes
+        } else {
+            0
+        };
         tx.execute(
-            "INSERT OR REPLACE INTO objects VALUES(?,?,?,?)",
-            params![kind, id, project, json(value)?],
+            "INSERT OR REPLACE INTO objects(kind,id,project,body,expires,retained_bytes) VALUES(?,?,?,?,?,?)",
+            params![kind, id, project, body, retention.map(|(_,expires)| expires), bytes],
         )?;
         if kind == "snapshot" {
             tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND f.project=?",
@@ -61,12 +92,7 @@ impl Store {
             )?;
         }
         tx.commit()?;
-        #[derive(serde::Deserialize)]
-        struct ObjectRoots {
-            manifest: Option<Manifest>,
-        }
-        let roots: ObjectRoots = serde_json::from_value(serde_json::to_value(value)?)?;
-        if let Some(manifest) = roots.manifest {
+        if let Some(manifest) = roots {
             for source in manifest.files {
                 guard.staged_blobs.remove(&source.hash);
             }
@@ -108,9 +134,11 @@ impl Store {
         budget: Option<&ResourceBudget>,
     ) -> Result<T> {
         let connection = self.catalog()?;
-        let mut statement =
-            connection.prepare("SELECT body FROM objects WHERE kind=? AND id=? AND project=?")?;
-        let mut rows = statement.query(params![kind, id, project])?;
+        let mut statement = connection.prepare(
+            "SELECT body FROM objects WHERE kind=?1 AND id=?2 AND project=?3
+             AND (?1!='report' OR expires IS NULL OR expires>?4)",
+        )?;
+        let mut rows = statement.query(params![kind, id, project, now() as i64])?;
         let row = rows
             .next()?
             .context(DomainError::new(ErrorCode::ObjectNotFoundOrExpired, ""))?;
@@ -132,15 +160,20 @@ impl Store {
     pub fn delete_object(&self, kind: &str, id: &str, project: &str) -> Result<()> {
         let _guard = self.coord.lock().unwrap();
         let mut c = self.catalog()?;
-        let tx = c.transaction()?;
-        let n = tx.execute(
-            "DELETE FROM objects WHERE kind=? AND id=? AND project=?",
-            params![kind, id, project],
-        )?;
-        ensure!(
-            n == 1,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::ObjectNotFound, "")
-        );
+        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let bytes: i64 = tx
+            .query_row(
+                "DELETE FROM objects WHERE kind=? AND id=? AND project=? RETURNING retained_bytes",
+                params![kind, id, project],
+                |row| row.get(0),
+            )
+            .optional()?
+            .context(DomainError::new(ErrorCode::ObjectNotFound, ""))?;
+        match kind {
+            "page" => Self::queue_page_cleanup(&tx, id, bytes)?,
+            "report" => Retained::Report.charge(&tx, bytes, 0)?,
+            _ => {}
+        }
         if kind == "snapshot" {
             tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND f.project=?",
                 params![id, project])?;
@@ -150,9 +183,6 @@ impl Store {
             params![kind, id, project],
         )?;
         tx.commit()?;
-        if kind == "page" {
-            self.remove_page(id)?;
-        }
         Ok(())
     }
 }

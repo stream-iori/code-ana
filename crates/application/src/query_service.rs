@@ -25,72 +25,34 @@ impl QueryService {
         if !req.cursor.is_empty() {
             return self.history.continue_page(req, &project);
         }
-        let budget = ResourceBudget::new(codeana_config::query_limits(root, &self.store.home)?);
-        if let Some(sid) = req.revision.strip_prefix("snapshot:") {
-            let snapshot: history::Snapshot = match self
+        let name = req.revision.strip_prefix("snapshot:");
+        let budget = ResourceBudget::new(if name.is_some() {
+            self.history.limits
+        } else {
+            codeana_config::query_limits(root, &self.store.home)?
+        });
+        use codeana_storage::NamedQuery;
+        let binding = timings::query_phase("pin_revision", || match name {
+            Some(name) => self.store.pin_named_query(
+                &project,
+                name,
+                &budget,
+                |snapshot: &history::Snapshot| (&snapshot.revision, &snapshot.manifest),
+            ),
+            None => self
                 .store
-                .object_budgeted("snapshot", sid, &project, &budget)
-            {
-                Ok(snapshot) => snapshot,
-                Err(e) if resource_error(&e) => {
-                    return self.history.resource_page(req, &project, None, &budget);
-                }
-                Err(e) => return Err(e),
-            };
-            if snapshot.revision.is_empty() {
-                ensure!(
-                    matches!(req.operation, Operation::Source | Operation::SearchText),
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::AnalysisSnapshotRequired,
-                        ""
-                    )
-                );
-                let raw_reader = FilesReader(Revision {
-                    unit_ownership: None,
-                    id: format!("snapshot:{sid}"),
-                    target: String::new(),
-                    project: project.clone(),
-                    checkout: checkout.clone(),
-                    manifest: snapshot.manifest,
-                    profile: snapshot.profile,
-                    producer: "files-capture-v1".into(),
-                    created: snapshot.created,
-                });
-                let reader = BudgetedSource {
-                    inner: &raw_reader,
-                    budget: &budget,
-                };
-                let source = SourceReader {
-                    locate: &|_| frozen_source(cancel),
-                    read: &|unit, location| read_source(&self.store, unit, location, cancel),
-                };
-                if req.operation == Operation::SearchText {
-                    return self.history.text_page(
-                        req,
-                        &reader,
-                        &|unit| source.bytes(unit),
-                        cancel,
-                        false,
-                    );
-                }
-                let out = codeana_query::run_files_verified(&reader, req, source)?;
-                ensure!(
-                    !cancel.is_cancelled(),
-                    codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-                );
-                return self.history.page(req, &project, out);
+                .pin_query_revision(&project, &checkout, &req.revision, &budget)
+                .map(NamedQuery::Analysis),
+        });
+        let lease = match binding {
+            Ok(NamedQuery::Analysis(lease)) => lease,
+            Ok(NamedQuery::Files(snapshot, _pin)) => {
+                return self.read_files(req, checkout, snapshot, &budget, cancel);
             }
-        }
-        let requested = &req.revision;
-        let lease = match timings::query_phase("pin_revision", || {
-            self.store
-                .pin_query_revision(&project, &checkout, requested, &budget)
-        }) {
-            Ok(lease) => lease,
-            Err(e) if resource_error(&e) => {
+            Err(error) if resource_error(&error) => {
                 return self.history.resource_page(req, &project, None, &budget);
             }
-            Err(e) => return Err(e),
+            Err(error) => return Err(error),
         };
         let id = lease.revision().id.to_string();
         let stale = lease.stale();
@@ -130,6 +92,49 @@ impl QueryService {
                     Err(error)
                 })
         })
+    }
+    fn read_files(
+        &self,
+        req: &Request,
+        checkout: String,
+        snapshot: history::Snapshot,
+        budget: &ResourceBudget,
+        cancel: &CancellationToken,
+    ) -> Result<TaskResult> {
+        ensure!(
+            matches!(req.operation, Operation::Source | Operation::SearchText),
+            DomainError::new(ErrorCode::AnalysisSnapshotRequired, "")
+        );
+        let raw_reader = FilesReader(Revision {
+            unit_ownership: None,
+            id: req.revision.clone(),
+            target: String::new(),
+            project: snapshot.project,
+            checkout,
+            manifest: snapshot.manifest,
+            profile: snapshot.profile,
+            producer: "files-capture-v1".into(),
+            created: snapshot.created,
+        });
+        let reader = BudgetedSource {
+            inner: &raw_reader,
+            budget,
+        };
+        let source = SourceReader {
+            locate: &|_| frozen_source(cancel),
+            read: &|unit, location| read_source(&self.store, unit, location, cancel),
+        };
+        if req.operation == Operation::SearchText {
+            return self
+                .history
+                .text_page(req, &reader, &|unit| source.bytes(unit), cancel, false);
+        }
+        let output = codeana_query::run_files_verified(&reader, req, source)?;
+        ensure!(
+            !cancel.is_cancelled(),
+            DomainError::new(ErrorCode::Cancelled, "")
+        );
+        self.history.page(req, &reader.revision().project, output)
     }
     fn read_graph(
         &self,
