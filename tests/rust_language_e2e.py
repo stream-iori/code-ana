@@ -3,6 +3,7 @@
 import contextlib
 import importlib.machinery
 import importlib.util
+import os
 import sys
 import json
 import pathlib
@@ -31,7 +32,8 @@ finally:
 
 class RustExport(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='rust-export-', dir=ROOT/'target')
+        self.temp = tempfile.TemporaryDirectory(prefix='rust-export-',
+                                               dir=os.environ.get('CODEANA_TEST_TEMP_ROOT', ROOT/'target'))
         self.addCleanup(self.temp.cleanup)
         self.project = pathlib.Path(self.temp.name)/'project'
         fixture = FIX/'rust/workspace'
@@ -91,7 +93,9 @@ cfg=['target_os="invented"']
 class RustHarness(ProductHarness):
     fixture_name = "workspace"
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='rust-language-', dir=ROOT/'target')
+        start = time.monotonic_ns()
+        self.temp = tempfile.TemporaryDirectory(prefix='rust-language-',
+                                                dir=os.environ.get('CODEANA_TEST_TEMP_ROOT', ROOT/'target'))
         self.root = pathlib.Path(self.temp.name)
         self.home = self.root/'home'
         self.project = self.root/'project'
@@ -115,6 +119,7 @@ class RustHarness(ProductHarness):
             if self.daemon.poll() is not None or time.monotonic()>until:
                 raise RuntimeError(self.daemon_log())
             time.sleep(.05)
+        self.record_time('setup', start)
 
     def db(self, revision):
         return contextlib.closing(sqlite3.connect(self.home/'revisions'/revision/'facts.db'))

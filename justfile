@@ -36,6 +36,12 @@ test-pr base evidence:
 test-full evidence:
   python3 tests/local_test_gate.py full {{quote(evidence)}}
 
+test-verify base evidence:
+  python3 tests/local_test_gate.py verify {{quote(base)}} {{quote(evidence)}}
+
+test-resume evidence:
+  python3 tests/local_test_gate.py resume {{quote(evidence)}}
+
 test-release evidence rust_package python_package ts_package java_sdk:
   python3 tests/local_test_gate.py release {{quote(evidence)}} {{quote(rust_package)}} {{quote(python_package)}} {{quote(ts_package)}} {{quote(java_sdk)}}
 

@@ -3,8 +3,9 @@
 
 import argparse
 from collections import Counter
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 import fcntl
+import hashlib
 import importlib
 import json
 import os
@@ -12,15 +13,20 @@ from pathlib import Path
 import re
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
 
-from acceptance_support import atomic_json, identities, run_command, sha256, summarize
+from acceptance_support import atomic_json, identities, read_surefire, sha256
 from backend_test_support import select_cases
 from coverage_support import (JAVA_MODULES, ROOT, changes, coverage_summary,
                               read_go, read_jacoco, read_lcov, source_scope)
+from gate_processes import Command, process_table
+from gate_shards import (GateFailure, GateInterrupted, attempt_dir, plan_for, previous_attempts, product_jobs,
+                         read_json, recover_attempts, require, run_shards, verify_evidence)
 import java_jvm_product_gate as evidence
 from java_release import atomic_binary_copy
 from scenario_support import (BACKENDS, PLATFORM, TS_COMPONENT_GROUPS, group_cases,
@@ -43,41 +49,181 @@ FULL_MODULES = (
     'typescript_product_e2e', 'typescript_resources_e2e', 'typescript_faults_e2e',
 )
 CARGO = ['cargo', 'test', '--workspace', '--locked']
+TARGET = ROOT/'target'
+RUST_COVERAGE = TARGET/'coverage-build/rust'
+RUNTIME_NAMES = tuple(f'codeana-{name}' for name in
+                      ('cli', 'daemon', 'mock-worker', 'java-worker', 'rust-worker', 'typescript-worker'))
+JAVA_FIXTURE_JOBS = 2
+STAGE_JOURNAL = TARGET/'.local-gate-staged.json'
+CLI_CONTRACT_PATHS = {
+    'crates/application/src/presentation.rs',
+    'crates/cli/src/command_contract.rs',
+}
+BACKEND_PATHS = {
+    'java': ('lang-java-adaptor/', 'crates/java-worker/', 'tests/java_', 'tests/java17_'),
+    'rust': ('lang-rust-adaptor/', 'crates/rust-worker/', 'tests/rust_language_', 'tests/rust_comment_'),
+    'python': ('lang-python-adaptor/', 'scripts/export-python-inputs.py', 'tests/python_'),
+    'typescript': ('lang-typescript-adaptor/', 'crates/typescript-worker/', 'tests/typescript_'),
+}
+PRODUCT_LANES = {
+    # Explicit exceptions apply to development product gates. Package gates keep their own policy.
+    'rust_graph_e2e.GraphProduct.test_analysis_saturation_preserves_query_and_idempotency': 'exclusive',
+    'cli_contract_e2e.CliContract.test_all_command_help_and_local_rejection_without_task_or_daemon': 'normal',
+    'cli_contract_e2e.CliContract.test_text_source_grouping_closure_and_explicit_json': 'normal',
+    'cli_contract_e2e.CliContract.test_cursor_only_restores_format_filters_and_frozen_bytes_from_another_cwd': 'normal',
+    'cli_contract_e2e.CliContract.test_source_chunks_preserve_bytes_at_the_minimum_json_budget': 'normal',
+    'cli_contract_e2e.CliContract.test_text_pipeline_can_trace_with_an_explicit_shared_target': 'normal',
+    'cli_contract_e2e.CliContract.test_diff_projections_and_cursor_keep_the_original_snapshot_identities': 'normal',
+    'query_batch_e2e.QueryBatch.test_batch_orders_branches_joins_sites_and_leaves_no_tasks_or_pages': 'normal',
+    'query_batch_e2e.QueryBatch.test_revision_guard_rejects_a_moved_head_through_all_query_entries': 'normal',
+    'live_index_e2e.WorktreeIndex.test_named_git_snapshots_stay_independent_of_the_worktree_head': 'normal',
+    'git_history_e2e.JavaHistory.test_pair': 'heavy',
+    'git_history_e2e.Java17History.test_pair': 'heavy',
+    'git_history_e2e.RustHistory.test_pair': 'normal',
+    'git_history_e2e.PythonHistory.test_pair': 'normal',
+    'git_history_e2e.TypeScriptHistory.test_pair': 'normal',
+    'git_history_e2e.MixedHistory.test_prepared_external_and_static_backends_share_each_snapshot': 'heavy',
+    'analysis_resources_mixed_e2e.MixedResources.test_java_rust_failure': 'paired-heavy',
+    'analysis_resources_mixed_e2e.MixedResources.test_java_python_failure': 'paired-heavy',
+    'analysis_resources_mixed_e2e.MixedResources.test_rust_python_failure': 'paired-heavy',
+    'analysis_resources_mixed_e2e.MixedResources.test_java_rust_python_failure': 'paired-heavy',
+}
 
 
-class GateFailure(Exception):
-    pass
+def docs_only(paths):
+    return all(path == 'README.md' or (path.startswith('docs/') and path.endswith('.md'))
+               for path in paths)
 
 
-def require(condition, message):
-    if not condition:
-        raise GateFailure(message)
+def backend_scope_for_path(path):
+    if docs_only([path]):
+        return set(), 'documentation'
+    if path in CLI_CONTRACT_PATHS:
+        return set(), 'CLI contract covered by the fast suite'
+    if path.startswith('crates/mock-worker/'):
+        return set(), 'mock worker covered by the fast suite'
+    if path not in {'tests/java_jvm_product_gate.py', 'tests/java_product_runtime.py'}:
+        native = {group for group, prefixes in BACKEND_PATHS.items() if path.startswith(prefixes)}
+        if native:
+            return native, 'language-specific change'
+    return BACKENDS, 'shared or unclassified change'
 
 
 def backend_scope(paths):
-    backend_paths = {
-        'java': ('lang-java-adaptor/', 'crates/java-worker/', 'tests/java_', 'tests/java17_'),
-        'rust': ('lang-rust-adaptor/', 'crates/rust-worker/', 'tests/rust_language_', 'tests/rust_comment_'),
-        'python': ('lang-python-adaptor/', 'scripts/export-python-inputs.py', 'tests/python_'),
-        'typescript': ('lang-typescript-adaptor/', 'crates/typescript-worker/', 'tests/typescript_'),
-    }
-    shared = ('crates/', 'proto/', 'tests/live_index_e2e.py', 'tests/git_history_e2e.py',
-              'tests/multilang_analysis_e2e.py', 'tests/prepared_inputs_e2e.py',
-              'tests/scenarios.toml', 'tests/product_support.py', 'tests/local_test_gate.py',
-              'Cargo.toml', 'Cargo.lock')
-    backends = set()
+    return {backend for path in paths for backend in backend_scope_for_path(path)[0]}
+
+
+def source_inputs():
+    files = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard', '-z'], cwd=ROOT)
+    return [ROOT/os.fsdecode(name) for name in files.split(b'\0') if name]
+
+
+def expand_attempt(value, directory):
+    return str(value).replace('{attempt}', str(directory))
+
+
+def output_files(paths):
+    files = []
     for path in paths:
-        native = {group for group, prefixes in backend_paths.items() if path.startswith(prefixes)}
-        if native:
-            backends.update(native)
-        elif path.startswith(shared) and not path.startswith('crates/mock-worker/'):
-            return BACKENDS
-    return backends
+        if path.is_dir():
+            children = sorted(child for child in path.rglob('*') if child.is_file())
+            require(children, f'empty test output: {path}')
+            files.extend(children)
+        else:
+            require(path.is_file(), f'missing test output: {path}')
+            files.append(path)
+    return files
+
+
+def run_rust_units(directory):
+    subprocess.run(['cargo', 'llvm-cov', 'clean', '--profraw-only', '--locked'], check=True)
+    subprocess.run(['cargo', 'llvm-cov', '--workspace', '--locked', '--tests', '--no-report'],
+                   check=True)
+    archive_profiles(RUST_COVERAGE/'llvm-cov-target', directory)
+
+
+def archive_profiles(target, directory):
+    raw = directory/'profiles'
+    raw.mkdir()
+    for path in sorted(target.glob('*.profraw')):
+        path.rename(raw/path.name)
+
+
+def run_python_coverage(directory):
+    manifest = ROOT/'lang-python-adaptor/Cargo.toml'
+    subprocess.run(['cargo', 'llvm-cov', 'clean', '--profraw-only', '--locked',
+                    '--manifest-path', manifest], check=True)
+    command = ['cargo', 'llvm-cov', '--workspace', '--locked', '--tests', '--no-report',
+               '--manifest-path', manifest, '--']
+    probe = 'ambient_environment_and_live_files_are_not_inputs'
+    # Run the ambient-input case in a fresh Cargo test process with its own env.
+    subprocess.run([*command, '--skip', probe], check=True)
+    with tempfile.TemporaryDirectory(prefix='frozen-python-probe-') as home:
+        environment = dict(os.environ, CODEANA_FROZEN_PROBE_DIRECTORY=home,
+                           PYTHONPATH=home, VIRTUAL_ENV=home)
+        subprocess.run([*command, '--exact', probe], check=True, env=environment)
+    subprocess.run(['cargo', 'llvm-cov', 'report', '--manifest-path', manifest,
+                    '-p', 'codeana-python-adaptor', '-p', 'codeana-python-worker',
+                    '--lcov', '--output-path', directory/'python.lcov'], check=True)
+    archive_profiles(Path(os.environ['CARGO_TARGET_DIR'])/'llvm-cov-target', directory)
+
+
+def run_java_fixtures(directory, jobs):
+    execution = directory/('java-${surefire.forkNumber}.exec' if jobs == 2 else 'java.exec')
+    profiles = 'codeana-coverage,codeana-parallel-fixtures' if jobs == 2 else 'codeana-coverage'
+    command = ['./scripts/test-java.sh', f'-P{profiles}', f'-Dcodeana.coverage.exec={execution}']
+    if jobs == 2:
+        command.append(f'-Dcodeana.fixture.home={directory}/homes')
+        for fork in (1, 2):
+            (directory/'homes'/f'fork-{fork}').mkdir(parents=True)
+    subprocess.run(command, check=True, env=dict(os.environ, ANATOMIST_HOME=str(directory/'java-home')))
+    evidence = directory/'fixtures'
+    for module in JAVA_MODULES:
+        target = ROOT/'lang-java-adaptor'/module/'target'
+        if (target/'surefire-reports').is_dir():
+            reports = evidence/'surefire'/module
+            reports.mkdir(parents=True)
+            for report in (target/'surefire-reports').glob('TEST-*.xml'):
+                shutil.copy2(report, reports/report.name)
+        classes = target/'classes'
+        for compiled in classes.rglob('*.class'):
+            # Embedded Java bridge jars are outside the JVM coverage source roots.
+            copied = evidence/'classes'/module/compiled.relative_to(classes)
+            copied.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(compiled, copied)
+    samples = evidence/'profiles'
+    samples.mkdir()
+    for profile in directory.glob('java*.exec'):
+        if profile.stat().st_size:
+            profile.rename(samples/profile.name)
+
+
+def export_rust_coverage(manifest, report):
+    sources = read_json(manifest)
+    folder = RUST_COVERAGE/'llvm-cov-target'
+    require(sources, 'missing Rust coverage samples')
+    prescribed = {folder/f'code-ana-gate-{n:05d}.profraw': Path(path)
+                  for n, path in enumerate(sources)}
+    existing = set(folder.glob('*.profraw'))
+    for path in sorted(existing):
+        source = prescribed.get(path)
+        # A previous interrupted export may have left these exact links behind.
+        require(source is not None and path.samefile(source),
+                f'unexpected Rust coverage data in report target: {path}')
+        path.unlink()
+    try:
+        for destination, source in prescribed.items():
+            os.link(source, destination)
+        subprocess.run(['cargo', 'llvm-cov', 'report', '--lcov', '--output-path', report], check=True)
+    finally:
+        for path in prescribed:
+            path.unlink(missing_ok=True)
 
 
 @contextmanager
 def stable_path_lock():
-    with (ROOT/'target/.local-test-gate.lock').open('a') as lock:
+    TARGET.mkdir(exist_ok=True)
+    with (TARGET/'.local-test-gate.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
@@ -86,9 +232,10 @@ def stable_path_lock():
 
 
 def require_inactive_runtime():
-    prefix = str(ROOT/'target/debug') + '/codeana-'
+    prefixes = tuple(str(TARGET/profile) + '/codeana-' for profile in ('debug', 'release'))
     listing = subprocess.check_output(['ps', '-axo', 'pid=,comm='], text=True)
-    active = [line.strip().split(None, 1)[0] for line in listing.splitlines() if prefix in line]
+    active = [pid for pid, command in (line.strip().split(None, 1) for line in listing.splitlines())
+              if command.startswith(prefixes)]
     require(not active, 'stop runtimes using the development binaries before the gate: ' + ','.join(active))
 
 
@@ -96,8 +243,9 @@ def sdk_files(directory):
     manifest = directory/'manifest.json'
     require(manifest.is_file(), f'missing SDK manifest {manifest}')
     files = [manifest]
-    parent = directory.parent if directory == ROOT/'target/lib/java/native' else directory
-    for key in json.loads(manifest.read_text())['files']:
+    data = read_json(manifest)
+    parent = directory.parent if data['backend']['kind'] == 'java' else directory
+    for key in data['files']:
         file = parent/key
         require(file.is_file(), f'incomplete SDK: {file}')
         files.append(file)
@@ -112,7 +260,7 @@ def cargo_cases(path):
     ]
 
 
-def run_python_suite(output, group, backends):
+def selected_suite(group, backends):
     rows, excluded = group_cases(scenarios(), {group}, backends)
     require(rows, f'empty scenario selection for {group}')
     expected = registered_cases(rows)
@@ -131,54 +279,176 @@ def run_python_suite(output, group, backends):
     expected_ids = [case.id() for case in tests]
     require(expected_ids, f'empty {group} test suite')
     require(not any(count > 1 for count in Counter(expected_ids).values()), f'duplicate {group} case')
-    output.mkdir()
-    os.environ['CODEANA_TEST_FAILURE_EVIDENCE'] = str(output/'failures')
-    evidence.PROGRESS_FILE = output/'progress.json'
-    atomic_json(output/'expected-cases.json', expected_ids)
-    with (output/'tests.log').open('w') as log:
-        run = unittest.TextTestRunner(stream=log, verbosity=2, resultclass=evidence.ReceiptResult)
-        result = run.run(unittest.TestSuite(tests))
-    receipt = summarize(expected_ids, result.cases, {}, {})
-    receipt['required'] = verify_required(rows, result.cases)
+    return tests, rows, excluded
+
+
+def run_python_suite(output, group, backends, *, jobs, durations, env, omit=()):
+    if group == 'smoke':
+        jobs = 1
+    tests, rows, excluded = selected_suite(group, backends)
+    omit = set(omit)
+    tests = [case for case in tests if case.id() not in omit]
+    rows = [row for row in rows if row.selector not in omit]
+    groups = plan_for(tests, {row.selector for row in rows if row.exclusive}, lanes=PRODUCT_LANES)
+    receipt = run_shards(output, groups, jobs=jobs, durations=durations, env=env, cwd=ROOT,
+                         balanced=jobs > 1)
+    receipt['required'] = verify_required(rows, receipt['cases'])
     receipt['excluded'] = excluded
     receipt['backends'] = sorted(backends)
     if receipt['required']['status'] != 'passed':
         receipt['status'] = 'failed'
     atomic_json(output/'receipt.json', receipt)
-    atomic_json(evidence.PROGRESS_FILE, {'status': receipt['status'], 'cases': receipt['cases']})
     print(f"{group}: {receipt['status']}, {receipt['executed_count']} cases, see {output/'receipt.json'}")
-    return receipt['status'] == 'passed'
+    require(receipt['status'] == 'passed', f'{group}: incomplete suite evidence')
+    return receipt
 
 
 class LocalGate:
-    def __init__(self, args):
+    def __init__(self, args, *, resume=False):
         self.args = args
         self.output = args.evidence.resolve()
         require(self.output.is_relative_to(ROOT/'target'), 'evidence must be a new directory under target/')
-        self.output.mkdir(parents=True, exist_ok=False)
+        self.output.mkdir(parents=True, exist_ok=resume)
+        self.resume = resume
+        self.jobs = args.jobs if hasattr(args, 'jobs') else product_jobs()
         self.steps = {}
         self.result = {'profile': args.profile, 'platform': PLATFORM, 'status': 'running',
                        'steps': self.steps}
         self.rows = scenarios()
         self.env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', CARGO_TERM_COLOR='never')
-        self.env.pop('CODEANA_TEST_BIN', None)
-        self.env.pop('CODEANA_TEST_FIXTURES', None)
-        self.env.pop('RUST_TEST_THREADS', None)
-        self.env.pop('CODEANA_TEST_FAULT', None)
-        self.env.pop('CODEANA_TEST_REAL_JAVA', None)
+        for key in ('CODEANA_TEST_BIN', 'CODEANA_TEST_FIXTURES', 'RUST_TEST_THREADS',
+                    'CODEANA_TEST_FAULT', 'CODEANA_TEST_REAL_JAVA', 'LLVM_PROFILE_FILE', 'CARGO_TARGET_DIR'):
+            self.env.pop(key, None)
         self.ts_sdk = Path(self.env.get('CODEANA_TYPESCRIPT_SDK', ROOT/'target/lib/typescript/current')).resolve()
         self.env['CODEANA_TYPESCRIPT_SDK'] = str(self.ts_sdk)
         self.env['CODEANA_JAVA_BACKEND'] = 'native'
         self.java_sdk = ROOT/'target/lib/java/native'
         self.files = {}
+        self.raw_profiles = []
+        self.product_profile = None
+        self.pr = None
+        self.doc_pr = False
+        self.timings_path = TARGET/'.local-gate-case-times.json'
+        self.durations = {}
 
-    def step(self, name, command, *, env=None, timeout=900):
+    def plan(self, scopes, backends, *, verify=False):
+        files = source_inputs()
+        tool_names = ['python3', 'git', 'just']
+        if not self.doc_pr:
+            tool_names += ['cargo', 'rustc']
+        if scopes & {'rust', 'python'}:
+            tool_names.append('cargo-llvm-cov')
+            llvm = self.coverage_tools(scopes & {'rust', 'python'})
+            files.extend(llvm/name for name in ('llvm-cov', 'llvm-profdata'))
+        if 'java' in backends or 'java' in scopes:
+            tool_names += ['mvn']
+            files.extend(sdk_files(self.java_sdk))
+            files.append(Path(self.env['CODEANA_TEST_MAVEN_WORKER']))
+            for major in (8, 17):
+                home = Path(self.env[f'CODEANA_JAVA{major}_HOME'])
+                files.extend(home/name for name in ('release', 'bin/java', 'bin/javac'))
+                libraries = ('jre/lib/rt.jar', 'lib/tools.jar') if major == 8 else ('lib/modules',)
+                files.extend(home/name for name in libraries)
+            java25 = Path(self.env.get('CODEANA_BUILD_JAVA_HOME',
+                                      Path.home()/'.sdkman/candidates/java/25.3.4+1.r25-graal'))
+            files.extend(java25/name for name in ('release', 'bin/java', 'bin/javac', 'lib/modules'))
+            if (self.args.profile in ('full', 'verify', 'release')
+                    or (self.args.profile == 'suite' and self.args.group == 'full')):
+                lifecycle = Path(self.env.get('CODEANA_TEST_JAVA_BUNDLE',
+                                              ROOT/'lang-java-adaptor/target/native'))
+                files.extend(sdk_files(lifecycle))
+        if 'typescript' in backends:
+            files.extend(sdk_files(self.ts_sdk))
+        if self.args.profile in ('full', 'verify'):
+            fixture = Path(self.env.get('CODEANA_TEST_TS_FIXTURE_SDK',
+                                        TARGET/'typescript-c-abi/analysis4/fixture-sdk')).resolve()
+            files.extend(sdk_files(fixture))
+        if 'go' in scopes:
+            self.coverage_tools({'go'})
+            lock = read_json(ROOT/'lang-typescript-adaptor/upstream.lock.json')
+            files.extend(Path(self.env['CODEANA_TEST_GO_HOME'])/name for name in lock['go']['tools_sha256'])
+            files.append(Path(self.env['CODEANA_TEST_PROTOC']))
+            source = Path(self.env['CODEANA_TEST_TS_SOURCE'])
+            files.extend(source/os.fsdecode(name) for name in subprocess.check_output(
+                ['git', '-C', str(source), 'ls-files', '-co', '--exclude-standard', '-z'],
+            ).split(b'\0') if name)
+        for name in tool_names:
+            resolved = shutil.which(name)
+            require(resolved, f'missing test tool: {name}')
+            files.append(Path(resolved).resolve())
+        if not self.doc_pr:
+            sysroot = Path(subprocess.check_output(['rustc', '--print', 'sysroot'], text=True).strip())
+            files.extend(sysroot/'bin'/name for name in ('rustc', 'cargo'))
+            files.append(Path(sys.executable).resolve())
+        arguments = {'profile': self.args.profile, 'jobs': self.jobs}
+        if self.pr is not None:
+            arguments['base'] = self.pr[0]
+        if self.args.profile == 'suite':
+            arguments.update(group=self.args.group, backends=sorted(backends))
+        if self.args.profile == 'release':
+            for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk'):
+                path = getattr(self.args, name).resolve()
+                arguments[name] = str(path)
+                files.extend(path for path in path.rglob('*') if path.is_file())
+        settings = {k: v for k, v in self.env.items()
+                    if (k.startswith(('CODEANA_', 'ANATOMIST_', 'CARGO_', 'RUST', 'JAVA_', 'MAVEN_',
+                                      'GO', 'PYTHON', 'SDKMAN', 'GIT_', 'LC_', 'DYLD_', 'LD_'))
+                        or k in ('PATH', 'LANG', 'CC', 'CXX', 'CFLAGS', 'LDFLAGS', 'SDKROOT'))
+                    and k != 'CODEANA_TEST_JOBS'}
+        # Keep environment values, including any credential-bearing settings, out of evidence.
+        digest = hashlib.sha256(json.dumps(settings, sort_keys=True).encode()).hexdigest()
+        manifest = dict(version=1, args=arguments, platform=PLATFORM,
+                        inputs=identities(sorted(set(files))), settings_sha256=digest)
+        path = self.output/'plan.json'
+        if self.resume or verify:
+            require(read_json(path) == manifest, 'gate inputs changed, start a new evidence directory')
+        else:
+            atomic_json(path, manifest)
+        if not verify:
+            self.durations = read_json(self.timings_path) if self.timings_path.exists() else {}
+
+    def step(self, name, command, *, env=None, timeout=900, outputs=()):
         require(name not in self.steps, f'duplicate gate step {name}')
-        result = run_command(command, self.output/f'{name}.log', timeout,
-                             cwd=ROOT, env=self.env if env is None else env)
+        attempts = self.output/'attempts'/name
+        for previous, result in previous_attempts(attempts):
+            require(result.get('primary_status', result['status']) != 'failed',
+                    f'failed gate step: {previous}')
+            if result['status'] == 'passed':
+                invoked = [expand_attempt(value, previous.parent) for value in command]
+                require(result['command'] == invoked, f'gate command changed: {previous}')
+                verify_evidence(result['evidence'])
+                result = dict(result, reused=True)
+                self.steps[name] = result
+                self.save()
+                print(f'{name}: reused ({result["seconds"]:.1f}s)', flush=True)
+                return Path(result['log'])
+        folder = attempt_dir(attempts)
+        environment = {key: expand_attempt(value, folder) for key, value in
+                       (self.env if env is None else env).items()}
+        running = Command([expand_attempt(value, folder) for value in command],
+                          folder, timeout, cwd=ROOT, env=environment)
+        try:
+            while not running.finished():
+                running.ownership.observe(process_table())
+                time.sleep(.25)
+        except KeyboardInterrupt:
+            result = running.finish(interrupt=True)
+            atomic_json(folder/'result.json', result)
+            self.steps[name] = result
+            raise
+        result = running.finish()
+        if result['status'] == 'passed':
+            try:
+                sealed = output_files(Path(expand_attempt(path, folder)) for path in outputs)
+                result['evidence'] = identities([Path(result['log']), *sealed])
+            except GateFailure as error:
+                result.update(status='failed', primary_status='failed', error=str(error))
+        atomic_json(folder/'result.json', result)
         self.steps[name] = result
         self.save()
         print(f"{name}: {result['status']} ({result['seconds']:.1f}s)", flush=True)
+        if result['primary_status'] == 'interrupted':
+            raise GateInterrupted(f'{name}: {result["error"]}, see {result["log"]}')
         require(result['status'] == 'passed', f'{name}: see {result["log"]}')
         return Path(result['log'])
 
@@ -188,10 +458,32 @@ class LocalGate:
     def python(self, name, script, *args, **options):
         return self.step(name, [sys.executable, script, *args], **options)
 
-    def suites(self, group, backends):
-        path = self.output/group
-        self.python('python-'+group, __file__, 'suite', path, group, *sorted(backends),
-                    timeout=1800)
+    def python_evidence(self, name, script, *args, artifacts=('receipt.json',), **options):
+        log = self.python(name, script, *args, '--evidence', '{attempt}/evidence',
+                          outputs=tuple(f'{{attempt}}/evidence/{item}' for item in artifacts),
+                          **options)
+        return log.parent/'evidence'
+
+    def suites(self, group, backends, *, name=None, omit=()):
+        name = name or group
+        path = self.output/name
+        environment = dict(self.env)
+        if self.product_profile:
+            environment['LLVM_PROFILE_FILE'] = self.product_profile
+        try:
+            receipt = run_python_suite(path, group, backends, jobs=self.jobs,
+                                       durations=self.durations, env=environment, omit=omit)
+        finally:
+            report = path/'receipt.json'
+            if report.is_file():
+                self.result.setdefault('products', {})[name] = str(report)
+                self.save()
+        for result in receipt['shards'].values():
+            self.raw_profiles.extend(result.get('profiles', {}))
+        self.durations.update({case['id']: case['elapsed_ms'] for case in receipt['cases']
+                               if 'elapsed_ms' in case})
+        atomic_json(self.timings_path, self.durations)
+        return {case['id'] for case in receipt['cases']}
 
     def record_rust(self, group, log):
         required, excluded = group_cases(self.rows, {group}, BACKENDS)
@@ -213,65 +505,129 @@ class LocalGate:
             self.env[f'ANATOMIST_TEST_JDK_{major}'] = home
 
     def runtime_inputs(self, backends):
-        files = sorted(path for path in (ROOT/'target/debug').glob('codeana-*')
-                       if path.is_file() and not path.suffix)
+        names = RUNTIME_NAMES + (('codeana-python-worker',) if 'python' in backends else ())
+        files = [TARGET/'debug'/name for name in names]
+        require(all(path.is_file() for path in files), 'missing development binaries')
         if 'java' in backends:
             files.extend(sdk_files(self.java_sdk))
+            files.append(Path(self.env['CODEANA_TEST_MAVEN_WORKER']))
         if 'typescript' in backends:
             files.extend(sdk_files(self.ts_sdk))
-        inputs = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard', '-z'], cwd=ROOT)
-        files.extend(ROOT/os.fsdecode(name) for name in inputs.split(b'\0') if name)
         return files
 
-    def run_products(self, backends, full):
+    @contextmanager
+    def product_runtime(self, backends):
         paths = self.runtime_inputs(backends)
+        manifest = self.output/'runtime-inputs.json'
         before = identities(paths)
-        self.result['runtime_inputs'] = before
+        if manifest.exists():
+            require(read_json(manifest) == before, 'product binary or SDK changed since first attempt')
+        else:
+            atomic_json(manifest, before)
+        self.result['runtime_inputs'] = str(manifest)
+        primary = None
         try:
-            self.suites('fast', {'rust'})
-            if backends:
-                self.suites('smoke', backends)
-            if full:
-                self.suites('full', backends)
+            yield
+        except BaseException as error:
+            primary = error
+            raise
         finally:
             after = identities(paths)
             self.result['artifact_drift'] = sorted(key for key in before if before[key] != after[key])
-        require(not self.result['artifact_drift'], 'runtime or source changed during product tests')
+            if primary is None:
+                require(not self.result['artifact_drift'], 'runtime or SDK changed during product tests')
+
+    def restore_staged_paths(self):
+        if not STAGE_JOURNAL.exists():
+            return
+        state = read_json(STAGE_JOURNAL)
+        require(state['evidence'] == str(self.output),
+                f'finish restoring the stable paths with test-resume {state["evidence"]}')
+        require_inactive_runtime()
+        if state.get('typescript_package'):
+            from typescript_release_e2e import restore_development
+            attempts = self.output/'attempts/typescript-package'
+            for saved in sorted(attempts.glob('*/evidence/development-paths')):
+                restore_development(saved)
+        for record in state['backups']:
+            original, backup = Path(record['path']), Path(record['backup'])
+            allowed = {TARGET/'debug'/name for name in RUNTIME_NAMES} | {
+                self.java_sdk/name for name in ('manifest.json', 'libcodeana_java.dylib')}
+            require(original in allowed and backup.is_relative_to(self.output/'stage-backups'),
+                    f'invalid staging path: {original} / {backup}')
+            require(sha256(backup) == record['sha256'], f'damaged backup: {backup}')
+            if not original.is_file() or sha256(original) != record['sha256']:
+                atomic_binary_copy(backup, original)
+            require(sha256(original) == record['sha256'], f'failed to restore {original}')
+        STAGE_JOURNAL.unlink()
 
     @contextmanager
-    def instrumented_products(self, directory):
-        """Run instrumented bytes at the normal paths and restore the built binaries."""
+    def staged_paths(self, paths, *, typescript_package=False):
         require_inactive_runtime()
-        backup = self.output/'debug-binaries-before-coverage'
-        backup.mkdir()
-        paths = []
+        folder = attempt_dir(self.output/'stage-backups')
+        backups = []
+        for path in paths:
+            backup = folder/path.name
+            shutil.copy2(path, backup)
+            backups.append(dict(path=str(path), backup=str(backup), sha256=sha256(backup)))
+        atomic_json(STAGE_JOURNAL, dict(evidence=str(self.output), backups=backups,
+                                       typescript_package=typescript_package))
+        primary = None
         try:
-            for name in ('cli', 'daemon', 'mock-worker', 'java-worker', 'rust-worker', 'typescript-worker'):
-                filename = 'codeana-'+name
-                existing = ROOT/'target/debug'/filename
-                compiled = directory/'debug'/filename
-                require(existing.is_file() and compiled.is_file(), f'missing coverage binary {filename}')
-                shutil.copy2(existing, backup/filename)
-                paths.append(existing)
-                atomic_binary_copy(compiled, existing)
             yield
+        except BaseException as error:
+            primary = error
+            raise
         finally:
-            require_inactive_runtime()
-            for existing in paths:
-                original = backup/existing.name
-                atomic_binary_copy(original, existing)
-                require(sha256(existing)==sha256(original), f'failed to restore {existing}')
-            shutil.rmtree(backup)
+            try:
+                self.restore_staged_paths()
+                shutil.rmtree(folder)
+            except (OSError, ValueError) as error:
+                self.result['restore_failure'] = str(error)
+                if primary is None:
+                    raise
+
+    @contextmanager
+    def instrumented_products(self, directory, profile):
+        """Run instrumented bytes at the normal paths and restore the built binaries."""
+        paths = [TARGET/'debug'/name for name in RUNTIME_NAMES]
+        staged = {path: directory/'debug'/path.name for path in paths}
+        with self.staged_paths(paths):
+            for path, compiled in staged.items():
+                atomic_binary_copy(compiled, path)
+            self.product_profile = profile
+            try:
+                yield
+            finally:
+                self.product_profile = None
+
+    def run_products(self, backends, coverage):
+        with self.product_runtime(backends):
+            self.suites('fast', {'rust'})
+            covered = set()
+            if self.pr is not None:
+                pr_backends = backend_scope(self.pr[1])
+                if pr_backends:
+                    covered = self.suites('smoke', pr_backends)
+                self.check_pr_coverage(coverage)
+            if self.args.profile not in ('full', 'verify'):
+                return
+            tests, rows, _ = selected_suite('smoke', backends)
+            if covered != {case.id() for case in tests}:
+                name = 'smoke-full-rest' if covered else 'smoke'
+                covered.update(self.suites('smoke', backends, name=name, omit=covered))
+            result = verify_required(rows, [dict(id=case, status='passed') for case in sorted(covered)])
+            require(result['status'] == 'passed', 'incomplete full smoke evidence')
+            self.result['smoke_scenarios'] = result
+            self.collect_coverage({'python', 'go'})
+            self.suites('full', backends)
 
     def rust_coverage_environment(self):
-        self.coverage_tools({'rust'})
-        target = ROOT/'target/coverage-build/rust'
-        environment = dict(self.env, CARGO_TARGET_DIR=str(target))
-        self.step('clean-rust-coverage-data', ['cargo', 'llvm-cov', 'clean', '--profraw-only', '--locked'],
-                  env=environment)
-        log = self.step('rust-coverage-tests', ['cargo', 'llvm-cov', '--workspace', '--locked',
-                        '--tests', '--no-report'], env=environment, timeout=1800)
-        build_dir = target/'llvm-cov-target'
+        environment = dict(self.env, CARGO_TARGET_DIR=str(RUST_COVERAGE))
+        log = self.python('rust-coverage-tests', __file__, 'rust-units', '{attempt}',
+                          env=environment, timeout=1800, outputs=('{attempt}/profiles',))
+        self.raw_profiles.extend(str(path) for path in sorted((log.parent/'profiles').glob('*.profraw')))
+        build_dir = RUST_COVERAGE/'llvm-cov-target'
         build_environment = dict(self.env, CARGO_TARGET_DIR=str(build_dir))
         variables = self.step('rust-coverage-settings', ['cargo', 'llvm-cov', 'show-env', '--sh'],
                               env=build_environment)
@@ -280,10 +636,11 @@ class LocalGate:
                 name, value = shlex.split(line[7:])[0].split('=', 1)
                 build_environment[name] = value
         self.step('rust-coverage-binaries', ['cargo', 'build', '--workspace', '--locked'],
-                  env=build_environment, timeout=1800)
+                  env=build_environment, timeout=1800,
+                  outputs=tuple(build_dir/'debug'/name for name in RUNTIME_NAMES))
         return log, environment, build_dir, build_environment['LLVM_PROFILE_FILE']
 
-    def fast(self, backends, full=False, coverage_runtime=False):
+    def fast(self, backends, coverage_runtime=False):
         self.step('check-docs', ['just', 'check-docs'])
         self.step('check-architecture', ['just', 'check-architecture'])
         self.python('gate-self-tests', 'tests/local_test_gate_tests.py')
@@ -300,38 +657,41 @@ class LocalGate:
         allowed = set(allowed)
         require(not (ignored-allowed), f'unbound ignored Cargo tests: {sorted(ignored-allowed)}')
         self.step('clippy', ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'])
-        self.step('build-debug', ['cargo', 'build', '--workspace', '--locked'])
+        self.step('build-debug', ['cargo', 'build', '--workspace', '--locked'],
+                  outputs=tuple(TARGET/'debug'/name for name in RUNTIME_NAMES))
         if 'python' in backends:
-            self.step('build-python-debug', ['./scripts/build-python.sh'])
+            self.step('build-python-debug', ['./scripts/build-python.sh'],
+                      outputs=(TARGET/'debug/codeana-python-worker',))
         if not coverage_runtime:
-            self.run_products(backends, full)
+            self.run_products(backends, None)
             return
-        with self.instrumented_products(build_dir):
-            self.env['LLVM_PROFILE_FILE'] = raw_profile
-            try:
-                self.run_products(backends, full)
-            finally:
-                self.env.pop('LLVM_PROFILE_FILE')
-        self.report_rust_coverage(environment)
+        with self.instrumented_products(build_dir, raw_profile):
+            self.run_products(backends, environment)
+        if self.args.profile in ('full', 'verify'):
+            self.report_rust_coverage(environment)
 
-    def report_rust_coverage(self, environment):
-        report = self.output/'coverage/rust.lcov'
-        report.parent.mkdir(exist_ok=True)
-        self.step('coverage-rust', ['cargo', 'llvm-cov', 'report', '--lcov', '--output-path', report],
-                  env=environment)
+    def report_rust_coverage(self, environment, *, pr=False):
+        name = 'pr-rust' if pr else 'rust'
+        directory = self.output/'coverage'
+        directory.mkdir(exist_ok=True)
+        report = directory/f'{name}.lcov'
+        manifest = directory/f'{name}-profiles.json'
+        profiles = sorted(set(self.raw_profiles))
+        if manifest.exists():
+            require(read_json(manifest) == profiles, f'coverage samples changed: {manifest}')
+        else:
+            atomic_json(manifest, profiles)
+        self.python('coverage-'+name, __file__, 'export-rust-coverage', manifest, report,
+                    env=environment, outputs=(report, manifest), timeout=1800)
         self.files.update(read_lcov(report, 'rust'))
 
-    def runtime_full(self):
-        self.java_tools()
-        # The coverage reactor also executes the ordinary Java fixtures.
+    def full(self):
         self.java_coverage()
-        self.full_after_java()
-
-    def full_after_java(self):
-        backends = BACKENDS
-        self.step('python-core', ['just', 'test-python-core'])
-        self.env['CODEANA_TEST_MAVEN_WORKER'] = str(ROOT/'lang-java-adaptor/target/jvm/maven-input-worker.jar')
-        self.fast(backends, full=True, coverage_runtime=True)
+        manifest = ROOT/'lang-python-adaptor/Cargo.toml'
+        self.step('python-format', ['cargo', 'fmt', '--manifest-path', manifest, '--all', '--', '--check'])
+        self.step('python-clippy', ['cargo', 'clippy', '--manifest-path', manifest, '--workspace',
+                                    '--all-targets', '--locked', '--', '-D', 'warnings'])
+        self.fast(BACKENDS, coverage_runtime=True)
         self.full_component_checks()
 
     def full_component_checks(self):
@@ -341,19 +701,21 @@ class LocalGate:
         g1, _ = group_cases(self.rows, {'g1'}, backends)
         require(len(g1) == 1, 'G1 requires macOS ARM64 and the Native SDK')
         library = next(path for path in sdk_files(self.java_sdk) if path.suffix=='.dylib')
-        log = self.step('g1-isolate', ['cargo', 'test', '-p', 'codeana-java-worker', '--locked',
-                                     g1[0].selector, '--', '--ignored', '--exact'],
-                        env=dict(self.env, CODEANA_TEST_G1_LIBRARY=str(library)))
+        with self.staged_paths((TARGET/'debug/codeana-java-worker',)):
+            log = self.step('g1-isolate', ['cargo', 'test', '-p', 'codeana-java-worker', '--locked',
+                                         g1[0].selector, '--', '--ignored', '--exact'],
+                            env=dict(self.env, CODEANA_TEST_G1_LIBRARY=str(library)))
         self.record_rust('g1', log)
         self.typescript_components()
         native, _ = group_cases(self.rows, {'native-crash'}, backends)
         require(len(native)==1 and native[0].exclusive, 'Native crash test requires the exclusive SDK lane')
         require_inactive_runtime()
-        before = identities(sdk_files(self.java_sdk))
-        self.python('java-native-crash', native[0].selector)
-        require(before == identities(sdk_files(self.java_sdk)), 'Native crash fixture did not restore the SDK')
+        with self.staged_paths(self.java_sdk/name for name in ('manifest.json', 'libcodeana_java.dylib')):
+            before = identities(sdk_files(self.java_sdk))
+            self.python('java-native-crash', native[0].selector)
+            require(before == identities(sdk_files(self.java_sdk)), 'Native crash fixture did not restore the SDK')
         self.result['native_crash_scenario'] = native[0].id
-        self.collect_coverage({'rust', 'python', 'go'})
+        self.collect_coverage({'rust', 'python', 'go', 'java'})
 
     def repeat_process_scenarios(self):
         cases = [row for row in self.rows if row.id in {'process-cancellation-reaps', 'maven-timeout-after-metadata'}]
@@ -378,57 +740,71 @@ class LocalGate:
             'ts-spelling': ('typescript_spelling_e2e.py',),
         }
         for name, (script, *args) in commands.items():
-            self.python(name, f'tests/{script}', '--sdk', self.ts_sdk,
-                        '--evidence', self.output/name, *args, timeout=650)
+            log_name = 'captured-handoff.log' if name == 'ts-handoff' else 'public-capture.log'
+            artifacts = ('receipt.json', log_name) if name in TS_COMPONENT_GROUPS else ('receipt.json',)
+            if name == 'ts-handoff':
+                with self.staged_paths((TARGET/'debug/codeana-typescript-worker',)):
+                    directory = self.python_evidence(name, f'tests/{script}', '--sdk', self.ts_sdk, *args,
+                                                     artifacts=artifacts, timeout=650)
+            else:
+                directory = self.python_evidence(name, f'tests/{script}', '--sdk', self.ts_sdk, *args,
+                                                 artifacts=artifacts, timeout=650)
             if name in TS_COMPONENT_GROUPS:
-                log = 'captured-handoff.log' if name=='ts-handoff' else 'public-capture.log'
-                self.record_rust(name, self.output/name/log)
+                self.record_rust(name, directory/log_name)
         graph, _ = group_cases(self.rows, {'ts-graph'}, BACKENDS)
         require(len(graph)==1, 'missing real TS archive scenario')
         log = self.step('ts-graph', ['cargo', 'test', '-p', 'codeana-application', '--test', 'typescript_graph',
                                      '--locked', graph[0].selector,
                                      '--', '--ignored', '--exact', '--nocapture'],
-                        env=dict(self.env, CODEANA_TYPESCRIPT_GRAPH_EVIDENCE=str(self.output/'ts-graph')))
+                        env=dict(self.env, CODEANA_TYPESCRIPT_GRAPH_EVIDENCE='{attempt}/evidence'),
+                        outputs=('{attempt}/evidence/worker/receipt.json',))
         self.record_rust('ts-graph', log)
 
     def java_coverage(self):
+        if any(source_scope(name)[0] == 'java' for name in self.files):
+            return
         directory = self.output/'coverage'
         directory.mkdir(exist_ok=True)
-        execution = directory/'java.exec'
-        self.step('java-fixtures-coverage', ['./scripts/test-java.sh', '-Pcodeana-coverage',
-                                             f'-Dcodeana.coverage.exec={execution}'], timeout=1800)
-        self.report_java_coverage()
+        log = self.python('java-fixtures-coverage', __file__, 'java-fixtures', '{attempt}', JAVA_FIXTURE_JOBS,
+                          timeout=1800, outputs=('{attempt}/fixtures',))
+        fixtures = log.parent/'fixtures'
+        cases = read_surefire(sorted((fixtures/'surefire').glob('*/TEST-*.xml')))
+        names = Counter(case['id'] for case in cases)
+        require(cases and len(names) == len(cases) and all(case['status'] == 'passed' for case in cases),
+                f'missing, duplicate or failed Java fixtures: {fixtures}')
+        timing = directory/'java-cases.json'
+        atomic_json(timing, dict(count=len(cases), cases=cases, slowest=sorted(
+            cases, key=lambda case: case['elapsed_ms'], reverse=True)[:15]))
+        self.result['java_fixtures'] = str(timing)
+        self.report_java_coverage(fixtures, directory)
 
-    def report_java_coverage(self):
-        directory = self.output/'coverage'
-        execution = directory/'java.exec'
-        require(execution.is_file() and execution.stat().st_size > 0, 'missing JaCoCo execution data')
+    def report_java_coverage(self, fixtures, directory):
+        samples = sorted((fixtures/'profiles').glob('*.exec'))
+        require(samples, 'missing JaCoCo execution data')
         repository = Path(self.env.get('CODEANA_TEST_MAVEN_REPOSITORY', Path.home()/'.m2/repository'))
         cli = repository/'org/jacoco/org.jacoco.cli/0.8.14/org.jacoco.cli-0.8.14-nodeps.jar'
         if not cli.is_file():
-            self.step('resolve-jacoco', ['mvn', '-q', 'dependency:copy',
-                       '-Dartifact=org.jacoco:org.jacoco.cli:0.8.14:jar:nodeps',
-                       f'-DoutputDirectory={directory}'])
-            cli = directory/cli.name
+            log = self.step('resolve-jacoco', ['mvn', '-q', 'dependency:copy',
+                            '-Dartifact=org.jacoco:org.jacoco.cli:0.8.14:jar:nodeps',
+                            '-DoutputDirectory={attempt}'], outputs=(f'{{attempt}}/{cli.name}',))
+            cli = log.parent/cli.name
         java = Path(self.env.get('CODEANA_BUILD_JAVA_HOME',
                                  Path.home()/'.sdkman/candidates/java/25.3.4+1.r25-graal'))/'bin/java'
+        execution = samples[0]
+        if len(samples) > 1:
+            execution = directory/'java.exec'
+            self.step('merge-jacoco', [java, '-jar', cli, 'merge', *samples, '--destfile', execution],
+                      outputs=(execution,))
         for module in JAVA_MODULES:
             project = ROOT/'lang-java-adaptor'/module
-            classes = project/'target/classes'
-            report_classes = directory/'classes'/module
-            # Embedded Java 8 and 17 worker jars contain class names in common.
-            # Match only the reactor's production classes to its JVM receipts.
-            for compiled in classes.rglob('*.class'):
-                target = report_classes/compiled.relative_to(classes)
-                target.parent.mkdir(parents=True, exist_ok=True)
-                os.link(compiled, target)
             xml = directory/f'{module}.xml'
             self.step('jacoco-'+module, [java, '-jar', cli, 'report', execution,
-                                       '--classfiles', report_classes,
-                                       '--sourcefiles', project/'src/main/java', '--xml', xml])
+                                       '--classfiles', fixtures/'classes'/module,
+                                       '--sourcefiles', project/'src/main/java', '--xml', xml], outputs=(xml,))
             self.files.update(read_jacoco(xml, module))
 
     def coverage_tools(self, scopes):
+        llvm = None
         if scopes & {'rust', 'python'}:
             sysroot = subprocess.check_output(['rustc', '--print', 'sysroot'], cwd=ROOT, text=True).strip()
             host = subprocess.check_output(['rustc', '-vV'], cwd=ROOT, text=True).split('host: ')[1].splitlines()[0]
@@ -443,6 +819,7 @@ class LocalGate:
                                        ROOT/'target/ts-facts-tools/protoc/bin/protoc')).resolve()
             require(protoc.is_file(), f'missing pinned protoc: {protoc}')
             self.env['CODEANA_TEST_PROTOC'] = str(protoc)
+        return llvm
 
     def collect_coverage(self, scopes):
         self.coverage_tools(scopes)
@@ -451,25 +828,36 @@ class LocalGate:
         for scope in sorted(scopes & {'rust', 'python'}):
             if any(source_scope(name)[0]==scope for name in self.files):
                 continue
-            manifest = ROOT/('lang-python-adaptor/Cargo.toml' if scope=='python' else 'Cargo.toml')
+            environment = dict(self.env, CARGO_TARGET_DIR=str(ROOT/'target/coverage-build'/scope))
+            if scope == 'python':
+                log = self.python('coverage-python', __file__, 'python-coverage', '{attempt}',
+                                  env=environment, timeout=1800,
+                                  outputs=('{attempt}/python.lcov', '{attempt}/profiles'))
+                python_files = read_lcov(log.parent/'python.lcov', scope)
+                modules = {source_scope(path)[1] for path in python_files}
+                require({'python-adaptor', 'python-worker'} <= modules,
+                        'Python coverage must include the adaptor and the worker')
+                self.files.update(python_files)
+                continue
+            manifest = ROOT/'Cargo.toml'
             report = directory/f'{scope}.lcov'
             # Separate from product artifacts and reusable across local runs.
-            environment = dict(self.env, CARGO_TARGET_DIR=str(ROOT/'target/coverage-build'/scope))
             self.step('clean-'+scope+'-coverage-data',
                       ['cargo', 'llvm-cov', 'clean', '--profraw-only', '--locked', '--manifest-path', manifest],
                       env=environment)
             self.step('coverage-'+scope, ['cargo', 'llvm-cov', '--workspace', '--locked', '--tests',
                                          '--manifest-path', manifest, '--lcov', '--output-path', report],
-                      env=environment, timeout=1800)
+                      env=environment, timeout=1800, outputs=(report,))
             self.files.update(read_lcov(report, scope))
-        if 'go' in scopes:
-            go = directory/'typescript-go'
+        if 'go' in scopes and not any(source_scope(name)[0] == 'go' for name in self.files):
             environment = dict(self.env, PATH=str(Path(self.env['CODEANA_TEST_PROTOC']).parent)
                                + os.pathsep + self.env['PATH'])
-            self.python('coverage-go', 'scripts/build-typescript-native.py', '--prepare-only', '--coverage',
-                        '--source', Path(self.env['CODEANA_TEST_TS_SOURCE']).resolve(), '--go-home',
-                        Path(self.env['CODEANA_TEST_GO_HOME']).resolve(), '--output', directory/'unused-sdk',
-                        '--evidence', go, env=environment, timeout=900)
+            go = self.python_evidence('coverage-go', 'scripts/build-typescript-native.py',
+                                      '--prepare-only', '--coverage',
+                                      '--source', Path(self.env['CODEANA_TEST_TS_SOURCE']).resolve(),
+                                      '--go-home', Path(self.env['CODEANA_TEST_GO_HOME']).resolve(),
+                                      '--output', directory/'unused-sdk', env=environment, timeout=900,
+                                      artifacts=('receipt.json', 'go-tests.log', 'go-coverage.out'))
             required, _ = group_cases(self.rows, {'go'}, BACKENDS)
             names = re.findall(r'^--- PASS: (Test\w+) \(', (go/'go-tests.log').read_text(), re.M)
             result = verify_required(required, [dict(id=name, status='passed') for name in names])
@@ -483,14 +871,11 @@ class LocalGate:
         self.result['coverage'] = coverage_summary(self.files)
         atomic_json(directory/'summary.json', self.result['coverage'])
 
-    def pull_request(self):
-        base, paths, changed = changes(ROOT, self.args.base)
-        self.result.update(base=base, changed_paths=paths)
-        backends = backend_scope(paths)
-        if 'java' in backends:
-            self.java_tools()
+    def check_pr_coverage(self, rust_environment=None):
+        _, _, changed = self.pr
         scopes = {source_scope(path)[0] for path, lines in changed.items() if lines}
-        self.fast(backends, coverage_runtime='rust' in scopes)
+        if 'rust' in scopes:
+            self.report_rust_coverage(rust_environment, pr=True)
         self.collect_coverage(scopes)
         result = coverage_summary(self.files, changed)
         self.result['changed_coverage'] = result
@@ -499,49 +884,97 @@ class LocalGate:
         require(not result['below_threshold'], f'changed coverage below 90%: {result["below_threshold"]}')
 
     def release(self):
-        self.java_tools()
-        require_inactive_runtime()
         java_sdk = self.args.java_sdk.resolve()
         self.result['release_java_sdk'] = identities(sdk_files(self.java_sdk))
-        self.step('build-release', ['cargo', 'build', '--release', '--workspace', '--locked'], timeout=1800)
-        self.step('build-python-release', ['./scripts/build-python.sh', '--release'], timeout=1800)
+        required = tuple(name for name in RUNTIME_NAMES if name != 'codeana-mock-worker')
+        self.step('build-release', ['cargo', 'build', '--release', '--workspace', '--locked'],
+                  timeout=1800, outputs=tuple(TARGET/'release'/name for name in required))
+        self.step('build-python-release', ['./scripts/build-python.sh', '--release'], timeout=1800,
+                  outputs=(TARGET/'release/codeana-python-worker',))
         for package in (self.args.rust_package, self.args.python_package, self.args.ts_package):
             for exe in sorted((package/'bin').glob('codeana-*')):
                 current = ROOT/'target/release'/exe.name
                 if current.is_file():
                     require(sha256(exe)==sha256(current), f'package uses different release bytes: {exe}')
         for kind, path in (('rust', self.args.rust_package), ('python', self.args.python_package)):
+            directory = self.output/f'{kind}-package'
             self.python(f'{kind}-package', 'tests/release_fixture_gate.py', '--kind', kind,
-                        '--package', path.resolve(), '--evidence', self.output/f'{kind}-package', timeout=1500)
-        self.python('typescript-package', 'tests/typescript_release_e2e.py', '--package',
-                    self.args.ts_package.resolve(), '--evidence', self.output/'typescript-package')
-        self.python('typescript-package-matrix', 'tests/typescript_package_matrix.py', '--package',
-                    self.args.ts_package.resolve(), '--java-sdk', java_sdk,
-                    '--evidence', self.output/'typescript-package-matrix', timeout=1500)
-        self.python('java-package', 'tests/java_release.py', '--bin-root', ROOT/'target/debug',
-                    '--stage-release', '--evidence', self.output/'java-package', timeout=1500)
+                        '--package', path.resolve(), '--evidence', directory, '--jobs', self.jobs, '--resume',
+                        outputs=(directory/'receipt.json',), timeout=1800)
+            for shard in read_json(directory/'receipt.json')['shards'].values():
+                verify_evidence(shard['evidence'])
+        with self.staged_paths((), typescript_package=True):
+            self.python_evidence('typescript-package', 'tests/typescript_release_e2e.py', '--package',
+                                 self.args.ts_package.resolve())
+        self.python_evidence('typescript-package-matrix', 'tests/typescript_package_matrix.py',
+                             '--package', self.args.ts_package.resolve(), '--java-sdk', java_sdk,
+                             timeout=1500)
+        with self.staged_paths(TARGET/'debug'/f'codeana-{name}'
+                               for name in ('cli', 'daemon', 'java-worker', 'rust-worker')):
+            self.python_evidence('java-package', 'tests/java_release.py', '--bin-root', TARGET/'debug',
+                                 '--stage-release', timeout=1500)
+
+    def configure(self):
+        profile = self.args.profile
+        backends, scopes = set(), set()
+        if profile in ('pr', 'verify'):
+            self.pr = changes(ROOT, self.args.base)
+            base, paths, changed = self.pr
+            reasons = {}
+            for path in paths:
+                selected, reason = backend_scope_for_path(path)
+                backends.update(selected)
+                reasons[path] = {'backends': sorted(selected), 'reason': reason}
+            self.result.update(base=base, changed_paths=paths, pr_backends=sorted(backends),
+                               pr_selection=reasons)
+            self.doc_pr = profile == 'pr' and docs_only(paths)
+            scopes = {source_scope(path)[0] for path, lines in changed.items() if lines}
+        if profile in ('full', 'verify'):
+            scopes = {'rust', 'python', 'java', 'go'}
+        if profile in ('full', 'verify', 'release'):
+            backends = BACKENDS
+        elif profile == 'suite':
+            backends = set(self.args.backends)
+        if 'java' in backends or 'java' in scopes:
+            self.java_tools()
+            self.env.setdefault('CODEANA_TEST_MAVEN_WORKER', str(self.java_sdk.parent/'maven-input-worker.jar'))
+        self.result['jobs'] = self.jobs
+        return scopes, backends
 
     def run(self):
         started = time.monotonic()
         try:
-            with stable_path_lock():
-                require_inactive_runtime()
-                if self.args.profile=='full':
-                    self.coverage_tools({'rust', 'python', 'go'})
-                    self.runtime_full()
-                elif self.args.profile=='pr':
-                    self.pull_request()
-                elif self.args.profile=='release':
+            scopes, backends = self.configure()
+            with nullcontext() if self.doc_pr else stable_path_lock():
+                if self.resume and not self.doc_pr:
+                    recover_attempts(self.output)
+                    self.restore_staged_paths()
+                if not self.doc_pr:
+                    require(not STAGE_JOURNAL.exists(), 'another test gate has staged runtime files')
+                    require_inactive_runtime()
+                self.plan(scopes, backends)
+                self.save()
+                if self.doc_pr:
+                    self.step('check-docs', ['just', 'check-docs'])
+                    self.check_pr_coverage()
+                elif self.args.profile in ('full', 'verify'):
+                    self.full()
+                elif self.args.profile == 'release':
                     self.release()
+                elif self.args.profile == 'suite':
+                    with self.product_runtime(backends):
+                        self.suites(self.args.group, backends)
                 else:
-                    self.fast(set())
+                    self.fast(backends, coverage_runtime='rust' in scopes)
+                self.plan(scopes, backends, verify=True)
             self.result['status'] = 'passed'
+        except (KeyboardInterrupt, GateInterrupted) as error:
+            self.result.update(status='interrupted', failure=str(error) or 'INTERRUPTED')
+            print(f'gate interrupted; resume with just test-resume {self.output}', file=sys.stderr)
         except (GateFailure, OSError, ValueError, subprocess.SubprocessError) as error:
-            self.result['failure'] = str(error)
+            self.result.update(status='failed', failure=str(error))
             print(f'gate failed: {error}', file=sys.stderr)
         finally:
-            if self.result['status'] != 'passed':
-                self.result['status'] = 'failed'
             self.result['seconds'] = time.monotonic()-started
             self.save()
         return self.result['status']=='passed'
@@ -550,9 +983,9 @@ class LocalGate:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='profile', required=True)
-    for profile in ('fast', 'pr', 'full', 'release'):
+    for profile in ('fast', 'pr', 'full', 'verify', 'release'):
         command = sub.add_parser(profile)
-        if profile=='pr':
+        if profile in ('pr', 'verify'):
             command.add_argument('base')
         command.add_argument('evidence', type=Path)
         if profile=='release':
@@ -562,12 +995,41 @@ def main():
     suite.add_argument('evidence', type=Path)
     suite.add_argument('group', choices=('fast', 'smoke', 'full'))
     suite.add_argument('backends', nargs='+', choices=sorted(BACKENDS))
+    sub.add_parser('resume').add_argument('evidence', type=Path)
+    sub.add_parser('rust-units').add_argument('directory', type=Path)
+    sub.add_parser('python-coverage').add_argument('directory', type=Path)
+    java = sub.add_parser('java-fixtures')
+    java.add_argument('directory', type=Path)
+    java.add_argument('jobs', type=int, choices=(1, 2))
+    export = sub.add_parser('export-rust-coverage')
+    export.add_argument('manifest', type=Path)
+    export.add_argument('report', type=Path)
     args = parser.parse_args()
     try:
-        if args.profile=='suite':
-            return not run_python_suite(args.evidence, args.group, set(args.backends))
-        return not LocalGate(args).run()
-    except (GateFailure, OSError, ValueError) as error:
+        if args.profile == 'rust-units':
+            run_rust_units(args.directory)
+            return 0
+        if args.profile == 'python-coverage':
+            run_python_coverage(args.directory)
+            return 0
+        if args.profile == 'java-fixtures':
+            run_java_fixtures(args.directory, args.jobs)
+            return 0
+        if args.profile == 'export-rust-coverage':
+            export_rust_coverage(args.manifest, args.report)
+            return 0
+        resume = args.profile == 'resume'
+        if resume:
+            frozen = read_json(args.evidence/'plan.json')['args']
+            require(os.environ.get('CODEANA_TEST_JOBS', str(frozen['jobs'])) == str(frozen['jobs']),
+                    'CODEANA_TEST_JOBS changed since first attempt')
+            args = argparse.Namespace(evidence=args.evidence, **frozen)
+            if args.profile == 'release':
+                for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk'):
+                    setattr(args, name, Path(getattr(args, name)))
+        signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
+        return not LocalGate(args, resume=resume).run()
+    except (OSError, ValueError, subprocess.SubprocessError) as error:
         print(error, file=sys.stderr)
         return 1
 

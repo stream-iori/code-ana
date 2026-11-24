@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期 2026-11-23。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-11-24。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -26,6 +26,42 @@
 | 容量与分发 | 对应版本的本机 fixture 和固定输入单轮证据 | 正式 Native 及跨平台放行、容量与稳定性能 |
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
+
+## 本地测试编排提速（2026-11-24）
+
+综合门禁复用 PR 与完整门禁的重叠步骤，封存 PR 改动覆盖率后继续完整产品矩阵。Python 产品按独立进程分片，Java 三类慢用例按独立 JVM 执行。断点续跑校验输入和每次通过的产物摘要，保留失败与中断尝试。命令和隔离规则见 [实施与验收](delivery.md#2-验证入口与顺序)。
+
+| 同输入对照 | 单路 | 两路 | 结论 |
+|---|---:|---:|---|
+| 四后端产品 193 项 | 1595.954 秒 | 1270.240 秒 | 运行时、SDK 和用例一致，耗时缩短 20.41%，启用默认两路 |
+| 分片进程 RSS 峰值 | 0.739 GiB | 0.839 GiB | 按采样时刻的分片进程树求和 |
+| Java 三类试点 64 项 | 149 秒 | 105 秒 | 用例及 JaCoCo 行和分支覆盖一致，启用两个 fork |
+
+回执在 `target/test-orchestration/` 的 `comparison.json` 与 `pilot/comparison.json`。产品试跑的 SDK 路径检查与仓库内临时目录失败记录分别保留在 `product-jobs-1/` 和 `product-v2-jobs-1/`。
+
+| 验证 | 结果 | `target/test-orchestration/` 中的证据 |
+|---|---|---|
+| 综合门禁 | Java 727 项，Rust workspace 590 项，快速 103 项，冒烟 6 项，完整产品 193 项。PR 改动行覆盖率为应用 92.87%、存储 94.94%、配置 100%。用同轮封存的采样补导出 Python worker 报告，四种覆盖率共 25 个模块。 | `verify-complete/receipt.json`、`coverage-final.json` |
+| 断点续跑 | 首个带 LLVM 采样的分片封存后受控中断，原路径产物恢复，续跑复用该分片及通过的前置步骤。 | `verify-first-receipt.json`、`verify/fast/receipt.json` |
+| 分发复验 | Rust 34 项、Python 55 项、JS/TS 单包 35 项及跨后端组合 26 项、Java 8 组全部通过。JS/TS 复用既有执行目录与包内二进制，Java 恢复原开发路径并核对摘要。 | `release-fixed-paths/receipt.json`、`release-fixed-paths/verified-summary.json` |
+| 放行前的分发失败 | macOS 安全策略终止了实际分发子进程。保留原退出状态及系统日志。 | `release/amfi.log`、`release-canonical-system-policy.log`、`release-supplement/system-policy.log`、`release-recheck/python-system-policy.log` |
+
+复验修正了预算用例在新图发布后直接读取已退役文件的竞态。Python 覆盖率在独立 Cargo 进程校验环境隔离用例，保留原有断言与原二进制路径。原始失败分别见 `verify/receipt.json` 和 `verify-final/receipt.json`。
+
+## PR 分层与双路测试调度（2026-11-24）
+
+CLI 参数契约和结果呈现的改动运行快速组与改动行覆盖。共享语义和未知路径继续触发四后端及混合冒烟。分片按历史耗时均衡，共享 fixture 整组执行。注释生命周期在原编辑链保留三次全量对照，SQLite 组件层验证链接迁移、删除、还原、空输出和历史读取。入口规则见 [实施与验收](delivery.md#2-验证入口与顺序)。
+
+| 同用例试跑 | 单路 | 两路 | 生效设置 |
+|---|---:|---:|---|
+| CLI、批次和工作区 9 项 | 17.4 秒 | 9.4 秒 | 快速组默认两路 |
+| 确定性混合后端资源失败 4 项 | 146.1 秒 | 127.1 秒 | 两个已验证的重分片可并行 |
+| 历史冒烟 6 项 | 103.0 秒 | 168.4 秒 | 常规门禁使用单路 |
+| Java 5 类共 76 项 | 283.6 秒 | 142.4 秒 | 五类使用两个 fork。类文件、JaCoCo 行和分支覆盖一致 |
+
+试点回执见 `target/test-layering-pilot/product-reviewed/comparison.json` 和 `target/test-layering-pilot/java-reviewed/comparison.json`。两路产品试点覆盖了单路命中的全部 Rust 行。原单路试跑的提交超时在捕获阶段触发，回归现在等待提交前暂停点与实际超时事件。最初的 Java 试跑缺少门禁预设的 Java 17 环境，复跑使用固定的 SDKMAN 路径。原记录保存在同目录的 `product/` 与 `java-five-classes/`。
+
+本轮综合验收通过 Java fixture 727 项、快速 103 项、冒烟 6 项及完整产品 193 项。快速组耗时 185.6 秒，产品矩阵耗时 1,209.8 秒，共 28 个分片。应用和 CLI 改动行覆盖分别为 1/1 和 3/3。原门禁在合并覆盖率时发现一个损坏的 LLVM 原始采样。核对冻结输入与产物摘要后，整片复跑 8 项并替换该片采样，覆盖率合并和剩余专项通过。原回执为 `target/test-layering-verify/receipt.json`，补验为 `target/test-layering-verify-recovery/receipt.json`。七个开发二进制恢复后的摘要与构建回执一致。
 
 ## 查询优先级、任务截止和存储留存（2026-11-23）
 

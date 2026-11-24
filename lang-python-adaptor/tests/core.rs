@@ -157,29 +157,42 @@ fn explicit_python_version_controls_semantics() {
     assert!(start12 > start13);
 }
 
-#[test]
-fn ambient_environment_and_live_files_are_not_inputs() {
-    let temp = tempfile::tempdir().unwrap();
+fn write_ambient_fixture(root: &std::path::Path) {
     std::fs::write(
-        temp.path().join("ambient_dependency.py"),
+        root.join("ambient_dependency.py"),
         "def run():\n    return 99\n",
     )
     .unwrap();
+    std::fs::write(root.join("main.py"), "this is not the captured source !").unwrap();
+    std::fs::write(root.join("pyrefly.toml"), "invalid configuration = !").unwrap();
     std::fs::write(
-        temp.path().join("main.py"),
-        "this is not the captured source !",
-    )
-    .unwrap();
-    std::fs::write(
-        temp.path().join("pyrefly.toml"),
-        "invalid configuration = !",
-    )
-    .unwrap();
-    std::fs::write(
-        temp.path().join("execute.pth"),
+        root.join("execute.pth"),
         "import pathlib; pathlib.Path('PTH_EXECUTED').touch()\n",
     )
     .unwrap();
+}
+
+#[test]
+fn ambient_environment_and_live_files_are_not_inputs() {
+    if let Some(directory) = std::env::var_os("CODEANA_FROZEN_PROBE_DIRECTORY") {
+        // The coverage gate invokes this case alone in a new Cargo test process.
+        let directory = std::path::PathBuf::from(directory);
+        for name in ["PYTHONPATH", "VIRTUAL_ENV"] {
+            assert_eq!(
+                std::env::var_os(name).as_deref(),
+                Some(directory.as_os_str())
+            );
+        }
+        write_ambient_fixture(&directory);
+        let original = std::env::current_dir().unwrap();
+        std::env::set_current_dir(&directory).unwrap();
+        assert_frozen_analysis();
+        assert!(!directory.join("PTH_EXECUTED").exists());
+        std::env::set_current_dir(original).unwrap();
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    write_ambient_fixture(temp.path());
     let child = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", "frozen_process_child", "--nocapture"])
         .current_dir(temp.path())
@@ -190,7 +203,8 @@ fn ambient_environment_and_live_files_are_not_inputs() {
         .unwrap();
     assert!(
         child.status.success(),
-        "{}\n{}",
+        "nested test exited {}\nstdout: {}\nstderr: {}",
+        child.status,
         String::from_utf8_lossy(&child.stdout),
         String::from_utf8_lossy(&child.stderr)
     );
@@ -199,9 +213,12 @@ fn ambient_environment_and_live_files_are_not_inputs() {
 
 #[test]
 fn frozen_process_child() {
-    if std::env::var_os("CODEANA_FROZEN_PROBE").is_none() {
-        return;
+    if std::env::var_os("CODEANA_FROZEN_PROBE").is_some() {
+        assert_frozen_analysis();
     }
+}
+
+fn assert_frozen_analysis() {
     let result = analyze(&[input("main", "import ambient_dependency\ndef captured():\n    return 1\ncaptured()\nambient_dependency.run()\n")], "3.12", "darwin").unwrap();
     assert!(
         result

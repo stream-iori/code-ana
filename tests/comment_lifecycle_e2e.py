@@ -24,10 +24,13 @@ class CommentLifecycle(JavaProductHarness):
             return {table: sorted(db.execute('SELECT * FROM ' + table).fetchall(), key=repr)
                     for table in ('comments', 'comment_links')}
 
-    def delta_equals_full(self):
+    def index_delta(self):
         records, delta = self.cli('index', timeout=180)
         self.assertEqual(records[0]['mode'], 'delta')
-        before = self.canonical_comments(delta['revision'])
+        return delta['revision']
+
+    def delta_equals_full(self):
+        before = self.canonical_comments(self.index_delta())
         _, full = self.cli('index', '--full', timeout=180)
         self.assertEqual(before, self.canonical_comments(full['revision']))
         return full['revision']
@@ -45,34 +48,34 @@ class CommentLifecycle(JavaProductHarness):
         self.assertFalse(self.cli('search-comments', '扣减库存')[0])
         self.assertEqual(len(self.cli('search-comments', '预留库存')[0]), 1)
         self.source().write_text('\n\n' + self.source().read_text().replace('reserve(', 'reserveNew('))
-        self.delta_equals_full()
+        moved = self.index_delta()
+        moved_comments = self.canonical_comments(moved)
         declarations = self.cli('search-code', '预留库存', '--in', 'comments')[0]
         self.assertEqual([r['signature'] for r in declarations], ['fixture.comments.Comments#reserveNew(int)'])
         self.assertGreater(declarations[0]['comment_hits'][0]['comment']['range']['begin_line'], 6)
         before_removal = self.source().read_bytes()
-        current = self.cli('overview')[1]['revision']
-        with self.db(current) as db:
+        with self.db(moved) as db:
             start, end = db.execute("SELECT l.byte_start,l.byte_end FROM comment_links l JOIN nodes n ON n.id=l.declaration_id WHERE n.symbol_id='fixture.comments.Comments#reserveNew(int)' AND l.relation='enclosing_callable' LIMIT 1").fetchone()
         self.source().write_bytes(before_removal[:start] + before_removal[end:])
-        removed = self.delta_equals_full()
+        removed = self.index_delta()
         with self.db(removed) as db:
             self.assertFalse(db.execute("SELECT 1 FROM comment_links WHERE declaration_id LIKE '%#reserveNew(int)'").fetchall())
         self.assertTrue(self.cli('search-comments', '预留库存')[0])
         self.source().write_bytes(before_removal)
-        self.delta_equals_full()
+        restored = self.index_delta()
+        self.assertEqual(self.canonical_comments(restored), moved_comments)
         # Remove the actual language-produced spans, including all multiline comments.
-        current = self.cli('overview')[1]['revision']
-        with self.db(current) as db:
+        with self.db(restored) as db:
             spans = db.execute('SELECT byte_start,byte_end FROM comments ORDER BY byte_start DESC').fetchall()
         raw = self.source().read_bytes()
         for start, end in spans:
             raw = raw[:start] + raw[end:]
         self.source().write_bytes(raw)
-        empty = self.delta_equals_full()
-        self.assertFalse(self.canonical_comments(empty)['comments'])
+        empty = self.index_delta()
+        self.assertEqual(self.canonical_comments(empty), {'comments': [], 'comment_links': []})
         self.assertFalse(self.cli('search-comments', '库存')[0])
         self.source().write_text(original)
-        self.delta_equals_full()
+        self.assertEqual(self.canonical_comments(self.index_delta()), self.canonical_comments(frozen))
         renamed = self.source().with_name('Renamed.java')
         self.source().rename(renamed)
         renamed_revision = self.delta_equals_full()

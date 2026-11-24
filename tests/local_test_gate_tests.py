@@ -1,13 +1,336 @@
-"""Gate rules are tested without requiring a language SDK."""
+#!/usr/bin/env python3
+"""Regression tests for gate selection, process ownership and reusable evidence."""
 
+import os
 from pathlib import Path
 import subprocess
+import sys
+import tempfile
 from tempfile import TemporaryDirectory
+import time
+import unittest
+from unittest.mock import patch
+
+from acceptance_support import atomic_json
+from coverage_support import (ROOT, changes, coverage_summary, read_go, read_jacoco, read_lcov,
+                              rust_test_lines, source_scope)
+from gate_processes import Command, Ownership, Process, process_table
+from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,
+                         read_json, recover_attempts, run_shards, shard_plan)
+from local_test_gate import (BACKENDS, CLI_CONTRACT_PATHS, PRODUCT_LANES, backend_scope,
+                             backend_scope_for_path, docs_only, run_python_suite, selected_suite)
+from scenario_support import Scenario, group_cases, one_case, scenarios, verify_required
+
+
+CASES = """
+import os
+from pathlib import Path
+import time
 import unittest
 
-from coverage_support import changes, coverage_summary, read_go, read_jacoco, read_lcov, rust_test_lines
-from local_test_gate import BACKENDS, backend_scope
-from scenario_support import Scenario, group_cases, one_case, scenarios, verify_required
+class Cases(unittest.TestCase):
+    def test_pass(self):
+        pass
+
+    def test_timed(self):
+        marker = Path(os.environ['GATE_TEST_MARKER'])
+        if not marker.exists():
+            marker.touch()
+            time.sleep(60)
+
+    def test_fail(self):
+        with self.subTest(value=3):
+            self.fail('original assertion')
+
+    def rendezvous(self, own, peer):
+        root = Path(os.environ['GATE_TEST_MARKER']).parent
+        (root / own).touch()
+        end = time.monotonic() + 3
+        while not (root / peer).exists():
+            self.assertLess(time.monotonic(), end, 'other shard did not run concurrently')
+            time.sleep(.01)
+
+    def test_pair_a(self):
+        self.rendezvous('a', 'b')
+
+    def test_pair_b(self):
+        self.rendezvous('b', 'a')
+
+    def test_parallel_fail(self):
+        self.rendezvous('a', 'b')
+        self.fail('parallel assertion')
+
+    def test_parallel_wait(self):
+        self.rendezvous('b', 'a')
+        time.sleep(60)
+"""
+
+
+class SelectionTests(unittest.TestCase):
+    def test_product_shards_default_to_two_jobs_with_serial_override(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(product_jobs(), 2)
+        with patch.dict(os.environ, CODEANA_TEST_JOBS='1'):
+            self.assertEqual(product_jobs(), 1)
+
+    def test_history_smoke_runs_serial_even_with_two_jobs_requested(self):
+        def passed_cases(_output, groups, **_options):
+            cases = [dict(id=case, status='passed') for group, _lane in groups for case in group]
+            return {'status': 'passed', 'cases': cases, 'executed_count': len(cases)}
+
+        for group, backends, jobs in [('smoke', BACKENDS, 1), ('fast', {'rust'}, 2), ('full', BACKENDS, 2)]:
+            with self.subTest(group=group), TemporaryDirectory() as directory:
+                with patch('local_test_gate.run_shards', side_effect=passed_cases) as run:
+                    run_python_suite(Path(directory), group, backends, jobs=2, durations={}, env={})
+                self.assertEqual(run.call_args.kwargs['jobs'], jobs)
+                self.assertEqual(run.call_args.kwargs['balanced'], jobs == 2)
+
+    def test_route_docs_explicit_backends_and_unknown_inputs(self):
+        self.assertTrue(docs_only(['README.md', 'docs/modules/runtime.md']))
+        self.assertFalse(docs_only(['docs/test-matrix.toml']))
+        self.assertFalse(docs_only(['lang-java-adaptor/README.md']))
+        self.assertEqual(backend_scope(['crates/java-worker/src/lib.rs']), {'java'})
+        self.assertEqual(backend_scope(['crates/typescript-worker/src/lib.rs',
+                                        'lang-python-adaptor/worker/src/main.rs']), {'typescript', 'python'})
+        self.assertEqual(backend_scope(['crates/application/src/new.rs']), BACKENDS)
+        self.assertEqual(backend_scope(['scripts/new_backend_helper.py']), BACKENDS)
+        self.assertEqual(backend_scope([*CLI_CONTRACT_PATHS, 'docs/contracts.md']), set())
+        self.assertEqual(backend_scope([*CLI_CONTRACT_PATHS, 'crates/storage/src/lib.rs']), BACKENDS)
+        self.assertEqual(backend_scope([*CLI_CONTRACT_PATHS, 'crates/java-worker/src/lib.rs']), {'java'})
+        self.assertEqual(backend_scope_for_path('README.md'), (set(), 'documentation'))
+        self.assertEqual(source_scope('crates/cli/src/command_contract.rs'), ('rust', 'cli'))
+
+    def test_scope_routes_both_ends_of_git_rename(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+
+            def git(*args):
+                subprocess.run(['git', '-C', root, *args], check=True, capture_output=True)
+
+            git('init')
+            old = 'crates/java-worker/src/fixture.rs'
+            new = 'crates/typescript-worker/src/fixture.rs'
+            for name in (old, new):
+                (root/name).parent.mkdir(parents=True)
+            (root/old).write_text('fn example() {}\n')
+            git('add', old)
+            git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+                '-c', 'commit.gpgsign=false', 'commit', '-m', 'base')
+            git('mv', old, new)
+            _, paths, changed = changes(root, 'HEAD')
+            self.assertEqual(set(paths), {old, new})
+            self.assertEqual(backend_scope(paths), {'java', 'typescript'})
+            self.assertEqual(changed, {new: set()})
+            (root/'untracked.py').write_text('pass\n')
+            _, paths, _ = changes(root, 'HEAD')
+            self.assertIn('untracked.py', paths)
+            self.assertEqual(backend_scope(paths), BACKENDS)
+
+    def test_full_contains_all_product_cases(self):
+        tests, _, _ = selected_suite('full', BACKENDS)
+        self.assertEqual(len(tests), 193)
+        self.assertEqual(len({test.id() for test in tests}), 193)
+        smoke, _, _ = selected_suite('smoke', BACKENDS)
+        self.assertEqual(len(smoke), 6)
+        fast, _, _ = selected_suite('fast', {'rust'})
+        self.assertEqual(len(fast), 103)
+        self.assertFalse(set(PRODUCT_LANES) - {test.id() for test in fast + smoke + tests})
+
+    def test_scheduler_never_overlaps_exclusive_or_two_heavy_shards(self):
+        groups = [(['h1'], 'heavy'), (['n'], 'normal'), (['h2'], 'heavy'), (['e'], 'exclusive')]
+        h1, normal, h2, exclusive = shard_plan(groups, {'h2': 4000})
+        self.assertEqual(available_shard([h1, normal, h2, exclusive], [], 2), h2)
+        self.assertEqual(available_shard([h1, normal, exclusive], [h2], 2), normal)
+        self.assertIsNone(available_shard([h1, exclusive], [h2], 2))
+        self.assertIsNone(available_shard([normal], [exclusive], 2))
+        self.assertEqual(available_shard([exclusive], [], 2), exclusive)
+        self.assertEqual(available_shard([h1, h2], [], 1), h1)
+
+    def test_two_heavy_shards_overlap_only_when_both_are_audited(self):
+        first, ordinary, second, exclusive = shard_plan([
+            (['first'], 'paired-heavy'), (['ordinary'], 'heavy'),
+            (['second'], 'paired-heavy'), (['exclusive'], 'exclusive'),
+        ], {})
+        self.assertEqual(available_shard([ordinary, second, exclusive], [first], 2), second)
+        self.assertIsNone(available_shard([first, second, exclusive], [ordinary], 2))
+        self.assertIsNone(available_shard([ordinary, exclusive], [first], 2))
+
+    def test_shards_keep_shared_fixture_together(self):
+        shared = [f'shared{i}' for i in range(10)]
+        groups = [([f'test{i}'], 'normal') for i in range(9)] + [(shared, 'heavy')]
+        plan = shard_plan(groups, {})
+        self.assertEqual([len(shard['cases']) for shard in plan], [8, 1, 10])
+        self.assertEqual(plan[-1]['cases'], shared)
+
+    def test_balanced_shards_keep_shared_fixtures_and_protect_exclusive_cases(self):
+        class Fixture(unittest.TestCase):
+            @classmethod
+            def setUpClass(cls):
+                pass
+
+            def test_first(self):
+                pass
+
+            def test_second(self):
+                pass
+
+        ids = [Fixture(name).id() for name in ('test_first', 'test_second')]
+        groups = plan_for([Fixture('test_first'), Fixture('test_second')], {ids[1]},
+                          lanes=dict.fromkeys(ids, 'paired-heavy'))
+        self.assertEqual(groups, [(ids, 'exclusive')])
+        work = [(['long'], 'normal'), (['short', 'shared'], 'normal'), (['other'], 'normal')]
+        plan = balanced_shard_plan(groups + work, {'long': 3000}, 2)
+        self.assertEqual([(s['cases'], s['weight']) for s in plan], [
+            (ids, 2000), (['long'], 3000), (['short', 'shared', 'other'], 3000),
+        ])
+
+
+class EvidenceTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix='codeana-gate-tests-')
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        self.output = self.root/'report'
+        (self.root/'gate_fixture.py').write_text(CASES)
+        self.env = dict(os.environ, PYTHONPATH=str(self.root), PYTHONDONTWRITEBYTECODE='1',
+                        GATE_TEST_MARKER=str(self.root/'interrupted'))
+
+    def run_suite(self, methods, timeout=3):
+        groups = [([f'gate_fixture.Cases.{method}'], lane) for method, lane in methods]
+        return run_shards(self.output, groups, jobs=1, durations={}, env=self.env, cwd=ROOT,
+                          timeout=timeout)
+
+    def test_independent_heavy_shards_run_in_two_processes(self):
+        groups = [([f'gate_fixture.Cases.test_pair_{suffix}'], 'paired-heavy') for suffix in 'ab']
+        report = run_shards(self.output, groups, jobs=2, durations={}, env=self.env, cwd=ROOT,
+                            timeout=8, balanced=True)
+        self.assertEqual(report['status'], 'passed')
+        self.assertEqual(report['peak_active_shards'], 2)
+        self.assertEqual(report['peak_heavy_shards'], 2)
+        with self.assertRaisesRegex(GateFailure, 'concurrency changed'):
+            run_shards(self.output, groups, jobs=1, durations={}, env=self.env, cwd=ROOT)
+
+    def test_parallel_failure_cleans_up_the_other_shard(self):
+        groups = [([f'gate_fixture.Cases.test_parallel_{name}'], 'normal') for name in ('fail', 'wait')]
+        with self.assertRaisesRegex(GateFailure, 'shard 001: failed'):
+            run_shards(self.output, groups, jobs=2, durations={}, env=self.env, cwd=ROOT,
+                       timeout=8, balanced=True)
+        report = read_json(self.output/'receipt.json')
+        self.assertEqual(report['shards']['001']['status'], 'failed')
+        self.assertEqual(report['shards']['002']['status'], 'interrupted')
+        self.assertEqual(report['shards']['002']['surviving_processes'], [])
+        self.assertIn('parallel assertion', Path(report['shards']['001']['log']).read_text())
+
+    def test_timeout_uses_new_attempt_and_reuses_sealed_shard(self):
+        methods = [('test_pass', 'normal'), ('test_timed', 'exclusive')]
+        with self.assertRaisesRegex(GateFailure, 'TIMEOUT'):
+            self.run_suite(methods, timeout=1)
+        first = self.output/'shards/001/0001'
+        passed = read_json(first/'result.json')
+        interrupted = self.output/'shards/002/0001'
+        self.assertEqual(read_json(interrupted/'result.json')['status'], 'interrupted')
+        self.assertEqual(read_json(interrupted/'progress.json')['current']['id'],
+                         'gate_fixture.Cases.test_timed')
+        recover_attempts(self.output)
+        resumed = self.run_suite(methods)
+        self.assertEqual(resumed['reused_shards'], ['001'])
+        self.assertEqual([case['attempt'] for case in resumed['cases']], [1, 2])
+        self.assertEqual(read_json(first/'result.json'), passed)
+        self.assertTrue(all(case['elapsed_ms'] >= 0 for case in resumed['cases']))
+        (first/'command.log').write_text('replaced evidence')
+        with self.assertRaisesRegex(GateFailure, 'sealed test evidence changed'):
+            self.run_suite(methods)
+
+    def test_preserve_original_assertion_and_disallow_resume(self):
+        methods = [('test_fail', 'normal')]
+        with self.assertRaises(GateFailure):
+            self.run_suite(methods)
+        result = read_json(self.output/'shards/001/0001/result.json')
+        self.assertIn('original assertion', result['product']['cases'][0]['error'])
+        with self.assertRaisesRegex(GateFailure, 'hard assertion'):
+            self.run_suite(methods)
+
+    def test_cleanup_detached_descendant_leaves_unrelated_process(self):
+        directory = self.root/'attempt'
+        directory.mkdir()
+        program = '''
+import pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'], start_new_session=True)
+pathlib.Path(sys.argv[1]).write_text(str(child.pid))
+time.sleep(60)
+'''
+        unrelated = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])
+        self.addCleanup(unrelated.wait, 5)
+        self.addCleanup(unrelated.terminate)
+        pid_file = directory/'child.pid'
+        command = Command([sys.executable, '-c', program, pid_file], directory, 2, cwd=ROOT, env=self.env)
+        try:
+            while not command.finished():
+                command.ownership.observe(process_table())
+                time.sleep(.05)
+        finally:
+            result = command.finish()
+        self.assertEqual(result['error'], 'TIMEOUT')
+        self.assertEqual(result['surviving_processes'], [])
+        self.assertNotIn(int(pid_file.read_text()), process_table())
+        self.assertIsNone(unrelated.poll())
+
+    def test_process_identity_does_not_follow_reused_pid(self):
+        atomic_json(self.root/'processes.json', dict(leader=42, processes={'42': 'old'}))
+        guard = Ownership(self.root)
+        table = {
+            42: Process(42, 1, 42, 1, 'new', 'other'),
+            99: Process(99, 1, 99, 1, 'now', f'/gate/codeana-daemon --home {guard.work}/test/home'),
+            100: Process(100, 99, 100, 1, 'now', 'worker'),
+        }
+        self.assertEqual(guard.observe(table), {99, 100})
+
+    def test_release_restores_hidden_paths_after_process_death(self):
+        import typescript_release_e2e as release
+
+        binary = self.root/'target/debug/codeana-cli'
+        binary.parent.mkdir(parents=True)
+        binary.write_bytes(b'original debug bytes')
+        source = self.root/'lang-typescript-adaptor/source.go'
+        source.parent.mkdir()
+        source.write_text('package fixture\n')
+        self.output.mkdir()
+        marker = self.output/'hidden'
+        program = '''
+from pathlib import Path
+import sys
+import time
+import typescript_release_e2e as release
+release.ROOT, output = map(Path, sys.argv[1:3])
+with release.hide_development(output, {}):
+    (output/'hidden').touch()
+    time.sleep(60)
+'''
+        process = subprocess.Popen([sys.executable, '-c', program, self.root, self.output],
+                                   env=dict(self.env, PYTHONPATH=str(ROOT/'tests')))
+        try:
+            until = time.monotonic() + 5
+            while not marker.exists() and process.poll() is None and time.monotonic() < until:
+                time.sleep(.05)
+            self.assertTrue(marker.exists())
+            self.assertFalse(binary.exists())
+            self.assertFalse(source.exists())
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=5)
+        saved = self.output/'development-paths'
+        self.assertTrue((saved/'moves.json').is_file())
+        binary.write_bytes(b'recreated path')
+        with patch.object(release, 'ROOT', self.root):
+            with self.assertRaisesRegex(ValueError, 'original path was recreated'):
+                release.restore_development(saved)
+            self.assertEqual(binary.read_bytes(), b'recreated path')
+            binary.unlink()
+            release.restore_development(saved)
+        self.assertEqual(binary.read_bytes(), b'original debug bytes')
+        self.assertEqual(source.read_text(), 'package fixture\n')
+        self.assertFalse((saved/'moves.json').exists())
 
 
 class GateTests(unittest.TestCase):
@@ -95,6 +418,7 @@ class GateTests(unittest.TestCase):
             self.assertIn('crates/application/src/gone.rs', paths)
             self.assertEqual(diff, {'crates/application/src/lib.rs':{2},
                                     'crates/application/src/new.rs':{1}})
+
 
 
 if __name__ == '__main__':

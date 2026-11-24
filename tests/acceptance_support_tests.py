@@ -3,6 +3,29 @@ import tempfile
 import unittest
 
 from acceptance_support import read_surefire, run_command, summarize
+from typescript_release_layout import stage_files
+
+
+class ReleaseLayoutTests(unittest.TestCase):
+    def test_same_artifact_reuses_installed_file_and_changed_bytes_keep_path(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            package, runtime = root/'package', root/'runtime'
+            package.mkdir()
+            source = package/'codeana-worker'
+            source.write_bytes(b'first')
+            stage_files(package, runtime)
+            installed = runtime/source.name
+            first = installed.stat()
+            stage_files(package, runtime)
+            self.assertEqual((installed.stat().st_ino, installed.stat().st_mtime_ns),
+                             (first.st_ino, first.st_mtime_ns))
+            source.write_bytes(b'updated')
+            stage_files(package, runtime)
+            self.assertEqual(installed.read_bytes(), b'updated')
+            with self.assertRaisesRegex(ValueError, 'unexpected file'):
+                stage_files(package, runtime, names=[])
+            self.assertEqual(installed.read_bytes(), b'updated')
 
 
 class ReceiptTests(unittest.TestCase):

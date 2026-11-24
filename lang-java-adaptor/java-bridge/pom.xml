@@ -9,4 +9,50 @@
     <dependency><groupId>dev.codeana</groupId><artifactId>framework-spring</artifactId><version>${project.version}</version></dependency>
     <dependency><groupId>dev.codeana</groupId><artifactId>framework-sofa</artifactId><version>${project.version}</version></dependency>
   </dependencies>
+  <profiles>
+    <profile>
+      <id>codeana-parallel-fixtures</id>
+      <properties>
+        <codeana.fixture.forks>2</codeana.fixture.forks>
+        <codeana.fixture.skip.serial>false</codeana.fixture.skip.serial>
+      </properties>
+      <build><plugins><plugin>
+        <groupId>org.apache.maven.plugins</groupId>
+        <artifactId>maven-surefire-plugin</artifactId>
+        <executions>
+          <execution>
+            <id>default-test</id>
+            <configuration>
+              <skipTests>${codeana.fixture.skip.serial}</skipTests>
+              <excludes>
+                <exclude>**/LombokJavaModelIT.java</exclude>
+                <exclude>**/LocalConstraintTest.java</exclude>
+                <exclude>**/CallGraphExtractorTest.java</exclude>
+                <exclude>**/JavaContractIT.java</exclude>
+                <exclude>**/JavaBindingEvidenceIT.java</exclude>
+              </excludes>
+            </configuration>
+          </execution>
+          <execution>
+            <id>parallel-fixtures</id>
+            <goals><goal>test</goal></goals>
+            <configuration>
+              <includes combine.self="override">
+                <include>**/LombokJavaModelIT.java</include>
+                <include>**/LocalConstraintTest.java</include>
+                <include>**/CallGraphExtractorTest.java</include>
+                <include>**/JavaContractIT.java</include>
+                <include>**/JavaBindingEvidenceIT.java</include>
+              </includes>
+              <forkCount>${codeana.fixture.forks}</forkCount>
+              <runOrder>alphabetical</runOrder>
+              <environmentVariables>
+                <ANATOMIST_HOME>${codeana.fixture.home}/fork-${surefire.forkNumber}</ANATOMIST_HOME>
+              </environmentVariables>
+            </configuration>
+          </execution>
+        </executions>
+      </plugin></plugins></build>
+    </profile>
+  </profiles>
 </project>

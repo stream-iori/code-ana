@@ -645,7 +645,9 @@ mod tests {
             store.stage_graph_records_with_context(
                 rev.clone(),
                 &header,
-                vec![test_row, test_link].into_iter().map(Ok),
+                vec![test_row.clone(), test_link.clone()]
+                    .into_iter()
+                    .map(Ok),
                 &delta.id,
                 || Ok(()),
                 |_, _| Ok(()),
@@ -661,19 +663,60 @@ mod tests {
                 .records
         );
         header.mode = AnalysisMode::Delta;
-        header.baseline = full.id.clone();
         header.replacements = vec![Owner {
             world: "test".into(),
             producer: "java-core".into(),
             kind: "source".into(),
             id: "A.java".into(),
         }];
+        let comment_id = std::slice::from_ref(&retained[0].id);
+        let full_reader = store.read(&full.id)?;
+        let original_links = full_reader.comment_links(comment_id)?;
+        assert_eq!(original_links.len(), 1);
+        let mut moved_link = test_link.clone();
+        let moved_start = range(&test_link, 6)?.byte_start + 6;
+        moved_link.cells[6].value = Some(cell::Value::Integer(moved_start as i64));
+        moved_link.cells[9].value = Some(cell::Value::Integer(7));
+        let mut moved = original_links[0].clone();
+        moved.range.byte_start = moved_start;
+        moved.range.begin_column = 7;
+        let mut baseline = full.id.clone();
+        for (task, link, expected) in [
+            ("move-link", Some(moved_link), vec![moved]),
+            ("remove-link", None, vec![]),
+            ("restore-link", Some(test_link), original_links.clone()),
+        ] {
+            header.baseline = baseline.clone();
+            let updated = store.publish_staged(
+                store.stage_graph_records_with_context(
+                    rev.clone(),
+                    &header,
+                    std::iter::once(test_row.clone()).chain(link).map(Ok),
+                    &baseline,
+                    || Ok(()),
+                    |_, _| Ok(()),
+                    Some(&ctx),
+                )?,
+                task,
+            )?;
+            let updated_reader = store.read(&updated.id)?;
+            assert_eq!(
+                updated_reader
+                    .scan_comments(&terms, &CommentFilter::default(), None, 10)?
+                    .records,
+                retained
+            );
+            assert_eq!(updated_reader.comment_links(comment_id)?, expected);
+            baseline = updated.id;
+        }
+        assert_eq!(full_reader.comment_links(comment_id)?, original_links);
+        header.baseline = baseline.clone();
         let zero = store.publish_staged(
             store.stage_graph_records_with_context(
                 rev,
                 &header,
                 std::iter::empty(),
-                &full.id,
+                &baseline,
                 || Ok(()),
                 |_, _| Ok(()),
                 Some(&ctx),

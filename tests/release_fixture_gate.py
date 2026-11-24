@@ -8,9 +8,14 @@ import pathlib
 import time
 import sys
 import unittest
-from acceptance_support import identities,summarize
+from acceptance_support import atomic_json, identities
 from backend_test_support import select_cases
+from gate_processes import RETRY_EXIT
+from gate_shards import GateInterrupted, plan_for, product_jobs, read_json, require, run_shards
 import java_jvm_product_gate as evidence
+from scenario_support import scenarios
+
+ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 DEBUG_ONLY={
  'test_cancel_before_commit_retains_head','test_timeout_before_commit_retains_head',
@@ -24,14 +29,18 @@ def main():
     parser.add_argument('--package',type=pathlib.Path,required=True)
     parser.add_argument('--kind',choices=['rust','python'],required=True)
     parser.add_argument('--evidence',type=pathlib.Path,required=True)
+    parser.add_argument('--jobs', type=int, choices=(1, 2))
+    parser.add_argument('--resume', action='store_true', help=argparse.SUPPRESS)
     args=parser.parse_args();package=args.package.resolve();output=args.evidence.resolve()
+    if args.jobs is None:
+        args.jobs = product_jobs()
     sys.dont_write_bytecode=True
     os.environ['PYTHONDONTWRITEBYTECODE']='1'
-    output.mkdir(parents=True,exist_ok=False);evidence.PROGRESS_FILE=output/'progress.json'
+    output.mkdir(parents=True, exist_ok=args.resume)
     expected_files={}
     for line in (package/'SHA256SUMS').read_text().splitlines():
         digest,name=line.split('  ',1);path=package/name
-        if name in expected_files or not path.resolve().is_relative_to(package):raise ValueError('PACKAGE_CHECKSUM_PATH')
+        if str(path) in expected_files or not path.resolve().is_relative_to(package):raise ValueError('PACKAGE_CHECKSUM_PATH')
         expected_files[str(path)]=digest
     actual=identities(path for path in package.rglob('*') if path.is_file() and path.name!='SHA256SUMS')
     if actual!=expected_files:raise ValueError('PACKAGE_CHECKSUMS_INCOMPLETE_OR_CHANGED')
@@ -70,14 +79,37 @@ def main():
     before=identities(path for path in package.rglob('*') if path.is_file())
     execution_files={key:value for key,value in before.items() if pathlib.Path(key).name!='SHA256SUMS'}
     if execution_files!=expected_files:raise ValueError('PACKAGE_CHANGED_DURING_GATE_SETUP')
+    manifest = output/'package-inputs.json'
+    inputs = dict(kind=args.kind, package=str(package), files=before, jobs=args.jobs, cases=expected)
+    if manifest.exists():
+        require(read_json(manifest) == inputs, 'package inputs changed since first attempt')
+    else:
+        atomic_json(manifest, inputs)
+    catalog = {row.selector for row in scenarios() if row.exclusive}
+    timing_file = ROOT/'target/.local-gate-case-times.json'
+    durations = read_json(timing_file) if timing_file.is_file() else {}
     started=time.monotonic()
-    with (output/'tests.log').open('w') as log:
-        result=unittest.TextTestRunner(stream=log,verbosity=2,resultclass=evidence.ReceiptResult).run(unittest.TestSuite(tests))
-    receipt=summarize(expected,result.cases,before,identities(path for path in package.rglob('*') if path.is_file()))
-    receipt.update(kind=args.kind,seconds=time.monotonic()-started,package=str(package),package_files=before,
-                   declared_scope_exclusions=exclusions,complete_plan=False,native_accepted=False,performance_accepted=False)
-    (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
+    report = output/'product/receipt.json'
+    try:
+        run_shards(output/'product', plan_for(tests, catalog), jobs=args.jobs,
+                   durations=durations, env=os.environ, cwd=ROOT)
+    finally:
+        if report.is_file():
+            receipt = read_json(report)
+            after = identities(path for path in package.rglob('*') if path.is_file())
+            drift = sorted(path for path in before.keys() | after.keys() if before.get(path) != after.get(path))
+            receipt.update(kind=args.kind, seconds=time.monotonic()-started, package=str(package),
+                           package_files=before, artifact_drift=drift, declared_scope_exclusions=exclusions,
+                           complete_plan=False, native_accepted=False, performance_accepted=False)
+            if drift:
+                receipt['status'] = 'failed'
+            atomic_json(output/'receipt.json', receipt)
     print(json.dumps({key:receipt[key] for key in ['status','expected_count','executed_count','artifact_drift']}))
     return 0 if receipt['status']=='passed' else 1
 
-if __name__=='__main__':raise SystemExit(main())
+if __name__=='__main__':
+    try:
+        raise SystemExit(main())
+    except (KeyboardInterrupt, GateInterrupted) as error:
+        print(error, file=sys.stderr)
+        raise SystemExit(RETRY_EXIT) from error

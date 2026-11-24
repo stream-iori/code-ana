@@ -33,7 +33,10 @@
 | 场景 | 命令 / 约束 |
 |---|---|
 | Rust 回归，无 JDK | `just test-rust`；含架构依赖门禁、生成 DDL 检查、workspace、图/文本 E2E、clippy |
-| 本地综合门禁 | `just test-fast`、`just test-pr`、`just test-full`、`just test-release`；参数、必测清单和覆盖率见 [实施与验收](docs/delivery.md#2-验证入口与顺序) |
+| 日常开发与 PR | 先跑改动对应的定向测试，再用 `just test-pr BASE EVIDENCE` 检查受影响的后端和改动行覆盖率。 |
+| 本地综合门禁 | `just test-verify` 同时执行 PR 和完整门禁，`just test-resume` 在同一证据目录续跑。独立入口仍为 `just test-fast`、`just test-pr`、`just test-full`、`just test-release`。见 [实施与验收](docs/delivery.md#2-验证入口与顺序) |
+| 测试并发 | 历史冒烟固定单路，其余产品分片默认双路。 |
+| 测试二进制路径 | 构建和运行时尽量沿用已放行的二进制路径与文件名。更换路径可能触发安全软件拦截，需要等放行后才能继续。新一轮回执单独保存，JS/TS 分发使用固定执行目录。 |
 | Java fixture | `just test-java`，优先验证分析与模型 |
 | Python fixture | `just test-python`；先 Java fixture，再 Python 核心与 CLI；独立 workspace 使用 `just build-python` 构建 |
 | Python 分发 | `just package-python /absolute/new/package`、`just test-python-release /absolute/new/package`；Java SDK 单独安装 |

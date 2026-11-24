@@ -25,6 +25,12 @@ MAVEN = pathlib.Path(os.environ.get('CODEANA_TEST_MAVEN',
 
 
 class ProductHarness(unittest.TestCase):
+    def record_time(self, phase, start):
+        timings = getattr(self, 'timings', None)
+        if timings is None:
+            timings = self.timings = {}
+        timings[phase] = timings.get(phase, 0) + (time.monotonic_ns() - start) / 1_000_000
+
     def preserve_failure(self, case_dir):
         case_dir.mkdir(parents=True, exist_ok=True)
         home = getattr(self, 'home', None)
@@ -56,8 +62,12 @@ class ProductHarness(unittest.TestCase):
                                stdout=stream, stderr=subprocess.DEVNULL, timeout=15, check=False)
 
     def cleanup(self):
-        self.stop()
-        self.temp.cleanup()
+        start = time.monotonic_ns()
+        try:
+            self.stop()
+            self.temp.cleanup()
+        finally:
+            self.record_time('cleanup', start)
 
 
     def stop(self, kill=False):
@@ -87,7 +97,11 @@ class ProductHarness(unittest.TestCase):
             args[at:at] = ['--format', 'json', '--detail']
         project_args = [] if args[0] in ('task', 'daemon', 'hello', 'recover') else ['--project', str(self.project)]
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home), *project_args, *args]
-        p = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        start = time.monotonic_ns()
+        try:
+            p = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
+        finally:
+            self.record_time('index' if args[0] in ('index', 'snapshot') else 'cli', start)
         if os.environ.get('CODEANA_TEST_FAILURE_EVIDENCE'):
             evidence = getattr(self, '_cli_evidence', [])[-19:]
             evidence.append(dict(argv=command, exit_code=p.returncode,
@@ -159,6 +173,7 @@ class ProductHarness(unittest.TestCase):
 
 class MockProductHarness(ProductHarness):
     def setUp(self):
+        start = time.monotonic_ns()
         self.temp = tempfile.TemporaryDirectory(prefix='codeana-e2e-')
         self.root = pathlib.Path(self.temp.name)
         self.home = self.root / 'home'
@@ -168,6 +183,7 @@ class MockProductHarness(ProductHarness):
         self.log = None
         self.addCleanup(self.cleanup)
         self.start()
+        self.record_time('setup', start)
 
 
     def start(self, fault=None):
@@ -239,6 +255,7 @@ class MockProductHarness(ProductHarness):
 
 class JavaProductHarness(ProductHarness):
     def setUp(self):
+        start = time.monotonic_ns()
         self.temp=tempfile.TemporaryDirectory(prefix='codeana-java-e2e-')
         self.root=pathlib.Path(self.temp.name);self.home=self.root/'home';self.project=self.root/'project'
         self.daemon=None;self.log=None
@@ -251,7 +268,9 @@ class JavaProductHarness(ProductHarness):
         until=time.monotonic()+10
         while time.monotonic()<until:
             if self.daemon.poll() is not None:raise RuntimeError(self.daemon_log())
-            if (self.home/'endpoint.json').exists():return
+            if (self.home/'endpoint.json').exists():
+                self.record_time('setup', start)
+                return
             time.sleep(.03)
         raise RuntimeError('daemon start timeout')
 

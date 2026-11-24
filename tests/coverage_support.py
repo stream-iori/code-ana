@@ -11,7 +11,7 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[1]
 RUST_CRATES = frozenset({
-    'application', 'config', 'contracts', 'derived-cache', 'graph-io', 'input-io',
+    'application', 'cli', 'config', 'contracts', 'derived-cache', 'graph-io', 'input-io',
     'java-worker', 'model', 'query', 'rust-worker', 'storage', 'typescript-worker',
     'worker-runtime', 'comment-search',
 })
@@ -74,7 +74,9 @@ def changes(root, base):
         hunks = SequenceMatcher(None, base_text, current_text, autojunk=False).get_opcodes()
         lines[name] = {line for kind, _, _, start, end in hunks if kind != 'equal'
                        for line in range(start + 1, end + 1)}
-    return base, sorted(changed), lines
+    paths = set(changed)
+    paths.update(previous for status, previous in changed.values() if status in ('R', 'C'))
+    return base, sorted(paths), lines
 
 
 def rust_test_lines(source):

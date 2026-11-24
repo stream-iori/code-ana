@@ -10,7 +10,7 @@ import sys
 import time
 import unittest
 
-from acceptance_support import identities, summarize
+from acceptance_support import atomic_json, identities, summarize
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROGRESS_FILE = None
@@ -21,11 +21,29 @@ class ReceiptResult(unittest.TextTestResult):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.cases = []
+        self.current = None
+
+    def write_progress(self):
+        if PROGRESS_FILE is not None:
+            atomic_json(PROGRESS_FILE, dict(status='running', current=self.current, cases=self.cases))
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.started = time.monotonic_ns()
+        self.first_case = len(self.cases)
+        self.current = dict(id=test.id(), started_at_ms=time.time_ns() // 1_000_000)
+        self.write_progress()
 
     def stopTest(self, test):
         super().stopTest(test)
-        if PROGRESS_FILE is not None:
-            PROGRESS_FILE.write_text(json.dumps(dict(status='running', cases=self.cases), indent=2) + '\n')
+        elapsed = round((time.monotonic_ns() - self.started) / 1_000_000, 3)
+        phases = getattr(test, 'timings', {})
+        for case in self.cases[self.first_case:]:
+            case.update(started_at_ms=self.current['started_at_ms'], elapsed_ms=elapsed)
+            if phases:
+                case['timings_ms'] = {name: round(value, 3) for name, value in phases.items()}
+        self.current = None
+        self.write_progress()
 
     def addSuccess(self, test):
         super().addSuccess(test)
@@ -37,6 +55,7 @@ class ReceiptResult(unittest.TextTestResult):
         self.preserve_failure(test)
         self.stream.writeln(self.cases[-1]['error'])
         self.stream.flush()
+        self.write_progress()
 
     def addError(self, test, err):
         super().addError(test, err)
@@ -44,6 +63,14 @@ class ReceiptResult(unittest.TextTestResult):
         self.preserve_failure(test)
         self.stream.writeln(self.cases[-1]['error'])
         self.stream.flush()
+        self.write_progress()
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None and len(self.cases) == self.first_case:
+            self.cases.append(dict(id=test.id(), status='failed', error=self._exc_info_to_string(err, test)))
+            self.preserve_failure(test)
+            self.write_progress()
 
     def addSkip(self, test, reason):
         super().addSkip(test, reason)
@@ -64,7 +91,7 @@ class ReceiptResult(unittest.TextTestResult):
             try:
                 test.preserve_failure(case_dir)
                 self.cases[-1]['evidence'] = str(case_dir)
-            except (OSError, ValueError, subprocess.SubprocessError) as error:
+            except Exception as error:
                 self.cases[-1]['evidence_error'] = str(error)
 
 

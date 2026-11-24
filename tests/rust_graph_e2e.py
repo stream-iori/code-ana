@@ -241,14 +241,20 @@ class GraphProduct(product_support.MockProductHarness):
         self.stop()
         self.state('edited')
         self.start('pause:' + point)
-        argv = ['index', '--background'] + (['--deadline-seconds', '1'] if timeout else [])
+        argv = ['index', '--background'] + (['--deadline-seconds', '4'] if timeout else [])
         task = self.cli_record(*argv)['task']
         until = time.monotonic() + 8
         while not (self.home / 'test-fault-reached').exists():
             self.assertLess(time.monotonic(), until, self.daemon_log())
             time.sleep(.02)
         if timeout:
-            time.sleep(1.2)
+            log = self.home / 'logs/daemon.jsonl'
+
+            def expired():
+                return any(b'"event":"task_deadline"' in line and task.encode() in line
+                           for line in log.read_bytes().splitlines())
+
+            self.wait_until(expired, 'index deadline fired while storage was paused')
         else:
             self.cli('task', 'cancel', task, raw=True)
         # An active storage operation cannot outlive its saved task terminal.

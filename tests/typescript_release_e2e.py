@@ -14,8 +14,9 @@ import sys
 import tempfile
 import time
 import unittest
-from acceptance_support import identities,sha256
+from acceptance_support import atomic_json, identities,sha256
 from graph_product_support import canonical_graph
+from typescript_release_layout import release_layout, stage_files
 
 ROOT=Path(__file__).resolve().parents[1]
 NAMES=('codeana-cli','codeana-daemon','codeana-java-worker','codeana-rust-worker','codeana-python-worker','codeana-typescript-worker')
@@ -44,34 +45,82 @@ def check_copied_executable(path, environment, report):
     result.check_returncode()
 
 
+def development_paths(saved):
+    prefixes = (ROOT/'target/debug', ROOT/'target/release',
+                ROOT/'lang-python-adaptor/target/debug', ROOT/'lang-python-adaptor/target/release')
+    return {prefix/name: saved/f'{index}-{name}' for index, prefix in enumerate(prefixes)
+            for name in NAMES} | {ROOT/'lang-typescript-adaptor': saved/'lang-typescript-adaptor'}
+
+
+def path_identity(path):
+    info = path.lstat()
+    return [info.st_dev, info.st_ino]
+
+
+def restore_development(saved):
+    journal = saved/'moves.json'
+    if not journal.is_file():
+        return
+    allowed = development_paths(saved)
+    errors = []
+    for entry in reversed(json.loads(journal.read_text())):
+        original, hidden = Path(entry['path']), Path(entry['hidden'])
+        try:
+            if allowed.get(original) != hidden:
+                raise ValueError('unexpected relocation path')
+            if os.path.lexists(hidden):
+                if os.path.lexists(original):
+                    raise ValueError('original path was recreated')
+                if path_identity(hidden) != entry['identity']:
+                    raise ValueError('hidden path identity changed')
+                if entry['sha256'] and not hidden.is_symlink() and sha256(hidden) != entry['sha256']:
+                    raise ValueError('hidden file digest changed')
+                hidden.rename(original)
+            if path_identity(original) != entry['identity']:
+                raise ValueError('restored path identity changed')
+            if entry['sha256'] and sha256(original) != entry['sha256']:
+                raise ValueError('restored file digest changed')
+        except (OSError, ValueError) as error:
+            errors.append(f'{original}: {error}')
+    if errors:
+        raise ValueError('RELEASE_RESTORE_FAILED: ' + ', '.join(errors))
+    journal.unlink()
+
+
 @contextlib.contextmanager
-def hide_development(output,report):
-    prefixes=[ROOT/'target/debug',ROOT/'target/release',ROOT/'lang-python-adaptor/target/debug',ROOT/'lang-python-adaptor/target/release']
+def hide_development(output, report):
+    saved = output/'development-paths'
+    paths = development_paths(saved)
+    executable_paths = {str(path) for path in paths if path.name in NAMES}
     rows=subprocess.check_output(['ps','-axo','pid=,comm='],text=True)
     active=[line for line in rows.splitlines() if len(parts:=line.strip().split(None,1))==2
-            and any(parts[1].startswith(str(prefix)+'/codeana-') for prefix in prefixes)]
+            and parts[1] in executable_paths]
     if active:raise ValueError('STOP_RUNTIME_BEFORE_RELEASE_TEST: '+repr(active))
-    saved=output/'development-paths';saved.mkdir()
-    moves=[];before={}
+    saved.mkdir()
+    moves = [dict(path=str(path), hidden=str(hidden), identity=path_identity(path),
+                  sha256=sha256(path) if path.is_file() else None)
+             for path, hidden in paths.items() if os.path.lexists(path)]
+    # A killed subprocess cannot run its finally block. Seal the entire move
+    # list first so the outer gate can recover any partially applied sequence.
+    atomic_json(saved/'moves.json', moves)
+    report['hidden_paths'] = [move['path'] for move in moves]
+    primary = None
     try:
-        for index,prefix in enumerate(prefixes):
-            for name in NAMES:
-                path=prefix/name
-                if path.is_file():
-                    before[str(path)]=sha256(path)
-                    target=saved/f'{index}-{name}';path.rename(target);moves.append((path,target))
-        source=ROOT/'lang-typescript-adaptor'
-        if source.exists():
-            target=saved/'lang-typescript-adaptor';source.rename(target);moves.append((source,target))
-        report['hidden_paths']=[str(path) for path,_ in moves]
+        for move in moves:
+            Path(move['path']).rename(move['hidden'])
         yield
+    except BaseException as error:
+        primary = error
+        raise
     finally:
-        errors=[]
-        for path,target in reversed(moves):
-            if path.exists():errors.append('path recreated: '+str(path));continue
-            target.rename(path)
-        report['development_restored']=not errors and all(sha256(Path(p))==digest for p,digest in before.items())
-        if errors:raise RuntimeError('RELEASE_RESTORE_FAILED: '+repr(errors))
+        try:
+            restore_development(saved)
+            report['development_restored'] = True
+        except (OSError, ValueError) as error:
+            report['development_restored'] = False
+            report['restore_failure'] = str(error)
+            if primary is None:
+                raise
 
 
 def main():
@@ -79,6 +128,8 @@ def main():
     parser.add_argument('--package',type=Path,required=True)
     parser.add_argument('--evidence',type=Path,required=True)
     args=parser.parse_args();package=args.package.resolve();output=args.evidence.resolve();output.mkdir(parents=True,exist_ok=False)
+    rejections = Path(os.environ.get('CODEANA_TEST_TS_RELEASE_REJECTIONS',
+                                    ROOT/'target/typescript-release-runtime/rejections')).resolve()
     manifest=json.loads((package/'manifest.json').read_text())
     if manifest['package']!='codeana-typescript':raise ValueError('TYPESCRIPT_PACKAGE_REQUIRED')
     declared={}
@@ -93,13 +144,13 @@ def main():
         raise ValueError('PACKAGE_SDK_SELECTION')
     if not current.resolve().is_relative_to(package):raise ValueError('PACKAGE_SDK_OUTSIDE')
     before=identities(p for p in package.rglob('*') if p.is_file())
-    report={'status':'failed','package':str(package),'package_files':before,'commands':[],'formal_native_acceptance':False,'performance_acceptance':False}
+    report={'status':'failed','package':str(package),'package_files':before,'commands':[],'formal_native_acceptance':False,'performance_acceptance':False,'rejection_runtime_root':str(rejections)}
     environment={k:v for k,v in os.environ.items() if not k.startswith(('CODEANA_','NODE_'))}
     environment['PATH']=''
     daemon_stops=[]
     started=time.monotonic()
     try:
-        with tempfile.TemporaryDirectory(prefix='codeana-ts-release-') as temporary:
+        with release_layout(rejections), tempfile.TemporaryDirectory(prefix='codeana-ts-release-') as temporary:
             workspace=Path(temporary);project=workspace/'project';home=workspace/'home'
             project.mkdir();home.mkdir(mode=0o700);(project/'.code-ana').mkdir()
             (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_memory_bytes=1073741824\nmax_total_worker_memory_bytes=2147483648\n')
@@ -166,19 +217,27 @@ def main():
                     assert run('doctor','doctor')[0][0]['typescript_worker']['binary_present']
                     stop(cli,home)
                     for mode, expected in REJECTIONS.items():
-                        runtime=output/('reject-'+mode);(runtime/'bin').mkdir(parents=True)
-                        for name in ('codeana-cli','codeana-daemon','codeana-typescript-worker'):
-                            if mode=='missing-worker' and name.endswith('typescript-worker'):continue
-                            copied = shutil.copy2(package/'bin'/name,runtime/'bin'/name)
-                            check_copied_executable(copied, environment, report)
-                        if mode!='missing-sdk':
-                            sdk=runtime/'lib/typescript/current';shutil.copytree(current.resolve(),sdk)
-                            path=sdk/'manifest.json';data=json.loads(path.read_text())
+                        runtime = rejections/('reject-'+mode)
+                        names = ['codeana-cli', 'codeana-daemon']
+                        if mode != 'missing-worker':
+                            names.append('codeana-typescript-worker')
+                        stage_files(package/'bin', runtime/'bin', names)
+                        for name in names:
+                            check_copied_executable(runtime/'bin'/name, environment, report)
+                        sdk = runtime/'lib/typescript/current'
+                        if mode == 'missing-sdk':
+                            assert not os.path.lexists(sdk), sdk
+                        else:
+                            expected_sdk = workspace/'expected-sdk'
+                            shutil.copytree(current.resolve(), expected_sdk)
+                            path=expected_sdk/'manifest.json';data=json.loads(path.read_text())
                             if mode=='digest':
-                                with (sdk/'libcodeana_typescript.dylib').open('ab') as stream:stream.write(b'broken')
+                                with (expected_sdk/'libcodeana_typescript.dylib').open('ab') as stream:stream.write(b'broken')
                             if mode=='analysis':data['backend']['analysis_request']=3
                             if mode=='platform':data.update(os='Linux',arch='x86_64')
                             path.write_text(json.dumps(data))
+                            stage_files(expected_sdk, sdk)
+                            shutil.rmtree(expected_sdk)
                         damaged=runtime/'bin/codeana-cli'
                         try:
                             _, terminal = run('reject-'+mode,'index','--full',code=1,binary=damaged)

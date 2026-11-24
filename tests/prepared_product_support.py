@@ -7,6 +7,7 @@ import shutil
 import sqlite3
 import subprocess
 import tempfile
+import time
 from product_support import ProductHarness, ROOT, BIN, JDK
 
 
@@ -14,7 +15,9 @@ class PreparedHarness(ProductHarness):
     required_backends = frozenset({"python"})
     copy_fixture = True
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='prepared-inputs-', dir=ROOT/'target')
+        start = time.monotonic_ns()
+        self.temp = tempfile.TemporaryDirectory(prefix='prepared-inputs-',
+                                                dir=os.environ.get('CODEANA_TEST_TEMP_ROOT', ROOT/'target'))
         self.root = pathlib.Path(self.temp.name)
         self.project, self.home = self.root/'project', self.root/'home'
         if self.copy_fixture:
@@ -53,6 +56,7 @@ root="common"
         self.write_config()
         self.daemon, self.log = None, None
         self.addCleanup(self.cleanup)
+        self.record_time('setup', start)
 
     def write_config(self):
         (self.project/'.code-ana/config.toml').write_text(self.config)

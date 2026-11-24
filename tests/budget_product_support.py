@@ -53,8 +53,8 @@ class BudgetCases:
                 source.write_text(saved_source)
         _, recovered = self.cli('index', '--full', timeout=180)
         self.assertEqual(recovered['publication'], 'published')
-        self.graph(recovered['revision'])
-        self.assertEqual(self.graph(revision), graph)
+        self.assertEqual(self.cli('overview')[1]['revision'], recovered['revision'])
+        self.assertEqual(self.graph(recovered['revision']), graph)
 
     def test_remaining_capacity_allocations(self):
         config = self.project / '.code-ana/config.toml'

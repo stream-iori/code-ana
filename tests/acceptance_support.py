@@ -52,7 +52,8 @@ def read_surefire(paths):
             # Invocation suffixes remain distinct; duplicates still fail the gate.
             name = re.sub(r'\([\w\s.,?<>\[\]]*\)$', '', node.attrib['name'])
             cases.append(dict(id=node.attrib['classname'] + '#' + name, reported_id=reported_id,
-                              status=status, report=str(path)))
+                              status=status, report=str(path),
+                              elapsed_ms=round(float(node.get('time', 0)) * 1000, 3)))
     return cases
 
 

@@ -19,20 +19,29 @@
 
 | 本地入口 | 验证范围 |
 |---|---|
+| 定向开发测试 | Rust 用 `cargo test -p CRATE --locked FILTER`。CLI 和工作区用例先构建原路径产物，再运行对应 Python 文件和 `Class.test_method`。 |
 | `just test-fast EVIDENCE` | 文档、架构、DDL、Rust 单测和集成、mock CLI 以及独立 Rust 后端。无需 JDK。 |
-| `just test-pr BASE EVIDENCE` | 同一快速门禁，加受影响后端、真实历史索引和增量源码覆盖率。`BASE` 是可解析的 Git commit，比较当前工作区（含暂存和未跟踪文件）。公共链路变更跑 Java 8/17、Rust、Python、JS/TS 和混合 fixture。 |
+| `just test-pr BASE EVIDENCE` | 日常 PR 门禁。纯文档跑文档检查，CLI 参数契约和呈现跑快速组与改动行覆盖，其余代码变更再按影响范围加真实后端冒烟。 |
 | `just test-full EVIDENCE` | 先跑 Java fixture，再跑局部及产品门禁、真实后端和 prepared、资源与生命周期、覆盖基线。当前完整环境为 macOS ARM64。 |
+| `just test-verify BASE EVIDENCE` | 一轮完成 PR 与完整门禁。快速门禁、相同冒烟用例和相同覆盖率采样各执行一次。 |
+| `just test-resume EVIDENCE` | 在同一证据目录继续中断或超时的门禁，复用已通过且摘要一致的结果。断言失败后使用新目录复验。 |
 | `just test-release EVIDENCE RUST_PACKAGE PYTHON_PACKAGE TS_PACKAGE JAVA_SDK` | 运行本轮 release 坐标对应的实际包。Java 使用原 Cargo 路径暂存并恢复，JS/TS 组合使用单独 Java SDK。`JAVA_SDK` 指安装后的 Java bundle 根目录。 |
 
-`EVIDENCE` 使用 `target/` 下的新目录。运行前退出使用 `target/debug/codeana-*` 的 daemon 和 worker。同一轮独占共享构建路径，各用例使用独立 home。快速门禁把真实 SDK 专项列为范围排除；完整门禁执行对应 Rust `ignored` 用例。`tests/scenarios.toml` 登记必测 ID，适用用例必须各通过一次。用例发现之外另核对该清单，空套件、缺项、重复、跳过及缺工具都返回非零。
+`BASE` 是 Git commit，比较范围包括暂存、工作区和未跟踪文件。重命名按旧、新路径选择后端。纯文档范围是 `README.md` 和 `docs/` 下的 Markdown。CLI 快速范围是 `crates/cli/src/command_contract.rs` 和 `crates/application/src/presentation.rs`，可与文档一起改动。单后端路径加对应冒烟，公共和未识别路径跑四种后端及混合冒烟。回执的 `pr_selection` 记录每个路径的选择理由及后端。
+
+`EVIDENCE` 是 `target/` 下的新目录，续跑使用首次的目录。运行前退出占用原开发路径的 daemon 和 worker。完整门禁会运行快速门禁中登记为环境专项的 Rust `ignored` 用例。`tests/scenarios.toml` 登记必测 ID，每项必须通过一次，缺项、重复、跳过及工具缺失均返回非零。
+
+Python 产品用例按分片启动独立进程，每片通常至多 8 项，共享模块或类 fixture 的用例同片，并采用组内最严格的调度限制。每片使用独立临时目录、应用 home 和覆盖率采样。历史冒烟固定单路，单独运行冒烟时也适用。其余产品分片默认两路，包括快速组、完整产品矩阵和 Rust／Python 包回归。开发产品分片按历史耗时均衡，经验证的混合后端确定性资源失败用例可以同时运行两个重分片。其余重用例最多同时运行一个，时序、取消、真实崩溃、共享 Maven 写入和固定路径替换继续独占。`CODEANA_TEST_JOBS=1` 可顺序复查。回执记录墙钟耗时、峰值 RSS 和活跃分片峰值。
 
 Rust 覆盖率需要 `cargo-llvm-cov` 与当前工具链的 `llvm-tools-preview`。门禁在 `target/coverage-build/` 复用编译缓存，每轮先清除上轮采样。产品测试把带覆盖率的产物装入原 `target/debug/codeana-*` 路径，测试后恢复并核对原产物摘要。
 
-Java 使用固定 GraalVM 25 的 JVM fixture 和 JaCoCo 0.8.14，可用 `CODEANA_JAVA8_HOME`、`CODEANA_JAVA17_HOME` 定位目标 JDK。Go 覆盖率使用固定上游和工具链，可用 `CODEANA_TEST_TS_SOURCE`、`CODEANA_TEST_GO_HOME`、`CODEANA_TEST_PROTOC` 指定本地路径，默认取 `target/ts-facts-tools/`。真实 JS/TS SDK 和 ABI fixture SDK 可通过 `CODEANA_TYPESCRIPT_SDK`、`CODEANA_TEST_TS_FIXTURE_SDK` 指定，完整门禁还需已安装的 Native/G1 Java SDK。
+Java 使用固定 GraalVM 25 的 JVM fixture 和 JaCoCo 0.8.14，可用 `CODEANA_JAVA8_HOME`、`CODEANA_JAVA17_HOME` 定位目标 JDK。门禁使用两个独立 JVM 执行 `LombokJavaModelIT`、`LocalConstraintTest`、`CallGraphExtractorTest`、`JavaContractIT` 和 `JavaBindingEvidenceIT`。每个 JVM 独立使用 `ANATOMIST_HOME` 与 JaCoCo 采样，最后合并报告。其余类串行。Go 覆盖率使用固定上游和工具链，可用 `CODEANA_TEST_TS_SOURCE`、`CODEANA_TEST_GO_HOME`、`CODEANA_TEST_PROTOC` 指定本地路径，默认取 `target/ts-facts-tools/`。完整门禁还需安装 Native/G1 Java SDK、真实 JS/TS SDK 和 ABI fixture SDK，JS/TS 两个 SDK 分别可通过 `CODEANA_TYPESCRIPT_SDK`、`CODEANA_TEST_TS_FIXTURE_SDK` 指定。
 
-公共 Rust 模块、语言适配器和 Java JVM 生产模块按改动的可执行行卡 90%，Go 按改动命中的块内语句卡 90%。范围与口径定义在测试代码中。报告保留覆盖分子、分母和缺失映射。完整门禁产出各模块基线，产品、分发与 Native 生命周期的通过范围以各自回执为准。
+CLI、公共 Rust 模块、语言适配器和 Java JVM 生产模块按改动的可执行行卡 90%，Go 按改动命中的块内语句卡 90%。Rust 的 PR 报告在快速和受影响后端冒烟结束后封存，完整门禁再加入其余采样。报告保留覆盖分子、分母和缺失映射。完整门禁生成各模块基线。
 
-总回执记录命令、产物和 fixture 摘要，以及每个子门禁的日志。发生产品用例失败时保留 CLI 记录、脱敏的 daemon JSONL 和可提取的故障轮廓。按 trace、task 和 attempt 关联原始证据。轮廓格式见 [诊断](modules/operations.md#抽取排查轮廓)。
+`plan.json` 冻结参数、源码、fixture、SDK、工具链与相关环境摘要。进程级步骤和各分片分别保存尝试编号、日志、回执及原始覆盖率采样。总回执汇总各分片和慢用例，`coverage/java-cases.json` 记录每项 Java 用例的 Surefire 用时。续跑核对已封存的输出和运行产物摘要，回收本轮遗留进程并恢复原路径文件。失败用例保留 CLI 记录、脱敏 daemon JSONL 和可提取的故障轮廓。可以按 trace、task 和 attempt 关联原始证据。见 [诊断](modules/operations.md#抽取排查轮廓)。
+
+JS/TS 分发的异常场景和组合矩阵固定在 `target/typescript-release-runtime/rejections` 与 `target/typescript-release-runtime/matrix` 执行。包内二进制按摘要复用原文件，回执保存在每轮的 `EVIDENCE`。如已有放行的执行目录，可用 `CODEANA_TEST_TS_RELEASE_REJECTIONS` 和 `CODEANA_TEST_TS_RELEASE_MATRIX_RUNTIME` 指定并持续复用。
 
 | 顺序 | 命令 | 验证内容 / 前提 |
 |---|---|---|

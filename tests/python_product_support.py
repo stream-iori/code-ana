@@ -15,7 +15,9 @@ class PythonHarness(ProductHarness):
     required_backends = frozenset({"python"})
     include_python = True
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='python-language-', dir=ROOT/'target')
+        start = time.monotonic_ns()
+        self.temp = tempfile.TemporaryDirectory(prefix='python-language-',
+                                                dir=os.environ.get('CODEANA_TEST_TEMP_ROOT', ROOT/'target'))
         self.root = pathlib.Path(self.temp.name)
         self.home, self.project = self.root/'home', self.root/'project'
         if self.include_python:
@@ -42,6 +44,7 @@ class PythonHarness(ProductHarness):
             if self.daemon.poll() is not None or time.monotonic()>until:
                 raise RuntimeError(self.daemon_log())
             time.sleep(.05)
+        self.record_time('setup', start)
 
     def export(self):
         script = BIN/'codeana-export-python-inputs'

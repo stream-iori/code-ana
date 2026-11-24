@@ -4,9 +4,9 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import sys
 from acceptance_support import identities,sha256
+from typescript_release_layout import release_layout, stage_files, stage_sdk_link
 ROOT=Path(__file__).resolve().parents[1]
 
 
@@ -16,11 +16,17 @@ def main():
     parser.add_argument('--java-sdk',type=Path,required=True)
     parser.add_argument('--evidence',type=Path,required=True)
     args=parser.parse_args();package=args.package.resolve();output=args.evidence.resolve();output.mkdir(parents=True,exist_ok=False)
+    prefix = Path(os.environ.get('CODEANA_TEST_TS_RELEASE_MATRIX_RUNTIME',
+                                ROOT/'target/typescript-release-runtime/matrix')).resolve()
+    with release_layout(prefix):
+        return run_matrix(package, args.java_sdk.resolve(), output, prefix)
+
+
+def run_matrix(package, java_sdk, output, prefix):
     before=identities(p for p in package.rglob('*') if p.is_file())
-    prefix=output/'runtime';(prefix/'bin').mkdir(parents=True);(prefix/'lib').mkdir()
-    for source in (package/'bin').iterdir():shutil.copy2(source,prefix/'bin'/source.name)
-    (prefix/'lib/java').symlink_to(args.java_sdk.resolve(),target_is_directory=True)
-    (prefix/'lib/typescript').symlink_to(package/'lib/typescript',target_is_directory=True)
+    stage_files(package/'bin', prefix/'bin')
+    stage_sdk_link(prefix/'lib/java', java_sdk)
+    stage_sdk_link(prefix/'lib/typescript', package/'lib/typescript')
     for source in (package/'bin').iterdir():assert sha256(source)==sha256(prefix/'bin'/source.name)
     os.environ.update(CODEANA_TEST_BIN=str(prefix/'bin'),CODEANA_TEST_FIXTURES=str(package/'fixtures'),
                       CODEANA_TYPESCRIPT_SDK=str(prefix/'lib/typescript/current'),CODEANA_JAVA_BACKEND='native',CODEANA_TEST_REAL_JAVA='1')
@@ -39,7 +45,8 @@ def main():
     after=identities(p for p in package.rglob('*') if p.is_file())
     drift=[p for p in before.keys()|after.keys() if before.get(p)!=after.get(p)]
     receipt={'status':'passed' if status==0 and not drift else 'failed','package':str(package),
-             'package_files':before,'artifact_drift':drift,'executed_count':len(tests),'separate_java_sdk':str(args.java_sdk.resolve()),
+             'package_files':before,'artifact_drift':drift,'executed_count':len(tests),'separate_java_sdk':str(java_sdk),
+             'runtime_directory':str(prefix),
              'gate':'gate/receipt.json','formal_native_acceptance':False,'performance_acceptance':False}
     (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
     return 0 if receipt['status']=='passed' else 1
