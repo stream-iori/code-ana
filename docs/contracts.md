@@ -171,7 +171,9 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 数据入口支持 `--format text|json`、`--detail`、`--export NEWPATH`。导出预检先于任务受理；同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出；`java-inputs export --output` 是准备产物，`--export` 是 CLI 回执。后台与导出/查询 cursor 互斥。
 
-`diff --section files|declarations|relations|impact`；`snapshot NAME --kind files|analysis`。pipeline 是 UTF-8 文本文件，每行一个阶段，`--from entity|caller|callee|site|target` 映射类型化端点，不执行 shell 内容。无关参数本地拒绝；daemon/task/recover 不接受伪装项目范围的 `--project`。
+`diff --section files|declarations|relations|impact` 和 `snapshot NAME --kind files|analysis` 分别选择比较投影和快照类型。daemon、task 和 recover 以 home 为范围。
+
+`pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。`--from entity|caller|callee|site|target|parent` 选取类型化端点。版本、作用域、trace 的 `--target` 和分页选项写在外层命令。CLI 在连接 daemon 前把语法和参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
 
 diff 的 DeliveryContext.comparison 冻结双方名称、快照类型、revision 或 manifest 身份，续页不读取同名快照的新值。impact 仅从变更关系涉及的声明/外部目标反向传播调用，保留 static_possible_impact / relation_change_roots_only；--depth 仅用于 impact，尚未实现的 world/module/scope 筛选拒绝。
 
@@ -181,13 +183,15 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 
 工作区语义查询在绑定时选择最新已发布的活动图。裸 `--revision R` 指定期望的活动版本，`snapshot:NAME` 选择独立历史快照。守卫冲突返回 `REVISION_CHANGED`、退出码 1、空记录，以及 `result.revision_change` 中的 `expected` 和 `current`。首次发布前语义查询返回 `NO_INDEX`。已绑定图库的文本查询头显示一次 `revision`，JSON 用 `result.revision`，批次用顶层 `revision`。
 
-工作区查询的交付元数据只在已确认过期时包含 `stale: true`。该标记和版本一起绑定，空结果和预算受限结果沿用所绑定的元数据。批次在顶层输出一次，冻结页复用首屏元数据。字段省略表示目前没有已确认的过期信号。
+工作区语义查询绑定的图已确认与工作区输入有差异时，文本头输出一次 `stale: Workspace changes confirmed. Change scope is unknown.`，普通 JSON 在 `delivery.context.stale` 输出 `true`，批次在顶层输出一次。该标记和版本一起绑定，空结果和绑定后的预算受限结果沿用所绑定的元数据。冻结页复用首屏元数据。历史快照和绑定前失败省略标记。字段省略表示目前没有已确认的过期信号。过期图上完整的空匹配显示 `No matches in the current index.`。
 
 索引终态的 `publication=published` 表示新图已提交，`unchanged` 表示已验证输入等价并复用，`retained` 表示本次没有通过这两项确认。已发布或验证未变的终态带 `result.revision` 和 `result.manifest`。两者对应可读图库的身份和捕获清单摘要，文本回执各显示一次。收尾失败和启动恢复按持久提交事实保留已发布状态及其身份。
 
-查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。分页器使用最终格式编码计量，包含 header、必要状态、cursor 和 end，不按 JSON 估算 text 大小。
+查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。普通查询默认每页 100 条、32 KiB。分页器按最终编码计入 header、完整记录、必要状态、cursor 和 end。
 
-pipeline 固定一个 ReadContext。续页交付冻结结果。普通 source 验证当前源码 hash，显式历史 source 读捕获 blob。命名快照查询及 diff 使用 daemon 启动时的用户查询预算。兼容图历史查询无需 JDK，旧物理格式要求重建。
+pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 直接读取原请求冻结的结果，原规格文件可以删除。普通 source 验证当前源码 hash，显式历史 source 读捕获 blob。命名快照查询及 diff 使用 daemon 启动时的用户查询预算。兼容图历史查询无需 JDK，旧物理格式要求重建。
+
+`calls` 和以调用关系结束的 pipeline 在 text 的每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。JSON 逐条交付原有结构。
 
 握手能力 `query-batch-v2` 对应只读 `QueryBatch` RPC。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。protobuf 请求包含命名分支和可选调用点关联，回复内的 JSON 已按公开投影和总字节预算编码。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED` 或 `NO_INDEX` 时，回复的 `exit_code` 为 1，JSON 根级 `result` 记录错误，`branches` 和 `links` 为空。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
 

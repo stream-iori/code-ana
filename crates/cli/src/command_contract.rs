@@ -3,28 +3,72 @@
 use super::{Cli, Command, QueryArgs};
 use clap::{ArgMatches, CommandFactory, FromArgMatches, parser::ValueSource};
 
+const PIPELINE_EXAMPLE: &str = "Example query.txt\n  resolve main --unique\n  source --from entity\n  Run with codeana-cli pipeline query.txt";
+
+fn guidance(name: &str) -> Option<String> {
+    let stage = name.parse().ok().and_then(super::pipeline::stage_options);
+    let instructions = match name {
+        "index" => {
+            "With --background, wait for the task's terminal result. A published or unchanged result supplies the revision and manifest. After unchanged, check that stale is omitted on the same revision."
+        }
+        "source" => "On stale evidence, read the full declaration in the worktree.",
+        "search-text" => {
+            "Search the current worktree by default. Use --revision snapshot:NAME for captured text."
+        }
+        "query-batch" => {
+            "On stale evidence, refresh for current relations and use the returned revision in the plan. Rerun dependent queries on REVISION_CHANGED."
+        }
+        "pipeline" => {
+            "Put --revision, scope, --target for trace, and page limits on the outer command. Each query's help lists its stage options.\nOn stale evidence, refresh for current relations and guard with the returned --revision.\nResume with codeana-cli pipeline --cursor CURSOR."
+        }
+        "calls"
+        | "call-sites"
+        | "references"
+        | "type-relations"
+        | "callable-relations"
+        | "runtime-implementations"
+        | "dispatch"
+        | "trace"
+        | "annotations" => {
+            "On stale evidence, refresh for current relations and guard with the returned --revision. Rerun dependent queries on REVISION_CHANGED."
+        }
+        _ if stage.is_some() => {
+            "On stale evidence or after local edits, use the index to locate candidates and read the current worktree."
+        }
+        _ => return None,
+    };
+    Some(match stage {
+        Some(flags) => format!("{instructions}\nStage options: {flags}"),
+        None => instructions.into(),
+    })
+}
+
 pub fn fields(name: &str) -> Option<Vec<&'static str>> {
     codeana_application::command_input_fields(name.parse().ok()?)
 }
 
 pub fn command() -> clap::Command {
-    let mut root = Cli::command().mut_arg("project", |a| {
-        a.help("Project commands only; task/daemon/recover use the current home")
-    });
+    let mut root = Cli::command()
+        .after_help("Stale confirms workspace input changes of unknown scope. Omission means no confirmed signal. See the code-ana Skill for Git checks and refresh steps.")
+        .mut_arg("home", |a| a.help_heading("Scope and version"))
+        .mut_arg("project", |a| {
+            a.help("Project commands only. Task, daemon and recover use the current home.")
+                .help_heading("Scope and version")
+        });
     let names: Vec<_> = root
         .get_subcommands()
         .map(|s| s.get_name().to_owned())
         .collect();
     for name in names {
         root = root.mut_subcommand(&name, |sub| {
-            let sub = sub.about(description(&name));
-            if name == "query-batch" || name.parse().is_ok_and(codeana_application::is_query_operation) {
-                sub.after_help("If the index is stale, or you just edited related files, read those files and use rg or search-text. Wait for your index task before verifying changed semantic relations. If a revision guard returns REVISION_CHANGED, rerun dependent queries together.")
-            } else if name == "index" {
-                sub.after_help("A published or unchanged result supplies the revision and manifest to use in follow-up queries. With --background, wait for the task's terminal result.")
-            } else {
-                sub
+            let mut sub = sub.about(description(&name));
+            if let Some(text) = guidance(&name) {
+                sub = sub.after_help(text);
             }
+            if name == "pipeline" {
+                sub = sub.before_help(PIPELINE_EXAMPLE);
+            }
+            sub
         });
         let Some(allowed) = fields(&name) else {
             continue;
@@ -37,6 +81,23 @@ pub fn command() -> clap::Command {
             for id in ids {
                 if !allowed.contains(&id.as_str()) && id != "help" {
                     sub = sub.mut_arg(id, |a| a.hide(true));
+                } else if id != "help" {
+                    sub = sub.mut_arg(&id, |mut a| {
+                        if a.get_default_values().iter().any(|value| value.is_empty()) {
+                            a = a.hide_default_value(true);
+                        }
+                        match id.as_str() {
+                            "selector" if name == "pipeline" => a.value_name("FILE"),
+                            "selector" => a,
+                            "scope" | "world" | "module" | "revision" | "expected_revision" =>
+                                a.help_heading("Scope and version"),
+                            "format" | "detail" | "cursor" | "max_records" | "max_output_bytes" | "export" =>
+                                a.help_heading("Delivery"),
+                            "strict" | "background" | "deadline_seconds" | "request_id" | "execute" =>
+                                a.help_heading("Execution"),
+                            _ => a.help_heading("Query"),
+                        }
+                    });
                 }
             }
             if allowed.contains(&"direction") {
@@ -236,6 +297,9 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         let selector = sub
             .get_one::<String>("selector")
             .is_some_and(|s| !s.is_empty());
+        if name == "pipeline" && !selector {
+            return Err(invalid("pipeline requires FILE or --cursor"));
+        }
         if [
             "resolve",
             "structure",
@@ -249,7 +313,6 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
             "runtime-implementations",
             "dispatch",
             "trace",
-            "pipeline",
             "snapshot",
             "snapshot-remove",
             "report",

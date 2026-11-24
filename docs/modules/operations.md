@@ -3,9 +3,11 @@
 现行报告 schema 5 是同源的 JSON/Markdown 全局摘要。失败、取消、strict 拒绝也保存可用摘要，最终计数不可得用 `measurements_available=false` 表达。执行诊断单独写 JSONL。输入准备的报告见 [统一输入准备](inputs.md)。
 
 
-> 对齐 2026-10-20。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
+> 对齐 2026-11-24。现行版本与支持范围见 [当前实现](../current-state.md)。
 
-当前 `doctor` 默认返回就绪事实与能力，--detail 才展开 generation、完整生效配置与字段来源；报告保存全局诊断计数、分组和可比指标差值。CLI 默认 text，显式 JSON 用于测试/导出，report 的 Markdown 仅通过 --format markdown --export 写入新路径。真实 javac 诊断进入图与报告。
+`doctor` 的默认文本先显示 readiness。配置的输入清单缺失时，显示路径和 `codeana-cli index --prepare`。Java SDK、工具链及启用的 Python、JS/TS worker 按实际探测披露状态和错误。`present_unverified` 仅表示探测到文件或 SDK 元数据，索引仍负责核验。`--detail` 展开 generation、完整生效配置与字段来源。JSON 使用原有结构。
+
+报告保存全局诊断计数、分组和可比指标差值。report 的 Markdown 通过 `--format markdown --export` 写入新路径。真实 javac 诊断进入图与报告。
 
 **执行、质量、门禁、发布和报告是五个独立结果。**
 

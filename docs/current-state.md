@@ -27,6 +27,19 @@
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
 
+## CLI 阶段校验与查询文本（2026-11-24）
+
+pipeline 在连接 daemon 前定位阶段错误。续页由 cursor 恢复冻结结果，原规格文件可移除。调用关系在每个文本查询页按 caller 和来源文件分组。doctor 首屏显示就绪事实与已观察到的阻塞项。详见 [查询](modules/query.md#4-pipeline-与证据)和 [诊断](modules/operations.md)。
+
+| 同一 Java Native fixture | 改前 | 改后 |
+|---|---:|---:|
+| `calls --help` | 2,370 字节 | 1,643 字节 |
+| `pipeline --help` | 2,675 字节 | 2,148 字节 |
+| `calls main` 文本 | 1,028 字节 | 983 字节 |
+| `src/p/App.java` 在文本中出现 | 4 次 | 1 次 |
+
+`calls main` 的 JSON 记录和证据逐字段一致。对照回执见 `target/cli-output-polish/baseline.json` 和 `target/cli-output-polish/after.json`。
+
 ## 本地测试编排提速（2026-11-24）
 
 综合门禁复用 PR 与完整门禁的重叠步骤，封存 PR 改动覆盖率后继续完整产品矩阵。Python 产品按独立进程分片，Java 三类慢用例按独立 JVM 执行。断点续跑校验输入和每次通过的产物摘要，保留失败与中断尝试。命令和隔离规则见 [实施与验收](delivery.md#2-验证入口与顺序)。
@@ -47,6 +60,12 @@
 | 放行前的分发失败 | macOS 安全策略终止了实际分发子进程。保留原退出状态及系统日志。 | `release/amfi.log`、`release-canonical-system-policy.log`、`release-supplement/system-policy.log`、`release-recheck/python-system-policy.log` |
 
 复验修正了预算用例在新图发布后直接读取已退役文件的竞态。Python 覆盖率在独立 Cargo 进程校验环境隔离用例，保留原有断言与原二进制路径。原始失败分别见 `verify/receipt.json` 和 `verify-final/receipt.json`。
+
+## CLI stale 变更范围提示（2026-11-24）
+
+文本查询已明确提示工作区输入发生了已确认的变化，具体范围未知。命令帮助保留对应的操作提示，Skill 给出当前源码、变更候选和语义关系的完整取证步骤。真实 Java fixture 验证了刷新失败后还原原输入，增量回执为 `unchanged`，同一 revision 清除 `stale`。见 [公共契约](contracts.md#6-输出证据与历史)及 [code-ana skill](skills/code-ana/SKILL.md)。
+
+`just test-verify` 通过，包含快速 103 项、冒烟 6 项和完整产品 193 项。应用层改动行覆盖 1/1，CLI 帮助改动可执行行在同轮 LCOV 中覆盖 3/3。回执为 `target/stale-change-scope/verify/receipt.json`，采样为同目录下的 `coverage/pr-rust.lcov`。
 
 ## PR 分层与双路测试调度（2026-11-24）
 

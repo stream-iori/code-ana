@@ -36,7 +36,7 @@ pub fn emit(
     if let Some(path) = export {
         let receipt = codeana_application::presentation::export_receipt(request, result, path)?;
         let limit = if request.max_output_bytes == 0 {
-            32768
+            DEFAULT_MAX_OUTPUT_BYTES as usize
         } else {
             request.max_output_bytes as usize
         };

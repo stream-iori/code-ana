@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real Java resource failure must never publish a partial graph."""
+import json
 import unittest
 import sqlite3
 import contextlib
@@ -24,9 +25,20 @@ class XmlPublication(JavaProductHarness):
             resources = self.cli('report', failed['report'])[0][0]['analysis_resources']
             self.assertEqual(resources['usage']['failure']['Limit']['resource'], 'depth')
             self.assertEqual(self.cli('overview')[1]['revision'], old)
-            self.assertEqual(self.cli('overview', '--revision', old)[1]['revision'], old)
+            guarded = ('overview', '--revision', old)
+            retained = json.loads(self.cli(*guarded, raw=True))
+            self.assertEqual(retained['result']['revision'], old)
+            self.assertTrue(retained['delivery']['context']['stale'])
             xml.write_text(valid)
             _, retried = self.cli('index', *args, timeout=180)
+            if not args:
+                self.assertEqual(retried['publication'], 'unchanged')
+                self.assertEqual(retried['revision'], old)
+                self.assertEqual(retried['manifest'], good['manifest'])
+                restored = json.loads(self.cli(*guarded, raw=True))
+                self.assertEqual(restored['result']['revision'], old)
+                self.assertNotIn('stale', restored['delivery']['context'])
+                self.assertNotIn('stale:', self.cli(*guarded, '--format', 'text', raw=True))
             old = retried['revision']
 
     def test_sofa_xml_input_limit_preserves_both_registration_and_head(self):

@@ -43,7 +43,7 @@ pub(crate) fn prepare(request: &Request, result: &mut TaskResult) {
 
 pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
     let limit = if request.max_output_bytes == 0 {
-        32768
+        DEFAULT_MAX_OUTPUT_BYTES as usize
     } else {
         request.max_output_bytes as usize
     };
@@ -54,7 +54,7 @@ pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
     prepare(request, result);
     let encoded = crate::presentation::encode(request, result)?;
     let record_limit = if request.max_records == 0 {
-        100
+        DEFAULT_MAX_RECORDS as usize
     } else {
         request.max_records as usize
     };

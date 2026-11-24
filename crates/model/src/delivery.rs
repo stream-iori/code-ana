@@ -3,6 +3,8 @@ use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
 pub const PUBLIC_PROJECTION_VERSION: u32 = 4;
+pub const DEFAULT_MAX_RECORDS: u32 = 100;
+pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 32 * 1024;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

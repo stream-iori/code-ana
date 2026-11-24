@@ -75,3 +75,15 @@
 - [x] 本轮结果与失败边界统一登记到 [当前实现](../docs/current-state.md)，本地产物索引为 `target/cli-refactor-20261109/receipt.json`。
 - [x] 明确本轮 R3 为用例路由收口，复用查询、索引、任务窄端口；完整 Store 的逐域收窄等后续演进仍在 design 中说明，不计作本轮已交付。
 - [x] 保留默认 G1 跳过、release 故障点跳过及原失败；不把本轮 Rust 包验证扩写成 Java/Python 正式分发或 Native/性能放行。
+
+## stale 变更范围提示（已完成）
+
+参考 Anatomist 的 `be8840dd8432e31cd5114addb4c6f16b9fb5db62`。`stale` 表示已确认当前工作区输入与查询所读版本有差异，变更范围未知。标记省略表示当前缺少已确认的过期信号。查询继续读取绑定版本的既有观察，Agent 按任务核对当前工作区。
+
+| 顺序 | 实施项 | 验收 |
+|---|---|---|
+| 1 | 在 `crates/application/src/presentation.rs` 将文本头改为 `stale: Workspace changes confirmed. Change scope is unknown.`。沿用普通 JSON 的 `delivery.context.stale`、批次顶层 `stale` 及续页冻结的首屏元数据。 | 已绑定的 stale 查询输出一次提示。空结果仍显示 `No matches in the current index.`。新鲜结果、历史快照和绑定前失败省略标记。 |
+| 2 | 更新查询 help 和 `docs/skills/code-ana/SKILL.md`。理解当前实现时读工作区完整声明。判断改动范围时，即使省略 `stale`，也用 `git status --short --untracked-files=all` 和暂存、工作区 diff 查找候选，再按项目根、扫描规则及 prepared 输入核对。检查未跟踪、删除、重命名两端和 Git 之外的输入。验证当前调用、引用和实现关系时，等 `index` 返回 `published` 或 `unchanged`，再用回执的 revision 作守卫重查。收到 `unchanged` 时，在同一版本核实过期提示已清除。刷新失败时，关系结论限于已读版本。 | help 与 skill 均能指导 Agent 选择当前源码、变更候选和语义关系三类证据。同步公共契约、查询模块和新鲜度原则。 |
+| 3 | 扩展工作区 E2E、CLI 契约和真实 Java 资源失败用例。用真实 Java fixture 验证同输入 `unchanged`。 | 四项定向通过，涵盖编辑后尚未观察、刷新失败、绑定前后预算、同版本清除、历史隔离、发布换代和冻结续页。 |
+
+综合门禁以 `3e333dc` 为基线通过。快速 103 项、冒烟 6 项、完整产品 193 项。应用层改动行覆盖 1/1，CLI 帮助改动可执行行覆盖 3/3。使用原开发二进制和 SDK 路径。回执见 `target/stale-change-scope/verify/receipt.json`。

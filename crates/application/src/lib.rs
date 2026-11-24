@@ -20,6 +20,7 @@ mod query_batch;
 mod reports;
 mod resources;
 mod typescript_inputs;
+pub use codeana_query::PipelineStageIndex;
 pub use codeana_query::input_contract::input_fields as query_input_fields;
 pub use reports::report_markdown;
 mod input_contract;

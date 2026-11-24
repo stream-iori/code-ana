@@ -67,7 +67,7 @@ enum Command {
     Structure(QueryArgs),
     #[command(
         about = "Inspect static call relations",
-        long_about = "Inspect static call relations. recursion=direct marks equal, nonempty caller/callee method IDs; it does not prove runtime execution or termination. Inspect source for exit conditions. A missing marker does not exclude indirect recursion."
+        long_about = "Inspect static call relations. recursion=direct marks a method calling itself. Check source for execution, termination and indirect recursion."
     )]
     Calls(QueryArgs),
     CallSites(QueryArgs),
@@ -222,9 +222,9 @@ struct QueryArgs {
     cursor: String,
     #[arg(long, default_value = "")]
     name: String,
-    #[arg(long, default_value_t = 100)]
+    #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_RECORDS, help = "Maximum records in the response page")]
     max_records: u32,
-    #[arg(long, default_value_t = 32768, value_parser = clap::value_parser!(u64).range(2048..=8388608))]
+    #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_OUTPUT_BYTES, value_parser = clap::value_parser!(u64).range(2048..=8388608), help = "Maximum encoded response bytes per page")]
     max_output_bytes: u64,
     #[arg(long, default_value_t = 1)]
     depth: u32,
@@ -251,7 +251,7 @@ struct LocalOutputArgs {
     detail: bool,
     #[arg(long)]
     export: Option<PathBuf>,
-    #[arg(long, default_value_t = 32768, value_parser = clap::value_parser!(u64).range(2048..=8388608))]
+    #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_OUTPUT_BYTES, value_parser = clap::value_parser!(u64).range(2048..=8388608))]
     max_output_bytes: u64,
 }
 impl LocalOutputArgs {
@@ -792,10 +792,17 @@ async fn run() -> Result<i32> {
         Command::Gc(a) => ("gc", a),
         Command::Recover(a) => ("recover", a),
     };
-    let stages = if operation == "pipeline" {
-        pipeline::read(Path::new(&a.selector))?
+    let (stages, stage_lines) = if operation == "pipeline" && a.cursor.is_empty() {
+        match pipeline::read(Path::new(&a.selector)) {
+            Ok(specification) => specification,
+            Err(error) if error.downcast_ref::<std::io::Error>().is_some() => return Err(error),
+            Err(error) => {
+                eprintln!("{error:#}");
+                return Ok(2);
+            }
+        }
     } else {
-        vec![]
+        (vec![], vec![])
     };
     let reference_options = (operation == "references"
         && (a.direction.is_some() || !a.relation.is_empty()))
@@ -916,7 +923,7 @@ async fn run() -> Result<i32> {
     if req.cursor.is_empty()
         && let Err(error) = codeana_application::preflight_request(&req)
     {
-        eprintln!("{error:#}");
+        eprintln!("{}", pipeline::diagnostic(&error, &req, &stage_lines));
         return Ok(2);
     }
     let connection = connect(&home, true).await?;

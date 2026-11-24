@@ -974,7 +974,11 @@ fn slice_page(
         low > 0 || offset == total,
         DomainError::new(
             ErrorCode::RecordExceedsOutputBudget,
-            "a complete public record and required status do not fit"
+            if matches!(result.output.records.first(), Some(Record::Call(_))) {
+                "a complete call relation and required status do not fit. Use call-sites to read its occurrences."
+            } else {
+                "a complete public record and required status do not fit"
+            }
         )
     );
     result.output.records.truncate(low);
@@ -989,7 +993,7 @@ fn slice_page(
 
 fn page_record_limit(req: &Request) -> Result<usize> {
     let limit = if req.max_records == 0 {
-        100
+        DEFAULT_MAX_RECORDS as usize
     } else {
         req.max_records as usize
     };
@@ -1002,7 +1006,7 @@ fn page_record_limit(req: &Request) -> Result<usize> {
 
 fn page_byte_limit(req: &Request) -> Result<usize> {
     let limit = if req.max_output_bytes == 0 {
-        32768
+        DEFAULT_MAX_OUTPUT_BYTES as usize
     } else {
         req.max_output_bytes as usize
     };
@@ -1040,6 +1044,98 @@ fn set_delivery_page(result: &mut TaskResult, id: &str, offset: usize, total: us
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn grouped_calls_fit_encoded_byte_limits_at_complete_relation_boundaries() {
+        let path = format!("src/{}.java", "中".repeat(160));
+        let call = |to: &str, size: usize| {
+            let id = format!("site-{to}-{}", "a".repeat(size));
+            Record::Call(CallRelation {
+                from: "caller".into(),
+                to: to.into(),
+                sites: vec![id.clone()],
+                kind: "resolved_call".into(),
+                depth: Some(1),
+                recursion: None,
+                locations: vec![CallSiteLocation {
+                    id,
+                    path: path.clone(),
+                    range: None,
+                }],
+            })
+        };
+        let mut request = Request {
+            operation: Operation::Calls,
+            max_output_bytes: 2048,
+            ..Default::default()
+        };
+        let output = Output {
+            revision: "rev_test".into(),
+            evidence: Evidence::complete(),
+            ..Default::default()
+        };
+        let records = vec![call("one", 640), call("two", 640), call("three", 640)];
+        let page = slice_page(
+            &request,
+            "page",
+            output.clone(),
+            records.len(),
+            0,
+            records.clone(),
+        )
+        .unwrap();
+        let text =
+            String::from_utf8(crate::presentation::encode(&request, &page).unwrap()).unwrap();
+        assert!(text.len() <= 2048);
+        assert_eq!(text.matches(&path).count(), 1);
+        assert!(text.contains("resolved_call one") && text.contains("resolved_call two"));
+        assert!(text.ends_with("end\n"));
+        assert_eq!(page.output.records.len(), 2);
+        assert_eq!(page.output.cursor, "page:2");
+        assert!(page.output.evidence.enumeration);
+        assert_eq!(page.output.delivery.total, Some(3));
+        let next = slice_page(
+            &request,
+            "page",
+            output.clone(),
+            3,
+            2,
+            records[2..].to_vec(),
+        )
+        .unwrap();
+        let text =
+            String::from_utf8(crate::presentation::encode(&request, &next).unwrap()).unwrap();
+        assert!(text.starts_with(&format!("revision: rev_test\ncaller\n  file: {path}\n")));
+        assert!(text.contains("resolved_call three"));
+        assert!(next.output.cursor.is_empty());
+
+        for format in [OutputFormat::Text, OutputFormat::Json] {
+            request.delivery.format = Some(format);
+            let error = slice_page(
+                &request,
+                "page",
+                output.clone(),
+                1,
+                0,
+                vec![call("oversized", 4096)],
+            )
+            .unwrap_err();
+            let domain = error.downcast_ref::<DomainError>().unwrap();
+            assert_eq!(domain.code, ErrorCode::RecordExceedsOutputBudget);
+            assert!(domain.context.contains("call-sites"));
+        }
+        let error = slice_page(
+            &request,
+            "page",
+            output,
+            1,
+            0,
+            vec![Record::display(&json!({"name": "a".repeat(4096)})).unwrap()],
+        )
+        .unwrap_err();
+        assert!(!error.to_string().contains("call-sites"));
+    }
+
     #[tokio::test]
     async fn limited_pages_replay_identical_usage_without_refilling() {
         let dir = tempfile::tempdir().unwrap();

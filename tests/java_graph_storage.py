@@ -233,6 +233,37 @@ enabled=false
         self.assertEqual(external[0]['kind'],'external_symbol')
         found,_=self.cli('resolve','p.Service');self.assertTrue(found)
         searched,_=self.cli('search-code','Service');self.assertTrue(searched)
+        revision = publication['revision']
+        (main,) = self.cli('resolve', 'main', '--unique', '--revision', revision)[0]
+        args = ('calls', main['id'], '--revision', revision)
+        expected = self.cli(*args, '--format', 'json')[0]
+        self.assertGreater(len(expected), 1)
+        rendered = self.cli(*args, '--format', 'text', raw=True)
+        self.assertEqual(rendered.count('src/p/App.java'), 1)
+        self.assertIn('  file: src/p/App.java\n', rendered)
+        spec = self.root / 'calls.txt'
+        spec.write_text('resolve main --unique\ncalls --from entity\n')
+        pipeline = ('pipeline', spec, '--revision', revision)
+        self.assertEqual(self.cli(*pipeline, '--format', 'json')[0], expected)
+        self.assertEqual(self.cli(*pipeline, '--format', 'text', raw=True), rendered)
+        page = self.cli(*args, '--format', 'text', '--max-records', '1',
+                        '--max-output-bytes', '2048', raw=True)
+        for i, relation in enumerate(expected):
+            self.assertTrue(page.startswith(f'revision: {revision}\n{main["id"]}\n  file: src/p/App.java\n'))
+            self.assertIn(relation['to'], page)
+            for location in relation['locations']:
+                coordinates = location['range']
+                self.assertIn(f"@{coordinates['begin_line']}:{coordinates['begin_column']}–"
+                              f"{coordinates['end_line']}:{coordinates['end_column']} {location['id']}", page)
+            self.assertLessEqual(len(page.encode()), 2048)
+            self.assertTrue(page.endswith('end\n'))
+            cursor = next((line.removeprefix('cursor: ') for line in page.splitlines()
+                           if line.startswith('cursor: ')), None)
+            if i + 1 < len(expected):
+                self.assertIsNotNone(cursor)
+                page = self.cli('calls', '--cursor', cursor, '--format', 'text', raw=True)
+            else:
+                self.assertIsNone(cursor)
         with contextlib.closing(sqlite3.connect(self.home/'revisions'/publication['revision']/'facts.db')) as db:
             self.assertTrue(db.execute("SELECT rowid FROM node_names WHERE node_names MATCH ?",('\"Service\"*',)).fetchall())
 

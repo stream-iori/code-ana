@@ -3,7 +3,7 @@
 use anyhow::Result;
 use codeana_model::*;
 use serde::Serialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use std::fmt::Write;
 
 pub fn scalar(value: &str) -> String {
@@ -581,22 +581,54 @@ fn position(range: Option<&SourceRange>) -> String {
     }
 }
 
-fn call_sites(out: &mut String, call: &CallRelation) {
-    let _ = writeln!(out, "    sites: {}", call.sites.len());
-    let mut path = String::new();
-    for id in &call.sites {
-        if let Some(site) = call.locations.iter().find(|site| &site.id == id) {
-            if path != site.path {
-                path.clone_from(&site.path);
-                let _ = writeln!(out, "      {}", scalar(&path));
-            }
+fn shared_call_path(call: &CallRelation) -> Option<&str> {
+    let path = call.locations.first()?.path.as_str();
+    (!path.is_empty()
+        && call.sites.len() == call.locations.len()
+        && call
+            .sites
+            .iter()
+            .zip(&call.locations)
+            .all(|(id, site)| &site.id == id && site.path == path))
+    .then_some(path)
+}
+
+fn call_sites(out: &mut String, call: &CallRelation, grouped: bool) {
+    if grouped {
+        let _ = writeln!(out, "      sites: {}", call.sites.len());
+        for site in &call.locations {
             let _ = writeln!(
                 out,
                 "        {} {}",
                 position(site.range.as_ref()).trim(),
+                scalar(&site.id)
+            );
+        }
+        return;
+    }
+    let _ = writeln!(out, "    sites: {}", call.sites.len());
+    let mut path = "";
+    for id in &call.sites {
+        if let Some(site) = call.locations.iter().find(|site| &site.id == id) {
+            if path != site.path {
+                path = &site.path;
+                if !path.is_empty() {
+                    let _ = writeln!(out, "      {}", scalar(path));
+                }
+            }
+            let indent = if path.is_empty() {
+                "      "
+            } else {
+                "        "
+            };
+            let _ = writeln!(
+                out,
+                "{indent}{} {}",
+                position(site.range.as_ref()).trim(),
                 scalar(id)
             );
         } else {
+            path = "";
             let _ = writeln!(out, "      {}", scalar(id));
         }
     }
@@ -637,6 +669,63 @@ fn atom(value: &Value) -> String {
     }
 }
 
+fn take_fields(fields: &mut Map<String, Value>, keys: &[&str]) -> Map<String, Value> {
+    keys.iter()
+        .filter_map(|&key| fields.remove(key).map(|value| (key.into(), value)))
+        .collect()
+}
+
+fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
+    out.push_str("readiness\n");
+    if let Some(Value::Object(preparation)) = fields.get_mut("preparation") {
+        let mut summary = take_fields(preparation, &["catalog_state", "manifest", "readiness"]);
+        if summary.get("catalog_state").and_then(Value::as_str) == Some("missing") {
+            summary.insert("next".into(), "codeana-cli index --prepare".into());
+            // The standard preparation action is already shown above the details.
+            preparation.remove("execution");
+        }
+        out.push_str("  preparation\n");
+        value_text(out, &Value::Object(summary), 4);
+    }
+    if fields
+        .get("effective")
+        .and_then(|effective| effective.pointer("/config/languages/java/enabled"))
+        .and_then(Value::as_bool)
+        == Some(true)
+        && fields.get("java_adapter").and_then(Value::as_str) != Some("mock-fixture-v1")
+    {
+        let mut java = take_fields(
+            fields,
+            &["java_sdk_state", "java_sdk_error", "java_toolchain_error"],
+        );
+        java.retain(|_, value| !value.is_null());
+        value_text(out, &Value::Object(java), 2);
+    }
+    for (worker, switches, error) in [
+        ("python_worker", ["enabled"].as_slice(), "input_error"),
+        (
+            "typescript_worker",
+            ["javascript_enabled", "typescript_enabled"].as_slice(),
+            "sdk_error",
+        ),
+    ] {
+        if let Some(Value::Object(details)) = fields.get_mut(worker)
+            && switches
+                .iter()
+                .any(|&key| details.get(key).and_then(Value::as_bool) == Some(true))
+        {
+            let mut summary = take_fields(details, &["binary_present", "readiness", error]);
+            summary.retain(|_, value| !value.is_null());
+            let _ = writeln!(out, "  {worker}");
+            value_text(out, &Value::Object(summary), 4);
+        }
+    }
+    if let Some(Value::Object(capabilities)) = fields.get_mut("capabilities") {
+        let textual = take_fields(capabilities, &["files_snapshot", "search_text"]);
+        value_text(out, &Value::Object(textual), 2);
+    }
+}
+
 pub fn record_text(request: &Request, record: Record) -> Result<Vec<u8>> {
     let result = TaskResult::success(Output {
         records: vec![record],
@@ -661,14 +750,20 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
         let _ = writeln!(out, "manifest: {manifest}");
     }
     if result.output.delivery.context.stale {
-        out.push_str("stale: workspace has changes that are not indexed\n");
+        out.push_str("stale: Workspace changes confirmed. Change scope is unknown.\n");
     }
     let mut source_group = String::new();
-    let mut caller_group = String::new();
+    let mut caller_group = None;
+    let mut caller_file = None;
+    let group_calls = footer && matches!(request.operation, Operation::Calls | Operation::Pipeline);
     let mut owner_group = String::new();
     let mut world_group = String::new();
     let mut records = result.output.records.iter().peekable();
     while let Some(record) = records.next() {
+        if !matches!(record, Record::Call(_)) {
+            caller_group = None;
+            caller_file = None;
+        }
         match record {
             Record::Fact(row) => {
                 let f = &row.fact;
@@ -826,15 +921,24 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                 );
             }
             Record::Call(call) => {
-                if caller_group != call.from {
-                    caller_group = call.from.clone();
+                if caller_group != Some(call.from.as_str()) {
+                    caller_group = Some(call.from.as_str());
+                    caller_file = None;
                     let _ = writeln!(out, "{}", scalar(&call.from));
                 }
-                let _ = writeln!(out, "  {} {}", scalar(&call.kind), scalar(&call.to));
-                if call.recursion.is_some() {
-                    let _ = writeln!(out, "    recursion: direct");
+                let path = group_calls.then(|| shared_call_path(call)).flatten();
+                if let Some(file) = path
+                    && caller_file != path
+                {
+                    let _ = writeln!(out, "  file: {}", scalar(file));
                 }
-                call_sites(&mut out, call);
+                caller_file = path;
+                let indent = if path.is_some() { "    " } else { "  " };
+                let _ = writeln!(out, "{indent}{} {}", scalar(&call.kind), scalar(&call.to));
+                if call.recursion.is_some() {
+                    let _ = writeln!(out, "{indent}  recursion: direct");
+                }
+                call_sites(&mut out, call, path.is_some());
             }
             Record::Trace(path) => {
                 let _ = writeln!(out, "{} → {}", scalar(&path.from), scalar(&path.to));
@@ -849,7 +953,7 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                         scalar(&hop.from),
                         scalar(&hop.to)
                     );
-                    call_sites(&mut out, hop);
+                    call_sites(&mut out, hop, false);
                 }
             }
             Record::Dispatch(candidate) => {
@@ -1047,6 +1151,7 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                             }
                         }
                         Operation::Doctor => {
+                            doctor_readiness(&mut out, fields);
                             for key in ["generation", "effective", "java_bundle"] {
                                 fields.remove(key);
                             }
@@ -1236,6 +1341,174 @@ pub fn export_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn call_groups_keep_site_order_and_restart_at_a_new_file_caller_or_page() {
+        fn call(from: &str, to: &str, sites: &[(&str, &str)]) -> Record {
+            Record::Call(CallRelation {
+                from: from.into(),
+                to: to.into(),
+                kind: "resolved_call".into(),
+                depth: Some(1),
+                recursion: CallRelation::recursion_for(from, to),
+                sites: sites.iter().map(|(id, _)| (*id).into()).collect(),
+                locations: sites
+                    .iter()
+                    .filter(|(_, path)| *path != "missing")
+                    .map(|(id, path)| CallSiteLocation {
+                        id: (*id).into(),
+                        path: (*path).into(),
+                        range: Some(SourceRange {
+                            begin_line: Some(2),
+                            begin_column: Some(3),
+                            end_line: Some(2),
+                            end_column: Some(6),
+                        }),
+                    })
+                    .collect(),
+            })
+        }
+        let records = vec![
+            call("a", "a", &[("self", "A.java"), ("second", "A.java")]),
+            call("a", "b", &[("third", "A.java")]),
+            call("a", "c", &[("different", "B.java")]),
+            call("z", "c", &[("other-caller", "B.java")]),
+            call(
+                "z",
+                "d",
+                &[
+                    ("identified", "B.java"),
+                    ("unknown", "missing"),
+                    ("after-unknown", "B.java"),
+                    ("mixed", "A.java"),
+                    ("no-file", ""),
+                ],
+            ),
+            call("z", "e", &[("after-mixed", "B.java")]),
+        ];
+        let mut result = TaskResult::success(Output {
+            records: records.clone(),
+            evidence: Evidence::complete(),
+            revision: "rev_test".into(),
+            ..Default::default()
+        });
+        let mut request = Request {
+            operation: Operation::Calls,
+            ..Default::default()
+        };
+        let rendered = text(&request, &result).unwrap();
+        assert!(
+            rendered.starts_with(concat!(
+                "revision: rev_test\na\n  file: A.java\n",
+                "    resolved_call a\n      recursion: direct\n      sites: 2\n",
+                "        @2:3–2:6 self\n        @2:3–2:6 second\n",
+                "    resolved_call b\n      sites: 1\n        @2:3–2:6 third\n",
+                "  file: B.java\n",
+            )),
+            "{rendered}"
+        );
+        assert!(
+            rendered.contains(concat!(
+                "z\n  file: B.java\n    resolved_call c\n      sites: 1\n",
+                "        @2:3–2:6 other-caller\n",
+                "  resolved_call d\n    sites: 5\n      B.java\n        @2:3–2:6 identified\n",
+                "      unknown\n      B.java\n        @2:3–2:6 after-unknown\n",
+                "      A.java\n        @2:3–2:6 mixed\n      @2:3–2:6 no-file\n",
+                "  file: B.java\n    resolved_call e\n",
+            )),
+            "{rendered}"
+        );
+        assert!(rendered.ends_with("end\n"));
+        request.delivery.format = Some(OutputFormat::Json);
+        let json: Value = serde_json::from_slice(&encode(&request, &result).unwrap()).unwrap();
+        assert_eq!(
+            json["records"],
+            Value::Array(records.iter().map(|r| r.wire().unwrap()).collect())
+        );
+
+        request.delivery.format = None;
+        request.operation = Operation::Pipeline;
+        assert_eq!(text(&request, &result).unwrap(), rendered);
+        result.output.records = vec![records[1].clone()];
+        assert!(
+            text(&request, &result)
+                .unwrap()
+                .starts_with("revision: rev_test\na\n  file: A.java\n    resolved_call b\n")
+        );
+    }
+
+    #[test]
+    fn doctor_text_prioritizes_observed_readiness_and_keeps_the_detail_projection() {
+        let mut report = serde_json::json!({
+            "generation": "generation-1",
+            "effective": {"config": {"languages": {"java": {"enabled": true}}}},
+            "preparation": {
+                "manifest": ".code-ana/inputs.json",
+                "catalog_state": "missing",
+                "readiness": "requires_index_validation",
+                "execution": "index --prepare; external metadata only; no target compilation"
+            },
+            "java_adapter": "unavailable",
+            "java_sdk_state": "invalid",
+            "java_sdk_error": "SDK_PLATFORM_MISMATCH",
+            "java_toolchain_error": "JDK_REQUIRED",
+            "python_worker": {
+                "enabled": true, "binary_present": false, "input_error": "PYTHON_INPUTS_REQUIRED",
+                "readiness": "requires_index_validation"
+            },
+            "typescript_worker": {
+                "typescript_enabled": false, "javascript_enabled": true, "binary_present": true,
+                "sdk_error": "TYPESCRIPT_SDK_REQUIRED", "readiness": "requires_index_validation"
+            },
+            "capabilities": {"files_snapshot": "available", "search_text": "available"}
+        });
+        let mut request = Request {
+            operation: Operation::Doctor,
+            ..Default::default()
+        };
+        let mut result = TaskResult::success(Output {
+            records: vec![Record::display(&report).unwrap()],
+            evidence: Evidence::complete(),
+            ..Default::default()
+        });
+        let brief = text(&request, &result).unwrap();
+        assert!(brief.starts_with("readiness\n  preparation\n    catalog_state: missing\n"));
+        let summary = brief.split("\ncapabilities\n").next().unwrap();
+        for detail in [
+            "next: \"codeana-cli index --prepare\"",
+            "java_sdk_state: invalid",
+            "java_sdk_error: SDK_PLATFORM_MISMATCH",
+            "java_toolchain_error: JDK_REQUIRED",
+            "input_error: PYTHON_INPUTS_REQUIRED",
+            "sdk_error: TYPESCRIPT_SDK_REQUIRED",
+            "search_text: available",
+        ] {
+            assert!(summary.contains(detail), "{brief}");
+        }
+        assert_eq!(brief.matches("index --prepare").count(), 1);
+        assert!(!brief.contains("generation-1"));
+
+        request.delivery.detail = Some(true);
+        let detail = text(&request, &result).unwrap();
+        assert!(!detail.starts_with("readiness\n"));
+        assert!(detail.contains("generation-1"));
+        assert!(detail.contains("external metadata only"));
+        request.delivery.format = Some(OutputFormat::Json);
+        let json: Value = serde_json::from_slice(&encode(&request, &result).unwrap()).unwrap();
+        assert_eq!(json["records"][0], report);
+
+        request.delivery = DeliveryOptions::default();
+        report["preparation"]["catalog_state"] = "present_unverified".into();
+        report["java_sdk_state"] = "present_unverified".into();
+        report["java_sdk_error"] = Value::Null;
+        report["java_toolchain_error"] = Value::Null;
+        result.output.records = vec![Record::display(&report).unwrap()];
+        let present = text(&request, &result).unwrap();
+        assert!(present.contains("catalog_state: present_unverified"));
+        assert!(present.contains("java_sdk_state: present_unverified"));
+        assert!(!present.contains("next:"));
+    }
+
     #[test]
     fn raw_data_cannot_fake_a_receipt_and_keeps_its_last_newline() {
         for body in ["end", "end\n", "```\r\n中😀\n", ""] {

@@ -254,19 +254,35 @@ class WorktreeIndex(MockProductHarness):
 
     def test_failed_refresh_reports_stale_across_restart_and_batch(self):
         self.require_debug_faults()
+        stale_line = 'stale: Workspace changes confirmed. Change scope is unknown.'
         old = self.cli('index')[1]['revision']
         self.cli('snapshot', 'before', '--kind', 'analysis')
         self.stop()
         self.start('error:before_publish')
+        app = self.project / 'src/App.java'
+        base_source = app.read_bytes()
         self.state('edited')
+        self.assertNotEqual(app.read_bytes(), base_source)
+        guarded = ('resolve', 'greet', '--revision', old)
+        pending = json.loads(self.cli(*guarded, raw=True))
+        self.assertEqual(pending['result']['revision'], old)
+        self.assertNotIn('stale', pending['delivery']['context'])
+        self.assertNotIn('stale:', self.cli(*guarded, '--format', 'text', raw=True))
+
         self.cli('index', '--full', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], old)
-        resolve = json.loads(self.cli('search-code', 'absolutelyMissing', raw=True))
-        self.assertTrue(resolve['delivery']['context']['stale'])
-        self.assertIn('No matches in the current index.',
-                      self.cli('search-code', 'absolutelyMissing', '--format', 'text', raw=True))
-        saved = json.loads(self.cli('resolve', 'greet', '--revision', 'snapshot:before', raw=True))
+        empty = ('search-code', 'absolutelyMissing')
+        empty_json = self.cli(*empty, raw=True)
+        self.assertTrue(json.loads(empty_json)['delivery']['context']['stale'])
+        self.assertEqual(empty_json.count('"stale"'), 1)
+        empty_text = self.cli(*empty, '--format', 'text', raw=True)
+        self.assertEqual(empty_text.splitlines()[:2], [f'revision: {old}', stale_line])
+        self.assertEqual(empty_text.count('stale:'), 1)
+        self.assertIn('No matches in the current index.', empty_text)
+        historical = ('resolve', 'greet', '--revision', 'snapshot:before')
+        saved = json.loads(self.cli(*historical, raw=True))
         self.assertNotIn('stale', saved['delivery']['context'])
+        self.assertNotIn('stale:', self.cli(*historical, '--format', 'text', raw=True))
 
         config = self.project / '.code-ana/config.toml'
         original = config.read_text()
@@ -277,6 +293,9 @@ class WorktreeIndex(MockProductHarness):
             self.assertEqual(limited['result']['revision'], old)
             self.assertTrue(limited['delivery']['context']['stale'])
             self.assertEqual(limited['records'], [])
+            limited_text = self.cli('search-code', 'greet', '--format', 'text', raw=True)
+            self.assertEqual(limited_text.splitlines()[:2], [f'revision: {old}', stale_line])
+            self.assertNotIn('No matches', limited_text)
 
             config.write_text(original + '\n[resources.query]\nmax_payload_bytes=1\n')
             unbound = json.loads(self.cli('search-code', 'greet', '--revision', old, raw=True))
@@ -284,6 +303,8 @@ class WorktreeIndex(MockProductHarness):
             self.assertEqual(unbound['result']['revision'], '')
             self.assertNotIn('stale', unbound['delivery']['context'])
             self.assertEqual(unbound['records'], [])
+            self.assertNotIn('stale:', self.cli('search-code', 'greet', '--revision', old,
+                                               '--format', 'text', raw=True))
         finally:
             config.write_text(original)
         plan = self.root / 'batch.json'
@@ -302,8 +323,19 @@ class WorktreeIndex(MockProductHarness):
         self.stop()
         self.start()
         self.assertTrue(json.loads(self.cli('resolve', 'greet', raw=True))['delivery']['context']['stale'])
-        self.cli('index', '--full')
-        self.assertNotIn('stale', json.loads(self.cli('resolve', 'greet', raw=True))['delivery']['context'])
+
+        published = self.cli('index', '--full')[1]
+        self.assertEqual(published['publication'], 'published')
+        current = published['revision']
+        self.assertNotEqual(current, old)
+        current_result = json.loads(self.cli('resolve', 'greet', '--revision', current, raw=True))
+        self.assertEqual(current_result['result']['revision'], current)
+        self.assertNotIn('stale', current_result['delivery']['context'])
+        moved = json.loads(self.cli(*guarded, code=1, raw=True))
+        self.assertEqual(moved['result']['code'], 'REVISION_CHANGED')
+        self.assertEqual(moved['result']['revision_change'], {'expected': old, 'current': current})
+        self.assertEqual(moved['records'], [])
+        self.assertNotIn('stale', moved['delivery']['context'])
         self.assert_reclaimed(old)
         saved_page = json.loads(self.cli('call-sites', '--cursor', cursor, raw=True))
         self.assertTrue(saved_page['delivery']['context']['stale'])

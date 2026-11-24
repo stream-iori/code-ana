@@ -1,121 +1,162 @@
 //! A bounded text query specification, not a shell program.
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use clap::{Args, FromArgMatches};
-use codeana_model::{DomainError, ErrorCode, Stage};
-use std::path::Path;
+use codeana_model::{DomainError, ErrorCode, Operation, Request, Stage};
+use std::{fs::File, io::Read, path::Path};
 
-pub fn read(path: &Path) -> Result<Vec<Stage>> {
-    let bytes = std::fs::read(path)?;
-    ensure!(
-        bytes.len() <= 1024 * 1024,
-        DomainError::new(ErrorCode::PipelineSpecBudget, "maximum 1 MiB")
-    );
-    parse(std::str::from_utf8(&bytes)?)
+const MAX_SPEC_BYTES: u64 = 1024 * 1024;
+const STAGE_FIELDS: &[&str] = &[
+    "selector",
+    "direction",
+    "relation",
+    "unique",
+    "meta",
+    "instantiability",
+    "transitive",
+    "algorithm",
+    "analysis_world",
+    "depth",
+];
+
+fn stage_fields(operation: Operation) -> Option<Vec<&'static str>> {
+    if operation == Operation::Pipeline {
+        return None;
+    }
+    let mut fields = codeana_application::query_input_fields(operation)?;
+    fields.retain(|field| STAGE_FIELDS.contains(field));
+    fields.push("from");
+    Some(fields)
 }
 
-pub fn parse(text: &str) -> Result<Vec<Stage>> {
+pub fn stage_options(operation: Operation) -> Option<String> {
+    Some(
+        stage_fields(operation)?
+            .into_iter()
+            .filter(|&field| field != "selector")
+            .map(|field| format!("--{}", field.replace('_', "-")))
+            .collect::<Vec<_>>()
+            .join(", "),
+    )
+}
+
+pub fn read(path: &Path) -> Result<(Vec<Stage>, Vec<usize>)> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_SPEC_BYTES + 1).read_to_end(&mut bytes))
+        .with_context(|| format!("read pipeline file {}", path.display()))?;
+    ensure!(
+        bytes.len() as u64 <= MAX_SPEC_BYTES,
+        DomainError::new(ErrorCode::PipelineSpecBudget, "maximum 1 MiB")
+    );
+    parse(std::str::from_utf8(&bytes).context("pipeline file must be UTF-8")?)
+}
+
+fn parse(text: &str) -> Result<(Vec<Stage>, Vec<usize>)> {
     let mut stages = Vec::new();
+    let mut lines = Vec::new();
     for (index, line) in text.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let words = words(line).map_err(|e| anyhow::anyhow!("pipeline line {}: {e}", index + 1))?;
-        let operation: codeana_model::Operation = words[0].parse()?;
+        let name = line.split_whitespace().next().unwrap_or_default();
+        let location = || format!("pipeline line {} ({name})", index + 1);
         ensure!(
-            operation != codeana_model::Operation::Pipeline
-                && codeana_application::query_input_fields(operation).is_some(),
+            stages.len() < 16,
             DomainError::new(
-                ErrorCode::UnsupportedOperation,
-                "pipeline accepts non-nested core queries only"
+                ErrorCode::PipelineStageBudget,
+                format!("{}: maximum 16 stages", location())
             )
         );
-        let command = super::QueryArgs::augment_args(clap::Command::new(operation.as_str())).arg(
-            clap::Arg::new("from")
-                .long("from")
-                .value_parser(["entity", "caller", "callee", "target", "parent", "site"])
-                .default_value("entity"),
-        );
-        let matches = command.try_get_matches_from(words.iter())?;
-        for field in super::command_contract::explicit(&matches) {
-            ensure!(
-                [
-                    "selector",
-                    "direction",
-                    "relation",
-                    "unique",
-                    "meta",
-                    "instantiability",
-                    "transitive",
-                    "algorithm",
-                    "analysis_world",
-                    "depth",
-                    "from"
-                ]
-                .contains(&field.as_str()),
-                DomainError::new(
-                    ErrorCode::InvalidArgument,
-                    format!(
-                        "pipeline line {}: {field} belongs on the outer request or is not supported by a stage",
-                        index + 1
-                    )
-                )
-            );
-            if field != "from" {
-                ensure!(
-                    codeana_application::query_input_fields(operation)
-                        .unwrap()
-                        .contains(&field.as_str()),
-                    DomainError::new(
-                        ErrorCode::InvalidArgument,
-                        format!(
-                            "pipeline line {}: {field} is not valid for {operation}",
-                            index + 1
-                        )
-                    )
-                );
-            }
-        }
-        let from = matches.get_one::<String>("from").unwrap();
-        let endpoint = if from == "entity" {
-            codeana_model::Endpoint::Entity
-        } else {
-            from.parse()?
-        };
-        let a = super::QueryArgs::from_arg_matches(&matches)?;
-        stages.push(Stage {
-            operation,
-            selector: a.selector,
-            direction: a
-                .direction
-                .unwrap_or_else(|| {
-                    if operation == codeana_model::Operation::References {
-                        "in"
-                    } else {
-                        "out"
-                    }
-                    .into()
-                })
-                .parse()?,
-            relation: a.relation,
-            unique: a.unique,
-            meta: a.meta,
-            instantiability: a.instantiability.parse()?,
-            transitive: a.transitive,
-            algorithm: a.algorithm.parse()?,
-            analysis_world: a.analysis_world.parse()?,
-            depth: a.depth,
-            endpoint,
-        });
-        ensure!(
-            stages.len() <= 16,
-            DomainError::new(ErrorCode::PipelineStageBudget, "maximum 16 stages")
-        );
+        stages.push(parse_stage(line).with_context(location)?);
+        lines.push(index + 1);
     }
     ensure!(
         !stages.is_empty(),
         DomainError::new(ErrorCode::PipelineRequired, "at least one stage")
     );
-    Ok(stages)
+    Ok((stages, lines))
+}
+
+pub fn diagnostic(error: &anyhow::Error, request: &Request, lines: &[usize]) -> String {
+    if let Some(&codeana_application::PipelineStageIndex(index)) = error.downcast_ref()
+        && let Some((&line, stage)) = lines.get(index).zip(request.stages.get(index))
+    {
+        let causes = error
+            .chain()
+            .skip(1)
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join(": ");
+        return format!("pipeline line {line} ({}): {causes}", stage.operation);
+    }
+    format!("{error:#}")
+}
+
+fn parse_stage(line: &str) -> Result<Stage> {
+    let words = words(line)?;
+    let operation: Operation = words[0].parse()?;
+    let fields = stage_fields(operation).context(DomainError::new(
+        ErrorCode::UnsupportedOperation,
+        "pipeline accepts non-nested core queries only",
+    ))?;
+    let mut command = super::QueryArgs::augment_args(
+        clap::Command::new(operation.as_str()).disable_help_flag(true),
+    )
+    .arg(
+        clap::Arg::new("from")
+            .long("from")
+            .value_parser(["entity", "caller", "callee", "target", "parent", "site"])
+            .default_value("entity"),
+    );
+    let matches = command.try_get_matches_from_mut(words.iter())?;
+    for field in super::command_contract::explicit(&matches) {
+        if !fields.contains(&field.as_str()) {
+            let flag = command
+                .get_arguments()
+                .find(|arg| arg.get_id().as_str() == field)
+                .and_then(clap::Arg::get_long)
+                .unwrap_or(&field);
+            let scope = if super::command_contract::fields("pipeline")
+                .is_some_and(|outer| outer.contains(&field.as_str()))
+            {
+                "belongs on the outer pipeline command"
+            } else {
+                "is not supported by this stage"
+            };
+            return Err(
+                DomainError::new(ErrorCode::InvalidArgument, format!("--{flag} {scope}")).into(),
+            );
+        }
+    }
+    let from = matches.get_one::<String>("from").expect("stage endpoint");
+    let a = super::QueryArgs::from_arg_matches(&matches)?;
+    let default_direction = if operation == Operation::References {
+        "in"
+    } else {
+        "out"
+    };
+    Ok(Stage {
+        operation,
+        selector: a.selector,
+        direction: a
+            .direction
+            .as_deref()
+            .unwrap_or(default_direction)
+            .parse()?,
+        relation: a.relation,
+        unique: a.unique,
+        meta: a.meta,
+        instantiability: a.instantiability.parse()?,
+        transitive: a.transitive,
+        algorithm: a.algorithm.parse()?,
+        analysis_world: a.analysis_world.parse()?,
+        depth: a.depth,
+        endpoint: if from == "entity" {
+            codeana_model::Endpoint::Entity
+        } else {
+            from.parse()?
+        },
+    })
 }
 
 fn words(line: &str) -> Result<Vec<String>> {
@@ -183,8 +224,9 @@ mod tests {
     use super::*;
     #[test]
     fn selector_hash_and_typed_endpoints_survive_text_parsing() {
-        let stages = parse("search-code 'greet'\nsource --from entity\n").unwrap();
+        let (stages, lines) = parse("search-code 'greet'\n\nsource --from entity\n").unwrap();
         assert_eq!(stages.len(), 2);
+        assert_eq!(lines, [1, 3]);
         assert_eq!(
             words("source 'p.Service#greet(java.lang.String)'").unwrap()[1],
             "p.Service#greet(java.lang.String)"

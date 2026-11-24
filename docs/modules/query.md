@@ -27,7 +27,7 @@ C1 的共享内核位于 `crates/comment-search`，固定 jieba-rs 0.11.0、内�
 
 resolve、源码、注释检索和已记录关系的遍历继续使用公共事实与窄读端口，不要求 Java 策略。Rust 旧派发误入 Java CHA 是单独修正的既有缺陷，不能把该行为变化说成纯文件移动。公共层继续负责批量读取、预算、分页与证据传播；查询不调用编译器补结果。
 
-工作区查询只在实际读取的图已确认落后时显示 `stale`。JSON 在 `delivery.context.stale` 提供该标记，批次在顶层给一次，续页继承原首屏。文本过期空结果仅说明当前索引中无匹配。若刚编辑过相关文件，或看到 `stale`，用读文件、`rg` 或 `search-text` 核对当前工作区。需要完整的语义关系时刷新后再查。历史快照和实时文本搜索各有明确的输入范围。
+`stale` 确认实际读取的图与工作区输入有差异，变更范围未知。标记省略表示目前没有已确认的过期信号。过期图上的空匹配仅说明当前索引中无匹配。理解当前实现时读工作区的完整声明，用 `rg` 或 `search-text` 定位。判断变更范围时，即使省略 `stale`，也要核对 Git 状态、两类 diff、项目扫描范围和 prepared 输入。验证当前调用、引用或实现关系时，用本次索引 `published` 或 `unchanged` 回执的 revision 守卫重查。`unchanged` 后核对同一 revision 已省略标记。字段位置和续页行为见 [公共契约](../contracts.md#6-输出证据与历史)，具体取证步骤见 [code-ana skill](../skills/code-ana/SKILL.md)。
 
 已绑定图库的默认文本回执在头部显示一次 `revision`。跨命令组合证据时，把首条响应的版本传给后续的 `--revision`。发生 `REVISION_CHANGED` 时，响应给出期望和当前活动版本，重新执行有依赖的查询。一个批次或 pipeline 可以直接固定所有查询的版本。见 [设计原则](../principles.md#已发布证据版本与新鲜度)。
 
@@ -119,6 +119,15 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 ## 4. pipeline 与证据
 
+把下面两行保存到 `query.txt`。
+
+```text
+resolve main --unique
+source --from entity
+```
+
+用 `codeana-cli pipeline query.txt` 执行。查询帮助的 `Stage options` 列出阶段可用选项。把 `--revision`、范围、trace 的 `--target` 和交付限额写在外层命令。下一页使用 `codeana-cli pipeline --cursor CURSOR`。它继承原请求和冻结记录，继续使用原版本。
+
 ```text
 search-code ---- entity ----> resolve ---- entity ----> source
    缺口 A                        缺口 B                    读取成功
@@ -137,7 +146,7 @@ calls -------- call_relation -> resolve       导航到另一端方法
 | 证据传播 | 空阶段仍传播上游缺口，source inspect 不修复导航 |
 | 稳定排序 | 使用公共身份与明确位置排序，不依赖 rowid / hash map 遍历顺序 |
 | 部分输出 | returned 只计实际完整输出；元数据超预算返回明确的本项目错误 |
-| 续页 | query/stage/subject/page 身份与 replacement 语义由本项目契约冻结 |
+| 续页 | 仅从 cursor 读取原请求和冻结记录。原 pipeline 文件可移除 |
 
 非流式结果使用 `Record::query_cmp` 比较各记录族的业务键，不使用展示 JSON 排序。具体键和历史页 `order_policy` 兼容见 [公共契约](../contracts.md#6-输出证据与历史)。实体身份与 world 使用不同 newtype；producer 未知状态原样保留，不按未知字符串猜测已解析。
 
@@ -151,6 +160,8 @@ calls -------- call_relation -> resolve       导航到另一端方法
 | 上游解析缺口，下游 source 完整 | 上游限制仍存在 |
 | 发布发生在两个 stage 之间 | 整条 pipeline 保持原 revision |
 | 阶段/源码/输出预算耗尽 | 分别记录计算、枚举、输出边界，不混成一个 truncated |
+| 阶段参数错误 | stderr 给物理行号、操作和涉及的选项，退出 2 |
+| 调用关系翻页 | 每页重建 caller 和文件头，保留完整关系及现场，按最终编码计量 |
 | Java 派发回放 | 按 Java fixture 的预期候选、proof、开放世界和预算行为断言 |
 | 外部目标无源码 / 未展开宏 | 返回具体不可用原因，不报告完整空结果 |
 
@@ -212,9 +223,9 @@ prepared 输入降为 files_only 时，纯注释查询也必须披露 `comment_i
 
 ## CLI 投影 v2
 
-查询输入字段契约由本 crate 声明，应用输入契约将其与执行/交付参数组合；CLI help 与本地拒绝使用同一字段集合。pipeline 文件改为每行一个文本阶段，内部 Stage 仍类型化。
+查询模块声明输入字段，应用组合执行和交付参数。CLI 将可写入类型化 Stage 的字段与各操作的查询字段取交集，同一结果用于帮助和本地校验。帮助按 Query、Scope and version、Delivery 和 Execution 展示选项，Git 核对和刷新指导见 [code-ana Skill](../skills/code-ana/SKILL.md)。
 
-调用关系批量补充现场的源码范围，现场 ID/次数保留；call-sites 附带同 world 的既有绑定事实，未知不猜目标，不额外执行 CHA。原文按 UTF-8 边界分块，公开范围为 UTF-16 行列，text 合并连续块，不逐行加编号。预算考虑控制字符的 JSON 转义上界，最终页仍由所选编码器精确计量。分页本身不再将 enumeration 改成 false。
+查询批量补充调用现场的源码范围。`calls` 和返回调用关系的 pipeline 在 text 页中为连续且同 caller、同文件的关系共享文件头。混合文件或位置缺失时按关系展开。现场 ID、次序、次数、坐标和递归标记随记录保留。call-sites 附带同 world 的既有绑定事实，未知不猜目标，不额外执行 CHA。原文按 UTF-8 边界分块，公开范围为 UTF-16 行列，text 合并连续块。最终编码计量完整页，每条关系整体交付，过大的单条关系可用 call-sites 查询现场。枚举状态随原始计算结果冻结。
 
 
 `source` 在一次读取中完成原文哈希校验、位置换算和片段输出。当前工作区先校验路径边界，历史 revision、快照和批次读取冻结源码。单次查询或单个批次分支可复用最近一份已校验源码及位置表，原文缓存最多 8 MiB。旧 revision 的位置检查点缺失或损坏时，查询按预算扫描原文。命中缓存也要检查来源和取消状态，并为位置查找和输出计费。

@@ -12,6 +12,7 @@ mod language_policy;
 mod navigation;
 mod overview;
 mod pipeline;
+pub use pipeline::PipelineStageIndex;
 mod source;
 mod text;
 use codeana_model::QueryRequest as Request;
@@ -256,105 +257,8 @@ fn preflight_query(request: &Request) -> Result<()> {
                 && request.direction == codeana_model::Direction::Both),
         codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidDirection, "")
     );
-    if request.operation == codeana_model::Operation::Pipeline {
-        ensure!(
-            !request.stages.is_empty(),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::PipelineRequired, "")
-        );
-        let mut ty = StageRecordType::Start;
-        for (i, s) in request.stages.iter().enumerate() {
-            dispatch::options(s.operation, s.algorithm, s.analysis_world)?;
-            hierarchy_options(s.operation, s.instantiability, s.transitive)?;
-            ensure!(
-                !s.meta || s.operation == codeana_model::Operation::Annotations,
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::MetaRequiresAnnotations,
-                    ""
-                )
-            );
-            ensure!(
-                s.direction.is_empty()
-                    || matches!(s.direction.as_str(), "in" | "out")
-                    || (s.operation == codeana_model::Operation::Overview
-                        && s.direction == codeana_model::Direction::Both),
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::InvalidStageDirection,
-                    ""
-                )
-            );
-            if s.operation == codeana_model::Operation::References && !s.relation.is_empty() {
-                let selected = overview_relations(&s.relation)?;
-                ensure!(
-                    selected
-                        .iter()
-                        .all(|r| !matches!(r.as_str(), "calls" | "extends" | "implements")),
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::ReferenceRelationInvalid,
-                        ""
-                    )
-                );
-            }
-            ensure!(
-                s.depth <= 32,
-                codeana_model::DomainError::new(codeana_model::ErrorCode::DepthBudget, "")
-            );
-            ensure!(
-                OPERATIONS.contains(&s.operation.as_str())
-                    && s.operation != codeana_model::Operation::Pipeline,
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::UnsupportedStage,
-                    format!("{}", s.operation)
-                )
-            );
-            if i > 0 {
-                ensure!(
-                    !matches!(
-                        s.operation.as_str(),
-                        "search-code" | "search-comments" | "overview" | "search-text"
-                    ),
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::PipelineStageDoesNotConsumeInput,
-                        ""
-                    )
-                );
-                ensure!(
-                    matches!(ty, StageRecordType::Entity | StageRecordType::Site)
-                        || (ty == StageRecordType::Edge && !s.endpoint.is_empty()),
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::PipelineTypeMismatch,
-                        format!("{ty} -> {}", s.operation)
-                    )
-                );
-                ensure!(
-                    s.selector.is_empty(),
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::PipelineSelectorOverridesInput,
-                        ""
-                    )
-                );
-            }
-            ensure!(
-                s.endpoint.is_empty()
-                    || (i > 0
-                        && matches!(ty, StageRecordType::Edge | StageRecordType::Site)
-                        && matches!(
-                            s.endpoint.as_str(),
-                            "caller" | "callee" | "parent" | "target" | "site"
-                        )),
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::PipelineInvalidEndpoint,
-                    ""
-                )
-            );
-            ty = match s.operation.as_str() {
-                "source" | "search-text" => StageRecordType::Text,
-                "calls" | "type-relations" | "callable-relations" | "trace" => {
-                    StageRecordType::Edge
-                }
-                "call-sites" | "references" => StageRecordType::Site,
-                _ => StageRecordType::Entity,
-            };
-        }
+    if request.operation == Operation::Pipeline {
+        pipeline::preflight(request)?;
     }
     Ok(())
 }
