@@ -133,7 +133,7 @@ def java_violations(path, source):
     failures = []
     if '/analysis-core/src/main/java/' in '/'+str(path):
         if re.search(r'\b(?:com\.sun\.(?:tools\.javac|source)|jdk\.internal|javax\.lang\.model|javax\.tools)\.', code):
-            failures.append('compiler types belong only in the Java 8 worker source set')
+            failures.append('compiler types belong only in the versioned javac worker source set')
         if re.search(r'\bcom\.anatomist\.framework\.lombok\.', code):
             failures.append('core cannot depend on a framework implementation')
     if '/src/main/java/' in '/'+str(path) and re.search(r'\bcom\.github\.javaparser\.', code):
@@ -259,13 +259,15 @@ def check(root):
             failures.append(f'Java backend is javac only: {pom.relative_to(root)}')
     pom = ET.parse(java/'analysis-core/pom.xml').getroot()
     workers=[node for node in pom.iter() if node.tag.split('}')[-1]=='javac' and node.get('srcdir','').endswith('/src/worker/java')]
-    for release, property_name in [('8', 'java8.home'), ('17', 'java17.home')]:
+    releases = ('8', '17', '25')
+    for release in releases:
+        property_name = f'java{release}.home'
         selected = [node for node in workers if node.get('source') == release and node.get('target') == release
                     and '${' + property_name + '}/bin/javac' == node.get('executable')]
         if len(selected) != 1:
             failures.append(f'Compiler worker must be separately compiled by Java {release}')
-    if len(workers) != 2:
-        failures.append('Exactly two versioned compiler workers are required')
+    if len(workers) != len(releases):
+        failures.append('Exactly three versioned compiler workers are required')
     dependencies = {name:maven_dependencies(java/name/'pom.xml') for name in ['analysis-core','framework-lombok','framework-spring','framework-sofa','java-bridge']}
     for name in ['framework-lombok','framework-spring','framework-sofa']:
         if 'analysis-core' not in dependencies[name] or 'java-bridge' in dependencies[name]:

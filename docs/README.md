@@ -15,6 +15,7 @@
 | [配置](configuration.md) | 显式语言、外部 Maven metadata、预算和优先级 |
 | [统一输入准备](modules/inputs.md) | index --prepare、多独立工作区、Python 环境、降级和全局报告 |
 | [Java fixture](examples/java-fixture-config.toml) / [用户配置](examples/user-config.toml) | 目标 Java 8 与本机工具链；使用前替换真实路径 |
+| [本仓 dogfood 配置](examples/codeana-dogfood.toml) | Rust 双工作区、Python 脚本、Java 25 Maven 适配器的联合索引 |
 | [完整配置 schema 示例](config.toml) | 混合语言请求形状；Rust 需外部导出的冻结输入 |
 | [CLI / daemon](modules/runtime.md) / [索引](modules/indexing.md) | 任务、调度、冻结输入和增量 |
 | [Java worker](modules/java-worker.md) / [Rust worker](modules/rust-worker.md) | Java 与 Rust 分析链路、能力限制 |

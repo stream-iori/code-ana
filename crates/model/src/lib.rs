@@ -54,8 +54,19 @@ pub const VERSION: u32 = 7;
 pub const GRAPH_SCHEMA_VERSION: u32 = 37;
 pub const GRAPH_SEMANTICS_VERSION: u32 = 29;
 pub const WORKER_PROTOCOL_VERSION: u32 = 25;
-pub const JAVA_ANALYSIS_VERSION: u32 = 13;
+pub const JAVA_ANALYSIS_VERSION: u32 = 14;
+pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
+    (8, "compiler-bridge.jar"),
+    (17, "compiler-bridge17.jar"),
+    (25, "compiler-bridge25.jar"),
+];
 pub const DAEMON_PROTOCOL_VERSION: u32 = 11;
+
+pub fn java_compiler_bridge(release: u32) -> Option<&'static str> {
+    JAVA_COMPILER_BRIDGES
+        .iter()
+        .find_map(|&(target, name)| (target == release).then_some(name))
+}
 
 pub fn worktree_target(project: &str, checkout: &str) -> String {
     key("target", &[project, checkout])

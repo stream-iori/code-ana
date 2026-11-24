@@ -14,6 +14,8 @@ mod views;
 use java::capture_java_metadata;
 pub use views::{FrozenUnitView, ObservationSet};
 
+const PRUNED_DIRECTORIES: &[&str] = &[".git", "target", "node_modules", ".code-ana"];
+
 fn git(root: &Path, args: &[&str]) -> Option<String> {
     use std::io::Read;
     let mut child = std::process::Command::new("git")
@@ -42,6 +44,41 @@ fn git(root: &Path, args: &[&str]) -> Option<String> {
             .trim_end_matches('\n')
             .to_owned()
     })
+}
+
+fn ignored_workspace_paths(root: &Path) -> Result<BTreeSet<String>> {
+    // Enumerate only paths the workspace walk can see. Large ignored build
+    // trees must not consume the bounded Git output before the walk starts.
+    let exclusions = PRUNED_DIRECTORIES
+        .iter()
+        .flat_map(|name| {
+            [
+                format!(":(exclude,glob)**/{name}"),
+                format!(":(exclude,glob)**/{name}/**"),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let mut args = vec![
+        "ls-files",
+        "--others",
+        "--ignored",
+        "--exclude-standard",
+        "-z",
+        "--",
+        ".",
+    ];
+    args.extend(exclusions.iter().map(String::as_str));
+    let output = git(root, &args);
+    let in_git = git(root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
+    ensure!(
+        !in_git || output.is_some(),
+        DomainError::new(ErrorCode::GitIgnoredEnumerationFailed, "")
+    );
+    Ok(output
+        .unwrap_or_default()
+        .split_terminator('\0')
+        .map(str::to_owned)
+        .collect())
 }
 pub fn identity(root: &Path) -> (String, String) {
     let checkout = key("checkout", &[&root.to_string_lossy()]);
@@ -184,7 +221,7 @@ pub fn git_staging_policy(config: &Path) -> Result<(u64, impl Fn(&str) -> bool +
     Ok((budget, move |path: &str| {
         !path
             .split('/')
-            .any(|part| matches!(part, ".git" | "target" | "node_modules" | ".code-ana"))
+            .any(|part| PRUNED_DIRECTORIES.contains(&part))
             && includes.is_match(path)
             && !excludes.is_match(path)
             && !text_only.is_match(path)
@@ -217,26 +254,7 @@ fn capture_workspace(
     let ignored: BTreeSet<String> = if policy.historical {
         BTreeSet::new()
     } else {
-        let ignored_output = git(
-            root,
-            &[
-                "ls-files",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "-z",
-            ],
-        );
-        let in_git = git(root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
-        ensure!(
-            !in_git || ignored_output.is_some(),
-            DomainError::new(ErrorCode::GitIgnoredEnumerationFailed, "")
-        );
-        ignored_output
-            .unwrap_or_default()
-            .split('\0')
-            .map(str::to_owned)
-            .collect()
+        ignored_workspace_paths(root)?
     };
     let include_ignored = glob(&c.versions.capture.include_ignored)?;
     for entry in walkdir::WalkDir::new(root)
@@ -244,10 +262,9 @@ fn capture_workspace(
         .into_iter()
         .filter_entry(|e| {
             e.depth() == 0
-                || !matches!(
-                    e.file_name().to_str(),
-                    Some(".git" | "target" | "node_modules" | ".code-ana")
-                )
+                || e.file_name()
+                    .to_str()
+                    .is_none_or(|name| !PRUNED_DIRECTORIES.contains(&name))
         })
     {
         if let Some(b) = policy.budget {
@@ -711,4 +728,46 @@ pub fn require_java(c: &Capture) -> Result<()> {
         )
     );
     Ok(())
+}
+
+#[cfg(test)]
+mod workspace_ignores_tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    fn git_ignored_listing_excludes_pruned_paths_and_retains_other_ignores() -> Result<()> {
+        let checkout = tempfile::tempdir()?;
+        let root = checkout.path();
+        ensure!(
+            std::process::Command::new("git")
+                .args(["init", "--quiet"])
+                .current_dir(root)
+                .status()?
+                .success()
+        );
+        let ignored = [
+            "target/build.rs",
+            "nested/target/build.rs",
+            "nested/node_modules/dependency.js",
+            "nested/.code-ana/config.toml",
+            "nested/build/cache.rs",
+            "nested/target-probe.rs",
+        ];
+        fs::write(root.join(".gitignore"), ignored.join("\n"))?;
+        for path in ignored {
+            let path = root.join(path);
+            fs::create_dir_all(path.parent().unwrap())?;
+            fs::write(path, "")?;
+        }
+        let listed = ignored_workspace_paths(root)?;
+        assert_eq!(
+            listed,
+            BTreeSet::from([
+                "nested/build/cache.rs".to_owned(),
+                "nested/target-probe.rs".to_owned(),
+            ])
+        );
+        Ok(())
+    }
 }

@@ -84,6 +84,8 @@ class CliContract(MockProductHarness):
             (b'references main --relation extends\n', (b'line 1 (references)', b'--relation')),
             (b'calls main\n\nsource\n', (b'line 3 (source)', b'--from')),
             (b'resolve main\nsource --from site\n', (b'line 2 (source)', b'--from')),
+            (b'overview\nsource\n', (b'line 2 (source)', b'no navigable endpoints')),
+            (b'trace main\nsource --from site\n', (b'line 2 (source)', b'--from site')),
             (b'resolve main\n\ntrace\n', (b'line 3 (trace)', b'--target', b'outer')),
             (b'source\n', (b'line 1 (source)', b'selector')),
             (b"source 'unclosed\n", (b'line 1 (source)', b'unterminated')),
@@ -95,7 +97,8 @@ class CliContract(MockProductHarness):
         ]:
             with self.subTest(diagnostics=diagnostics):
                 spec.write_bytes(contents)
-                result = subprocess.run(command + [str(spec)], capture_output=True, timeout=5)
+                options = ['--target', 'greet'] if contents.startswith(b'trace main\n') else []
+                result = subprocess.run(command + [str(spec), *options], capture_output=True, timeout=5)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, b'')
                 for fragment in diagnostics:
@@ -375,6 +378,9 @@ class CliContract(MockProductHarness):
         path.write_text('resolve main\ntrace --from entity\n')
         rows, _ = self.cli('pipeline', path, '--target', 'greet')
         self.assertEqual(rows[0]['nodes'], ['main', 'greet'])
+        path.write_text('trace main\nsource --from callee\n')
+        source, _ = self.cli('pipeline', path, '--revision', revision, '--target', 'greet')
+        self.assertIn('greet', source[0]['text'])
         path.write_text('resolve main --unique\nsource --from entity\n')
         source, _ = self.cli('pipeline', path, '--revision', revision)
         self.assertIn('greet', source[0]['text'])

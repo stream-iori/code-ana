@@ -571,170 +571,21 @@ impl Store {
             );
             started = std::time::Instant::now();
             drop(stage);
-            db.execute(
-                "ATTACH DATABASE ? AS staged",
-                [stage_path.to_string_lossy().as_ref()],
+            promote_staged(
+                &db,
+                &stage_path,
+                &revision,
+                header,
+                dropped,
+                context,
+                &check,
             )?;
-            db.execute_batch("PRAGMA staged.cache_size=-1024; BEGIN IMMEDIATE")?;
-            let affected = if baseline.is_some() {
-                Some(
-                    header
-                        .replacements
-                        .iter()
-                        .map(|o| o.id.clone())
-                        .collect::<BTreeSet<_>>(),
-                )
-            } else {
-                None
-            };
-            let structures = if baseline.is_none() {
-                graph_store::suspend_bulk(&db)?
-            } else {
-                Vec::new()
-            };
-            if affected.is_some() {
-                replace_affected(&db, &header.replacements)?;
-            }
-            graph_store::unit_metadata::replace_active(&db)?;
-            graph_store::promote_with_context(&db, context)?;
-            crate::graph_comments::promote(&db, &revision.manifest, context, &check)?;
-            db.execute(
-                "INSERT OR REPLACE INTO project_meta VALUES('schema_version',?)",
-                [graph_store::SOURCE_SCHEMA_VERSION.to_string()],
-            )?;
-            graph_calls::rebuild(&db, affected.as_ref(), &check, context)?;
-            rebuild_wiring(&db, &check, context)?;
-            if baseline.is_none() {
-                graph_store::restore_bulk(&db, &structures, &check)?;
-            }
-            rebuild_dependencies(&db, &check, context)?;
-            crate::graph_compact::seal(&db, &check, context)?;
-            db.execute(
-                "INSERT OR REPLACE INTO project_meta VALUES('codeana.revision',?)",
-                [&revision.id],
-            )?;
-            db.execute(
-                "INSERT OR REPLACE INTO project_meta VALUES('codeana.profile',?)",
-                [&revision.profile],
-            )?;
-            db.execute(
-                "INSERT OR REPLACE INTO project_meta VALUES('codeana.dropped_dangling',?)",
-                [dropped.to_string()],
-            )?;
-            db.execute_batch("COMMIT;DETACH DATABASE staged;").context(
-                codeana_model::DomainError::new(codeana_model::ErrorCode::GraphPromotionDetach, ""),
-            )?;
-            std::fs::remove_file(stage_path)?;
             phase_ms.insert(
                 "promotion_calls_wiring".into(),
                 started.elapsed().as_millis() as u64,
             );
             started = std::time::Instant::now();
-            check()?;
-            let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
-            ensure!(
-                integrity == "ok",
-                codeana_model::DomainError::new(codeana_model::ErrorCode::CorruptCandidate, "")
-            );
-            ensure!(
-                !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
-                codeana_model::DomainError::new(codeana_model::ErrorCode::GraphForeignKeyCheck, "")
-            );
-            db.execute(
-                "INSERT INTO node_names(node_names) VALUES('integrity-check')",
-                [],
-            )?;
-            db.execute(
-                "INSERT INTO comment_terms(comment_terms,rank) VALUES('integrity-check',1)",
-                [],
-            )?;
-            let mut summary = StagedSummary {
-                evidence: Evidence::complete(),
-                ..Default::default()
-            };
-            for table in [
-                "nodes",
-                "edges",
-                "call_sites",
-                "call_site_targets",
-                "annotations",
-                "annotation_meta_owned",
-                "comments",
-                "comment_links",
-            ] {
-                let count: i64 =
-                    db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
-                summary.counts.insert(table.into(), count as u64);
-                summary.fact_count += count as u64;
-            }
-            let counts = crate::graph_query::overview_counts(&db)?;
-            db.execute(
-                "INSERT OR REPLACE INTO project_meta VALUES('codeana.overview_counts',?)",
-                [serde_json::to_string(&counts)?],
-            )?;
-            let incomplete: i64 = db.query_row(
-                "SELECT count(DISTINCT source_file) FROM analysis_coverage WHERE status<>'complete' AND coalesce(source_file,'') NOT IN ('','*')",
-                [],
-                |r| r.get(0),
-            )?;
-            if incomplete > 0 {
-                summary.evidence.semantic = false;
-                summary
-                    .evidence
-                    .reasons
-                    .push(format!("coverage:partial_files:{incomplete}"));
-            }
-            let incomplete_contexts: i64 = db.query_row(
-                "SELECT count(*) FROM (SELECT DISTINCT module,scope,language,provider_id,world FROM analysis_coverage WHERE status<>'complete' AND coalesce(source_file,'') IN ('','*'))",
-                [], |r| r.get(0))?;
-            if incomplete_contexts > 0 {
-                summary.evidence.semantic = false;
-                summary
-                    .evidence
-                    .reasons
-                    .push(format!("coverage:partial_contexts:{incomplete_contexts}"));
-            }
-            summary.analysis_mode = db
-                .query_row(
-                    "SELECT value FROM project_meta WHERE key='analysis_mode'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            summary.classpath_status = db
-                .query_row(
-                    "SELECT value FROM project_meta WHERE key='classpath_status'",
-                    [],
-                    |r| r.get(0),
-                )
-                .optional()?;
-            let fallback: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM project_meta WHERE key='dependency_mode' AND value='source_only_fallback')", [], |r| r.get(0))?;
-            if fallback {
-                summary.evidence.semantic = false;
-                summary
-                    .evidence
-                    .reasons
-                    .push("CLASSPATH_UNAVAILABLE".into());
-            }
-            summary.diagnostic_rows =
-                db.query_row("SELECT count(*) FROM index_diagnostics", [], |r| {
-                    r.get::<_, i64>(0)
-                })? as u64;
-            summary.diagnostic_total = db.query_row(
-                "SELECT coalesce(sum(occurrence_count),0) FROM index_diagnostics",
-                [],
-                |r| r.get::<_, i64>(0),
-            )? as u64;
-            summary.diagnostic_groups = db
-                .prepare("SELECT code,sum(occurrence_count) FROM index_diagnostics GROUP BY code ORDER BY sum(occurrence_count) DESC,code LIMIT 20")?
-                .query_map([], |r| { crate::sql_budget::row(context, r)?; Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)) })?
-                .collect::<rusqlite::Result<_>>()?;
-            let group_count = db.query_row(
-                "SELECT count(DISTINCT code) FROM index_diagnostics",
-                [],
-                |r| r.get::<_, i64>(0),
-            )? as u64;
-            summary.diagnostic_groups_omitted = group_count.saturating_sub(20);
+            let mut summary = verify_candidate(&db, context, &check)?;
             phase_ms.insert(
                 "graph_integrity_summary".into(),
                 started.elapsed().as_millis() as u64,
@@ -783,6 +634,187 @@ impl Store {
         })();
         scope.result(result)
     }
+}
+
+fn promote_staged(
+    db: &Connection,
+    stage_path: &Path,
+    revision: &Revision,
+    header: &AnalysisHeader,
+    dropped: u64,
+    context: Option<&GraphStagingContext>,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    let incremental = header.mode == AnalysisMode::Delta;
+    db.execute(
+        "ATTACH DATABASE ? AS staged",
+        [stage_path.to_string_lossy().as_ref()],
+    )?;
+    db.execute_batch("PRAGMA staged.cache_size=-1024; BEGIN IMMEDIATE")?;
+    let affected = if incremental {
+        Some(
+            header
+                .replacements
+                .iter()
+                .map(|o| o.id.clone())
+                .collect::<BTreeSet<_>>(),
+        )
+    } else {
+        None
+    };
+    let structures = if !incremental {
+        graph_store::suspend_bulk(db)?
+    } else {
+        Vec::new()
+    };
+    if affected.is_some() {
+        replace_affected(db, &header.replacements)?;
+    }
+    graph_store::unit_metadata::replace_active(db)?;
+    graph_store::promote_with_context(db, context)?;
+    crate::graph_comments::promote(db, &revision.manifest, context, check)?;
+    db.execute(
+        "INSERT OR REPLACE INTO project_meta VALUES('schema_version',?)",
+        [graph_store::SOURCE_SCHEMA_VERSION.to_string()],
+    )?;
+    graph_calls::rebuild(db, affected.as_ref(), check, context)?;
+    rebuild_wiring(db, check, context)?;
+    if !incremental {
+        graph_store::restore_bulk(db, &structures, check)?;
+    }
+    rebuild_dependencies(db, check, context)?;
+    crate::graph_compact::seal(db, check, context)?;
+    db.execute(
+        "INSERT OR REPLACE INTO project_meta VALUES('codeana.revision',?)",
+        [&revision.id],
+    )?;
+    db.execute(
+        "INSERT OR REPLACE INTO project_meta VALUES('codeana.profile',?)",
+        [&revision.profile],
+    )?;
+    db.execute(
+        "INSERT OR REPLACE INTO project_meta VALUES('codeana.dropped_dangling',?)",
+        [dropped.to_string()],
+    )?;
+    db.execute_batch("COMMIT;DETACH DATABASE staged;")
+        .context(codeana_model::DomainError::new(
+            codeana_model::ErrorCode::GraphPromotionDetach,
+            "",
+        ))?;
+    std::fs::remove_file(stage_path)?;
+    Ok(())
+}
+
+fn verify_candidate(
+    db: &Connection,
+    context: Option<&GraphStagingContext>,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<StagedSummary> {
+    check()?;
+    let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
+    ensure!(
+        integrity == "ok",
+        codeana_model::DomainError::new(codeana_model::ErrorCode::CorruptCandidate, "")
+    );
+    ensure!(
+        !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
+        codeana_model::DomainError::new(codeana_model::ErrorCode::GraphForeignKeyCheck, "")
+    );
+    db.execute(
+        "INSERT INTO node_names(node_names) VALUES('integrity-check')",
+        [],
+    )?;
+    db.execute(
+        "INSERT INTO comment_terms(comment_terms,rank) VALUES('integrity-check',1)",
+        [],
+    )?;
+    let mut summary = StagedSummary {
+        evidence: Evidence::complete(),
+        ..Default::default()
+    };
+    for table in [
+        "nodes",
+        "edges",
+        "call_sites",
+        "call_site_targets",
+        "annotations",
+        "annotation_meta_owned",
+        "comments",
+        "comment_links",
+    ] {
+        let count: i64 =
+            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+        summary.counts.insert(table.into(), count as u64);
+        summary.fact_count += count as u64;
+    }
+    let counts = crate::graph_query::overview_counts(db)?;
+    db.execute(
+        "INSERT OR REPLACE INTO project_meta VALUES('codeana.overview_counts',?)",
+        [serde_json::to_string(&counts)?],
+    )?;
+    let incomplete: i64 = db.query_row(
+        "SELECT count(DISTINCT source_file) FROM analysis_coverage WHERE status<>'complete' AND coalesce(source_file,'') NOT IN ('','*')",
+        [],
+        |r| r.get(0),
+    )?;
+    if incomplete > 0 {
+        summary.evidence.semantic = false;
+        summary
+            .evidence
+            .reasons
+            .push(format!("coverage:partial_files:{incomplete}"));
+    }
+    let incomplete_contexts: i64 = db.query_row(
+        "SELECT count(*) FROM (SELECT DISTINCT module,scope,language,provider_id,world FROM analysis_coverage WHERE status<>'complete' AND coalesce(source_file,'') IN ('','*'))",
+        [], |r| r.get(0))?;
+    if incomplete_contexts > 0 {
+        summary.evidence.semantic = false;
+        summary
+            .evidence
+            .reasons
+            .push(format!("coverage:partial_contexts:{incomplete_contexts}"));
+    }
+    summary.analysis_mode = db
+        .query_row(
+            "SELECT value FROM project_meta WHERE key='analysis_mode'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    summary.classpath_status = db
+        .query_row(
+            "SELECT value FROM project_meta WHERE key='classpath_status'",
+            [],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let fallback: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM project_meta WHERE key='dependency_mode' AND value='source_only_fallback')", [], |r| r.get(0))?;
+    if fallback {
+        summary.evidence.semantic = false;
+        summary
+            .evidence
+            .reasons
+            .push("CLASSPATH_UNAVAILABLE".into());
+    }
+    summary.diagnostic_rows = db.query_row("SELECT count(*) FROM index_diagnostics", [], |r| {
+        r.get::<_, i64>(0)
+    })? as u64;
+    summary.diagnostic_total = db.query_row(
+        "SELECT coalesce(sum(occurrence_count),0) FROM index_diagnostics",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? as u64;
+    summary.diagnostic_groups = db
+        .prepare("SELECT code,sum(occurrence_count) FROM index_diagnostics GROUP BY code ORDER BY sum(occurrence_count) DESC,code LIMIT 20")?
+        .query_map([], |r| { crate::sql_budget::row(context, r)?; Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)) })?
+        .collect::<rusqlite::Result<_>>()?;
+    let group_count = db.query_row(
+        "SELECT count(DISTINCT code) FROM index_diagnostics",
+        [],
+        |r| r.get::<_, i64>(0),
+    )? as u64;
+    summary.diagnostic_groups_omitted = group_count.saturating_sub(20);
+    Ok(summary)
 }
 
 fn validate_record<'a>(
@@ -1127,6 +1159,59 @@ mod tests {
         fixture_graph,
         graph::{Cell, Table, cell},
     };
+    #[test]
+    fn verified_graph_reports_source_only_dependency_fallback() -> Result<()> {
+        use codeana_contracts::graph_rows::{GraphRow, ProjectMetaRow};
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let (revision, header, mut rows) = captured(&store);
+        rows.push(
+            ProjectMetaRow {
+                key: Some("dependency_mode".into()),
+                value: Some("source_only_fallback".into()),
+            }
+            .into_row(""),
+        );
+        let candidate = store.stage_graph_records(
+            revision,
+            &header,
+            rows.into_iter().map(Ok),
+            "",
+            || Ok(()),
+            |_, _| Ok(()),
+        )?;
+        assert!(!candidate.summary.evidence.semantic);
+        assert!(
+            candidate
+                .summary
+                .evidence
+                .reasons
+                .iter()
+                .any(|reason| reason == "CLASSPATH_UNAVAILABLE")
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn candidate_with_dangling_foreign_keys_is_rejected_before_sealing() -> Result<()> {
+        let db = Connection::open_in_memory()?;
+        db.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             CREATE TABLE parent(id INTEGER PRIMARY KEY);
+             CREATE TABLE child(parent_id INTEGER REFERENCES parent(id));
+             INSERT INTO child VALUES(1);",
+        )?;
+        let error = verify_candidate(&db, None, &|| Ok(())).err().unwrap();
+        assert_eq!(
+            error
+                .downcast_ref::<codeana_model::DomainError>()
+                .unwrap()
+                .code,
+            codeana_model::ErrorCode::GraphForeignKeyCheck
+        );
+        Ok(())
+    }
+
     #[test]
     fn worldless_java_rows_match_their_explicit_owner_at_a_shared_path() -> Result<()> {
         let source = |module: &str, scope: &str, world: &str| SourceUnit {

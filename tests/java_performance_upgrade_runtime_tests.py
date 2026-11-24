@@ -1,7 +1,7 @@
 import importlib.util
 import json
 import sys
-from sdk_fixtures import java_sdk, versions
+from sdk_fixtures import JAVA_COMPILER_BRIDGES, java_sdk, versions
 from pathlib import Path
 import subprocess
 import tempfile
@@ -31,7 +31,7 @@ class UpgradeTests(unittest.TestCase):
         self.stable.mkdir()
         for name in ('codeana-cli', 'codeana-daemon', 'codeana-java-worker'):
             (self.binaries / name).write_text(name)
-        files = ('runner.jar', 'compiler-bridge.jar', 'compiler-bridge17.jar', 'maven-input-worker.jar')
+        files = ('runner.jar', *JAVA_COMPILER_BRIDGES.values(), 'maven-input-worker.jar')
         for name in files:
             (self.source / name).write_text('new-' + name)
             (self.installed / name).write_text('old-' + name)

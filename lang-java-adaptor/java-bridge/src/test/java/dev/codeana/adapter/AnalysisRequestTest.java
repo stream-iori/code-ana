@@ -16,7 +16,7 @@ class AnalysisRequestTest {
 
     Map<String, Object> input() {
         return Json.object(
-                "target_java", 8, "version", 13,
+                "target_java", 8, "version", AnalysisSession.REQUEST_VERSION,
                 "scratch",
                 root.toString(),
                 "java_home",

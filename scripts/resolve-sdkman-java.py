@@ -8,7 +8,7 @@ import sys
 
 
 def resolve(root: Path, major: int, selection: str | None = None) -> Path:
-    if major not in (8, 17):
+    if major not in (8, 17, 25):
         raise ValueError(f"unsupported compiler version: {major}")
     candidates = [Path(selection) if Path(selection).is_absolute() else root / selection] if selection else sorted(root.iterdir())
     matches = set()
@@ -32,7 +32,7 @@ def resolve(root: Path, major: int, selection: str | None = None) -> Path:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("major", type=int, choices=(8, 17))
+    parser.add_argument("major", type=int, choices=(8, 17, 25))
     parser.add_argument("--root", type=Path, default=Path(os.environ.get("SDKMAN_CANDIDATES_DIR", str(Path.home() / ".sdkman/candidates"))) / "java")
     args = parser.parse_args()
     try:

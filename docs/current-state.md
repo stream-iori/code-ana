@@ -5,14 +5,14 @@
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
 | 服务 | Rust CLI → loopback gRPC → 每应用 home 一个常驻 Rust daemon | `crates/cli/`、`crates/daemon/`、`proto/codeana/v1/task.proto` |
-| 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
+| 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17／25 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
 | 输出 | 内部 GRA1 + protobuf Row；CLI 默认 text，显式 JSON 用于测试与结构化导出 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
 | 存储 | 不可变 SQLite revision；私有 candidate 校验、落盘后 catalog CAS | `crates/storage/src/graph_store.rs`、`crates/storage/src/lib.rs` |
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
-| 配置 | 显式启用 Java；plain 显式源码根，Maven auto 需已导出的 inputs_manifest；仅解析字段另标注 | `crates/config/src/lib.rs` |
+| 配置 | 显式启用语言。Java plain 使用显式源码根，Maven 由 index --prepare 或外部 inputs_manifest 提供输入 | `crates/config/src/lib.rs` |
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
@@ -21,11 +21,22 @@
 
 | 范围 | 本机证据 | 待验证 |
 |---|---|---|
-| macOS ARM64、Java 8／17、Rust、Python、JS/TS | Java fixture、四后端索引、增量与全量图对照 | Linux、目标 Java 25、完整上游语义及来源覆盖 |
+| macOS ARM64、Java 8／17／25、Rust、Python、JS/TS | Java fixture、四后端索引、增量与全量图对照、本仓联合索引 | Linux、完整上游语义及来源覆盖 |
 | Maven 外部输入、静态框架图、历史查询与发布恢复 | 模块文档及下方各阶段回执 | Gradle、完整框架规则、跨语言符号绑定 |
 | 容量与分发 | 对应版本的本机 fixture 和固定输入单轮证据 | 正式 Native 及跨平台放行、容量与稳定性能 |
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
+
+## 本仓 dogfood 与 Java 25（2026-11-24）
+
+| 范围 | 本机结果 | `target/codeana-dogfood/` 中的证据 |
+|---|---|---|
+| 起始本地包 `8257cf8` | 包摘要通过。干净 checkout 发布 Rust 两个工作区和 Python 脚本，重复索引复用同一 revision，命名分析快照已保存。 | `baseline/package.checksums`、`baseline/clean-index-first.json`、`baseline/clean-index-repeat.json`、`baseline/clean-snapshot.json` |
+| Java 25 Native | 使用 JDK 25.0.4.1 分析模块导入与构造器前置语句。fixture 验证调用、注释、源码、复用、增量与全量图对照以及错误 JDK 保留旧图。 | `java25/java25-fixture-context.json`、`java25/java25-final-second.log`、`java25/native-install-final.log` |
+| 本仓联合索引 | Java 25 Maven reactor、两个 Rust 工作区和 Python 脚本共同发布，回执 179,601 条事实，278 个文件为部分覆盖。 | `java25/maven-self-inputs.json`、`java25/self-index-current.json` |
+| 捕获与存储 | Git 忽略枚举应用目录剪枝。非调用边归属更新改用现有 SQLite 部分索引。 | `baseline/stable-index-first.json`、`baseline/edge-ownership-query-plan.txt` |
+
+macOS 拦截起始包新目录下的执行。随后的基线查询使用仓库原有执行路径，核对了与包内文件相同的摘要。联合索引曾触及 Java 每上下文默认 100,000 条模型记录上限，复验使用[本仓配置](examples/codeana-dogfood.toml)中的 1,000,000 条预算。对应记录为 `baseline/system-policy.log` 与 `java25/self-index-model-limit.json`。Native 构建回执标记为 build-only。
 
 ## CLI 阶段校验与查询文本（2026-11-24）
 

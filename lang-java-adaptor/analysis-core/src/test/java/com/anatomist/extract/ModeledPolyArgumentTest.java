@@ -1,0 +1,88 @@
+package com.anatomist.extract;
+
+import static com.anatomist.extract.JavaModeledCallRecovery.Match.*;
+import static org.junit.jupiter.api.Assertions.*;
+
+import com.anatomist.core.SourceScope;
+import com.anatomist.core.asmsolver.InMemoryClassFileSource;
+import com.anatomist.core.asmsolver.JavaBinaryRepository;
+import com.anatomist.core.java.JavaAnalysisContext;
+import com.anatomist.core.java.JavaModel;
+import com.anatomist.core.java.JavaNode;
+import com.anatomist.core.java.JavaProcessingState;
+import com.anatomist.core.java.JavaType;
+import com.anatomist.core.java.JavaTypes;
+import com.anatomist.core.java.JavaUnit;
+import java.io.IOException;
+import java.nio.file.Path;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.function.IntConsumer;
+import org.junit.jupiter.api.Test;
+
+class ModeledPolyArgumentTest {
+    @Test
+    void lambdaUsesTheTargetArityAndRejectsNonFunctionalTypes() throws IOException {
+        var body = new JavaNode(1, "ASSIGNMENT", 5, 10, Map.of());
+        var parameter = new JavaNode(2, "VARIABLE", 0, 1, Map.of());
+        var lambda = new JavaNode(3, "LAMBDA_EXPRESSION", 0, 10,
+                Map.of("getParameters", List.of(parameter), "getBody", body));
+        var zeroArg = new JavaNode(4, "LAMBDA_EXPRESSION", 0, 10,
+                Map.of("getParameters", List.of(), "getBody", body));
+        var writtenType = new JavaNode(5, "PRIMITIVE_TYPE", 0, 3, Map.of());
+        var typedParam = new JavaNode(6, "VARIABLE", 0, 5, Map.of("getType", writtenType));
+        var explicitlyTyped = new JavaNode(7, "LAMBDA_EXPRESSION", 0, 10,
+                Map.of("getParameters", List.of(typedParam), "getBody", body));
+        var unit = new JavaUnit(Path.of("Fixture.java"), lambda, JavaProcessingState.NONE,
+                Map.of(), JavaTypes.EMPTY, false, List.of(), "");
+        var context = new JavaAnalysisContext("fixture", SourceScope.MAIN,
+                List.of(unit), Set.of(), List.of(), "");
+        var classfiles = new InMemoryClassFileSource(Map.of(
+                IntConsumer.class.getName(), classBytes(IntConsumer.class),
+                String.class.getName(), classBytes(String.class)));
+        try (var model = new JavaModel(context);
+                var binaries = new JavaBinaryRepository(classfiles, 1L << 20)) {
+            var recovery = new JavaModeledCallRecovery(model, unit, binaries);
+            var target = ModeledTypeOps.namedType(IntConsumer.class.getName());
+            var types = recovery.modeledTypeOps;
+            var argument = recovery.expression(lambda);
+            assertEquals(YES, types.assignable(argument, target, 0));
+            assertEquals(NO, types.assignable(recovery.expression(zeroArg), target, 0));
+            assertEquals(UNKNOWN, types.assignable(recovery.expression(explicitlyTyped), target, 0));
+            assertEquals(NO, types.assignable(argument, ModeledTypeOps.scalarType(JavaType.Kind.INT), 0));
+            assertEquals(NO, types.assignable(argument, ModeledTypeOps.namedType("java.lang.String"), 0));
+            assertEquals(UNKNOWN, types.assignable(argument, ModeledTypeOps.namedType("fixture.Missing"), 0));
+        }
+    }
+
+    @Test
+    void arrayComponentsAndWildcardBoundsUseStructuralMatching() {
+        var context = new JavaAnalysisContext("fixture", SourceScope.MAIN,
+                List.of(), Set.of(), List.of(), "");
+        try (var model = new JavaModel(context)) {
+            var types = new JavaModeledCallRecovery(model, null).modeledTypeOps;
+            var strings = withComponent(JavaType.Kind.ARRAY, "java.lang.String", -1, 0);
+            var objects = withComponent(JavaType.Kind.ARRAY, "java.lang.Object", -1, 0);
+            assertEquals(YES, types.assignable(strings, objects, 0));
+            var lowerBound = withComponent(JavaType.Kind.WILDCARD, "java.lang.String", 0, -1);
+            assertEquals(YES, types.same(lowerBound, lowerBound, 0));
+            assertEquals(NO, types.contained(strings, objects, 0));
+        }
+    }
+
+    private static JavaModeledCallRecovery.Use withComponent(
+            JavaType.Kind kind, String elementName, int lowerBound, int component) {
+        var element = ModeledTypeOps.namedType(elementName).type();
+        var compound = new JavaType(kind, "", "", -1, List.of(), List.of(), lowerBound, component,
+                List.of(), -1, List.of());
+        return new JavaModeledCallRecovery.Use(new JavaTypes(List.of(element, compound)), 1);
+    }
+
+    private static byte[] classBytes(Class<?> type) throws IOException {
+        try (var input = type.getResourceAsStream("/" + type.getName().replace('.', '/') + ".class")) {
+            assertNotNull(input, type.getName());
+            return input.readAllBytes();
+        }
+    }
+}

@@ -526,6 +526,7 @@ dependencies = [
  "codeana-model",
  "libc",
  "prost",
+ "prost-types",
  "serde",
  "serde_json",
  "tokio",

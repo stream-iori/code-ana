@@ -1,5 +1,8 @@
 //! One task executor: backend policy chooses each unit, then one candidate is published.
-use super::{CandidateOutcome, CandidatePublication, IndexTask, PublishedIndex, StagedCandidate};
+use super::{
+    CandidateOutcome, CandidatePublication, IndexTask, PublishedIndex, StagedCandidate,
+    unit_plan::UnitStagingPlan,
+};
 use crate::{
     Event,
     analysis_unit::{PreparedInput, RunningUnit, RunningUnits},
@@ -17,12 +20,11 @@ use codeana_graph_io::records::{ArchiveInput, Archives, Origin};
 use codeana_model::{
     AnalysisBackend, AnalysisContext, AnalysisHeader, AnalysisMode, AnalysisUnitId, BaselineFile,
     BaselineInput, DomainError, ErrorCode, GraphStagingContext, IndexCommand, Manifest, Revision,
-    RevisionId, SourceContext, SourceLanguage, TaskResult, UNIT_OWNERSHIP_VERSION,
-    UnitAvailability, UnitMergePlan, UnitOwnershipLedger, UnitUpdate, UnitUpdateKind, digest, hash,
-    key, publication_language, retained_size,
+    RevisionId, SourceContext, SourceLanguage, TaskResult, UnitAvailability, UnitUpdate,
+    UnitUpdateKind, digest, hash, key, publication_language, retained_size,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     path::Path,
     sync::Arc,
     time::{Duration, Instant},
@@ -318,89 +320,24 @@ impl IndexTask {
             .iter()
             .map(|u| u.worker().map(|w| &w.context))
             .collect::<Result<Vec<_>>>()?;
-        let ownership = self
-            .ownership(capture, &contexts)?
-            .context("UNIT_OWNERSHIP_REQUIRED")?;
-        let producer = if contexts.len() == 1 {
-            contexts[0].producer.clone()
-        } else {
-            "codeana-multi-language".into()
-        };
-        let profile = digest(&(
-            codeana_comment_search::identity(),
-            codeana_graph_io::records::POLICY_VERSION,
-            "unit-execution-v1",
-            &capture.effective.semantic_digest,
-            ownership
-                .units
-                .iter()
-                .map(|u| (&u.unit, &u.semantic_profile))
-                .collect::<Vec<_>>(),
-        ));
-        let revision = Revision {
-            unit_ownership: Some(ownership),
-            id: String::new(),
-            target: capture.target.clone(),
-            project: capture.project.clone(),
-            checkout: capture.checkout.clone(),
-            manifest: capture.manifest.clone(),
-            profile,
-            producer: producer.clone(),
-            created: 0,
-        };
-        let empty = Revision {
-            unit_ownership: Some(UnitOwnershipLedger::default()),
-            manifest: Manifest::default(),
-            id: String::new(),
-            profile: String::new(),
-            producer: String::new(),
-            target: revision.target.clone(),
-            project: revision.project.clone(),
-            checkout: revision.checkout.clone(),
-            created: 0,
-        };
+        let revision = self.unit_revision(capture, &contexts)?;
+        let producer = revision.producer.clone();
         if let Some(old) = baseline
             && (old.profile != revision.profile || old.unit_ownership != revision.unit_ownership)
         {
             self.mark_stale(&revision.target, &old.id, "analysis_context")?;
         }
-        let before = baseline
-            .filter(|r| {
-                r.unit_ownership
-                    .as_ref()
-                    .is_some_and(|l| l.version == UNIT_OWNERSHIP_VERSION)
-            })
-            .unwrap_or(&empty);
         let staging_context = self.staging_context();
-        let updates = UnitMergePlan::select_updates(
-            before,
+        let UnitStagingPlan {
+            mut updates,
+            unchanged,
+        } = UnitStagingPlan::select(
             &revision,
+            baseline,
+            capture,
             req.full,
-            &[AnalysisBackend::Java, AnalysisBackend::Rust],
             staging_context.as_ref(),
         )?;
-        let unchanged = !req.full
-            && baseline.is_some_and(|old| {
-                (old.manifest == revision.manifest
-                    || capture.automatically_prepared
-                        && old.manifest.same_captured_inputs(&revision.manifest))
-                    && old.profile == revision.profile
-                    && old.producer == revision.producer
-                    && old.unit_ownership == revision.unit_ownership
-                    && updates.iter().all(|update| {
-                        matches!(
-                            update.kind,
-                            UnitUpdateKind::Reuse | UnitUpdateKind::FilesOnly
-                        )
-                    })
-            });
-        let updates = if !unchanged && !req.full && capture.effective.config.index.mode == "full" {
-            UnitMergePlan::select_updates(before, &revision, true, &[], staging_context.as_ref())?
-        } else {
-            updates
-        };
-        let mut updates: BTreeMap<_, _> =
-            updates.into_iter().map(|u| (u.unit.clone(), u)).collect();
         let mut additional = availability_rows(
             capture,
             plan,

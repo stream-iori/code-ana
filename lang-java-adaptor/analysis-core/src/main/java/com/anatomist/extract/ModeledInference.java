@@ -951,6 +951,58 @@ final class ModeledInference {
         return statics && instances ? Match.UNKNOWN : statics ? Match.YES : Match.NO;
     }
 
+    Match polyArgument(JavaNode poly, Use parameter, int depth) {
+        if (Set.of("METHOD_INVOCATION", "NEW_CLASS").contains(poly.kind())) {
+            Result result = contextualInvocation(poly, parameter);
+            if (result instanceof Blocked) return Match.NO;
+            Use value =
+                    result instanceof Selected source
+                            ? source.returns()
+                            : result instanceof ExternalSelected external
+                                    ? external.returns()
+                                    : null;
+            return value == null
+                    ? Match.UNKNOWN
+                    : context.modeledTypeOps.assignable(value, parameter, depth + 1);
+        }
+        var descriptor = sam(parameter);
+        if (descriptor == null) {
+            var lookup = context.model.type(parameter.name());
+            if (lookup instanceof JavaModel.FoundType found
+                    && !context.model
+                            .declaration(found.declaration())
+                            .symbol()
+                            .kind()
+                            .equals("INTERFACE")) return Match.NO;
+            var binary =
+                    context.binaries == null
+                            ? Optional.<JavaBinaryType>empty()
+                            : context.binaries.find(parameter.name());
+            return ModeledTypeOps.primitive(parameter.name())
+                            || binary.isPresent()
+                                    && (binary.get().access() & Opcodes.ACC_INTERFACE) == 0
+                    ? Match.NO
+                    : Match.UNKNOWN;
+        }
+        if (poly.kind().equals("LAMBDA_EXPRESSION")) {
+            var parameters = poly.trees("getParameters");
+            if (parameters.size() != descriptor.parameters().size()) return Match.NO;
+            for (int i = 0; i < parameters.size(); i++) {
+                var written = parameters.get(i).tree("getType");
+                if (written == null
+                        || !written.span().present()
+                        || written.text("originalSourceTree").equals("false")) continue;
+                Use actualType = context.expression(written);
+                if (actualType == null
+                        || context.modeledTypeOps.same(
+                                        actualType, descriptor.parameters().get(i), 0)
+                                != Match.YES) return Match.UNKNOWN;
+            }
+        }
+        return polyReturnCompatible(
+                poly, parameter, descriptor, depth + 1);
+    }
+
     Match polyReturnCompatible(JavaNode poly, Use parameter, Sam descriptor, int depth) {
         Use previous = context.expectedOverrides.put(poly.id(), parameter);
         context.provisionalResults.push(new HashMap<>());

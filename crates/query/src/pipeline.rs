@@ -18,18 +18,78 @@ pub(super) fn preflight(request: &Request) -> Result<()> {
         !request.stages.is_empty(),
         DomainError::new(ErrorCode::PipelineRequired, "at least one stage")
     );
-    let mut input = StageRecordType::Start;
+    let mut input = None;
     for (index, stage) in request.stages.iter().enumerate() {
-        input = validate_stage(stage, input, request).with_context(|| PipelineStageIndex(index))?;
+        input =
+            Some(validate_stage(stage, input, request).with_context(|| PipelineStageIndex(index))?);
     }
     Ok(())
 }
 
+#[derive(Clone, Copy)]
+struct StageOutput {
+    endpoints: RecordEndpoints,
+    entity_only: bool,
+    explicit: bool,
+}
+
+impl StageOutput {
+    fn for_operation(operation: Operation) -> Result<Self> {
+        use Operation::*;
+        let (endpoints, entity_only, explicit) = match operation {
+            Source | SearchText | Overview => (RecordEndpoints::None, false, false),
+            Calls => (RecordEndpoints::Call, false, true),
+            Trace => (RecordEndpoints::Trace, false, true),
+            Dispatch => (RecordEndpoints::Dispatch, false, true),
+            TypeRelations | CallableRelations => (RecordEndpoints::Fact, false, true),
+            CallSites | References => (RecordEndpoints::Fact, false, false),
+            SearchComments => (RecordEndpoints::Comment, true, false),
+            Resolve | SearchCode | Structure | Annotations | RuntimeImplementations => {
+                (RecordEndpoints::Fact, true, false)
+            }
+            _ => bail!(DomainError::new(
+                ErrorCode::UnsupportedStage,
+                operation.to_string()
+            )),
+        };
+        Ok(Self {
+            endpoints,
+            entity_only,
+            explicit,
+        })
+    }
+
+    fn validate_endpoint(self, endpoint: Endpoint) -> Result<()> {
+        ensure!(
+            !matches!(self.endpoints, RecordEndpoints::None),
+            DomainError::new(
+                ErrorCode::PipelineTypeMismatch,
+                "previous stage has no navigable endpoints"
+            )
+        );
+        ensure!(
+            !self.explicit || !endpoint.is_empty(),
+            DomainError::new(
+                ErrorCode::PipelineTypeMismatch,
+                "select a previous-stage endpoint with --from"
+            )
+        );
+        ensure!(
+            self.endpoints.supports(endpoint) && (!self.entity_only || endpoint.is_empty()),
+            DomainError::new(
+                ErrorCode::PipelineInvalidEndpoint,
+                format!("--from {endpoint} is unavailable on the previous stage")
+            )
+        );
+        Ok(())
+    }
+}
+
 fn validate_stage(
     stage: &Stage,
-    input: StageRecordType,
+    input: Option<StageOutput>,
     request: &Request,
-) -> Result<StageRecordType> {
+) -> Result<StageOutput> {
     let operation = stage.operation;
     dispatch::options(operation, stage.algorithm, stage.analysis_world)?;
     hierarchy_options(operation, stage.instantiability, stage.transitive)?;
@@ -60,10 +120,7 @@ fn validate_stage(
         stage.depth <= 32,
         DomainError::new(ErrorCode::DepthBudget, "--depth maximum is 32")
     );
-    ensure!(
-        OPERATIONS.contains(&operation.as_str()) && operation != Operation::Pipeline,
-        DomainError::new(ErrorCode::UnsupportedStage, operation.to_string())
-    );
+    let output = StageOutput::for_operation(operation)?;
     ensure!(
         operation != Operation::Trace || !request.target.is_empty(),
         DomainError::new(
@@ -71,18 +128,7 @@ fn validate_stage(
             "set --target on the outer pipeline command"
         )
     );
-    if input == StageRecordType::Start {
-        ensure!(
-            !stage.selector.is_empty()
-                || matches!(operation, Operation::SearchCode | Operation::Overview)
-                || (!request.signature.is_empty()
-                    && !matches!(operation, Operation::SearchText | Operation::SearchComments)),
-            DomainError::new(
-                ErrorCode::SelectorRequired,
-                "supply a selector for the first stage"
-            )
-        );
-    } else {
+    if let Some(input) = input {
         ensure!(
             !matches!(
                 operation,
@@ -96,18 +142,7 @@ fn validate_stage(
                 "use this operation as the first stage"
             )
         );
-        ensure!(
-            matches!(input, StageRecordType::Entity | StageRecordType::Site)
-                || (input == StageRecordType::Edge && !stage.endpoint.is_empty()),
-            DomainError::new(
-                ErrorCode::PipelineTypeMismatch,
-                if input == StageRecordType::Edge {
-                    format!("{input} -> {operation}. Select an endpoint with --from")
-                } else {
-                    format!("{input} -> {operation}")
-                }
-            )
-        );
+        input.validate_endpoint(stage.endpoint)?;
         ensure!(
             stage.selector.is_empty(),
             DomainError::new(
@@ -115,23 +150,26 @@ fn validate_stage(
                 "omit the selector to consume previous results"
             )
         );
+    } else {
+        ensure!(
+            !stage.selector.is_empty()
+                || matches!(operation, Operation::SearchCode | Operation::Overview)
+                || (!request.signature.is_empty()
+                    && !matches!(operation, Operation::SearchText | Operation::SearchComments)),
+            DomainError::new(
+                ErrorCode::SelectorRequired,
+                "supply a selector for the first stage"
+            )
+        );
+        ensure!(
+            stage.endpoint.is_empty(),
+            DomainError::new(
+                ErrorCode::PipelineInvalidEndpoint,
+                "--from requires a preceding stage"
+            )
+        );
     }
-    ensure!(
-        stage.endpoint.is_empty() || matches!(input, StageRecordType::Edge | StageRecordType::Site),
-        DomainError::new(
-            ErrorCode::PipelineInvalidEndpoint,
-            "--from requires a preceding edge or site stage"
-        )
-    );
-    Ok(match operation {
-        Operation::Source | Operation::SearchText => StageRecordType::Text,
-        Operation::Calls
-        | Operation::TypeRelations
-        | Operation::CallableRelations
-        | Operation::Trace => StageRecordType::Edge,
-        Operation::CallSites | Operation::References => StageRecordType::Site,
-        _ => StageRecordType::Entity,
-    })
+    Ok(output)
 }
 
 pub(super) fn run(
@@ -274,6 +312,14 @@ mod tests {
             ),
             (vec![search.clone()], ErrorCode::SelectorRequired, Some(0)),
             (
+                vec![Stage {
+                    endpoint: Endpoint::Site,
+                    ..resolve.clone()
+                }],
+                ErrorCode::PipelineInvalidEndpoint,
+                Some(0),
+            ),
+            (
                 vec![resolve.clone(), search],
                 ErrorCode::PipelineStageDoesNotConsumeInput,
                 Some(1),
@@ -310,5 +356,38 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
+    }
+
+    #[test]
+    fn dispatch_and_type_relations_can_feed_source_by_target() {
+        for operation in [
+            Operation::Dispatch,
+            Operation::TypeRelations,
+            Operation::CallableRelations,
+        ] {
+            let mut request = Request {
+                operation: Operation::Pipeline,
+                stages: vec![
+                    Stage {
+                        operation,
+                        selector: "entry".into(),
+                        ..Default::default()
+                    },
+                    Stage {
+                        operation: Operation::Source,
+                        endpoint: Endpoint::Target,
+                        ..Default::default()
+                    },
+                ],
+                ..Default::default()
+            };
+            preflight(&request).unwrap();
+            request.stages[1].endpoint = Endpoint::Site;
+            let error = preflight(&request).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<DomainError>().unwrap().code,
+                ErrorCode::PipelineInvalidEndpoint
+            );
+        }
     }
 }

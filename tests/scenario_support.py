@@ -9,7 +9,7 @@ import tomllib
 import unittest
 
 from acceptance_support import summarize
-from java_jvm_product_gate import flatten
+from acceptance_support import iter_tests
 
 
 BACKENDS = frozenset({'java', 'rust', 'python', 'typescript'})
@@ -80,7 +80,7 @@ def registered_cases(rows):
 
 def one_case(selector):
     loader = unittest.TestLoader()
-    tests = list(flatten(loader.loadTestsFromName(selector)))
+    tests = list(iter_tests(loader.loadTestsFromName(selector)))
     if loader.errors or len(tests) != 1 or tests[0].id() != selector:
         raise ValueError(f'expected one runnable test for {selector}')
     return tests[0]

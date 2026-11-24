@@ -247,18 +247,16 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
                 xml.writeAttribute("resolved", Boolean.toString(resolve));
                 xml.writeAttribute("round", Integer.toString(round));
                 for (MavenProject project : projects) {
+                    String directory = project.getBasedir().getCanonicalPath();
+                    boolean isSelected = selected == null || selected.contains(directory);
                     try {
                         module(
                                 xml,
                                 project,
                                 reactor,
                                 repository,
-                                resolve
-                                        && (selected == null
-                                                || selected.contains(
-                                                        project.getBasedir().getAbsolutePath())
-                                                || prerequisites.contains(project.getBasedir().getAbsolutePath())),
-                                includeTests && (selected == null || selected.contains(project.getBasedir().getAbsolutePath())));
+                                resolve && (isSelected || prerequisites.contains(directory)),
+                                includeTests && isSelected);
                     } catch (DependencyResolutionException failure) {
                         String coordinate = "";
                         if (failure.getResult() != null && !failure.getResult().getUnresolvedDependencies().isEmpty())

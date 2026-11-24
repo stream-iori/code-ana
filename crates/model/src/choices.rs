@@ -185,16 +185,6 @@ impl fmt::Display for ReportState {
     }
 }
 
-choice!(
-    StageRecordType,
-    PipelineTypeMismatch,
-    Start = "start",
-    Entity = "entity",
-    Site = "site",
-    Edge = "edge",
-    Text = "text"
-);
-
 choice!(AnalysisMode, InvalidMode, Full = "full", Delta = "delta");
 
 /// Shared producer states are open. Known semantics are typed; future values round-trip unchanged.

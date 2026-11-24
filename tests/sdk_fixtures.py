@@ -1,8 +1,11 @@
 """Valid current SDK metadata for installation and codec boundary fixtures."""
 import pathlib
 import re
+import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from sdk_manifest import JAVA_COMPILER_BRIDGES, JAVA_TARGETS
 
 
 def versions():
@@ -18,6 +21,6 @@ def java_sdk(files, runtime, adapter='fixture', gc='G1'):
                 graph_schema=current['graph_schema'], graph_encoding='GRA1-protobuf-row-v1', adapter=adapter,
                 os='Darwin', arch='arm64', files=files,
                 backend=dict(kind='java', analysis_request=current['analysis_request'],
-                    compiler_batch_protocol=2, java_model='javac-model-v51', target_java=[8, 17],
-                    compiler_bridges={'8': 'compiler-bridge.jar', '17': 'compiler-bridge17.jar'},
+                    compiler_batch_protocol=2, java_model='javac-model-v51', target_java=list(JAVA_TARGETS),
+                    compiler_bridges=JAVA_COMPILER_BRIDGES,
                     runtime=dict(kind='native', abi=4, gc=gc, build_mode='fixture') if runtime == 'native' else dict(kind='jvm')))

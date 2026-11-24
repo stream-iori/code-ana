@@ -200,6 +200,14 @@ selector = "git_history_e2e.Java17History.test_pair"
 backends = ["java"]
 
 [[scenario]]
+id = "java25-prepared-native"
+group = "smoke"
+level = "e2e"
+selector = "java25_e2e.Java25.test_prepared_native_jdk25_navigation_and_update_equal_full"
+backends = ["java"]
+exclusive = true
+
+[[scenario]]
 id = "backend-rust"
 group = "smoke"
 level = "e2e"

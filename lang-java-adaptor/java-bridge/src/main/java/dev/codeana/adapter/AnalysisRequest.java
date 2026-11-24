@@ -1,5 +1,6 @@
 package dev.codeana.adapter;
 
+import com.anatomist.core.javac.JavacToolchain;
 import dev.codeana.common.*;
 
 import java.io.IOException;
@@ -90,16 +91,18 @@ record AnalysisRequest(
 
     static AnalysisRequest capture(Map<String, Object> raw) throws IOException {
         var input = new LinkedHashMap<>(raw);
-        input.putIfAbsent("version", 13);
+        input.putIfAbsent("version", AnalysisSession.REQUEST_VERSION);
         input.putIfAbsent("java_home", "");
         input.putIfAbsent("target_java", 8);
         return parse(input);
     }
 
     static AnalysisRequest parse(Map<String, Object> raw) throws IOException {
-        if (Json.number(raw,"version") != 13) throw new IllegalArgumentException("ABI_REQUEST_VERSION");
+        if (Json.number(raw, "version") != AnalysisSession.REQUEST_VERSION)
+            throw new IllegalArgumentException("ABI_REQUEST_VERSION");
         int targetJava = Math.toIntExact(Json.number(raw, "target_java"));
-        if (targetJava != 8 && targetJava != 17) throw new IllegalArgumentException("JAVA_TARGET_REQUIRED");
+        if (!JavacToolchain.supportsRelease(targetJava))
+            throw new IllegalArgumentException("JAVA_TARGET_REQUIRED");
         Path scratch = Path.of(Json.string(raw, "scratch"));
         var resolver = new ContextInputs(raw);
         List<ContextInput> contexts = new ArrayList<>();

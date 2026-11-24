@@ -12,6 +12,9 @@ CLI / daemon → 单元 capture / supervisor → Rust TypeScript worker
                          一次 catalog CAS → Ack → close / 退出
 ```
 
+事实行的分配前准入使用从 protobuf 描述符生成的字段规则，按同一声明校验字段类型、重复性和嵌套，并计数后再交给生成的解码器。
+
+
 | 契约 | 当前版本 / 边界 |
 |---|---|
 | 版本 | 见 [公共契约](../contracts.md#现行版本) |

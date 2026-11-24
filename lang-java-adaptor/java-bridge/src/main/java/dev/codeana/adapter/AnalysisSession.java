@@ -17,7 +17,8 @@ import java.util.*;
 
 /** Task lifetime at the native boundary. All semantics belong to the migrated core. */
 public final class AnalysisSession implements AutoCloseable {
-    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-resource2-analysis";
+    public static final int REQUEST_VERSION = 14;
+    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-resource2-analysis14";
     private final AnalysisRequest request;
     private final AnalysisLimits limits;
     private final Path taskRoot;
@@ -36,7 +37,7 @@ public final class AnalysisSession implements AutoCloseable {
         this(request, observer, com.anatomist.core.AnalysisContext.fromRequest(request));
     }
     public AnalysisSession(Map<String,Object> request, AnalysisObserver observer, com.anatomist.core.AnalysisContext resources) throws IOException {
-        if (Json.number(request,"version") != 13) throw new IllegalArgumentException("ABI_REQUEST_VERSION");
+        if (Json.number(request,"version") != REQUEST_VERSION) throw new IllegalArgumentException("ABI_REQUEST_VERSION");
         this.resources = Objects.requireNonNull(resources);
         resources.charge(1, 1, 1024);
         this.observer = Objects.requireNonNull(observer);
@@ -82,7 +83,7 @@ public final class AnalysisSession implements AutoCloseable {
         executing = Thread.currentThread();
         resources.phase("backend");
         check();
-        if (request.version() != 13) throw new IllegalArgumentException("ABI_REQUEST_VERSION");
+        if (request.version() != REQUEST_VERSION) throw new IllegalArgumentException("ABI_REQUEST_VERSION");
         var plan = prepareAnalysis();
         extractJava(plan);
         extractResources(plan);

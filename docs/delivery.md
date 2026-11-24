@@ -7,7 +7,7 @@
 | 已落实 | 仍需完成 |
 |---|---|
 | Rust CLI/daemon/gRPC、任务与取消、不可变 revision/CAS | 规模化公平性、内核级资源隔离 |
-| Java 8／17 javac、Java 25 Native/G1、C ABI、NoCode、框架静态图 | 目标 Java 25、Gradle、Linux、完整框架覆盖 |
+| Java 8／17／25 javac、Java 25 Native/G1、C ABI、NoCode、框架静态图 | Gradle、Linux、完整框架覆盖 |
 | GRA1 行交付、紧凑图、单活 catalog、FTS，版本见 [公共契约](contracts.md#现行版本) | 当前版本完整语义和来源覆盖验收 |
 | 查询/pipeline、源码、快照/diff、报告、GC | 跨语言语义 |
 | 冻结 iopengw 单轮观测，逐轮输入和产物见当前实现 | 独占容量/稳定性能承诺；native_accepted/performance_accepted 仍 false |
@@ -33,9 +33,9 @@
 
 Python 产品用例按分片启动独立进程，每片通常至多 8 项，共享模块或类 fixture 的用例同片，并采用组内最严格的调度限制。每片使用独立临时目录、应用 home 和覆盖率采样。历史冒烟固定单路，单独运行冒烟时也适用。其余产品分片默认两路，包括快速组、完整产品矩阵和 Rust／Python 包回归。开发产品分片按历史耗时均衡，经验证的混合后端确定性资源失败用例可以同时运行两个重分片。其余重用例最多同时运行一个，时序、取消、真实崩溃、共享 Maven 写入和固定路径替换继续独占。`CODEANA_TEST_JOBS=1` 可顺序复查。回执记录墙钟耗时、峰值 RSS 和活跃分片峰值。
 
-Rust 覆盖率需要 `cargo-llvm-cov` 与当前工具链的 `llvm-tools-preview`。门禁在 `target/coverage-build/` 复用编译缓存，每轮先清除上轮采样。产品测试把带覆盖率的产物装入原 `target/debug/codeana-*` 路径，测试后恢复并核对原产物摘要。
+Rust 覆盖率需要 `cargo-llvm-cov` 与当前工具链的 `llvm-tools-preview`。门禁在 `target/coverage-build/` 复用依赖编译缓存，每轮先清除工作区旧覆盖率对象和采样。产品测试把带覆盖率的产物装入原 `target/debug/codeana-*` 路径，测试后恢复并核对原产物摘要。
 
-Java 使用固定 GraalVM 25 的 JVM fixture 和 JaCoCo 0.8.14，可用 `CODEANA_JAVA8_HOME`、`CODEANA_JAVA17_HOME` 定位目标 JDK。门禁使用两个独立 JVM 执行 `LombokJavaModelIT`、`LocalConstraintTest`、`CallGraphExtractorTest`、`JavaContractIT` 和 `JavaBindingEvidenceIT`。每个 JVM 独立使用 `ANATOMIST_HOME` 与 JaCoCo 采样，最后合并报告。其余类串行。Go 覆盖率使用固定上游和工具链，可用 `CODEANA_TEST_TS_SOURCE`、`CODEANA_TEST_GO_HOME`、`CODEANA_TEST_PROTOC` 指定本地路径，默认取 `target/ts-facts-tools/`。完整门禁还需安装 Native/G1 Java SDK、真实 JS/TS SDK 和 ABI fixture SDK，JS/TS 两个 SDK 分别可通过 `CODEANA_TYPESCRIPT_SDK`、`CODEANA_TEST_TS_FIXTURE_SDK` 指定。
+Java 使用固定 GraalVM 25 的 JVM fixture 和 JaCoCo 0.8.14，可用 `CODEANA_JAVA8_HOME`、`CODEANA_JAVA17_HOME`、`CODEANA_JAVA25_HOME` 定位目标 JDK。门禁使用两个独立 JVM 执行 `LombokJavaModelIT`、`LocalConstraintTest`、`CallGraphExtractorTest`、`JavaContractIT` 和 `JavaBindingEvidenceIT`。每个 JVM 独立使用 `ANATOMIST_HOME` 与 JaCoCo 采样，最后合并报告。其余类串行。Go 覆盖率使用固定上游和工具链，可用 `CODEANA_TEST_TS_SOURCE`、`CODEANA_TEST_GO_HOME`、`CODEANA_TEST_PROTOC` 指定本地路径，默认取 `target/ts-facts-tools/`。完整门禁还需安装 Native/G1 Java SDK、真实 JS/TS SDK 和 ABI fixture SDK，JS/TS 两个 SDK 分别可通过 `CODEANA_TYPESCRIPT_SDK`、`CODEANA_TEST_TS_FIXTURE_SDK` 指定。
 
 CLI、公共 Rust 模块、语言适配器和 Java JVM 生产模块按改动的可执行行卡 90%，Go 按改动命中的块内语句卡 90%。Rust 的 PR 报告在快速和受影响后端冒烟结束后封存，完整门禁再加入其余采样。报告保留覆盖分子、分母和缺失映射。完整门禁生成各模块基线。
 
@@ -45,7 +45,7 @@ JS/TS 分发的异常场景和组合矩阵固定在 `target/typescript-release-r
 
 | 顺序 | 命令 | 验证内容 / 前提 |
 |---|---|---|
-| 1 Java fixture | just test-java | SDKMAN Java 8 + 固定 GraalVM 25；桥、模型、组件测试 |
+| 1 Java fixture | just test-java | SDKMAN Java 8、17、25 及固定 GraalVM 25；桥、模型、组件测试 |
 | 2 Rust 产品 | just test-rust | DDL 生成一致、fmt、workspace、构建、图/文本 E2E、clippy；无 JDK |
 | 3 Native/G1 | just test-java-native | 开发构建并安装 SDK、manifest、ABI 生命周期、GRA1 图、真实崩溃 |
 | 4 原路径产品组 | just test-java-native-product EVIDENCE | group=graph；需已构建且兼容 bundle，不签完整迁移验收 |

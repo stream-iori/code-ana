@@ -145,8 +145,8 @@ pub fn output_limits(config: &w::JavaConfig) -> Result<OutputLimits> {
 pub fn validate(config: &w::JavaConfig) -> Result<()> {
     output_limits(config)?;
     ensure!(
-        matches!(config.target_java, 8 | 17),
-        "JAVA_TARGET_REQUIRED: expected 8 or 17"
+        codeana_model::java_compiler_bridge(config.target_java).is_some(),
+        "JAVA_TARGET_REQUIRED: expected 8, 17 or 25"
     );
     let mode =
         w::JavaDependencyMode::try_from(config.dependency_mode).context("JAVA_DEPENDENCY_MODE")?;

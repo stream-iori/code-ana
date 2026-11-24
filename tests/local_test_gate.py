@@ -20,14 +20,13 @@ import tempfile
 import time
 import unittest
 
-from acceptance_support import atomic_json, identities, read_surefire, sha256
+from acceptance_support import atomic_json, identities, read_surefire, sha256, iter_tests
 from backend_test_support import select_cases
 from coverage_support import (JAVA_MODULES, ROOT, changes, coverage_summary,
                               read_go, read_jacoco, read_lcov, source_scope)
 from gate_processes import Command, process_table
 from gate_shards import (GateFailure, GateInterrupted, attempt_dir, plan_for, previous_attempts, product_jobs,
                          read_json, recover_attempts, require, run_shards, verify_evidence)
-import java_jvm_product_gate as evidence
 from java_release import atomic_binary_copy
 from scenario_support import (BACKENDS, PLATFORM, TS_COMPONENT_GROUPS, group_cases,
                               registered_cases, scenarios, verify_required)
@@ -40,7 +39,7 @@ FAST_MODULES = (
     'java_reference_tests', 'java_compact_single_tests', 'rust_upstream_text_search',
 )
 FULL_MODULES = (
-    'java_native_lifecycle', 'java_graph_storage', 'comment_search_e2e', 'java17_e2e',
+    'java_native_lifecycle', 'java_graph_storage', 'comment_search_e2e', 'java17_e2e', 'java25_e2e',
     'comment_lifecycle_e2e', 'comment_ownership_e2e', 'java_resource_limits',
     'java_native_environment', 'java_maven_alignment',
     'python_language_e2e', 'python_comment_e2e', 'python_inputs_test', 'comment_mixed_e2e',
@@ -60,7 +59,7 @@ CLI_CONTRACT_PATHS = {
     'crates/cli/src/command_contract.rs',
 }
 BACKEND_PATHS = {
-    'java': ('lang-java-adaptor/', 'crates/java-worker/', 'tests/java_', 'tests/java17_'),
+    'java': ('lang-java-adaptor/', 'crates/java-worker/', 'tests/java_', 'tests/java17_', 'tests/java25_'),
     'rust': ('lang-rust-adaptor/', 'crates/rust-worker/', 'tests/rust_language_', 'tests/rust_comment_'),
     'python': ('lang-python-adaptor/', 'scripts/export-python-inputs.py', 'tests/python_'),
     'typescript': ('lang-typescript-adaptor/', 'crates/typescript-worker/', 'tests/typescript_'),
@@ -136,7 +135,8 @@ def output_files(paths):
 
 
 def run_rust_units(directory):
-    subprocess.run(['cargo', 'llvm-cov', 'clean', '--profraw-only', '--locked'], check=True)
+    # Old object files can map coverage onto earlier versions of the source.
+    subprocess.run(['cargo', 'llvm-cov', 'clean', '--workspace', '--locked'], check=True)
     subprocess.run(['cargo', 'llvm-cov', '--workspace', '--locked', '--tests', '--no-report'],
                    check=True)
     archive_profiles(RUST_COVERAGE/'llvm-cov-target', directory)
@@ -151,7 +151,7 @@ def archive_profiles(target, directory):
 
 def run_python_coverage(directory):
     manifest = ROOT/'lang-python-adaptor/Cargo.toml'
-    subprocess.run(['cargo', 'llvm-cov', 'clean', '--profraw-only', '--locked',
+    subprocess.run(['cargo', 'llvm-cov', 'clean', '--workspace', '--locked',
                     '--manifest-path', manifest], check=True)
     command = ['cargo', 'llvm-cov', '--workspace', '--locked', '--tests', '--no-report',
                '--manifest-path', manifest, '--']
@@ -269,7 +269,7 @@ def selected_suite(group, backends):
     for name in modules:
         loader = unittest.TestLoader()
         module = importlib.import_module(name)
-        discovered.extend(evidence.flatten(loader.loadTestsFromModule(module)))
+        discovered.extend(iter_tests(loader.loadTestsFromModule(module)))
         require(not loader.errors, f'{name}: {loader.errors}')
     tests, outside = select_cases(discovered, backends)
     excluded.update(outside)
@@ -344,14 +344,13 @@ class LocalGate:
             tool_names += ['mvn']
             files.extend(sdk_files(self.java_sdk))
             files.append(Path(self.env['CODEANA_TEST_MAVEN_WORKER']))
-            for major in (8, 17):
+            for major in (8, 17, 25):
                 home = Path(self.env[f'CODEANA_JAVA{major}_HOME'])
                 files.extend(home/name for name in ('release', 'bin/java', 'bin/javac'))
                 libraries = ('jre/lib/rt.jar', 'lib/tools.jar') if major == 8 else ('lib/modules',)
                 files.extend(home/name for name in libraries)
-            java25 = Path(self.env.get('CODEANA_BUILD_JAVA_HOME',
-                                      Path.home()/'.sdkman/candidates/java/25.3.4+1.r25-graal'))
-            files.extend(java25/name for name in ('release', 'bin/java', 'bin/javac', 'lib/modules'))
+            build_java = Path(self.env.get('CODEANA_BUILD_JAVA_HOME', self.env['CODEANA_JAVA25_HOME']))
+            files.extend(build_java/name for name in ('release', 'bin/java', 'bin/javac', 'lib/modules'))
             if (self.args.profile in ('full', 'verify', 'release')
                     or (self.args.profile == 'suite' and self.args.group == 'full')):
                 lifecycle = Path(self.env.get('CODEANA_TEST_JAVA_BUNDLE',
@@ -493,9 +492,9 @@ class LocalGate:
         require(result['status'] == 'passed', f'missing or unsuccessful {group} scenario')
 
     def java_tools(self):
-        for major in (8, 17):
+        for major in (8, 17, 25):
             key = f'CODEANA_JAVA{major}_HOME'
-            default = {8: '8.0.492-zulu', 17: '17.0.21.0+9-tem'}[major]
+            default = {8: '8.0.492-zulu', 17: '17.0.21.0+9-tem', 25: '25.3.4+1.r25-graal'}[major]
             candidate = Path.home()/'.sdkman/candidates/java'/default
             if key not in self.env and (candidate/'bin/javac').is_file():
                 self.env[key] = str(candidate)
@@ -843,7 +842,7 @@ class LocalGate:
             report = directory/f'{scope}.lcov'
             # Separate from product artifacts and reusable across local runs.
             self.step('clean-'+scope+'-coverage-data',
-                      ['cargo', 'llvm-cov', 'clean', '--profraw-only', '--locked', '--manifest-path', manifest],
+                      ['cargo', 'llvm-cov', 'clean', '--workspace', '--locked', '--manifest-path', manifest],
                       env=environment)
             self.step('coverage-'+scope, ['cargo', 'llvm-cov', '--workspace', '--locked', '--tests',
                                          '--manifest-path', manifest, '--lcov', '--output-path', report],

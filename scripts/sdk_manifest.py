@@ -6,6 +6,15 @@ import re
 
 VERSION = 4
 MAX_BYTES = 1 << 20
+JAVA_TARGETS = (8, 17, 25)
+JAVA_COMPILER_BRIDGES = {
+    str(release): 'compiler-bridge.jar' if release == 8 else f'compiler-bridge{release}.jar'
+    for release in JAVA_TARGETS
+}
+JAVA_WORKER_JARS = {
+    release: 'javac-worker.jar' if release == 8 else f'javac-worker{release}.jar'
+    for release in JAVA_TARGETS
+}
 
 
 def _keys(value, required, optional=()):
@@ -53,9 +62,8 @@ def validate_manifest(manifest):
             _positive(backend[key])
         if not isinstance(backend['java_model'], str) or not backend['java_model']:
             raise ValueError('SDK_JAVA_MODEL_REQUIRED')
-        if backend['target_java'] != [8, 17] or backend['compiler_bridges'] != {
-                '8': 'compiler-bridge.jar', '17': 'compiler-bridge17.jar'}:
-            raise ValueError('SDK_JAVA_BRIDGES_INVALID')
+        if backend['target_java'] != list(JAVA_TARGETS) or backend['compiler_bridges'] != JAVA_COMPILER_BRIDGES:
+            raise ValueError('SDK_JAVA_BRIDGES_INVALID: rebuild Java SDK')
         runtime = backend['runtime']
         if not isinstance(runtime, dict):
             raise ValueError('SDK_JAVA_RUNTIME_REQUIRED')

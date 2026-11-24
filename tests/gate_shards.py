@@ -8,10 +8,9 @@ import sys
 import time
 import unittest
 
-from acceptance_support import atomic_json, identities, summarize
+from acceptance_support import atomic_json, identities, run_with_receipt, summarize
 from backend_test_support import required_backends
 from gate_processes import Command, Ownership, process_table
-import java_jvm_product_gate as evidence
 from scenario_support import one_case
 
 
@@ -304,17 +303,16 @@ def run_shards(output, groups, *, jobs, durations, env, cwd, timeout=SHARD_TIMEO
 def run_cases(directory):
     expected = read_json(directory/'selectors.json')
     tests = [one_case(name) for name in expected]
-    evidence.PROGRESS_FILE = directory/'progress.json'
+    progress_path = directory/'progress.json'
     os.environ['CODEANA_TEST_FAILURE_EVIDENCE'] = str(directory/'failures')
-    runner = unittest.TextTestRunner(stream=sys.stdout, verbosity=2, resultclass=evidence.ReceiptResult)
-    result = runner.run(unittest.TestSuite(tests))
+    result = run_with_receipt(unittest.TestSuite(tests), stream=sys.stdout, progress_path=progress_path)
     for case in result.cases:
         case.update(shard=os.environ['CODEANA_TEST_SHARD'],
                     attempt=int(os.environ['CODEANA_TEST_ATTEMPT']), log=str(directory/'command.log'))
     report = summarize(expected, result.cases, {}, {})
     report['expected'] = expected
     atomic_json(directory/'cases.json', report)
-    atomic_json(evidence.PROGRESS_FILE, dict(status=report['status'], cases=result.cases))
+    atomic_json(progress_path, dict(status=report['status'], cases=result.cases))
     return 0 if report['status'] == 'passed' and result.wasSuccessful() else 1
 
 

@@ -140,13 +140,15 @@ calls -------- call_relation -> resolve       导航到另一端方法
 
 | 约束 | 实现要求 |
 |---|---|
-| 类型组合 | 执行前检查 stage 输入/输出记录类型；不解析 stdout 或语义 stdin |
+| 类型组合 | 执行前按记录形状校验端点。overview、source、search-text 为终止阶段。trace 可选 caller 或 callee，及各自的 parent 或 target 别名 |
 | 有界帧 | 达到中间记录预算就终止并披露；不靠无限列表连接阶段 |
 | cursor 生命周期 | 先关闭本阶段 cursor，再交付有界帧；异常与取消也关闭 |
 | 证据传播 | 空阶段仍传播上游缺口，source inspect 不修复导航 |
 | 稳定排序 | 使用公共身份与明确位置排序，不依赖 rowid / hash map 遍历顺序 |
 | 部分输出 | returned 只计实际完整输出；元数据超预算返回明确的本项目错误 |
 | 续页 | 仅从 cursor 读取原请求和冻结记录。原 pipeline 文件可移除 |
+
+Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一基 UTF-16 行列。查询使用同一换行规则处理 LF、CRLF 和裸 CR。
 
 非流式结果使用 `Record::query_cmp` 比较各记录族的业务键，不使用展示 JSON 排序。具体键和历史页 `order_policy` 兼容见 [公共契约](../contracts.md#6-输出证据与历史)。实体身份与 world 使用不同 newtype；producer 未知状态原样保留，不按未知字符串猜测已解析。
 

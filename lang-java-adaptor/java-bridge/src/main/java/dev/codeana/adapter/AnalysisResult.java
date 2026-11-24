@@ -8,6 +8,7 @@ import java.util.*;
 record AnalysisResult(String mode, List<Map<String, Object>> replacements, GraphArchive facts) {
     Map<String, Object> wire() {
         return Json.object(
-                "version", 13, "usage_known", true, "mode", mode, "replacements", replacements, "facts", facts);
+                "version", AnalysisSession.REQUEST_VERSION, "usage_known", true, "mode", mode,
+                "replacements", replacements, "facts", facts);
     }
 }

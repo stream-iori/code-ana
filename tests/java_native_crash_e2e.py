@@ -87,8 +87,7 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         manifest = json.loads((source_bundle / 'native/manifest.json').read_text())
         manifest['files'] = {
             'native/' + library.name: sha(library),
-            'compiler-bridge.jar': sha(source_bundle/'compiler-bridge.jar'),
-            'compiler-bridge17.jar': sha(source_bundle/'compiler-bridge17.jar'),
+            **{name: sha(source_bundle/name) for name in manifest['backend']['compiler_bridges'].values()},
             'maven-input-worker.jar': sha(source_bundle/'maven-input-worker.jar'),
         }
         (native_dir / 'manifest.json').write_text(json.dumps(manifest))

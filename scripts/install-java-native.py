@@ -37,7 +37,7 @@ def install(root, archive):
     manifest = load_manifest(source / 'native/manifest.json')
     identity = java(manifest, 'native')
     library = 'native/libcodeana_java.' + ('dylib' if os.uname().sysname == 'Darwin' else 'so')
-    required = {library, 'compiler-bridge.jar', 'compiler-bridge17.jar', 'maven-input-worker.jar'}
+    required = {library, *identity['compiler_bridges'].values(), 'maven-input-worker.jar'}
     if not required.issubset(manifest['files']):
         raise ValueError('NATIVE_INSTALL_FILES_REQUIRED')
     for name, digest in manifest['files'].items():

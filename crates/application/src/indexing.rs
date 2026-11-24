@@ -1,5 +1,6 @@
 //! Index phases own their worker/candidate handles; publication separates analysis from post-processing.
 mod execution;
+mod unit_plan;
 
 use crate::reports::{
     ReportConfig, ReportDiagnostics, ReportDocument, ReportSummary, ReportTiming,

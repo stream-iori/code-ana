@@ -2,7 +2,10 @@
 use crate::{Declaration, Target, facade::Attribution, frozen::WorldAnalysis};
 use anyhow::{Result, ensure};
 use codeana_contracts::{graph::Row, graph_rows::*};
-use codeana_model::{AnalysisContext, Manifest, key, python::PRODUCER};
+use codeana_model::{
+    AnalysisContext, DomainError, Manifest, SourcePositions, key, python::PRODUCER,
+    source_positions::SourceLineBreaks,
+};
 use serde::Serialize;
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -22,32 +25,54 @@ fn id(world: &str, declaration: &Declaration) -> String {
 
 struct SourceText<'a> {
     text: &'a str,
-    lines: Vec<usize>,
+    positions: SourcePositions,
+    budget: &'a AnalysisContext,
 }
 
 impl<'a> SourceText<'a> {
-    fn new(text: &'a str) -> Self {
-        let lines = std::iter::once(0)
-            .chain(
-                text.bytes()
-                    .enumerate()
-                    .filter_map(|(index, byte)| (byte == b'\n').then_some(index + 1)),
-            )
-            .collect();
-        Self { text, lines }
+    fn new(text: &'a str, budget: &'a AnalysisContext) -> Result<Self> {
+        let positions = SourcePositions::new(text, SourceLineBreaks::Standard, &|work, bytes| {
+            budget.charge(work, 0, bytes).map_err(DomainError::analysis)
+        })?;
+        Ok(Self {
+            text,
+            positions,
+            budget,
+        })
     }
 
-    fn position(&self, offset: u32) -> Result<(i64, i64)> {
+    fn position(&self, offset: u32) -> Result<(u32, u32)> {
         let offset = offset as usize;
         ensure!(
             offset <= self.text.len() && self.text.is_char_boundary(offset),
             "PYTHON_SOURCE_OFFSET"
         );
-        let line = self.lines.partition_point(|start| *start <= offset) - 1;
-        Ok((
-            (line + 1).try_into()?,
-            (self.text[self.lines[line]..offset].encode_utf16().count() + 1).try_into()?,
-        ))
+        Ok(self.positions.position(self.text, offset, &|work, bytes| {
+            self.budget
+                .charge(work, 0, bytes)
+                .map_err(DomainError::analysis)
+        })?)
+    }
+}
+
+#[cfg(test)]
+mod source_text_tests {
+    use super::*;
+
+    #[test]
+    fn source_positions_reject_split_characters_and_preserve_mixed_line_breaks() -> Result<()> {
+        let text = "# 😀\r\ndef run():\r    pass\n";
+        let budget = AnalysisContext::new(Default::default(), None)?;
+        let source = SourceText::new(text, &budget)?;
+        let emoji = text.find('😀').unwrap() as u32;
+        let pass = text.find("pass").unwrap() as u32;
+        assert_eq!(source.position(emoji + 4)?, (1, 5));
+        assert_eq!(source.position(pass)?, (3, 5));
+        assert!(source.position(emoji + 1).is_err());
+        budget.cancel();
+        assert!(source.position(pass).is_err());
+        assert!(SourceText::new(text, &budget).is_err());
+        Ok(())
     }
 }
 
@@ -156,10 +181,10 @@ impl Rows<'_> {
             is_external: Some(i64::from(resolved.is_none())),
             source_file: Some(file.into()),
             source_location: Some(format!("{file}:{bl}:{bc}:{el}:{ec}")),
-            begin_line: Some(bl),
-            begin_column: Some(bc),
-            end_line: Some(el),
-            end_column: Some(ec),
+            begin_line: Some(i64::from(bl)),
+            begin_column: Some(i64::from(bc)),
+            end_line: Some(i64::from(el)),
+            end_column: Some(i64::from(ec)),
             source_ordinal: Some(0),
             syntax_target: Some(syntax.into()),
             metadata: Some(json!({"python_unknown_reasons":reasons}).to_string()),
@@ -200,16 +225,9 @@ pub fn emit_with_context(
 ) -> Result<()> {
     for input in analyses {
         budget.charge(1, 1, 512)?;
-        // Reserve lookup tables and line indices before constructing them.
+        // Reserve lookup tables; each source position index accounts for its checkpoints.
         for module in &input.modules {
-            budget.charge(
-                1,
-                1,
-                ((module.source.bytes().filter(|b| *b == b'\n').count() + 1) as u64)
-                    .saturating_mul(8)
-                    .saturating_add(module.path.len() as u64)
-                    .saturating_add(256),
-            )?;
+            budget.charge(1, 1, (module.path.len() as u64).saturating_add(256))?;
         }
         budget.charge(
             manifest.files.len() as u64,
@@ -313,8 +331,8 @@ pub fn emit_with_context(
             texts: input
                 .modules
                 .iter()
-                .map(|m| (m.path.as_str(), SourceText::new(m.source.as_str())))
-                .collect(),
+                .map(|m| Ok((m.path.as_str(), SourceText::new(m.source.as_str(), budget)?)))
+                .collect::<Result<_>>()?,
         };
         emit_comments(&rows, manifest, budget, &mut push)?;
         for (declaration, id) in rows.declarations.values() {
@@ -337,10 +355,10 @@ pub fn emit_with_context(
                     qualified_name: Some(d.qualified_name.clone()),
                     source_file: Some(d.path.clone()),
                     source_location: Some(location.clone()),
-                    begin_line: Some(bl),
-                    begin_column: Some(bc),
-                    end_line: Some(el),
-                    end_column: Some(ec),
+                    begin_line: Some(i64::from(bl)),
+                    begin_column: Some(i64::from(bc)),
+                    end_line: Some(i64::from(el)),
+                    end_column: Some(i64::from(ec)),
                     source_ordinal: Some(0),
                     module: Some(input.module(&d.path)),
                     scope: Some(input.context.scope.clone()),
@@ -368,10 +386,10 @@ pub fn emit_with_context(
                     implicit_modifiers: Some("[]".into()),
                     source_file: Some(d.path.clone()),
                     source_location: Some(location),
-                    begin_line: Some(bl),
-                    begin_column: Some(bc),
-                    end_line: Some(el),
-                    end_column: Some(ec),
+                    begin_line: Some(i64::from(bl)),
+                    begin_column: Some(i64::from(bc)),
+                    end_line: Some(i64::from(el)),
+                    end_column: Some(i64::from(ec)),
                     module: Some(input.module(&d.path)),
                     scope: Some(input.context.scope.clone()),
                     nesting_depth: Some(0),
@@ -699,15 +717,7 @@ fn emit_comments(
     budget: &AnalysisContext,
     push: &mut impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
-    use codeana_model::{
-        CommentBasis, CommentFact, CommentKind, CommentLink, CommentRange, SourcePositions,
-    };
-    let admit = |w, b| {
-        budget
-            .charge(w, 0, b)
-            .map_err(codeana_model::DomainError::analysis)
-    };
-    let mut positions = BTreeMap::new();
+    use codeana_model::{CommentBasis, CommentFact, CommentKind, CommentLink, CommentRange};
     for observation in &rows.input.analysis.comments {
         budget.charge(manifest.files.len() as u64, 0, 0)?;
         let Some(source) = manifest.files.iter().find(|s| {
@@ -725,21 +735,10 @@ fn emit_comments(
                 .saturating_mul(8)
                 .saturating_add(4096),
         )?;
-        let text = rows.texts[observation.path.as_str()].text;
-        if !positions.contains_key(observation.path.as_str()) {
-            positions.insert(
-                observation.path.as_str(),
-                SourcePositions::new(
-                    text,
-                    codeana_model::source_positions::SourceLineBreaks::Standard,
-                    &admit,
-                )?,
-            );
-        }
-        let position = &positions[observation.path.as_str()];
+        let text = &rows.texts[observation.path.as_str()];
         let range = |start: u32, end: u32| -> Result<CommentRange> {
-            let (begin_line, begin_column) = position.position(text, start as usize, &admit)?;
-            let (end_line, end_column) = position.position(text, end as usize, &admit)?;
+            let (begin_line, begin_column) = text.position(start)?;
+            let (end_line, end_column) = text.position(end)?;
             Ok(CommentRange {
                 byte_start: start.into(),
                 byte_end: end.into(),

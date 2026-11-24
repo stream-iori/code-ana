@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 from zipfile import ZipFile
+from sdk_manifest import JAVA_WORKER_JARS
 
 MODULES=('analysis-core','framework-lombok','framework-spring','framework-sofa','java-bridge')
 
@@ -24,7 +25,7 @@ def verify(project,backend):
                 if counts.get(name,0)!=1:raise ValueError('JAVA_PACKAGE_CLASS_MISSING_OR_DUPLICATE: '+name)
                 if jar.read(name)!=path.read_bytes():raise ValueError('JAVA_PACKAGE_STALE_CLASS: '+name)
                 checked+=1
-        for filename, major in [('javac-worker.jar', 52), ('javac-worker17.jar', 61)]:
+        for release, filename in JAVA_WORKER_JARS.items():
             name = 'META-INF/anatomist/' + filename
             compiled = project/'analysis-core/target/classes'/name
             if counts.get(name, 0) != 1 or jar.read(name) != compiled.read_bytes():
@@ -35,7 +36,7 @@ def verify(project,backend):
                     raise ValueError('JAVA_PACKAGE_COMPILER_EMPTY: ' + name)
                 for entry in classes:
                     header = bridge.read(entry)[:8]
-                    if header[:4] != b'\xca\xfe\xba\xbe' or int.from_bytes(header[6:8], 'big') != major:
+                    if header[:4] != b'\xca\xfe\xba\xbe' or int.from_bytes(header[6:8], 'big') != release + 44:
                         raise ValueError('JAVA_PACKAGE_COMPILER_VERSION: ' + entry)
     return dict(status='passed',backend=backend,classes=checked,artifact=str(artifact),
                 sha256=hashlib.sha256(artifact.read_bytes()).hexdigest())

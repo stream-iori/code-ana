@@ -6,6 +6,7 @@ import pathlib
 import struct
 import unittest
 import zipfile
+from sdk_fixtures import JAVA_TARGETS, versions
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BUNDLE = ROOT / 'lang-java-adaptor/target/jvm'
@@ -15,8 +16,8 @@ class JvmBundleTests(unittest.TestCase):
     def test_manifest_binds_current_jvm_artifacts(self):
         manifest = json.loads((BUNDLE / 'manifest.json').read_text())
         self.assertEqual(manifest['backend']['runtime']['kind'], 'jvm')
-        self.assertEqual(manifest['backend']['analysis_request'], 13)
-        self.assertEqual(manifest['backend']['target_java'], [8, 17])
+        self.assertEqual(manifest['backend']['analysis_request'], versions()['analysis_request'])
+        self.assertEqual(manifest['backend']['target_java'], list(JAVA_TARGETS))
         self.assertIn('runner.jar', manifest['files'])
         self.assertIn('compiler-bridge.jar', manifest['files'])
         for name, expected in manifest['files'].items():

@@ -58,6 +58,8 @@ metadata 共享保持原始文本，不做 JSON canonicalization。SHA-256 只�
 | 封存 | 调用点/派生关系/依赖更新，字典共享及孤儿清理，索引/FTS/统计重建 |
 | 校验 | 完整归档与 End、引用、coverage、SQLite integrity、foreign_key_check 和 FTS |
 
+暂存表先解析引用和计算公开身份，随后在候选事务中写入逻辑图和归属。归属更新使用与暂存部分索引一致的非调用边条件。事务结束后校验 SQLite、外键和 FTS 并生成质量摘要，最后封存供提交。
+
 candidate 的快速导入设置不能推广到 catalog 或已发布图。最终使用新的发布连接 WAL/NORMAL、checkpoint/关闭和持久化屏障；完整校验没有移除。
 
 ## 4. 发布

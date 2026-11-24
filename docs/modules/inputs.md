@@ -89,9 +89,9 @@ source_roots = [{path = "src", scope = "MAIN"}]
 
 相同 entry.python.environment 表示共享环境，成员按配置顺序组织，各文件保留实际 module。目标和有序外部依赖根必须一致；冲突拒绝。只有显式共享或依赖才会互相可见。
 
-Python schema 3 增加根 module、模块元数据、上下文 publish_roots/gaps，只接受 schema 3。adapter 为 pyrefly-1.4.0-codeana-v5-comments，后端提交不变。不提供旧格式默认值或迁移；归属进入 world/profile。
+Python schema 3 增加根 module、模块元数据、上下文 publish_roots/gaps，只接受 schema 3。adapter 为 pyrefly-1.4.0-codeana-v7-comments，后端提交不变。不提供旧格式默认值或迁移；归属进入 world/profile。
 
-### JS / TS（准备与捕获已接入，语义索引待接入）
+### JS / TS
 
 ```toml
 [languages.javascript]
@@ -110,7 +110,7 @@ dependency_roots = []
 
 公共 capture 验证字节与观察并使用任务自有 spool。目录存在和完整枚举分开；某路径不是文件不表示该路径也不是目录。外部依赖正文必须位于显式 dependency_roots，禁止用 `/` 授权整个文件系统；祖先 package/type 的失败查找仅授权精确元数据观察，不授权内容回退。过滤的源码仍可作为辅助 Checker 输入，不能发布其语义。
 
-`just test-typescript-inputs SDK NEW_EVIDENCE` 强制执行真实 Go 准备及公共 capture，用例在普通无 Go Rust 门禁中显式 ignored；SDK 门禁不允许跳过。该入口验证公共捕获；CLI 准备另由 `just test-typescript-provider SDK NEW_EVIDENCE` 验证。公开语义索引尚不可用。
+`just test-typescript-inputs SDK NEW_EVIDENCE` 强制执行真实 Go 准备及公共 capture，用例在普通无 Go Rust 门禁中显式 ignored；SDK 门禁不允许跳过。该入口验证公共捕获；CLI 准备另由 `just test-typescript-provider SDK NEW_EVIDENCE` 验证。真实语义索引由 [TypeScript worker](typescript-worker.md) 处理。
 
 也可使用统一准备入口：
 

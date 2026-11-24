@@ -140,6 +140,7 @@ test-java-native:
   CODEANA_JAVA_BACKEND=native python3 tests/java_graph_storage.py
   CODEANA_JAVA_BACKEND=native python3 tests/comment_search_e2e.py
   CODEANA_JAVA_BACKEND=native python3 tests/java17_e2e.py
+  CODEANA_JAVA_BACKEND=native python3 tests/java25_e2e.py
   CODEANA_JAVA_BACKEND=native python3 tests/comment_lifecycle_e2e.py
   CODEANA_JAVA_BACKEND=native python3 tests/comment_ownership_e2e.py
   CODEANA_JAVA_BACKEND=native python3 tests/java_resource_limits.py
@@ -166,6 +167,7 @@ test-java-e2e:
   CODEANA_JAVA_BACKEND=native python3 tests/java_graph_storage.py
   CODEANA_JAVA_BACKEND=native python3 tests/comment_search_e2e.py
   CODEANA_JAVA_BACKEND=native python3 tests/java17_e2e.py
+  CODEANA_JAVA_BACKEND=native python3 tests/java25_e2e.py
   CODEANA_JAVA_BACKEND=native python3 tests/java_resource_limits.py
   CODEANA_JAVA_BACKEND=native python3 tests/java_native_environment.py
   python3 tests/java_native_crash_e2e.py

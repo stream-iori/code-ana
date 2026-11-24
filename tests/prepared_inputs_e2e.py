@@ -547,8 +547,8 @@ def main():
     backends = (args.backends or ('java,rust,python' if os.environ.get('CODEANA_TEST_REAL_JAVA')=='1' else 'rust,python')).split(',')
     if not backends or len(set(backends))!=len(backends) or set(backends)-{'java','rust','python'}:
         parser.error('declare distinct java,rust,python backends')
-    from java_jvm_product_gate import flatten
-    tests, excluded = select_cases(flatten(unittest.defaultTestLoader.loadTestsFromTestCase(PreparedInputs)),backends)
+    from acceptance_support import iter_tests
+    tests, excluded = select_cases(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(PreparedInputs)),backends)
     return run_cases(tests,backends,excluded,args.evidence)
 
 

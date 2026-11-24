@@ -1,6 +1,7 @@
 package dev.codeana.adapter;
 
 import com.anatomist.core.*;
+import com.anatomist.extract.JavaCommentEvidence;
 import com.anatomist.model.*;
 import com.anatomist.provider.FactDefaults;
 
@@ -87,6 +88,14 @@ public final class AnatomistRows {
         void addBatch() throws IOException {
             output.add(row.build());
         }
+
+        void append() {
+            try {
+                addBatch();
+            } catch (IOException e) {
+                throw new UncheckedIOException(e);
+            }
+        }
     }
 
     public void row(GraphRecords.Table table, Object... values) {
@@ -106,26 +115,40 @@ public final class AnatomistRows {
     public void unit(com.anatomist.extract.JavaModelExtractor.UnitFacts unit) {
         var source = project.source(unit.source());
         for (var diagnostic : unit.diagnostics()) diagnostic(diagnostic);
-        row(
-                GraphRecords.Table.FILE_CACHE,
-                "java-core",
-                source.path(),
-                source.hash(),
-                35,
-                unit.facts().nodes.size(),
-                unit.facts().edges.size(),
-                java.nio.file.Path.of(source.file().toString()).toFile().length(),
-                unit.contractHash());
+        var cache = new Values(GraphRecords.Table.FILE_CACHE);
+        cache.setString(1, ProducerIds.JAVA_CORE);
+        cache.setString(2, source.path());
+        cache.setString(3, source.hash());
+        cache.setInt(4, 35);
+        cache.setInt(5, unit.facts().nodes.size());
+        cache.setInt(6, unit.facts().edges.size());
+        cache.setLong(7, source.file().toFile().length());
+        cache.setString(8, unit.contractHash());
+        cache.append();
+
         comments(source, unit.comments());
-        commentRow(GraphRecords.Table.COVERAGE, source.world(), source.path(), source.module(), source.scope(),
-                "java", "java-core", "COMMENTS", "complete", 0, 0, "[]", "{}", 0);
+        var coverage = worldRow(GraphRecords.Table.COVERAGE, source);
+        coverage.setString(1, source.path());
+        coverage.setString(2, source.module());
+        coverage.setString(3, source.scope());
+        coverage.setString(4, "java");
+        coverage.setString(5, ProducerIds.JAVA_CORE);
+        coverage.setString(6, "COMMENTS");
+        coverage.setString(7, "complete");
+        coverage.setInt(8, 0);
+        coverage.setInt(9, 0);
+        coverage.setString(10, "[]");
+        coverage.setString(11, "{}");
+        coverage.setInt(12, 0);
+        coverage.append();
+
         batch.addFacts(unit.facts());
         if (++files >= 32 || batch.factCount() >= 10000) flush();
     }
 
     private static final String COMMENT_RULE = "java-comments-v2";
 
-    private void comments(CapturedProject.Source source, List<com.anatomist.extract.JavaCommentEvidence> comments) {
+    private void comments(CapturedProject.Source source, List<JavaCommentEvidence> comments) {
         for (var comment : comments) {
             var r = comment.range();
             project.analysisContext.charge(1, 1, 512L + 6L * comment.body().length() + 512L * comment.bodyMap().size());
@@ -138,31 +161,54 @@ public final class AnatomistRows {
                 map.add(Json.object("body_start", segment.bodyStart(), "body_end", segment.bodyEnd(),
                         "source_start", segment.sourceStart(), "source_end", segment.sourceEnd()));
             }
-            commentRow(GraphRecords.Table.COMMENT, source.world(), id, source.path(), source.hash(), source.module(),
-                    source.scope(), "java", "java-core", ProducerIds.JAVA_CORE, comment.kind(), r.byteStart(), r.byteEnd(),
-                    r.beginLine(), r.beginColumn(), r.endLine(), r.endColumn(), comment.body(), Json.write(map), COMMENT_RULE);
+            var row = worldRow(GraphRecords.Table.COMMENT, source);
+            row.setString(1, id);
+            row.setString(2, source.path());
+            row.setString(3, source.hash());
+            row.setString(4, source.module());
+            row.setString(5, source.scope());
+            row.setString(6, "java");
+            row.setString(7, ProducerIds.JAVA_CORE);
+            row.setString(8, ProducerIds.JAVA_CORE);
+            row.setString(9, comment.kind());
+            bindRange(row, 10, r);
+            row.setString(16, comment.body());
+            row.setString(17, Json.write(map));
+            row.setString(18, COMMENT_RULE);
+            row.append();
             for (var link : comment.links()) {
                 project.analysisContext.charge(1, 1, 512);
                 var range = link.range();
                 String declaration = link.declaration() == null ? null : NodeKeyFactory.key(
                         new SourceIdentity(source.module(), SourceScope.valueOf(source.scope())), link.declaration());
-                commentRow(GraphRecords.Table.COMMENT_LINK, source.world(), id, link.relation(), declaration,
-                        source.path(), source.module(), source.scope(), range.byteStart(), range.byteEnd(), range.beginLine(),
-                        range.beginColumn(), range.endLine(), range.endColumn(), link.basis(), COMMENT_RULE);
+                var linkRow = worldRow(GraphRecords.Table.COMMENT_LINK, source);
+                linkRow.setString(1, id);
+                linkRow.setString(2, link.relation());
+                linkRow.setString(3, declaration);
+                linkRow.setString(4, source.path());
+                linkRow.setString(5, source.module());
+                linkRow.setString(6, source.scope());
+                bindRange(linkRow, 7, range);
+                linkRow.setString(13, link.basis());
+                linkRow.setString(14, COMMENT_RULE);
+                linkRow.append();
             }
         }
     }
 
-    private void commentRow(GraphRecords.Table table, String world, Object... values) {
-        try {
-            var statement = new Values(table);
-            statement.row.setWorld(world);
-            for (int i = 0; i < values.length; i++) {
-                if (values[i] instanceof Number n) statement.setLong(i + 1, n.longValue());
-                else statement.setString(i + 1, (String) values[i]);
-            }
-            statement.addBatch();
-        } catch (IOException e) { throw new UncheckedIOException(e); }
+    private Values worldRow(GraphRecords.Table table, CapturedProject.Source source) {
+        var row = new Values(table);
+        row.row.setWorld(source.world());
+        return row;
+    }
+
+    private static void bindRange(Values row, int start, JavaCommentEvidence.Range range) {
+        row.setLong(start, range.byteStart());
+        row.setLong(start + 1, range.byteEnd());
+        row.setInt(start + 2, range.beginLine());
+        row.setInt(start + 3, range.beginColumn());
+        row.setInt(start + 4, range.endLine());
+        row.setInt(start + 5, range.endColumn());
     }
 
     public void flush() {

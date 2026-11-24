@@ -8,6 +8,9 @@
         "pattern": "META-INF/anatomist/javac-worker17.jar"
       },
       {
+        "pattern": "META-INF/anatomist/javac-worker25.jar"
+      },
+      {
         "pattern": "lombok/annotation-copy-candidates.txt"
       }
     ]

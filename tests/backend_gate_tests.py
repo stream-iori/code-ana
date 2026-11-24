@@ -16,8 +16,8 @@ class BackendGates(unittest.TestCase):
 
     def test_prepared_java_requirements_are_excluded_or_executed_never_skipped(self):
         import prepared_inputs_e2e as prepared
-        from java_jvm_product_gate import flatten
-        tests = list(flatten(unittest.defaultTestLoader.loadTestsFromTestCase(prepared.PreparedInputs)))
+        from acceptance_support import iter_tests
+        tests = list(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(prepared.PreparedInputs)))
         selected, excluded = select_cases(tests, {'rust','python'})
         self.assertEqual(len(excluded),4)
         self.assertEqual(len(selected),15)

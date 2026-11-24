@@ -2,11 +2,13 @@
 """A stale shaded dependency must fail before Native Image or JVM manifest."""
 import importlib.util
 import pathlib
+import sys
 import tempfile
 import unittest
 import zipfile
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT/'scripts'))
 spec=importlib.util.spec_from_file_location('java_package',ROOT/'scripts/check-java-package.py')
 package=importlib.util.module_from_spec(spec);spec.loader.exec_module(package)
 
@@ -27,7 +29,8 @@ class JavaPackage(unittest.TestCase):
                     import warnings
                     with warnings.catch_warnings():
                         warnings.simplefilter('ignore');jar.writestr(path.name,path.read_bytes())
-            for filename, major in [('javac-worker.jar', 52), ('javac-worker17.jar', 61)]:
+            for release, filename in package.JAVA_WORKER_JARS.items():
+                major = release + 44
                 path=self.root/'analysis-core/target/classes/META-INF/anatomist'/filename
                 path.parent.mkdir(parents=True,exist_ok=True)
                 with zipfile.ZipFile(path,'w') as bridge:

@@ -91,13 +91,8 @@ impl BundleManifest {
                     java.analysis_request > 0
                         && java.compiler_batch_protocol > 0
                         && !java.java_model.is_empty()
-                        && java.target_java == [8, 17]
-                        && java.compiler_bridges
-                            == BTreeMap::from([
-                                ("8".into(), "compiler-bridge.jar".into()),
-                                ("17".into(), "compiler-bridge17.jar".into())
-                            ]),
-                    "SDK_JAVA_IDENTITY_INVALID"
+                        && java.has_current_compiler_bridges(),
+                    "SDK_JAVA_IDENTITY_INVALID: rebuild Java SDK"
                 );
                 if let crate::java::sdk::Runtime::Native {
                     abi, build_mode, ..
@@ -198,9 +193,10 @@ mod tests {
             "files": {"library.dylib": "0".repeat(64)}, "backend": backend})
     }
     fn java(runtime: Value) -> Value {
-        json!({"kind": "java", "analysis_request": 13, "compiler_batch_protocol": 2,
-            "java_model": "javac-model-v51", "target_java": [8,17],
-            "compiler_bridges": {"8":"compiler-bridge.jar", "17":"compiler-bridge17.jar"},
+        json!({"kind": "java", "analysis_request": codeana_model::JAVA_ANALYSIS_VERSION,
+            "compiler_batch_protocol": 2, "java_model": "javac-model-v51", "target_java": [8,17,25],
+            "compiler_bridges": {"8":"compiler-bridge.jar", "17":"compiler-bridge17.jar",
+                "25":"compiler-bridge25.jar"},
             "runtime": runtime})
     }
 
@@ -248,6 +244,14 @@ mod tests {
     #[test]
     fn required_fields_legacy_shapes_and_duplicate_tags_are_rejected() {
         let source = manifest(java(json!({"kind":"jvm"})));
+        let mut old = source.clone();
+        old["backend"]["analysis_request"] = json!(13);
+        old["backend"]["target_java"] = json!([8, 17]);
+        old["backend"]["compiler_bridges"]
+            .as_object_mut()
+            .unwrap()
+            .remove("25");
+        assert!(BundleManifest::parse(&serde_json::to_vec(&old).unwrap()).is_err());
         for field in source.as_object().unwrap().keys() {
             let mut invalid = source.clone();
             invalid.as_object_mut().unwrap().remove(field);

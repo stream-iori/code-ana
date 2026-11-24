@@ -1,7 +1,7 @@
 """SDK installation preserves executable bytes and rolls back failed replacement."""
 import importlib.util
 import json
-from sdk_fixtures import java_sdk, versions
+from sdk_fixtures import JAVA_COMPILER_BRIDGES, java_sdk, versions
 from pathlib import Path
 import subprocess
 import tempfile
@@ -27,7 +27,7 @@ class NativeInstallation(unittest.TestCase):
         for name in ('codeana-cli','codeana-daemon','codeana-java-worker'):
             (self.bin/name).write_bytes(b'original application')
         library = 'native/libcodeana_java.' + ('dylib' if install.os.uname().sysname=='Darwin' else 'so')
-        self.names = [library,'compiler-bridge.jar','compiler-bridge17.jar','maven-input-worker.jar']
+        self.names = [library, *JAVA_COMPILER_BRIDGES.values(), 'maven-input-worker.jar']
         self.versions = dict(versions(),backend='native',adapter='fixture',abi=4)
         for directory, prefix, gc in ((self.source,'new-','G1'),(self.target,'old-','serial')):
             for name in self.names:

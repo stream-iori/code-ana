@@ -153,7 +153,7 @@ blocking 行生成 → 有界队列 → async IPC → 有界 GraphStream → blo
 
 ## 统一分析预算
 
-当前 Rust adaptor 身份为 `rust-analyzer-0.0.349-codeana-5-comments`。生产普通索引和 Java/Rust 混合入口通过 `analysis-resources-v1` 能力门禁附加任务 grant；worker 对输入副本、语法节点/深度和现有提取检查点累计计费，End/Failure 回传核实用量。普通流式入口的漏接已由真实 E2E 发现并修复。host接收、输入/增量投影/输出及prepared静态多实例已接入；当前严格worker25，完整故障矩阵与分发以各自回执为准，不能扩大为正式容量放行。当前支持与回执见 current-state。
+当前 Rust adaptor 身份为 `rust-analyzer-0.0.349-codeana-6-comments`。生产普通索引和 Java/Rust 混合入口通过 `analysis-resources-v1` 能力门禁附加任务 grant；worker 对输入副本、语法节点/深度和现有提取检查点累计计费，End/Failure 回传核实用量。普通流式入口的漏接已由真实 E2E 发现并修复。host接收、输入/增量投影/输出及prepared静态多实例已接入；当前严格worker25，完整故障矩阵与分发以各自回执为准，不能扩大为正式容量放行。当前支持与回执见 current-state。
 
 
 Discover现在先校验生产grant及剩余截止时间，为配置文件读取/解码预留累计额度；BuildContext携带核实水位，Analyze接续同一账户。普通/混合/prepared入口在启动时绑定对应语言与实例，未变复用通过Reuse/Reused记录Discover消耗并结束账户。该接入严格使用worker25；旧握手拒绝，控制取消核对attempt；混合/分发按当前实现中的实际产物回执判定，正式边界见当前实现。

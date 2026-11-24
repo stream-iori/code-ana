@@ -274,6 +274,29 @@ class JavaProductHarness(ProductHarness):
             time.sleep(.03)
         raise RuntimeError('daemon start timeout')
 
+    def select_java_toolchain(self, release):
+        jdk = subprocess.check_output(
+            [sys.executable, str(ROOT/'scripts/resolve-sdkman-java.py'), str(release)],
+            text=True,
+        ).strip()
+        user = self.home/'config.toml'
+        user.write_text(user.read_text() +
+                        f'\n[toolchains.java{release}]\nlanguage="java"\nhome={json.dumps(jdk)}\n')
+        # The daemon freezes user toolchains at startup.
+        self.stop()
+        self.log = open(self.root/'daemon.log', 'a')
+        self.daemon = subprocess.Popen(
+            [str(BIN/'codeana-daemon'), '--home', str(self.home)], stdout=self.log, stderr=self.log,
+        )
+        until = time.monotonic() + 10
+        while time.monotonic() < until:
+            probe = subprocess.run([str(BIN/'codeana-cli'), '--home', str(self.home), 'daemon', 'status'],
+                                   capture_output=True)
+            if probe.returncode == 0:
+                return jdk
+            time.sleep(.03)
+        raise RuntimeError(self.daemon_log())
+
     def java_worker_pid(self):
         rows=subprocess.check_output(['ps','-axo','pid=,ppid=,comm='],text=True)
         workers=[int(fields[0]) for line in rows.splitlines() if (fields:=line.split(None,2)) and len(fields)==3 and int(fields[1])==self.daemon.pid and 'codeana-java-worker' in fields[2]]

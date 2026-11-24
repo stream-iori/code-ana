@@ -294,11 +294,12 @@ mod tests {
             "fact_ir":VERSION, "graph_schema":codeana_model::GRAPH_SCHEMA_VERSION, "graph_encoding":"GRA1-protobuf-row-v1",
             "os":if cfg!(target_os="macos") {"Darwin"} else {"Linux"},
             "arch":if cfg!(target_arch="aarch64") {"arm64"} else {"x86_64"},
-            "adapter":"anatomist-4a903272-codeana-graph7-resource2-analysis",
+            "adapter":codeana_contracts::java::sdk::ADAPTER,
             "files":{"native/library.dylib":"0".repeat(64)},
             "backend":{"kind":"java", "analysis_request":JAVA_ANALYSIS_VERSION,
-                "compiler_batch_protocol":2, "java_model":"javac-model-v51", "target_java":[8,17],
-                "compiler_bridges":{"8":"compiler-bridge.jar", "17":"compiler-bridge17.jar"},
+                "compiler_batch_protocol":2, "java_model":"javac-model-v51", "target_java":[8,17,25],
+                "compiler_bridges":{"8":"compiler-bridge.jar", "17":"compiler-bridge17.jar",
+                                    "25":"compiler-bridge25.jar"},
                 "runtime":{"kind":"native", "abi":4, "gc":"G1", "build_mode":"fixture"}}});
         std::fs::write(
             directory.path().join("manifest.json"),

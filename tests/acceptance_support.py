@@ -1,5 +1,6 @@
 """Small standard-library gate helpers; no product parser or normalizer oracle."""
 import collections
+from functools import partial
 import hashlib
 import json
 import os
@@ -8,6 +9,7 @@ import re
 import signal
 import subprocess
 import time
+import unittest
 import xml.etree.ElementTree as ET
 
 
@@ -105,3 +107,95 @@ def atomic_bytes(path, body):
 
 def atomic_json(path, value):
     atomic_bytes(path, (json.dumps(value, ensure_ascii=False, indent=2) + '\n').encode())
+
+
+class ReceiptResult(unittest.TextTestResult):
+    def __init__(self, *args, progress_path, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.progress_path = progress_path
+        self.cases = []
+        self.current = None
+
+    def write_progress(self):
+        if self.progress_path is not None:
+            atomic_json(self.progress_path, dict(status='running', current=self.current, cases=self.cases))
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.started = time.monotonic_ns()
+        self.first_case = len(self.cases)
+        self.current = dict(id=test.id(), started_at_ms=time.time_ns() // 1_000_000)
+        self.write_progress()
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        elapsed = round((time.monotonic_ns() - self.started) / 1_000_000, 3)
+        phases = getattr(test, 'timings', {})
+        for case in self.cases[self.first_case:]:
+            case.update(started_at_ms=self.current['started_at_ms'], elapsed_ms=elapsed)
+            if phases:
+                case['timings_ms'] = {name: round(value, 3) for name, value in phases.items()}
+        self.current = None
+        self.write_progress()
+
+    def addSuccess(self, test):
+        super().addSuccess(test)
+        self.cases.append(dict(id=test.id(), status='passed'))
+
+    def addFailure(self, test, err):
+        super().addFailure(test, err)
+        self.cases.append(dict(id=test.id(), status='failed', error=self._exc_info_to_string(err, test)))
+        self.preserve_failure(test)
+        self.stream.writeln(self.cases[-1]['error'])
+        self.stream.flush()
+        self.write_progress()
+
+    def addError(self, test, err):
+        super().addError(test, err)
+        self.cases.append(dict(id=test.id(), status='failed', error=self._exc_info_to_string(err, test)))
+        self.preserve_failure(test)
+        self.stream.writeln(self.cases[-1]['error'])
+        self.stream.flush()
+        self.write_progress()
+
+    def addSubTest(self, test, subtest, err):
+        super().addSubTest(test, subtest, err)
+        if err is not None and len(self.cases) == self.first_case:
+            self.cases.append(dict(id=test.id(), status='failed', error=self._exc_info_to_string(err, test)))
+            self.preserve_failure(test)
+            self.write_progress()
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        self.cases.append(dict(id=test.id(), status='skipped', reason=reason))
+
+    def addExpectedFailure(self, test, err):
+        super().addExpectedFailure(test, err)
+        self.cases.append(dict(id=test.id(), status='known_issue'))
+
+    def addUnexpectedSuccess(self, test):
+        super().addUnexpectedSuccess(test)
+        self.cases.append(dict(id=test.id(), status='failed', error='unexpected_success'))
+
+    def preserve_failure(self, test):
+        output = os.environ.get('CODEANA_TEST_FAILURE_EVIDENCE')
+        if output and hasattr(test, 'preserve_failure'):
+            case_dir = pathlib.Path(output) / test.id().replace('/', '_')
+            try:
+                test.preserve_failure(case_dir)
+                self.cases[-1]['evidence'] = str(case_dir)
+            except Exception as error:
+                self.cases[-1]['evidence_error'] = str(error)
+
+
+def iter_tests(suite):
+    for test in suite:
+        if isinstance(test, unittest.TestSuite):
+            yield from iter_tests(test)
+        else:
+            yield test
+
+
+def run_with_receipt(suite, *, stream=None, progress_path=None):
+    result_factory = partial(ReceiptResult, progress_path=progress_path)
+    return unittest.TextTestRunner(stream=stream, verbosity=2, resultclass=result_factory).run(suite)

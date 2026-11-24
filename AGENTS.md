@@ -6,7 +6,7 @@
 | CLI / daemon | Rust；CLI 与本机用户级 daemon 使用 HTTP/2 + protobuf（gRPC）。项目在 daemon 内隔离。 |
 | Agent 查询 | 看到 `stale` 或刚编辑相关文件时，先读文件并用 `rg` 或 `search-text` 核对。见 [code-ana skill](docs/skills/code-ana/SKILL.md)。 |
 | Java | Java 代码放在 `lang-java-adaptor/`（旧 `lang-adaptor/` 已删除）；原生适配器使用 Java 25 + GraalVM Native Image 生成共享库；独立 Rust worker 通过 C ABI / FFI 调用。禁止 JNI。 |
-| Java 后端 | 仅采用 javac；不引入 JavaParser/SymbolSolver，也不提供回退。原生库协调目标 Java 8／17 javac 子进程；桥分别由目标 JDK 8／17 编译，与 Java 25 原生库分开构建。显式 JVM 仅供开发/诊断，无自动回退。 |
+| Java 后端 | 仅采用 javac；不引入 JavaParser/SymbolSolver，也不提供回退。原生库协调目标 Java 8／17／25 javac 子进程；各桥由匹配的目标 JDK 编译，原生库独立构建。显式 JVM 仅供开发/诊断，无自动回退。 |
 | JS/TS | 独立 Rust worker 装载固定 typescript-go 共享库；最小适配器 inputs7，TS ABI 1 / analysis 4 / 输入清单 1 / FrozenInputs 2。Go 封存语义事实，Rust 计算坐标、组图并交给公共执行器；默认安装与本机测量结果见当前实现；不运行目标安装、构建、业务代码或插件。 |
 | JDK 选择 | `lang-java-adaptor/.sdkmanrc` 固定 GraalVM JDK 25，Oracle `25.3.4+1.r25-graal`；进入该目录执行 `sdk env`。默认 Native GC 为 G1；显式 Serial 仍支持。 |
 | 配置 | 语义索引须在 `.code-ana/config.toml` 显式启用语言；FILES 和工作区文本搜索可无语言配置。Maven 自动展开模块需外部准备的 `inputs_manifest`；Lombok 配在 `[languages.java.lombok]`。 |
@@ -47,7 +47,7 @@
 | 紧凑 DDL | 改 `anatomist-schema.sql` / `compact-meta.sql` 及生成器，再生成 `compact-schema.sql`；`python3 scripts/generate-compact-schema.py --check` |
 | mock | 独立 home + 显式 `--dev-mock-fixtures`，仅 Rust 产品回归，不是 Rust/Java parser |
 
-不能把 Hello、开发构建、旧版本或 fixture 的通过写成当前正式放行；Java 17 已完成本机自建 fixture、产品与分发验证；Linux、目标 Java 25、Rust 完整语义/来源覆盖与容量/稳定性能仍有未完成项。当前边界、历史项目测量及 C4 自建 fixture 唯一单轮记录见 `docs/current-state.md`。
+不能把 Hello、开发构建、旧版本或 fixture 的通过写成当前正式放行；Java 17 已完成本机自建 fixture、产品与分发验证；Java 25 按当前回执核对产品与分发范围。Linux、Rust 完整语义/来源覆盖与容量/稳定性能仍有未完成项。当前边界、历史项目测量及 C4 自建 fixture 唯一单轮记录见 `docs/current-state.md`。
 
 `lang-java-adaptor/e2e/fixtures/*/AGENTS.md` 是 Anatomist 参考场景的分析输入，保留其原始 CLI/编辑边界，不作为 code-ana 根目录开发命令。
 

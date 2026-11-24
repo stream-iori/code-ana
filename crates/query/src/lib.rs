@@ -739,19 +739,15 @@ fn run_query_inner(
             Operation::Resolve => {
                 records = navigation::resolve(r, req, &mut evidence)?;
             }
-            Operation::SearchCode => {
-                records = values(
-                    r.search_symbols_filtered(&req.selector, &selector_filter(r, req)?)
-                        .map_err(anyhow::Error::new)?,
-                );
-            }
             Operation::Overview => {
                 records = overview::run(r, req, &mut evidence)?;
             }
             Operation::Source => {
                 records = source::run(r, req, source)?;
             }
-            Operation::SearchText => unreachable!("text search returns from streaming entry"),
+            Operation::SearchText | Operation::SearchCode => {
+                unreachable!("search operations return from their dedicated entries")
+            }
             Operation::Structure => {
                 records = navigation::structure(r, req, &mut evidence)?;
             }

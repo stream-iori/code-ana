@@ -79,7 +79,7 @@ public final class JavacBackend implements JavaSemanticBackend {
     public void setCapturedInputs(
             List<CapturedContext> contexts, JavaSourcePlan plan, JavacMavenInputs inputs) {
         if (activeWorkers != null) throw new IllegalStateException("analysis already running");
-        if ((toolchain.release() != 8 && toolchain.release() != 17) || config.lombokCompile())
+        if (!JavacToolchain.supportsRelease(toolchain.release()) || config.lombokCompile())
             throw new IllegalArgumentException("CODEANA_JAVA_STATIC_ONLY");
         Set<Path> captured = Set.copyOf(plan.visibleFiles());
         if (contexts.stream().anyMatch(c -> !captured.containsAll(c.sources())))
@@ -757,7 +757,8 @@ public final class JavacBackend implements JavaSemanticBackend {
     public static String workerFingerprint() {
         try {
             var digest = java.security.MessageDigest.getInstance("SHA-256");
-            for (String name : List.of("javac-worker.jar", "javac-worker17.jar")) {
+            for (int release : JavacToolchain.SUPPORTED_RELEASES) {
+                String name = JavacToolchain.workerJar(release);
                 try (InputStream input = JavacBackend.class.getResourceAsStream("/META-INF/anatomist/" + name)) {
                     if (input == null) throw new IOException("packaged javac worker is missing: " + name);
                     digest.update(input.readAllBytes());
@@ -1212,7 +1213,8 @@ public final class JavacBackend implements JavaSemanticBackend {
     private Path worker(Path cacheDirectory) throws IOException {
         byte[] bytes;
         try (InputStream input =
-                JavacBackend.class.getResourceAsStream(toolchain.release() == 8 ? "/META-INF/anatomist/javac-worker.jar" : "/META-INF/anatomist/javac-worker17.jar")) {
+                JavacBackend.class.getResourceAsStream(
+                        "/META-INF/anatomist/" + JavacToolchain.workerJar(toolchain.release()))) {
             if (input == null) throw new IOException("packaged javac worker is missing");
             bytes = input.readAllBytes();
         }

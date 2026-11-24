@@ -373,10 +373,10 @@ for combination in [('java','typescript'),('rust','typescript'),('python','types
     setattr(OrdinaryMatrix, 'test_'+'_'.join(combination), ordinary_case(combination))
 
 def cases(backends):
-    from java_jvm_product_gate import flatten
+    from acceptance_support import iter_tests
     tests = []
     for cls in (MultilangAnalysis, OrdinaryMatrix, PreparedTypeScriptMatrix):
-        tests.extend(flatten(unittest.defaultTestLoader.loadTestsFromTestCase(cls)))
+        tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(cls)))
     return select_cases(tests, backends)
 
 

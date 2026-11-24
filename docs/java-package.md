@@ -1,12 +1,12 @@
-# codeana Java 8 / macOS
+# codeana Java 分发
 
 Native 默认采用 G1，worker 进程内复用一个 isolate；显式 `CODEANA_NATIVE_GC=serial` 可构建 Serial。
 
-当前 bundle 为逻辑 schema 36 / adapter `anatomist-4a903272-codeana-graph6-resource2-analysis`，图库采用紧凑 storage schema 14。旧 schema 13 及更旧查询及增量明确要求 `index --full`；保留旧文件，成功全量发布后才切换 head，不进行原地迁移。GRA1 protobuf 行和 ABI 4 保持不变；worker 为 25，analysis request/result 为 13，旧 adapter bundle 拒绝混装。
+当前 bundle 使用逻辑 schema 37、物理 schema 18 和 adapter `anatomist-4a903272-codeana-graph7-resource2-analysis14`。GRA1、ABI 4、worker 25 与 Java analysis 14 见[公共契约](contracts.md#现行版本)。旧 adapter bundle 要求成套重建。
 
-包内包含 CLI、daemon、Java host worker、Rust 语言 worker、GraalVM 共享库、Java 8 编译器桥和 C header。目标 JDK 由本机 SDKMAN 提供，不随包分发。混合语言使用同包 Rust worker 与 `codeana-export-rust-inputs`；Rust 输入导出需要 Python 3.11+，Java 输入导出仍由 Rust CLI 执行。
+包内包含 CLI、daemon、Java host worker、Rust 语言 worker、GraalVM 共享库、Java 8／17／25 编译器桥、Maven 输入 worker 和 C header。目标 JDK 由本机 SDKMAN 提供，不随包分发。混合语言使用同包 Rust worker 与 `codeana-export-rust-inputs`；Rust 输入导出需要 Python 3.11+，Java 输入导出仍由 Rust CLI 执行。
 
-开发验收可用 `scripts/package-java.sh --from-build --output /new/package/path` 从已冻结产物打包，先检查 native/SDK8 桥 SHA，不重新编译；指定输出目录必须尚不存在。`python3 tests/java_release.py` 检查完整包校验清单，并从包内 bin/lib 执行真实 CLI、daemon、Java worker 的类型化图、增量/删除、XML、取消/崩溃/OOM 恢复及错误 JDK 用例；当前测试组和回执决定实际执行范围。该门禁不替代全部能力差分和独占容量验收。
+开发验收可用 `scripts/package-java.sh --from-build --output /new/package/path` 从已冻结产物打包，先检查 Native 与三个目标桥的 SHA，不重新编译；指定输出目录必须尚不存在。`python3 tests/java_release.py` 检查完整包校验清单，并从包内 bin/lib 执行真实 CLI、daemon、Java worker 的类型化图、增量/删除、XML、取消/崩溃/OOM 恢复及错误 JDK 用例；当前测试组和回执决定实际执行范围。该门禁不替代全部能力差分和独占容量验收。
 
 ## 验证并运行 fixture
 
@@ -33,7 +33,7 @@ CONFIG
 ./bin/codeana-cli --home "$demo_workspace/home" daemon stop
 ```
 
-若已安装其他 SDKMAN Java 8，请将 `home` 改为对应绝对路径。默认 CLI 自动启动同目录 daemon。Java 25 目标、Linux、Gradle、完整框架推断与大型项目容量不在当前验收范围。
+若已安装其他 SDKMAN Java 8，请将 `home` 改为对应绝对路径。默认 CLI 自动启动同目录 daemon。Linux、Gradle、完整框架推断与大型项目容量仍待验收。
 
 Maven 项目先由用户显式准备 metadata：
 
@@ -47,8 +47,8 @@ Maven 项目先由用户显式准备 metadata：
 
 分发回归同时校验并暂存 CLI、daemon、Java host worker 和 Rust 语言 worker，避免混合语言测试借用包外旧 worker。
 
-## Java 17 工具链
+## 目标工具链
 
-构建脚本通过 SDKMAN 匹配 Java 17，忽略 current 并合并指向同一安装的别名；多个不同安装需设置 CODEANA_JAVA17_HOME（SDKMAN 别名或绝对路径）。源码仓库中可用 `python3 scripts/resolve-sdkman-java.py 17` 查看已核验的真实路径。
+构建脚本通过 SDKMAN 匹配 Java 17 与 25，合并指向同一安装的别名。使用 `CODEANA_JAVA17_HOME` 或 `CODEANA_JAVA25_HOME` 指定 SDKMAN 别名或绝对路径。运行 `python3 scripts/resolve-sdkman-java.py 25` 查看实际目标 JDK 路径。
 
-产品仍要求在用户配置的 toolchains 中显式登记该路径，在项目 languages.java.analysis 中设置 source_version="17" 和对应 toolchain 别名；实际主版本不匹配会在分析前拒绝。Java 8 的配置保持可用，混合目标版本拒绝。schema 4 SDK 的 Java 后端身份同时登记 8／17 桥及摘要，Native 的 ABI/GC/build_mode 位于 backend.runtime，缺桥、旧协议、摘要错误或混装包拒绝；Rust 和三语言 worker 应成套更新，旧图库使用 index --full。
+产品仍要求在用户配置的 toolchains 中显式登记该路径，在项目 languages.java.analysis 中设置 source_version 和对应 toolchain 别名；实际主版本不匹配会在分析前拒绝。Java 8 的配置保持可用，混合目标版本拒绝。schema 4 SDK 的 Java 后端身份登记 8／17／25 桥及摘要，Native 的 ABI/GC/build_mode 位于 backend.runtime，缺桥、旧协议、摘要错误或混装包拒绝；Rust 和三语言 worker 应成套更新，旧图库使用 index --full。

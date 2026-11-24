@@ -1088,10 +1088,13 @@ fn assemble_export(
             .next()
             .and_then(|n| n.text())
             .unwrap_or("jar");
-        ensure!(
-            matches!(node.attribute("release"), Some("8" | "1.8")) || packaging == "pom",
-            "explicit Java 8 effective compiler version required: {module}"
-        );
+        let source_version = match node.attribute("release") {
+            Some("1.8") => "8",
+            Some(version @ ("8" | "17" | "25")) => version,
+            // Aggregators have no source roots and need no compiler version.
+            _ if packaging == "pom" => "8",
+            _ => bail!("explicit Java 8, 17 or 25 effective compiler version required: {module}"),
+        };
         for item in children(node, "model-input") {
             let p = resolve(Path::new(attr(item, "path")?))?;
             let expected = attr(item, "sha256")?;
@@ -1265,7 +1268,7 @@ fn assemble_export(
             physical_id: physical.clone(),
             root: physical,
             coordinate: attr(node, "coordinate")?.into(),
-            source_version: "8".into(),
+            source_version: source_version.into(),
             packaging: packaging.into(),
             selected: selected.contains(&directory),
             resolved_classpath: node.attribute("resolved") == Some("true"),

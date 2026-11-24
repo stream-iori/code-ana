@@ -487,12 +487,8 @@ func (b *semanticBuilder) call(c *checker.Checker, file *semanticFile, node *ast
 // Semantics completes the declaration table before any endpoint is selected.
 // A Checker and all of its Types live in one file callback and are released
 // before acquiring the next Checker; detached facts retain only owned values.
-func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
-	sources := p.program.SourceFiles()
-	if err := p.meter.Charge(uint64(len(sources)+len(p.files))+1, uint64(len(p.files))+1, uint64(len(p.files))*512+1024); err != nil {
-		return nil, err
-	}
-	b := &semanticBuilder{program: p, byNode: make(map[*ast.Node]int), properties: make(map[*ast.Node]int), modules: make(map[*ast.SourceFile]int), identities: make(map[string]uint64)}
+func (b *semanticBuilder) collectFiles(sources []*ast.SourceFile) error {
+	p := b.program
 	for _, source := range sources {
 		if strings.HasPrefix(source.FileName(), bundled.LibPath()+"/") {
 			continue
@@ -507,15 +503,123 @@ func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
 		}
 		logical := strings.TrimPrefix(identity.Path, root+"/")
 		if logical == identity.Path {
-			return nil, invalid("published source outside context root")
+			return invalid("published source outside context root")
 		}
 		index := sourceIndex{text: source.Text(), meter: p.meter}
 		b.files = append(b.files, &semanticFile{source, identity, logical, index})
 	}
 	if err := p.meter.Charge(uint64(len(b.files))*(uint64(bits.Len(uint(len(b.files))))+1), 0, 0); err != nil {
-		return nil, err
+		return err
 	}
 	sort.Slice(b.files, func(i, j int) bool { return b.files[i].logical < b.files[j].logical })
+	return nil
+}
+
+func (b *semanticBuilder) bindFile(ctx context.Context, file *semanticFile) error {
+	p := b.program
+	syntax := p.program.GetSyntacticDiagnostics(ctx, file.source)
+	if err := b.diagnostics(file, syntax, "syntax"); err != nil {
+		return err
+	}
+	errors := p.program.GetSemanticDiagnostics(ctx, file.source)
+	if err := b.diagnostics(file, errors, "check"); err != nil {
+		return err
+	}
+	if err := p.meter.Charge(uint64(len(syntax)+len(errors))+1, 1, uint64(len(syntax)+len(errors))*16+128); err != nil {
+		return err
+	}
+	callErrors := append(append(make([]*ast.Diagnostic, 0, len(syntax)+len(errors)), syntax...), errors...)
+	c, done := p.program.GetTypeCheckerForFile(ctx, file.source)
+	defer done()
+	if err := b.moduleExports(c, file); err != nil {
+		return err
+	}
+	return b.bindTree(c, file, callErrors)
+}
+
+func (b *semanticBuilder) bindTree(c *checker.Checker, file *semanticFile, callErrors []*ast.Diagnostic) error {
+	p := b.program
+	var ordinal uint64
+	var visit func(*ast.Node, uint32) error
+	visit = func(node *ast.Node, depth uint32) error {
+		if err := p.meter.Depth(depth); err != nil {
+			return err
+		}
+		if err := p.meter.Charge(uint64(depth)*8+8, 1, 0); err != nil {
+			return err
+		}
+		if index, ok := b.byNode[node]; ok && node.Kind != ast.KindSourceFile {
+			group, flags, err := b.symbolGroup(c, node)
+			if err != nil {
+				return err
+			}
+			decl := &b.facts.Declarations[index]
+			decl.SymbolGroup = group
+			decl.Resolved = group != ""
+			decl.ValueSpace = flags&ast.SymbolFlagsValue != 0
+			decl.TypeSpace = flags&ast.SymbolFlagsType != 0
+			decl.NamespaceSpace = flags&ast.SymbolFlagsNamespace != 0
+			if property, ok := b.properties[node]; ok {
+				if err := b.bindParameterProperty(c, node, property); err != nil {
+					return err
+				}
+			}
+		}
+		gap := ""
+		if node.Kind == ast.KindTaggedTemplateExpression {
+			gap = "TYPESCRIPT_TAGGED_TEMPLATE_UNSUPPORTED"
+		}
+		if gap != "" {
+			if err := p.meter.Charge(1, 1, 2048); err != nil {
+				return err
+			}
+			span, err := file.index.span(scanner.SkipTrivia(file.source.Text(), node.Pos()), node.End())
+			if err != nil {
+				return err
+			}
+			d := file.identity
+			b.facts.Diagnostics = append(b.facts.Diagnostics, SemanticDiagnostic{File: file.logical, Module: d.Module, Scope: d.Scope, World: d.World, Language: languageName(d.Language), Severity: "warning", Code: gap, Phase: "extract", Reason: gap, Message: "Source construct is retained with incomplete semantic extraction", Span: span})
+		}
+		reference, err := b.reference(c, file, node)
+		if err != nil {
+			return err
+		}
+		if reference != nil {
+			b.facts.References = append(b.facts.References, *reference)
+		}
+		if node.Kind == ast.KindCallExpression || node.Kind == ast.KindNewExpression {
+			if err := p.meter.Charge(uint64(len(callErrors))+1, 1, 2048); err != nil {
+				return err
+			}
+			call, err := b.call(c, file, node, callErrors, ordinal)
+			if err != nil {
+				return err
+			}
+			ordinal++
+			b.facts.Calls = append(b.facts.Calls, call)
+		}
+		var failure error
+		node.ForEachChild(func(child *ast.Node) bool { failure = visit(child, depth+1); return failure != nil })
+		return failure
+	}
+	return visit(file.source.AsNode(), 1)
+}
+
+func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
+	sources := p.program.SourceFiles()
+	if err := p.meter.Charge(uint64(len(sources)+len(p.files))+1, uint64(len(p.files))+1, uint64(len(p.files))*512+1024); err != nil {
+		return nil, err
+	}
+	b := &semanticBuilder{
+		program:    p,
+		byNode:     make(map[*ast.Node]int),
+		properties: make(map[*ast.Node]int),
+		modules:    make(map[*ast.SourceFile]int),
+		identities: make(map[string]uint64),
+	}
+	if err := b.collectFiles(sources); err != nil {
+		return nil, err
+	}
 	for _, file := range b.files {
 		if err := b.collect(file); err != nil {
 			return nil, err
@@ -527,90 +631,7 @@ func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
 		}
 	}
 	for _, file := range b.files {
-		syntax := p.program.GetSyntacticDiagnostics(ctx, file.source)
-		if err := b.diagnostics(file, syntax, "syntax"); err != nil {
-			return nil, err
-		}
-		errors := p.program.GetSemanticDiagnostics(ctx, file.source)
-		if err := b.diagnostics(file, errors, "check"); err != nil {
-			return nil, err
-		}
-		if err := p.meter.Charge(uint64(len(syntax)+len(errors))+1, 1, uint64(len(syntax)+len(errors))*16+128); err != nil {
-			return nil, err
-		}
-		callErrors := append(append(make([]*ast.Diagnostic, 0, len(syntax)+len(errors)), syntax...), errors...)
-		c, done := p.program.GetTypeCheckerForFile(ctx, file.source)
-		err := func() error {
-			defer done()
-			if err := b.moduleExports(c, file); err != nil {
-				return err
-			}
-			var ordinal uint64
-			var visit func(*ast.Node, uint32) error
-			visit = func(node *ast.Node, depth uint32) error {
-				if err := p.meter.Depth(depth); err != nil {
-					return err
-				}
-				if err := p.meter.Charge(uint64(depth)*8+8, 1, 0); err != nil {
-					return err
-				}
-				if index, ok := b.byNode[node]; ok && node.Kind != ast.KindSourceFile {
-					group, flags, err := b.symbolGroup(c, node)
-					if err != nil {
-						return err
-					}
-					decl := &b.facts.Declarations[index]
-					decl.SymbolGroup = group
-					decl.Resolved = group != ""
-					decl.ValueSpace = flags&ast.SymbolFlagsValue != 0
-					decl.TypeSpace = flags&ast.SymbolFlagsType != 0
-					decl.NamespaceSpace = flags&ast.SymbolFlagsNamespace != 0
-					if property, ok := b.properties[node]; ok {
-						if err := b.bindParameterProperty(c, node, property); err != nil {
-							return err
-						}
-					}
-				}
-				gap := ""
-				if node.Kind == ast.KindTaggedTemplateExpression {
-					gap = "TYPESCRIPT_TAGGED_TEMPLATE_UNSUPPORTED"
-				}
-				if gap != "" {
-					if err := p.meter.Charge(1, 1, 2048); err != nil {
-						return err
-					}
-					span, err := file.index.span(scanner.SkipTrivia(file.source.Text(), node.Pos()), node.End())
-					if err != nil {
-						return err
-					}
-					d := file.identity
-					b.facts.Diagnostics = append(b.facts.Diagnostics, SemanticDiagnostic{File: file.logical, Module: d.Module, Scope: d.Scope, World: d.World, Language: languageName(d.Language), Severity: "warning", Code: gap, Phase: "extract", Reason: gap, Message: "Source construct is retained with incomplete semantic extraction", Span: span})
-				}
-				reference, err := b.reference(c, file, node)
-				if err != nil {
-					return err
-				}
-				if reference != nil {
-					b.facts.References = append(b.facts.References, *reference)
-				}
-				if node.Kind == ast.KindCallExpression || node.Kind == ast.KindNewExpression {
-					if err := p.meter.Charge(uint64(len(callErrors))+1, 1, 2048); err != nil {
-						return err
-					}
-					call, err := b.call(c, file, node, callErrors, ordinal)
-					if err != nil {
-						return err
-					}
-					ordinal++
-					b.facts.Calls = append(b.facts.Calls, call)
-				}
-				var failure error
-				node.ForEachChild(func(child *ast.Node) bool { failure = visit(child, depth+1); return failure != nil })
-				return failure
-			}
-			return visit(file.source.AsNode(), 1)
-		}()
-		if err != nil {
+		if err := b.bindFile(ctx, file); err != nil {
 			return nil, err
 		}
 		if err := p.frozen.Check(); err != nil {

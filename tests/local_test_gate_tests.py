@@ -128,10 +128,10 @@ class SelectionTests(unittest.TestCase):
 
     def test_full_contains_all_product_cases(self):
         tests, _, _ = selected_suite('full', BACKENDS)
-        self.assertEqual(len(tests), 193)
-        self.assertEqual(len({test.id() for test in tests}), 193)
+        self.assertEqual(len(tests), 194)
+        self.assertEqual(len({test.id() for test in tests}), 194)
         smoke, _, _ = selected_suite('smoke', BACKENDS)
-        self.assertEqual(len(smoke), 6)
+        self.assertEqual(len(smoke), 7)
         fast, _, _ = selected_suite('fast', {'rust'})
         self.assertEqual(len(fast), 103)
         self.assertFalse(set(PRODUCT_LANES) - {test.id() for test in fast + smoke + tests})
@@ -389,6 +389,24 @@ class GateTests(unittest.TestCase):
             groups = coverage_summary(read_jacoco(xml, 'analysis-core'))['modules']
             java = groups['java/analysis-core']
             self.assertEqual((java['branches_covered'], java['branches_total']), (1, 3))
+
+    def test_declaration_only_rust_needs_no_mapping_but_missing_executable_code_fails(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            source = 'lang-rust-adaptor/src/lib.rs'
+            file = root/source
+            file.parent.mkdir(parents=True)
+            declarations = (
+                '//! Rust producer\npub const ADAPTER_VERSION: &str = "adapter-v6";\n'
+                'mod producer;\npub use producer::{analyze, Analysis};\n'
+            )
+            file.write_text(declarations)
+            summary = coverage_summary({}, {source:{2}}, root=root)
+            self.assertEqual(summary['unmapped_files'], [])
+            self.assertEqual(summary['modules']['rust/rust-adaptor']['total'], 0)
+            file.write_text(declarations + 'fn analyze() { produce(); }\n')
+            summary = coverage_summary({}, {source:{2, 5}}, root=root)
+            self.assertEqual(summary['unmapped_files'], [source])
 
     def test_rust_coverage_excludes_test_only_items_and_keeps_adjacent_code(self):
         fixture = '\n'.join(['#[cfg(test)]', 'mod tests {', '    #[test]', '    fn test() {',

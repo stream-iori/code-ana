@@ -3,11 +3,7 @@ use codeana_python_adaptor::{FrozenModule, analyze, frozen::WorldAnalysis, recor
 use codeana_storage::Store;
 use std::collections::BTreeMap;
 
-#[test]
-fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow::Result<()> {
-    let home = tempfile::tempdir()?;
-    let store = Store::open(home.path())?;
-    let source = include_str!("../../fixtures/python/inference/main.py");
+fn frozen_source(source: &str) -> (FrozenModule, python::Context, Manifest) {
     let module = FrozenModule {
         name: "main".into(),
         path: "main.py".into(),
@@ -35,6 +31,60 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
             auxiliary: false,
         }],
     };
+    (module, context, manifest)
+}
+
+#[test]
+fn python_docstrings_keep_the_original_range_and_their_declaration_link() -> anyhow::Result<()> {
+    use codeana_contracts::graph::{Cell, Table, cell};
+
+    let source = "def entry():\r\n    \"\"\"Maintain 😀\"\"\"\r    return 1\n";
+    let (module, context, manifest) = frozen_source(source);
+    let analysis = analyze(std::slice::from_ref(&module), "3.12", "darwin")?;
+    let mut rows = vec![];
+    records::emit(
+        &[WorldAnalysis {
+            world: context.world(&[]),
+            owners: Default::default(),
+            context,
+            modules: vec![module],
+            analysis,
+        }],
+        &manifest,
+        "profile",
+        |row| {
+            rows.push(row);
+            Ok(())
+        },
+    )?;
+    let comment = rows
+        .iter()
+        .find(|row| row.table == Table::Comment as i32)
+        .unwrap();
+    let begin = source.find("\"\"\"").unwrap();
+    let end = source.find("\r    return").unwrap();
+    let columns = source[begin..end].encode_utf16().count() as i64;
+    assert_eq!(
+        comment.cells[9..15],
+        [begin as i64, end as i64, 2, 5, 2, 5 + columns].map(|value| Cell {
+            value: Some(cell::Value::Integer(value))
+        }),
+    );
+    assert!(rows.iter().any(|row| {
+        row.table == Table::CommentLink as i32
+            && row.cells[0] == comment.cells[0]
+            && row.cells[1].value == Some(cell::Value::Text("documents".into()))
+            && row.cells[2].value.is_some()
+    }));
+    Ok(())
+}
+
+#[test]
+fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = Store::open(home.path())?;
+    let source = include_str!("../../fixtures/python/inference/main.py");
+    let (module, context, manifest) = frozen_source(source);
     store.put_blobs(&BTreeMap::from([(
         hash(source),
         source.as_bytes().to_vec(),

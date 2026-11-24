@@ -29,8 +29,7 @@ pub fn verify_bundle(runner: &Path) -> Result<PathBuf> {
     );
     ensure!(
         files.contains_key("runner.jar")
-            && files.contains_key("compiler-bridge.jar")
-            && files.contains_key("compiler-bridge17.jar")
+            && codeana_contracts::java::sdk::compiler_bridges_present(files)
             && files.contains_key("maven-input-worker.jar"),
         codeana_model::DomainError::new(codeana_model::ErrorCode::JvmBundleFilesRequired, "")
     );

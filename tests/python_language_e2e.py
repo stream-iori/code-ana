@@ -38,6 +38,8 @@ class PythonLanguage(PythonHarness):
         self.assertEqual(self.cli('overview')[1]['revision'], first)
         source = self.project/'main.py'
         source.write_text(source.read_text()+'\ndef added():\n    return factory().run()\n')
+        probe = 'value = "😀"\r\ndef helper(): return value\rdef newline_probe():\n    return helper()\n'
+        (self.project/'coordinates.py').write_bytes(probe.encode())
         self.cli('index', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], first)
         self.export()
@@ -46,6 +48,10 @@ class PythonLanguage(PythonHarness):
         delta_graph = self.canonical(changed['revision'])
         full = self.cli('index', '--full', timeout=90)[1]['revision']
         self.assertEqual(delta_graph, self.canonical(full))
+        declaration = self.cli_record('resolve', 'newline_probe', '--unique', '--revision', full)
+        found = self.cli_record('source', declaration['id'], '--revision', full)
+        self.assertEqual(found['range']['begin_line'], 3)
+        self.assertEqual(found['text'], 'newline_probe')
 
 
     def test_nine_frozen_probes_and_python_dispatch(self):

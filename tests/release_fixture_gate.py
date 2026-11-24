@@ -8,11 +8,10 @@ import pathlib
 import time
 import sys
 import unittest
-from acceptance_support import atomic_json, identities
+from acceptance_support import atomic_json, identities, iter_tests
 from backend_test_support import select_cases
 from gate_processes import RETRY_EXIT
 from gate_shards import GateInterrupted, plan_for, product_jobs, read_json, require, run_shards
-import java_jvm_product_gate as evidence
 from scenario_support import scenarios
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -49,28 +48,28 @@ def main():
     tests=[];exclusions={}
     if args.kind=='rust':
         module=importlib.import_module('rust_graph_e2e')
-        for test in evidence.flatten(unittest.defaultTestLoader.loadTestsFromModule(module)):
+        for test in iter_tests(unittest.defaultTestLoader.loadTestsFromModule(module)):
             if test._testMethodName in DEBUG_ONLY:exclusions[test.id()]='debug fault hook; covered by debug product gate'
             else:tests.append(test)
-        tests.extend(evidence.flatten(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module('rust_language_e2e'))))
+        tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module('rust_language_e2e'))))
         batch = importlib.import_module('query_batch_e2e')
         tests.append(batch.QueryBatch('test_revision_guard_rejects_a_moved_head_through_all_query_entries'))
     else:
         module=importlib.import_module('python_language_e2e')
-        tests.extend(evidence.flatten(unittest.defaultTestLoader.loadTestsFromTestCase(module.PythonLanguage)))
+        tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(module.PythonLanguage)))
         module=importlib.import_module('prepared_inputs_e2e')
-        for test in evidence.flatten(unittest.defaultTestLoader.loadTestsFromTestCase(module.PreparedInputs)):
+        for test in iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(module.PreparedInputs)):
             selected, excluded = select_cases([test], {'rust','python'})
             tests.extend(selected);exclusions.update(excluded)
     matrix=importlib.import_module('multilang_analysis_e2e')
     selected,excluded=matrix.cases({'rust'} if args.kind=='rust' else {'rust','python'})
     tests.extend(selected);exclusions.update(excluded)
     for name in (['rust_comment_e2e'] if args.kind=='rust' else ['rust_comment_e2e','python_comment_e2e']):
-        tests.extend(evidence.flatten(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name))))
+        tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name))))
     resources=importlib.import_module('analysis_resources_e2e')
     # Honor the resource module's explicit gate; inherited legacy test methods
     # are outside this matrix and can otherwise pull in an unbundled Java SDK.
-    for test in evidence.flatten(unittest.defaultTestLoader.loadTestsFromModule(resources)):
+    for test in iter_tests(unittest.defaultTestLoader.loadTestsFromModule(resources)):
         if isinstance(test,resources.JavaBudget):continue
         if args.kind=='rust' and not isinstance(test,(resources.RustBudget,resources.PreparedRustBudget)):continue
         tests.append(test)

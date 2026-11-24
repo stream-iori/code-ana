@@ -20,6 +20,9 @@ JAVA_MODULES = ('analysis-core', 'framework-lombok', 'framework-spring', 'framew
 GO_OVERLAY = 'lang-typescript-adaptor/overlay/'
 RUST_LITERAL = re.compile(r'//[^\n]*|/\*.*?\*/|r(?P<hash>\#*)".*?"(?P=hash)|"(?:\\.|[^"\\])*"|\'(?:\\.|[^\'\\\n])\'', re.S)
 RUST_TEST_ATTRIBUTE = re.compile(r'^\s*#\[(?:cfg\(test\)|test|tokio::test(?:\([^\]]*\))?)\]')
+RUST_DECLARATION = re.compile(
+    r'(?:pub )?mod \w+;|pub use [\w: ,{}]+;|pub const \w+: &str = "[\w.-]+";'
+)
 
 
 def source_scope(path):
@@ -191,7 +194,15 @@ def read_go(path):
     return result
 
 
-def coverage_summary(files, changed=None):
+def declaration_only_rust(path):
+    if not path.is_file():
+        return False
+    lines = (line.strip() for line in path.read_text().splitlines())
+    items = [line for line in lines if line and not line.startswith('//')]
+    return bool(items) and all(RUST_DECLARATION.fullmatch(item) for item in items)
+
+
+def coverage_summary(files, changed=None, root=ROOT):
     """Aggregate each scope independently so a large module cannot hide a regression."""
     groups = defaultdict(dict)
     missing = []
@@ -204,8 +215,11 @@ def coverage_summary(files, changed=None):
         module_name = f'{scope}/{module}'
         file = files.get(name)
         if file is None:
-            missing.append(name)
-            continue
+            if scope in ('rust', 'python') and declaration_only_rust(root/name):
+                file = FileCoverage()
+            else:
+                missing.append(name)
+                continue
         entry = groups.setdefault(module_name, {
             'unit': 'statements' if scope == 'go' else 'lines',
             'covered': 0, 'total': 0, 'branches_covered': 0, 'branches_total': 0,

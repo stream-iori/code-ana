@@ -21,8 +21,18 @@ public record JavacToolchain(Path home, int release, String fingerprint) {
                 "--add-exports=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED",
                 "--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED");
     }
+    static final List<Integer> SUPPORTED_RELEASES = List.of(8, 17, 25);
+
+    public static boolean supportsRelease(int release) {
+        return SUPPORTED_RELEASES.contains(release);
+    }
+
+    static String workerJar(int release) {
+        return release == 8 ? "javac-worker.jar" : "javac-worker" + release + ".jar";
+    }
+
     public static JavacToolchain resolve(JavacOptions config, int release, Path override) {
-        if (release != 8 && release != 17 && release != 25)
+        if (!supportsRelease(release))
             throw invalid("JAVAC_VERSION_UNSUPPORTED", "supported versions are 8, 17, 25");
         if (!config.toolchainExecution())
             throw invalid(

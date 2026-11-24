@@ -18,4 +18,6 @@ codeana-model = { path = "../model" }
 libc.workspace = true
 
 [build-dependencies]
+prost = "0.14.4"
+prost-types = "0.14.4"
 tonic-prost-build = "0.14.6"

@@ -22,14 +22,14 @@ if [[ "$from_build" == false ]]; then
   cargo build --release --locked --workspace
   "$repo_root/scripts/build-java-native.sh"
 fi
-# Never package a mixed native/SDK8 build or old files left by a previous package.
+# Never package mixed SDK binaries or old files left by a previous package.
 python3 - "$repo_root/lang-java-adaptor/target" <<'VERIFY'
 import hashlib,json,pathlib,subprocess,sys
 root=pathlib.Path(sys.argv[1]).resolve()
 from scripts.sdk_manifest import load_manifest, java
 manifest=load_manifest(root/'native/manifest.json')
 identity=java(manifest, 'native')
-for name in ('native/libcodeana_java.dylib','compiler-bridge.jar','compiler-bridge17.jar','maven-input-worker.jar'):
+for name in ('native/libcodeana_java.dylib', *identity['compiler_bridges'].values(), 'maven-input-worker.jar'):
     path=root/name
     assert path.resolve().is_relative_to(root), 'NATIVE_ARTIFACT_PATH'
     assert hashlib.sha256(path.read_bytes()).hexdigest()==manifest['files'][name], 'NATIVE_BUILD_CHECKSUM: '+name
@@ -48,7 +48,7 @@ for binary in codeana-cli codeana-daemon codeana-java-worker codeana-rust-worker
   cp "target/release/$binary" "$package_dir/bin/"
 done
 cp lang-java-adaptor/target/native/libcodeana_java.dylib lang-java-adaptor/target/native/manifest.json "$package_dir/lib/java/native/"
-cp lang-java-adaptor/target/compiler-bridge.jar lang-java-adaptor/target/compiler-bridge17.jar "$package_dir/lib/java/"
+cp lang-java-adaptor/target/compiler-bridge{,17,25}.jar "$package_dir/lib/java/"
 cp lang-java-adaptor/target/maven-input-worker.jar "$package_dir/lib/java/"
 cp lang-java-adaptor/target/native/*.h "$package_dir/include/"
 cp scripts/export-rust-inputs.py "$package_dir/bin/codeana-export-rust-inputs"
@@ -59,11 +59,13 @@ python3 - "$package_dir" <<'DOCS'
 import pathlib,sys
 root=pathlib.Path(sys.argv[1])
 text=(root/'docs/java-package.md').read_text()
-text=text.replace('](configuration.md)','](docs/configuration.md)').replace('](current-state.md)','](docs/current-state.md)')
+for page in ('configuration.md', 'contracts.md', 'current-state.md'):
+    text = text.replace(f']({page}', f'](docs/{page}')
 (root/'README.md').write_text(text)
 DOCS
 cp -R tests/fixtures/java-native/base "$package_dir/fixtures/"
 cp -R tests/fixtures/java-native/java17 "$package_dir/fixtures/"
+cp -R tests/fixtures/java-native/java25 "$package_dir/fixtures/"
 cp -R lang-java-adaptor/fixtures/comment-indexing "$package_dir/fixtures/"
 cp -R fixtures/rust "$package_dir/fixtures/"
 python3 - "$package_dir" <<'PY'
@@ -75,7 +77,7 @@ java(native, 'native')
 metadata=dict(package='codeana-java',sdk_schema=native['version'],sdk_manifest='lib/java/native/manifest.json',
     worker_protocol=native['worker_protocol'],fact_ir=native['fact_ir'],backend=native['backend'],
     graph_schema=native['graph_schema'],graph_encoding=native['graph_encoding'],
-    toolchain='externally registered SDKMAN Java 8/17')
+    toolchain='externally registered SDKMAN Java 8/17/25')
 (root/'manifest.json').write_text(json.dumps(metadata,indent=2)+'\n')
 files=sorted(p for p in root.rglob('*') if p.is_file() and p.name!='SHA256SUMS')
 (root/'SHA256SUMS').write_text(''.join(hashlib.sha256(p.read_bytes()).hexdigest()+'  '+str(p.relative_to(root))+'\n' for p in files))

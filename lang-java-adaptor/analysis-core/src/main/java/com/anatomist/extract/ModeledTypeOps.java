@@ -20,7 +20,7 @@ final class ModeledTypeOps {
     Match strictAssignable(Use actual, Use parameter) {
         if (ModeledTypeOps.primitive(actual.resolved().name())
                 != ModeledTypeOps.primitive(parameter.resolved().name())) return Match.NO;
-        return context.modeledTypeOps.assignable(actual, parameter, 0);
+        return assignable(actual, parameter, 0);
     }
 
     Use readableReceiver(Use type) {
@@ -53,57 +53,7 @@ final class ModeledTypeOps {
     Match assignable(Use argument, Use parameter, int depth) {
         if (depth > 64 || ++context.work > 100_000) return Match.UNKNOWN;
         var poly = context.polyNodes.get(argument);
-        if (poly != null) {
-            if (Set.of("METHOD_INVOCATION", "NEW_CLASS").contains(poly.kind())) {
-                Result result = context.modeledInference.contextualInvocation(poly, parameter);
-                if (result instanceof Blocked) return Match.NO;
-                Use value =
-                        result instanceof Selected source
-                                ? source.returns()
-                                : result instanceof ExternalSelected external
-                                        ? external.returns()
-                                        : null;
-                return value == null
-                        ? Match.UNKNOWN
-                        : context.modeledTypeOps.assignable(value, parameter, depth + 1);
-            }
-            var descriptor = context.modeledInference.sam(parameter);
-            if (descriptor == null) {
-                var lookup = context.model.type(parameter.name());
-                if (lookup instanceof JavaModel.FoundType found
-                        && !context.model
-                                .declaration(found.declaration())
-                                .symbol()
-                                .kind()
-                                .equals("INTERFACE")) return Match.NO;
-                var binary =
-                        context.binaries == null
-                                ? Optional.<JavaBinaryType>empty()
-                                : context.binaries.find(parameter.name());
-                return ModeledTypeOps.primitive(parameter.name())
-                                || binary.isPresent()
-                                        && (binary.get().access() & Opcodes.ACC_INTERFACE) == 0
-                        ? Match.NO
-                        : Match.UNKNOWN;
-            }
-            if (poly.kind().equals("LAMBDA_EXPRESSION")) {
-                var parameters = poly.trees("getParameters");
-                if (parameters.size() != descriptor.parameters().size()) return Match.NO;
-                for (int i = 0; i < parameters.size(); i++) {
-                    var written = parameters.get(i).tree("getType");
-                    if (written == null
-                            || !written.span().present()
-                            || written.text("originalSourceTree").equals("false")) continue;
-                    Use actualType = context.expression(written);
-                    if (actualType == null
-                            || context.modeledTypeOps.same(
-                                            actualType, descriptor.parameters().get(i), 0)
-                                    != Match.YES) return Match.UNKNOWN;
-                }
-            }
-            return context.modeledInference.polyReturnCompatible(
-                    poly, parameter, descriptor, depth + 1);
-        }
+        if (poly != null) return context.modeledInference.polyArgument(poly, parameter, depth);
         Use actual = argument.resolved(), expected = parameter.resolved();
         var source = actual.type();
         var target = expected.type();
@@ -111,15 +61,15 @@ final class ModeledTypeOps {
                 && target.kind() == JavaType.Kind.TYPEVAR
                 && actual.types() == expected.types()
                 && actual.reference() == expected.reference())
-            return context.modeledTypeOps.sameSubstitutions(actual, expected, depth + 1);
+            return sameSubstitutions(actual, expected, depth + 1);
         if ((source.kind() == JavaType.Kind.TYPEVAR || source.kind() == JavaType.Kind.WILDCARD)
                 && target.kind() != JavaType.Kind.TYPEVAR
                 && target.kind() != JavaType.Kind.ERROR) {
             if (source.kind() == JavaType.Kind.WILDCARD && source.upperBounds().isEmpty())
-                return context.modeledTypeOps.assignable(
+                return assignable(
                         ModeledTypeOps.namedType("java.lang.Object"), expected, depth + 1);
             for (int bound : source.upperBounds())
-                if (context.modeledTypeOps.assignable(actual.child(bound), expected, depth + 1)
+                if (assignable(actual.child(bound), expected, depth + 1)
                         == Match.YES) return Match.YES;
             return Match.UNKNOWN;
         }
@@ -129,12 +79,12 @@ final class ModeledTypeOps {
                 || target.kind() == JavaType.Kind.TYPEVAR
                 || source.kind() == JavaType.Kind.WILDCARD) return Match.UNKNOWN;
         if (target.kind() == JavaType.Kind.WILDCARD)
-            return context.modeledTypeOps.contained(actual, expected, depth + 1);
+            return contained(actual, expected, depth + 1);
         if (target.kind() == JavaType.Kind.INTERSECTION) {
             Match result = Match.YES;
             for (int bound : target.upperBounds()) {
                 Match match =
-                        context.modeledTypeOps.assignable(actual, expected.child(bound), depth + 1);
+                        assignable(actual, expected.child(bound), depth + 1);
                 if (match == Match.NO) return Match.NO;
                 if (match == Match.UNKNOWN) result = Match.UNKNOWN;
             }
@@ -147,11 +97,11 @@ final class ModeledTypeOps {
         if (source.kind() == JavaType.Kind.ARRAY && target.kind() == JavaType.Kind.ARRAY)
             return ModeledTypeOps.primitive(actual.child(source.component()).name())
                             || ModeledTypeOps.primitive(expected.child(target.component()).name())
-                    ? context.modeledTypeOps.same(
+                    ? same(
                             actual.child(source.component()),
                             expected.child(target.component()),
                             depth + 1)
-                    : context.modeledTypeOps.assignable(
+                    : assignable(
                             actual.child(source.component()),
                             expected.child(target.component()),
                             depth + 1);
@@ -163,7 +113,7 @@ final class ModeledTypeOps {
             if (source.kind() == JavaType.Kind.DECLARED
                     && source.arguments().isEmpty()
                     && target.kind() == JavaType.Kind.DECLARED
-                    && context.modeledTypeOps.genericArity(from) == target.arguments().size())
+                    && genericArity(from) == target.arguments().size())
                 return Match.YES;
             if (source.arguments().size() != target.arguments().size()) return Match.UNKNOWN;
             Match result = Match.YES;
@@ -172,9 +122,9 @@ final class ModeledTypeOps {
                 Use parameterType = expected.child(target.arguments().get(i));
                 var comparison =
                         parameterType.resolved().type().kind() == JavaType.Kind.WILDCARD
-                                ? context.modeledTypeOps.contained(
+                                ? contained(
                                         argumentType, parameterType, depth + 1)
-                                : context.modeledTypeOps.same(
+                                : same(
                                         argumentType, parameterType, depth + 1);
                 if (comparison == Match.NO) return Match.NO;
                 if (comparison == Match.UNKNOWN) result = Match.UNKNOWN;
@@ -193,14 +143,14 @@ final class ModeledTypeOps {
             return Match.NO;
         }
         if (ModeledTypeOps.primitive(from) && target.kind() == JavaType.Kind.DECLARED)
-            return context.modeledTypeOps.sourceHierarchy(
+            return sourceHierarchy(
                     ModeledTypeOps.namedType(BOXES.get(from)), expected, depth + 1);
         if (source.kind() == JavaType.Kind.ARRAY && target.kind() == JavaType.Kind.DECLARED)
             return Set.of("java.lang.Cloneable", "java.io.Serializable").contains(to)
                     ? Match.YES
                     : Match.NO;
         if (source.kind() == JavaType.Kind.DECLARED && target.kind() == JavaType.Kind.DECLARED)
-            return context.modeledTypeOps.sourceHierarchy(actual, expected, depth + 1);
+            return sourceHierarchy(actual, expected, depth + 1);
         return Match.UNKNOWN;
     }
 
@@ -272,13 +222,13 @@ final class ModeledTypeOps {
         var wildcard = expected.resolved();
         var type = wildcard.type();
         if (type.kind() != JavaType.Kind.WILDCARD)
-            return context.modeledTypeOps.same(actual, expected, depth + 1);
+            return same(actual, expected, depth + 1);
         var source = actual.resolved();
         if (source.type().kind() == JavaType.Kind.WILDCARD) {
             if (type.lowerBound() >= 0)
                 return source.type().lowerBound() < 0
                         ? Match.NO
-                        : context.modeledTypeOps.assignable(
+                        : assignable(
                                 wildcard.child(type.lowerBound()),
                                 source.child(source.type().lowerBound()),
                                 depth + 1);
@@ -289,7 +239,7 @@ final class ModeledTypeOps {
             Match result = Match.YES;
             for (int upper : type.upperBounds()) {
                 Match match =
-                        context.modeledTypeOps.assignable(
+                        assignable(
                                 sourceUpper, wildcard.child(upper), depth + 1);
                 if (match == Match.NO) return Match.NO;
                 if (match == Match.UNKNOWN) result = Match.UNKNOWN;
@@ -297,12 +247,12 @@ final class ModeledTypeOps {
             return result;
         }
         if (type.lowerBound() >= 0)
-            return context.modeledTypeOps.assignable(
+            return assignable(
                     wildcard.child(type.lowerBound()), actual, depth + 1);
         Match result = Match.YES;
         for (int upper : type.upperBounds()) {
             Match match =
-                    context.modeledTypeOps.assignable(actual, wildcard.child(upper), depth + 1);
+                    assignable(actual, wildcard.child(upper), depth + 1);
             if (match == Match.NO) return Match.NO;
             if (match == Match.UNKNOWN) result = Match.UNKNOWN;
         }
@@ -311,9 +261,9 @@ final class ModeledTypeOps {
 
     Match sourceHierarchy(Use actual, Use expected, int depth) {
         TypeProjection projection =
-                context.modeledTypeOps.projectType(actual, expected.name(), depth);
+                projectType(actual, expected.name(), depth);
         return projection.match() == Match.YES
-                ? context.modeledTypeOps.assignable(projection.type(), expected, depth + 1)
+                ? assignable(projection.type(), expected, depth + 1)
                 : projection.match();
     }
 
@@ -388,7 +338,7 @@ final class ModeledTypeOps {
         for (var entry : first.variables().entrySet()) {
             Use other = second.variables().get(entry.getKey());
             if (other == null) return Match.UNKNOWN;
-            Match match = context.modeledTypeOps.same(entry.getValue(), other, depth + 1);
+            Match match = same(entry.getValue(), other, depth + 1);
             if (match == Match.NO) return Match.NO;
             if (match == Match.UNKNOWN) result = Match.UNKNOWN;
         }
@@ -403,15 +353,15 @@ final class ModeledTypeOps {
                 && right.type().kind() == JavaType.Kind.TYPEVAR
                 && left.types() == right.types()
                 && left.reference() == right.reference())
-            return context.modeledTypeOps.sameSubstitutions(left, right, depth + 1);
+            return sameSubstitutions(left, right, depth + 1);
         if (left.type().kind() == JavaType.Kind.WILDCARD
                 && right.type().kind() == JavaType.Kind.WILDCARD) {
             if (left.capture() != null
                     && right.capture() != null
                     && !left.capture().equals(right.capture())) return Match.NO;
-            Match forward = context.modeledTypeOps.contained(left, right, depth + 1);
+            Match forward = contained(left, right, depth + 1);
             return forward == Match.YES
-                    ? context.modeledTypeOps.contained(right, left, depth + 1)
+                    ? contained(right, left, depth + 1)
                     : forward;
         }
         if (Set.of(JavaType.Kind.TYPEVAR, JavaType.Kind.ERROR, JavaType.Kind.WILDCARD)
@@ -422,7 +372,7 @@ final class ModeledTypeOps {
         if (left.type().arguments().size() != right.type().arguments().size()) return Match.UNKNOWN;
         Match result = Match.YES;
         for (int i = 0; i < left.type().arguments().size(); i++) {
-            var match = context.modeledTypeOps.same(left.argument(i), right.argument(i), depth + 1);
+            var match = same(left.argument(i), right.argument(i), depth + 1);
             if (match == Match.NO) return Match.NO;
             if (match == Match.UNKNOWN) result = Match.UNKNOWN;
         }

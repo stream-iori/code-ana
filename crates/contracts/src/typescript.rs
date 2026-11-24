@@ -1,4 +1,7 @@
 //! Private TS engine result admission; decoding stays in generated protobuf.
+mod fact_admission;
+pub use fact_admission::admit_fact;
+
 use crate::protobuf::typescript::v1 as p;
 use anyhow::{Result, ensure};
 use prost::Message;

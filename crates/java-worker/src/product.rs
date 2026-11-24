@@ -209,11 +209,9 @@ impl WorkerSession<'_> {
         };
         let c = *c;
         codeana_contracts::java::validate(&c)?;
-        let expected_bridge = if c.target_java == 8 {
-            self.bridge.clone()
-        } else {
-            self.bridge.with_file_name("compiler-bridge17.jar")
-        };
+        let bridge_name =
+            codeana_model::java_compiler_bridge(c.target_java).context("JAVA_TARGET_REQUIRED")?;
+        let expected_bridge = self.bridge.with_file_name(bridge_name);
         ensure!(
             Path::new(&c.bridge).canonicalize()? == expected_bridge,
             DomainError::new(ErrorCode::BridgeBundleMismatch, "")
@@ -737,6 +735,60 @@ impl std::io::Write for ByteCounter {
         Ok(bytes.len())
     }
     fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn java25_discovery_rejects_a_different_bridge_from_the_verified_bundle() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let bridge8 = temp.path().join("compiler-bridge.jar");
+        std::fs::write(&bridge8, b"java 8 bridge")?;
+        let (ipc, _client) = UnixStream::pair()?;
+        let mut worker = WorkerSession {
+            library: temp.path(),
+            backend: Backend::Native,
+            bridge: bridge8.canonicalize()?,
+            ipc,
+            config: None,
+            native: None,
+            derived_cache: None,
+            task_meter: AnalysisTaskMeter::default(),
+            active_phase: "discover".into(),
+            ffi_usage_known: true,
+            active_analysis: None,
+            control_state: Session::new(ReusePolicy::HealthyReuse),
+            frame_reader: FrameReader::default(),
+        };
+        let grant = AnalysisGrant {
+            id: "fixture/java/worker".into(),
+            language: AnalysisBackend::Java,
+            limits: Default::default(),
+        };
+        let request = w::Discover {
+            unit: "java".into(),
+            source_languages: vec!["java".into()],
+            config: Some(w::discover::Config::Java(Box::new(w::JavaConfig {
+                target_java: 25,
+                bridge: bridge8.to_str().unwrap().into(),
+                ..Default::default()
+            }))),
+            deadline_ms: Some(0),
+            analysis_grant: Some(Box::new(codeana_contracts::analysis_budget::encode_grant(
+                &grant,
+            ))),
+            ..Default::default()
+        };
+        let error = worker.discover("fixture", request).await.unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::BridgeBundleMismatch
+        );
+        assert!(worker.config.is_none());
         Ok(())
     }
 }

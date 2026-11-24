@@ -1,6 +1,6 @@
 # Java 适配器与 worker
 
-默认 Native/G1，通过 javac 分析目标 Java 8／17。版本见 [公共契约](../contracts.md#现行版本)，验收见 [当前实现](../current-state.md)。
+默认 Native/G1，通过 javac 分析目标 Java 8／17／25。版本见 [公共契约](../contracts.md#现行版本)，验收见 [当前实现](../current-state.md)。
 
 ```text
 daemon ── worker IPC ──► Rust Java worker（独立进程）
@@ -9,10 +9,10 @@ daemon ── worker IPC ──► Rust Java worker（独立进程）
                                GraalVM Java 25 / G1
                                  ├─ 独立 Java 模型 / 框架 / 失效
                                  ├─ GRA1 protobuf Row 归档
-                                 └─ compiler batch ──► Java 8／17 javac 子进程
+                                 └─ compiler batch ──► Java 8／17／25 javac 子进程
 ```
 
-显式 JVM 后端供开发/诊断，使用同一模型和行交付；无自动 fallback。目标 Java 8／17 的桥字节码与 Java 25 共享库分开构建，禁止 JNI、JavaParser/SymbolSolver、注解处理器和业务字节码生成。
+显式 JVM 后端供开发/诊断，使用同一模型和行交付；无自动 fallback。目标 Java 8／17／25 的桥字节码与 Java 25 共享库分开构建，禁止 JNI、JavaParser/SymbolSolver、注解处理器和业务字节码生成。
 
 C1 当前已接通内部注释模型：主 javac 扫描器记录原始 comment token，按编译器的声明归属表建立 documents，空 Javadoc 也通过 token 身份关联；不按名称或最近声明猜测。原始范围、去标记正文、UTF-16 body_map 和声明语法身份经 v51 帧进入 JavaUnit。核心模型不依赖 javac 类型；最近 callable、lambda/初始化块隔离及声明关联在语言侧完成。只产生 documents/enclosing_callable，依据为 language_rule；不计算相邻语句关系。文件末尾行注释仅对主扫描器最后 token/comment 之后的尾段补充同一 javac 词法扫描，不向主 AST 插入哨兵。
 
@@ -93,7 +93,7 @@ isolate 由固定 OS 线程拥有，Tokio 通过有界命令队列操作。任�
 
 | 入口 | 含义 |
 |---|---|
-| ./scripts/build-java-native.sh --build-only | 完整 Maven/Java 8／17 桥/native 构建，默认 G1；manifest 标记开发构建，不签正式验收 |
+| ./scripts/build-java-native.sh --build-only | 完整 Maven/Java 8／17／25 桥/native 构建，默认 G1；manifest 标记开发构建，不签正式验收 |
 | ./scripts/build-java-native.sh | 要求有效 CODEANA_JVM_ACCEPTANCE_RECEIPT 与源码/证据 SHA；不能拿旧版本回执放行 |
 | python3 scripts/install-java-native.py | 验证 bundle/worker SHA 与协议，拒绝活跃进程替换；归档旧 SDK，原子安装到 target/lib/java |
 | just test-java-native | 构建、安装、manifest、生命周期、当前 GRA1 图回归、真实崩溃 |
@@ -104,7 +104,7 @@ isolate 由固定 OS 线程拥有，Tokio 通过有界命令队列操作。任�
 
 最新正确性、单轮 iopengw 和未完成验收见 [当前实现](../current-state.md)。过期 raw transport 测试及入口已删除，完整来源覆盖与正式放行仍需新的当前版本证据。
 
-Maven 源码模式通过 worker 25 / analysis request 13 传入；`CapturedProject` 将外部依赖模式与已捕获的完整模块拓扑分开。必要的未选中模块可提供 MAIN 签名/源码，不独立发布。失败模式为参与上下文输出 `CLASSPATH_UNAVAILABLE`，质量证据跨增量和复用保留；主动源码模式不伪造依赖失败。
+Maven 源码模式通过 worker 25 / analysis request 14 传入。`CapturedProject` 将外部依赖模式与已捕获的完整模块拓扑分开。必要的未选中模块只为依赖提供 MAIN 签名和源码。主动源码模式使用独立状态。外部依赖解析失败时，参与的上下文带有 `CLASSPATH_UNAVAILABLE`，质量证据跨增量和复用保留。
 
 ## 任务内协作与类型边界（2026-10-16）
 
@@ -169,9 +169,8 @@ Lombok声明overlay显式接收原任务账本；配置捕获/合并、生成声
 （支持 SDKMAN 别名或绝对路径），缺失或错版本直接失败。
 Java 8 保留原固定安装默认值，也通过同一选择器验证。
 
-共享 worker 源码分别由 JDK 8、17 编译为 `javac-worker.jar`（字节码 52）和
-`javac-worker17.jar`（字节码 61），两版独立输出，合并包检查逐字节核对桥资源及字节码版本。
-GraalVM 构建 JDK 25 保持独立。产品请求显式冻结 target_java=8/17、实际版本、别名、规范化路径及内容摘要；Java 17 额外覆盖 modules、ct.sym 与全部 jmods。下游按冻结目标选择对应桥，不自行选择 JDK。SDK manifest 显式登记版本到桥文件的映射及文件摘要。doctor 披露工具链选择证据与失败原因，报告 schema 4 的 contexts[].details.toolchain 记录实际版本、路径、别名、桥和工具链摘要；公共 BuildContext 只携带实例、发布语言、模块/world、语义摘要和图能力。
+共享 worker 源码分别由匹配的 JDK 构建。JDK 8、17、25 的内嵌桥为 `javac-worker.jar`、`javac-worker17.jar`、`javac-worker25.jar`，字节码分别为 52、61、69。合并包检查桥资源摘要和字节码版本。
+GraalVM 构建 JDK 25 保持独立。产品请求显式冻结 target_java=8/17/25、实际版本、别名、规范化路径及内容摘要；Java 17 和 25 额外覆盖 modules、ct.sym 与全部 jmods。下游按冻结目标选择对应桥，不自行选择 JDK。SDK manifest 显式登记版本到桥文件的映射及文件摘要。doctor 披露工具链选择证据与失败原因，报告 schema 5 的 contexts[].details.toolchain 记录实际版本、路径、别名、桥和工具链摘要；公共 BuildContext 只携带实例、发布语言、模块/world、语义摘要和图能力。
 
 worker 复用和语义缓存身份包含目标、工具链和桥身份；变化要求重新分析。普通 source 校验当前文件，显式 revision 读历史 blob；Java 的含末字符坐标转换为半开 UTF-8 范围后交付完整声明。验证范围见 current-state。
 

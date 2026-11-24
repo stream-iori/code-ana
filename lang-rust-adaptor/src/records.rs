@@ -3,38 +3,54 @@ use crate::{Analysis, incremental};
 use anyhow::Result;
 use codeana_contracts::{graph::Row, graph_rows::*};
 use codeana_graph_io::archive::{Builder, GraphArchive};
-use codeana_model::rust::{AnalysisConfig, PRODUCER, SourceState};
+use codeana_model::{
+    AnalysisContext, DomainError, SourcePositions,
+    rust::{AnalysisConfig, PRODUCER, SourceState},
+    source_positions::SourceLineBreaks,
+};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 
-/// One index per physical source; columns retain the public one-based UTF-16 contract.
+/// Clamp offsets from rust-analyzer to the original UTF-8 source.
 struct LineIndex<'a> {
     text: &'a str,
-    starts: Vec<usize>,
+    positions: SourcePositions,
+    budget: Option<&'a AnalysisContext>,
 }
+
 impl<'a> LineIndex<'a> {
-    fn new(text: &'a str) -> Self {
-        let starts = std::iter::once(0)
-            .chain(
-                text.bytes()
-                    .enumerate()
-                    .filter_map(|(i, b)| (b == b'\n').then_some(i + 1)),
-            )
-            .collect();
-        Self { text, starts }
+    fn new(text: &'a str, budget: Option<&'a AnalysisContext>) -> Result<Self> {
+        let positions = SourcePositions::new(text, SourceLineBreaks::Standard, &|work, bytes| {
+            Self::admit(budget, work, bytes)
+        })?;
+        Ok(Self {
+            text,
+            positions,
+            budget,
+        })
     }
-    fn position(&self, offset: usize) -> (usize, usize) {
+
+    fn position(&self, offset: usize) -> Result<(i64, i64)> {
         let mut end = offset.min(self.text.len());
         while !self.text.is_char_boundary(end) {
             end -= 1;
         }
-        let line = self.starts.partition_point(|start| *start <= end) - 1;
-        (
-            line + 1,
-            self.text[self.starts[line]..end].encode_utf16().count() + 1,
-        )
+        let (line, column) = self.positions.position(self.text, end, &|work, bytes| {
+            Self::admit(self.budget, work, bytes)
+        })?;
+        Ok((line.into(), column.into()))
+    }
+
+    fn admit(budget: Option<&AnalysisContext>, work: u64, bytes: u64) -> Result<(), DomainError> {
+        if let Some(budget) = budget {
+            budget
+                .charge(work, 0, bytes)
+                .map_err(DomainError::analysis)?;
+        }
+        Ok(())
     }
 }
+
 pub struct Prepared {
     pub replacements: BTreeSet<(String, String)>,
     pub states: Vec<SourceState>,
@@ -118,29 +134,17 @@ pub fn emit_with_context(
         }
         Ok(())
     };
-    // Reserve line-index and lookup storage before collect(), without cloning source text.
-    charge(
-        (analysis.texts.len() + analysis.declarations.len()) as u64,
-        (analysis.declarations.len() as u64).saturating_mul(128),
-    )?;
-    for text in analysis.texts.values() {
-        charge(text.len() as u64, 0)?;
-        let lines = text.bytes().filter(|b| *b == b'\n').count() as u64 + 1;
-        charge(
-            0,
-            lines
-                .saturating_mul((2 * std::mem::size_of::<usize>()) as u64)
-                .saturating_add(128),
-        )?;
-    }
+    // Reserve lookup storage before collecting; the position index accounts for its checkpoints.
+    let lookups = (analysis.texts.len() + analysis.declarations.len()) as u64;
+    charge(lookups, lookups.saturating_mul(128))?;
     let states = &prepared.states;
     let wanted =
         |file: &str, world: &str| prepared.replacements.contains(&(file.into(), world.into()));
     let lines = analysis
         .texts
         .iter()
-        .map(|(path, text)| (path.as_str(), LineIndex::new(text)))
-        .collect::<BTreeMap<_, _>>();
+        .map(|(path, text)| Ok((path.as_str(), LineIndex::new(text, budget)?)))
+        .collect::<Result<BTreeMap<_, _>>>()?;
     let declarations = analysis
         .declarations
         .iter()
@@ -165,8 +169,8 @@ pub fn emit_with_context(
             continue;
         }
         let text = &lines[d.source.as_str()];
-        let (bl, bc) = text.position(d.start);
-        let (el, ec) = text.position(d.end);
+        let (bl, bc) = text.position(d.start)?;
+        let (el, ec) = text.position(d.end)?;
         let location = format!("{}:{bl}:{bc}:{el}:{ec}", d.source);
         let metadata =
             json!({"rust_kind":d.kind,"signature_hash":d.signature_hash,"generated":d.synthetic})
@@ -187,10 +191,10 @@ pub fn emit_with_context(
                 namespace: None,
                 source_file: Some((d.source).to_string()),
                 source_location: Some((location).to_string()),
-                begin_line: Some(i64::try_from(bl)?),
-                begin_column: Some(i64::try_from(bc)?),
-                end_line: Some(i64::try_from(el)?),
-                end_column: Some(i64::try_from(ec)?),
+                begin_line: Some(bl),
+                begin_column: Some(bc),
+                end_line: Some(el),
+                end_column: Some(ec),
                 source_ordinal: Some(0),
                 module: Some((d.module).to_string()),
                 scope: Some((d.scope).to_string()),
@@ -221,10 +225,10 @@ pub fn emit_with_context(
                 namespace: None,
                 source_file: Some((d.source).to_string()),
                 source_location: Some((location).to_string()),
-                begin_line: Some(i64::try_from(bl)?),
-                begin_column: Some(i64::try_from(bc)?),
-                end_line: Some(i64::try_from(el)?),
-                end_column: Some(i64::try_from(ec)?),
+                begin_line: Some(bl),
+                begin_column: Some(bc),
+                end_line: Some(el),
+                end_column: Some(ec),
                 module: Some((d.module).to_string()),
                 scope: Some((d.scope).to_string()),
                 nesting_depth: Some(0),
@@ -451,8 +455,8 @@ pub fn emit_with_context(
 }
 
 fn edge(r: &crate::Relation, module: &str, scope: &str, text: &LineIndex<'_>) -> Result<Row> {
-    let (bl, bc) = text.position(r.start);
-    let (el, ec) = text.position(r.end);
+    let (bl, bc) = text.position(r.start)?;
+    let (el, ec) = text.position(r.end)?;
     Ok(EdgeRow {
         source_ref: Some((r.source).to_string()),
         target_ref: r.target.as_ref().map(|v| v.to_string()),
@@ -479,10 +483,10 @@ fn edge(r: &crate::Relation, module: &str, scope: &str, text: &LineIndex<'_>) ->
         is_external: Some(i64::from(r.target.is_none())),
         source_file: Some((r.file).to_string()),
         source_location: Some((format!("{}:{bl}:{bc}:{el}:{ec}", r.file)).to_string()),
-        begin_line: Some(i64::try_from(bl)?),
-        begin_column: Some(i64::try_from(bc)?),
-        end_line: Some(i64::try_from(el)?),
-        end_column: Some(i64::try_from(ec)?),
+        begin_line: Some(bl),
+        begin_column: Some(bc),
+        end_line: Some(el),
+        end_column: Some(ec),
         source_ordinal: Some(0),
         syntax_target: Some((r.syntax).to_string()),
         receiver_static_type: None,
@@ -505,7 +509,7 @@ mod tests {
     #[test]
     fn indexed_positions_preserve_utf16_crlf_and_clamping() {
         for text in ["", "hello\r\n中文😀\nend", "😀"] {
-            let lines = LineIndex::new(text);
+            let lines = LineIndex::new(text, None).unwrap();
             for offset in 0..=text.len() + 2 {
                 let mut end = offset.min(text.len());
                 while !text.is_char_boundary(end) {
@@ -513,13 +517,26 @@ mod tests {
                 }
                 let prefix = &text[..end];
                 assert_eq!(
-                    lines.position(offset),
+                    lines.position(offset).unwrap(),
                     (
-                        prefix.bytes().filter(|b| *b == b'\n').count() + 1,
-                        prefix.rsplit('\n').next().unwrap().encode_utf16().count() + 1
+                        prefix.bytes().filter(|b| *b == b'\n').count() as i64 + 1,
+                        prefix.rsplit('\n').next().unwrap().encode_utf16().count() as i64 + 1
                     )
                 );
             }
         }
+    }
+
+    #[test]
+    fn position_lookup_respects_bare_cr_and_the_remaining_task_budget() {
+        let text = "😀\r\nfirst\r😀x\nend";
+        let budget = AnalysisContext::new(Default::default(), None).unwrap();
+        let lines = LineIndex::new(text, Some(&budget)).unwrap();
+        let before = budget.usage().work;
+        assert_eq!(lines.position(text.find('x').unwrap()).unwrap(), (3, 3));
+        assert!(budget.usage().work > before);
+        budget.cancel();
+        assert!(lines.position(text.len()).is_err());
+        assert!(LineIndex::new(text, Some(&budget)).is_err());
     }
 }

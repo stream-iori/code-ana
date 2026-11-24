@@ -59,7 +59,7 @@ Rust、daemon、SQLite 都是实现选择；正确性首先由输入捕获、事
 | D14 | 配置 | 显式 languages.<id>.enabled；公共/语言/module/world 分层 | 严格 TOML 已实现；Java auto 需外部 inputs_manifest；Rust schema 不等于 adapter 能力 |
 | D15 | source 读取策略 | 普通 source 校验工作区文件 hash，不匹配报错；历史 source 读取冻结内容 | 用户已确认；这是新产品行为选择，与旧版兼容无关 |
 | D16 | Java 解析后端 | javac 唯一后端；不引入 JavaParser/SymbolSolver、不建兼容 AST、不做双后端或失败回退 | 用户已确认，2026-09-29 |
-| D17 | javac 执行 | 原生库协调目标 Java 8／17 子进程，独立模型与桥分别版本化 | 已落地独立的 Java 8／17 编译器桥，目标 Java 25 待验证 |
+| D17 | javac 执行 | 原生库协调目标 Java 8／17／25 子进程，独立模型与桥分别版本化 | 分别构建与冻结三个目标桥，验收范围见[当前实现](current-state.md) |
 | D18 | 查询一致性与索引刷新 | 读提交、请求内可重复读、跨请求版本守卫。主动和定时刷新使用同一发布事实 | [已发布证据、版本与新鲜度](principles.md#已发布证据版本与新鲜度) |
 
 ## 4. 下一步决策边界

@@ -4,7 +4,7 @@
 
 **公共配置管扫描、预算和版本；语言配置管分析语义；模块与 world 表达同仓库中的不同构建上下文。**
 
-状态：用户已确定语言需显式启用、目标项目构建只返回建议、全新产品无旧配置兼容。Java 后端固定 javac（D16）；执行方案见 D17。严格 Rust 加载器与捕获已实现；Rust 语言分析使用外部输入清单和独立 rust-analyzer worker，Java 8／17 支持显式 plain 和外部 Maven metadata，现行边界见 [当前实现](current-state.md) 和 [Java worker](modules/java-worker.md)。示例见 [项目 config.toml](config.toml) 和 [用户 config.toml](examples/user-config.toml)；Rust 最小可运行配置与导出命令见 [Rust worker](modules/rust-worker.md)。
+状态：用户已确定语言需显式启用、目标项目构建只返回建议、全新产品无旧配置兼容。Java 后端固定 javac（D16）；执行方案见 D17。严格 Rust 加载器与捕获已实现；Rust 语言分析使用外部输入清单和独立 rust-analyzer worker，Java 8／17／25 支持显式 plain 和外部 Maven metadata，现行边界见 [当前实现](current-state.md) 和 [Java worker](modules/java-worker.md)。示例见 [项目 config.toml](config.toml) 和 [用户 config.toml](examples/user-config.toml)；Rust 最小可运行配置与导出命令见 [Rust worker](modules/rust-worker.md)。
 
 配置实现按 resolution（解析/默认/校验）、discovery（语言输入与模块）、capture（冻结源码/控制文件）、execution（执行预算）拆分；现有导出函数和 TOML 形状保持。注释查询不提供上下文配置；旧 `[query.comments]` 必须删除。
 
@@ -129,7 +129,7 @@ interval_seconds = 300
 
 ## 4. 默认值与最小配置
 
-当前 Java fixture 的显式模块示例见 [java-fixture-config.toml](examples/java-fixture-config.toml)。下方最小配置只启用 Java，模块在该语言内发现仍需已导出的 Maven inputs_manifest；plain 需显式源码根和目标 Java 8／17。它不启用 Rust 或其他语言。
+当前 Java fixture 的显式模块示例见 [java-fixture-config.toml](examples/java-fixture-config.toml)。下方最小配置只启用 Java，模块在该语言内发现仍需已导出的 Maven inputs_manifest；plain 需显式源码根和目标 Java 8／17／25。它不启用 Rust 或其他语言。
 
 ```toml
 schema_version = 1
@@ -165,14 +165,26 @@ enabled = true
 |---|---|
 | 后端 | 固定 javac，无 parser 切换字段、JavaParser 依赖或失败回退；未知旧解析器配置按未知键拒绝 |
 | 构建 JDK | 原生库由锁定的 GraalVM JDK 25 构建；不参与目标版本自动推测 |
-| 执行 JDK | 使用目标 Java 8／17 JDK 启动编译器桥；检查 java/javac、平台/编译器产物和内容身份 |
-| 目标版本 | 目标 8、17，实际 JDK 主版本须匹配；JDK 17 由 SDKMAN 匹配后显式登记，多个候选需别名。25、混合版本、跨版本 --release 和 preview 未支持 |
+| 执行 JDK | 使用目标 Java 8／17／25 JDK 启动编译器桥；检查 java/javac、平台/编译器产物和内容身份 |
+| 目标版本 | 目标 8、17、25，实际 JDK 主版本须匹配。候选 JDK 可由 SDKMAN 定位，通过用户配置登记。混合目标版本、跨版本 --release 和 preview 未支持 |
 | auto | 不读取 PATH、JAVA_HOME 或宿主版本作隐式回退；用户别名的实际版本与内容摘要冻结到请求 |
 | 多模块 | 首版同目标版本 Maven reactor；混合目标版本、多个命名 JPMS 模块或未验收语法明确 unsupported，不能扁平化后伪装成功 |
 | Lombok | 使用 off/model；model 是声明覆盖层，不执行处理器、不生成业务方法体。没有 compile=true 产品开关；缺真实产物给外部建议 |
 | 执行预算 | P0/P1 先串行；编译器堆、任务数、帧/解码/临时磁盘与进程树预算由执行策略冻结，不照搬参考项目数值 |
 
 项目源码本身存在错误时可输出带诊断的部分事实；缺少可用编译器、版本不匹配或内部协议失败则终止。不得混淆两种失败。
+
+### 本仓 dogfood
+
+使用[项目配置示例](examples/codeana-dogfood.toml)作为本仓 `.code-ana/config.toml`，为当前包创建独立的应用 home。用户配置登记 `toolchains.java25`，`home` 填目标 JDK 25 的绝对路径。示例申请 4 GiB worker 内存和 16 GiB host 临时磁盘，用户配置需允许 4 GiB 的单 worker 和总 worker 内存。Maven 用 Java 8 读取离线模型，Java 25 javac 分析源码。
+
+```sh
+codeana-cli --home "$CODEANA_DOGFOOD_HOME" doctor
+codeana-cli --home "$CODEANA_DOGFOOD_HOME" index --prepare --deadline-seconds 1500
+codeana-cli --home "$CODEANA_DOGFOOD_HOME" index --deadline-seconds 1500
+```
+
+配置发布 Rust 两个工作区、Python 脚本和 Java Maven reactor 的 MAIN 语义。Go、SQL、Shell 和文档使用工作区文本搜索。用索引回执的 revision 固定后续的声明、调用和源码查询；工作区有改动时先核查当前文件。基线包、查询和已执行范围见[当前实现](current-state.md)。
 
 ## 5. 模块、源码根与 world
 
@@ -362,7 +374,7 @@ javac 的 `parse/analyze` 在禁用处理器、无业务字节码生成、仅使
 | 缺 classpath/生成产物、建议开关 true/false | 产品不执行目标构建或处理器；true 返回建议，false 保留缺口；外部执行后重试才捕获新产物 |
 | TOML 到 protobuf / FFI 输入 | 各语言收到明确类型和相同摘要，不在 worker 二次加载文件 |
 
-示例 TOML 已由 config 单元测试读取；Rust 显式配置/捕获走端到端验收。Java 8 工具链/metadata 已有独立回归；Rust 能力边界见 [Rust worker](modules/rust-worker.md)；Gradle 和目标 Java 25 仍未交付。
+示例 TOML 已由 config 单元测试读取；Rust 显式配置/捕获走端到端验收。Java 8 工具链/metadata 已有独立回归；Rust 能力边界见 [Rust worker](modules/rust-worker.md)；Gradle 仍未交付。
 
 ## 12. 当前执行边界
 

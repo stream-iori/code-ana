@@ -365,10 +365,10 @@ fn prepare_toolchain(
         .first()
         .and_then(|m| m.analysis.source_version.as_deref())
         .and_then(|v| v.parse::<u32>().ok())
-        .filter(|v| matches!(v, 8 | 17))
+        .filter(|v| codeana_model::java_compiler_bridge(*v).is_some())
         .context(DomainError::new(
             ErrorCode::SourceVersionUnsupported,
-            "explicit Java 8 or 17 required",
+            "explicit Java 8, 17 or 25 required",
         ))?;
     let mut homes = Vec::new();
     let mut aliases = std::collections::BTreeSet::new();
@@ -377,7 +377,7 @@ fn prepare_toolchain(
             module.analysis.source_version.as_deref() == Some(release.to_string().as_str()),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::SourceVersionUnsupported,
-                "all Java modules must have the same explicit target version (8 or 17)".to_string()
+                "all Java modules must have the same explicit target version (8, 17 or 25)"
             )
         );
         let alias = module.analysis.toolchain.as_deref().unwrap_or("auto");
@@ -798,11 +798,8 @@ fn prepare_config(
     let host_identity = &toolchain.host_identity;
     let library = &bundle.library;
     let bundle = &bundle.root;
-    let bridge_name = if toolchain.release == 8 {
-        "compiler-bridge.jar"
-    } else {
-        "compiler-bridge17.jar"
-    };
+    let bridge_name =
+        codeana_model::java_compiler_bridge(toolchain.release).context("JAVA_TARGET_REQUIRED")?;
     let mut config = w::JavaConfig {
         target_java: toolchain.release,
         actual_java_version: toolchain.actual_version.clone(),

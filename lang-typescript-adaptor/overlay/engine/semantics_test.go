@@ -267,6 +267,44 @@ func TestSemanticExtractionKeepsSeedAndReturnsNoPartialFactsOnRefusal(t *testing
 	}
 }
 
+func TestSemanticBindingKeepsTaggedTemplateEvidenceAndRejectsPartialOutput(t *testing.T) {
+	const source = "function id(value: number) { return value; }\nid(1);\nid\x60tag\x60;\n"
+	program, old := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
+	seed := old.Receipt("backend", true).Usage
+	ctx := context.Background()
+	facts, err := program.Semantics(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gap := "TYPESCRIPT_TAGGED_TEMPLATE_UNSUPPORTED"
+	found := false
+	for _, diagnostic := range facts.Diagnostics {
+		if diagnostic.Code == gap && diagnostic.File == "entry.ts" && diagnostic.Phase == "extract" {
+			found = true
+		}
+	}
+	if !found || len(facts.Calls) != 1 || facts.Calls[0].Target == "" {
+		t.Fatal("binding lost the call or tagged template evidence", facts)
+	}
+	// Every smaller node budget must reject the complete result, even after
+	// the binder has accumulated declarations, diagnostics, or call facts.
+	totalNodes := old.Receipt("extract", true).Usage.Nodes
+	for limit := seed.Nodes; limit < totalNodes; limit++ {
+		grant := proto.Clone(old.grant).(*w.AnalysisBudgetGrant)
+		grant.Limits.MaxNodes = limit
+		meter, err := NewMeter(ctx, grant, seed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		program.meter, program.frozen.meter = meter, meter
+		facts, err := program.Semantics(ctx)
+		failure := meter.Receipt("extract", true).Usage.Failure
+		if facts != nil || err == nil || failure.GetResource() != "nodes" {
+			t.Fatalf("node limit %d published partial facts or lost the failure: %v, %v", limit, facts, err)
+		}
+	}
+}
+
 func TestSemanticGlobalMergesShadowingVisibilityAndEscapedNames(t *testing.T) {
 	sources := map[string]string{
 		"a.ts":      "interface GlobalShape { first: number; }\nfunction same() { return 1; }\nfunction outer() { function same() { return 2; } same(); }\nsame();\n",

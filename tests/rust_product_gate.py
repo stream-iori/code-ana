@@ -8,8 +8,7 @@ import pathlib
 import time
 import unittest
 
-from acceptance_support import identities, summarize
-import java_jvm_product_gate as results
+from acceptance_support import identities, iter_tests, run_with_receipt, summarize
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
@@ -30,8 +29,8 @@ def main():
     os.environ['CODEANA_TEST_BIN'] = str(binaries)
     module = importlib.import_module('rust_graph_e2e')
     suite = unittest.defaultTestLoader.loadTestsFromModule(module)
-    expected = [test.id() for test in results.flatten(suite)]
-    results.PROGRESS_FILE = output/'progress.json'
+    expected = [test.id() for test in iter_tests(suite)]
+    progress_path = output/'progress.json'
     paths = [p for folder in ['tests','crates','proto','target/debug']
              for p in (ROOT/folder).rglob('*') if p.is_file() and '__pycache__' not in p.parts]
     paths += [ROOT/'rust-build-profile.json', ROOT/'Cargo.toml', ROOT/'Cargo.lock']
@@ -39,8 +38,7 @@ def main():
     started = time.monotonic()
     (output/'expected-cases.json').write_text(json.dumps(expected, indent=2)+'\n')
     with (output/'tests.log').open('w') as log:
-        result = unittest.TextTestRunner(stream=log, verbosity=2,
-            resultclass=results.ReceiptResult).run(suite)
+        result = run_with_receipt(suite, stream=log, progress_path=progress_path)
     report = summarize(expected, result.cases, before, identities(paths))
     report.update(seconds=time.monotonic()-started, profile='debug', inputs=before,
         complete_rust_cli_gate=report['status']=='passed', native_accepted=False)

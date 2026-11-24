@@ -29,20 +29,17 @@ def run_cases(tests, backends, excluded, evidence_directory=None):
     import subprocess
     import time
     import unittest
+    from acceptance_support import atomic_json, identities, run_with_receipt, summarize
     from product_support import ROOT, BIN
     if evidence_directory is None:
-        from acceptance_support import summarize
-        from java_jvm_product_gate import ReceiptResult
         tests = list(tests)
         expected = [test.id() for test in tests]
         print(json.dumps({'required_backends':list(backends), 'declared_scope_exclusions':excluded}), flush=True)
-        result = unittest.TextTestRunner(verbosity=2, resultclass=ReceiptResult).run(unittest.TestSuite(tests))
+        result = run_with_receipt(unittest.TestSuite(tests))
         return 0 if summarize(expected, result.cases, {}, {})['status']=='passed' else 1
-    from acceptance_support import identities, summarize
-    import java_jvm_product_gate as evidence
     output = pathlib.Path(evidence_directory).resolve()
     output.mkdir(parents=True, exist_ok=False)
-    evidence.PROGRESS_FILE = output/'progress.json'
+    progress_path = output/'progress.json'
     paths = [ROOT/name for name in subprocess.check_output(['git','ls-files','-co','--exclude-standard'],cwd=ROOT,text=True).splitlines()]
     paths += [path for path in BIN.glob('codeana-*') if path.is_file()]
     if 'java' in backends:
@@ -58,10 +55,10 @@ def run_cases(tests, backends, excluded, evidence_directory=None):
     started = time.monotonic()
     from unittest.mock import patch
     with (output/'tests.log').open('w') as log, patch.dict(os.environ, CODEANA_TEST_FAILURE_EVIDENCE=str(output/'failures')):
-        result = unittest.TextTestRunner(stream=log,verbosity=2,resultclass=evidence.ReceiptResult).run(unittest.TestSuite(tests))
+        result = run_with_receipt(unittest.TestSuite(tests), stream=log, progress_path=progress_path)
     receipt = summarize(expected,result.cases,before,identities(paths))
     receipt.update(required_backends=list(backends),declared_scope_exclusions=excluded,seconds=time.monotonic()-started,complete_plan=False,native_accepted=False,release_accepted=False,performance_accepted=False)
     (output/'receipt.json').write_text(json.dumps(receipt,indent=2)+'\n')
-    evidence.PROGRESS_FILE.write_text(json.dumps({'status':receipt['status'],'cases':result.cases},indent=2)+'\n')
+    atomic_json(progress_path, dict(status=receipt['status'], cases=result.cases))
     print(json.dumps({key:receipt[key] for key in ('status','expected_count','executed_count','artifact_drift')}))
     return 0 if receipt['status']=='passed' else 1

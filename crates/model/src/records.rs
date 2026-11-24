@@ -18,6 +18,32 @@ pub enum Record {
     /// Already rendered operation or historical data. Never a pipeline input.
     Display(DisplayRecord),
 }
+
+/// Structural endpoints. A particular record may still lack the selected value.
+#[derive(Clone, Copy)]
+pub enum RecordEndpoints {
+    None,
+    Fact,
+    Call,
+    Trace,
+    Dispatch,
+    Comment,
+}
+
+impl RecordEndpoints {
+    pub const fn supports(self, endpoint: crate::Endpoint) -> bool {
+        use crate::Endpoint::*;
+        match self {
+            Self::None => false,
+            Self::Fact => !matches!(endpoint, Site),
+            Self::Call => !matches!(endpoint, Entity),
+            Self::Trace => matches!(endpoint, Caller | Parent | Callee | Target),
+            Self::Dispatch => matches!(endpoint, Callee | Target),
+            Self::Comment => matches!(endpoint, Entity),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DisplayRecord(serde_json::Value);
 impl Record {
@@ -70,6 +96,21 @@ impl Record {
                 endpoint.to_string(),
             )
         };
+        let shape = match self {
+            Self::Fact(_) => RecordEndpoints::Fact,
+            Self::Call(_) => RecordEndpoints::Call,
+            Self::Trace(_) => RecordEndpoints::Trace,
+            Self::Dispatch(_) => RecordEndpoints::Dispatch,
+            Self::Comment(_) => RecordEndpoints::Comment,
+            Self::Project(_)
+            | Self::Group(_)
+            | Self::Source(_)
+            | Self::Text(_)
+            | Self::Display(_) => RecordEndpoints::None,
+        };
+        if !shape.supports(endpoint) {
+            return Err(missing());
+        }
         let id: &str = match (self, endpoint) {
             (Self::Fact(v), Endpoint::Entity) => &v.fact.id,
             (Self::Fact(v), Endpoint::Caller | Endpoint::Parent) => &v.fact.parent,
@@ -448,6 +489,61 @@ mod tests {
         let display = Record::display(&record.wire().unwrap()).unwrap();
         assert_eq!(display.wire().unwrap(), record.wire().unwrap());
         assert!(display.endpoint(crate::Endpoint::Target).is_err());
+    }
+
+    #[test]
+    fn dispatch_and_trace_endpoints_match_their_record_shapes() {
+        use crate::Endpoint::*;
+        let trace = Record::Trace(TracePath {
+            from: "main".into(),
+            to: "run".into(),
+            nodes: vec!["main".into(), "run".into()],
+            hops: vec![],
+        });
+        let dispatch = Record::Dispatch(DispatchCandidate {
+            call_site: "site".into(),
+            target: Some("run".into()),
+            ..Default::default()
+        });
+        for (shape, record, expected) in [
+            (
+                RecordEndpoints::Trace,
+                trace,
+                vec![
+                    (Caller, "main"),
+                    (Parent, "main"),
+                    (Callee, "run"),
+                    (Target, "run"),
+                ],
+            ),
+            (
+                RecordEndpoints::Dispatch,
+                dispatch,
+                vec![(Callee, "run"), (Target, "run")],
+            ),
+        ] {
+            for endpoint in [Entity, Caller, Parent, Callee, Target, Site] {
+                let id = expected
+                    .iter()
+                    .find_map(|(kind, id)| (*kind == endpoint).then_some(*id));
+                assert_eq!(shape.supports(endpoint), id.is_some());
+                match id {
+                    Some(value) => assert_eq!(record.endpoint(endpoint).unwrap(), [value]),
+                    None => assert_eq!(
+                        record.endpoint(endpoint).unwrap_err().code,
+                        crate::ErrorCode::PipelineEndpointUnavailable,
+                    ),
+                }
+            }
+        }
+        let unresolved = Record::Dispatch(DispatchCandidate {
+            call_site: "site".into(),
+            ..Default::default()
+        });
+        assert_eq!(
+            unresolved.endpoint(Callee).unwrap_err().code,
+            crate::ErrorCode::PipelineEndpointUnavailable
+        );
     }
 }
 

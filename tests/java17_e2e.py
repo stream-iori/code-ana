@@ -4,30 +4,14 @@ import json
 import sqlite3
 from contextlib import closing
 import shutil
-import subprocess
-import sys
 import unittest
-import time
-from product_support import JavaProductHarness, ROOT, FIX
+from product_support import JavaProductHarness, FIX
 
 
 class Java17(JavaProductHarness):
     def setUp(self):
         super().setUp()
-        self.jdk = subprocess.check_output([sys.executable, str(ROOT/'scripts/resolve-sdkman-java.py'), '17'], text=True).strip()
-        user = self.home/'config.toml'
-        user.write_text(user.read_text() + '\n[toolchains.java17]\nlanguage="java"\nhome='+json.dumps(self.jdk)+'\n')
-        # User toolchains are frozen when the daemon starts.
-        self.stop()
-        self.log = open(self.root/'daemon.log', 'a')
-        from product_support import BIN
-        self.daemon = subprocess.Popen([str(BIN/'codeana-daemon'), '--home', str(self.home)], stdout=self.log, stderr=self.log)
-        until = time.monotonic() + 10
-        while time.monotonic() < until:
-            probe = subprocess.run([str(BIN/'codeana-cli'), '--home', str(self.home), 'daemon', 'status'], capture_output=True)
-            if probe.returncode == 0: break
-            time.sleep(.03)
-        else: raise RuntimeError(self.daemon_log())
+        self.jdk = self.select_java_toolchain(17)
         config = self.project/'.code-ana/config.toml'
         config.write_text(config.read_text().replace('source_version = "8"', 'source_version = "17"').replace('toolchain = "java8"', 'toolchain = "java17"'))
         shutil.rmtree(self.project/'src')
@@ -95,7 +79,7 @@ class Java17(JavaProductHarness):
     def test_wrong_toolchain_and_unsupported_target_fail_before_analysis(self):
         config = self.project/'.code-ana/config.toml'
         original = config.read_text()
-        for value in (original.replace('toolchain = "java17"', 'toolchain = "java8"'), original.replace('source_version = "17"', 'source_version = "25"')):
+        for value in (original.replace('toolchain = "java17"', 'toolchain = "java8"'), original.replace('source_version = "17"', 'source_version = "21"')):
             config.write_text(value)
             _, failure = self.cli('index', '--full', code=1, timeout=60)
             self.assertIn(failure['code'], ('TARGET_JDK_REQUIRED', 'SOURCE_VERSION_UNSUPPORTED'))

@@ -3,10 +3,11 @@ mod projection;
 mod quality;
 
 use anyhow::{Context, Result, ensure};
+use codeana_contracts::typescript::admit_fact;
 use codeana_contracts::{graph::Row, graph_delivery::OutputLimits, protobuf::typescript::v1 as p};
 use codeana_graph_io::archive::{Builder, GraphArchive, RECORD_LIMIT};
 use codeana_model::{AnalysisContext, DomainError};
-use prost::{Message, encoding::WireType};
+use prost::Message;
 use sha2::{Digest, Sha256};
 use std::{
     io::{BufReader, Read},
@@ -120,82 +121,6 @@ impl Input<'_> {
         self.emit(&|| Ok(budget.checkpoint()?), |row| writer.push(&row))?;
         writer.seal()
     }
-}
-
-fn admit_fact(mut bytes: &[u8]) -> Result<u64> {
-    use prost::encoding::{decode_key, decode_varint};
-
-    fn payload<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8]> {
-        let size = usize::try_from(decode_varint(bytes)?)?;
-        let (value, tail) = bytes
-            .split_at_checked(size)
-            .context("TYPESCRIPT_FACT_WIRE_LENGTH")?;
-        *bytes = tail;
-        Ok(value)
-    }
-
-    fn message(mut data: &[u8], kind: u32) -> Result<u64> {
-        let (max, repeated) = match kind {
-            1 => (19, 0),
-            2 => (10, (1 << 8) | (1 << 9)),
-            3 => (11, 0),
-            4 => (8, (1 << 6) | (1 << 7)),
-            5 => (7, 0),
-            6 => (2, 0), // UTF-8 byte range
-            7 => (4, 0), // comment body segment
-            _ => unreachable!(),
-        };
-        let mut seen = 0;
-        let mut fields = 1;
-        while !data.is_empty() {
-            let (tag, wire) = decode_key(&mut data)?;
-            ensure!(
-                tag <= max && (kind, tag) != (4, 2),
-                "TYPESCRIPT_FACT_WIRE_FIELD"
-            );
-            let bit = 1 << tag;
-            ensure!(
-                seen & bit == 0 || repeated & bit != 0,
-                "TYPESCRIPT_FACT_WIRE_DUPLICATE"
-            );
-            seen |= bit;
-            let scalar = matches!((kind, tag), (1, 11..=19) | (3, 11) | (6 | 7, _));
-            if scalar {
-                ensure!(wire == WireType::Varint, "TYPESCRIPT_FACT_WIRE_TYPE");
-                let value = decode_varint(&mut data)?;
-                match (kind, tag) {
-                    (1, 11..=18) => ensure!(value <= 1, "TYPESCRIPT_FACT_WIRE_BOOL"),
-                    (1, 19) => ensure!(value <= u32::MAX.into(), "TYPESCRIPT_FACT_WIRE_DEPTH"),
-                    _ => {}
-                }
-            } else {
-                ensure!(
-                    wire == WireType::LengthDelimited,
-                    "TYPESCRIPT_FACT_WIRE_TYPE"
-                );
-                let value = payload(&mut data)?;
-                let nested = match (kind, tag) {
-                    (1, 9 | 10) | (2 | 5, 7) | (3 | 4, 5) => Some(6),
-                    (4, 6) => Some(7),
-                    _ => None,
-                };
-                if let Some(nested) = nested {
-                    fields += message(value, nested)?;
-                }
-            }
-            fields += 1;
-        }
-        Ok(fields)
-    }
-
-    let (kind, wire) = decode_key(&mut bytes)?;
-    ensure!(
-        (1..=5).contains(&kind) && wire == WireType::LengthDelimited,
-        "TYPESCRIPT_FACT_WIRE_RECORD"
-    );
-    let data = payload(&mut bytes)?;
-    ensure!(bytes.is_empty(), "TYPESCRIPT_FACT_WIRE_OUTCOME");
-    message(data, kind)
 }
 
 #[cfg(test)]

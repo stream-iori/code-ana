@@ -25,6 +25,10 @@ max_total_worker_memory_bytes = 4294967296
 # language = "java"
 # home = "/absolute/path/to/sdkman-java-8"
 
+# [toolchains.java25]
+# language = "java"
+# home = "/absolute/path/to/sdkman-java-25"
+
 # [toolchains.rust_stable]
 # language = "rust"
 # home = "/absolute/path/to/rust-toolchain"

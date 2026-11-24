@@ -8,7 +8,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Map;
 
-/** Explicit JVM development entry: request/result 11, task-owned GRA1 output. */
+/** Explicit JVM development entry with task-owned GRA1 output. */
 public final class JvmRunner {
     public static void main(String[] args) throws Exception {
         if (args.length != 2) throw new IllegalArgumentException("request.json result.json required");
@@ -56,7 +56,9 @@ public final class JvmRunner {
             var detail = new java.io.StringWriter();
             failure.printStackTrace(new java.io.PrintWriter(detail));
             failureDetail = detail.toString();
-            Json.writeTo(resultPath, Json.object("version",13,"usage_known",true,"error", detail.toString(), "analysis_usage", resources.receipt()), 64L << 20);
+            Json.writeTo(resultPath, Json.object("version", AnalysisSession.REQUEST_VERSION,
+                    "usage_known", true, "error", detail.toString(),
+                    "analysis_usage", resources.receipt()), 64L << 20);
             throw failure;
         } finally {
             telemetry.save(Path.of(Json.string(request, "scratch")).resolve("native-timings.json"), terminalState, failureDetail);

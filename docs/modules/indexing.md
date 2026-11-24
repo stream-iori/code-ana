@@ -10,7 +10,7 @@
 
 当前使用固定基线、归属替换、私有 candidate 和 CAS；语言失效在 adapter，引用/交付/发布校验在 Rust，关联 D05/D07/D09/D11。
 
-索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份，公共 indexing/execution 准备 RunningUnit、选择逐单元意图、验证交付并暂存候选，再经过质量门禁和一次 CAS。TaskContext 绑定任务事件、预算、截止时间和发布屏障。基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告，退役回收由 daemon 独立执行。
+索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份，`indexing/unit_plan.rs` 根据冻结输入和上次发布的归属选择单元更新。公共执行器准备 RunningUnit、验证交付并暂存候选，再经过质量门禁和一次 CAS。TaskContext 绑定任务事件、预算、截止时间和发布屏障。基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告，退役回收由 daemon 独立执行。
 
 Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只使自己的单元 Full。Java bundle/捕获输入/工具链、Rust frozen inputs、Python 描述符均由对应 RunningUnit 持有。临时目录、会话与候选的生命周期覆盖最终消费者，失败清理等待进程回收。
 

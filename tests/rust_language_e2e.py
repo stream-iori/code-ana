@@ -173,12 +173,20 @@ class RustLanguage(RustHarness):
         self.cli('index','--strict',code=3,timeout=90)
         self.assertEqual(self.cli('overview')[1]['revision'],first)
         source=self.project/'app/src/main.rs'
-        source.write_text(source.read_text()+'\nfn missing() {}\n')
+        prefix = source.read_bytes() + b'\nfn missing() {}\n'
+        probe = 'fn newline_probe() {\r    let _ = "😀";\r\n    missing();\n}'
+        source.write_bytes(prefix + probe.encode() + b'\n')
         rows,terminal=self.cli('index',timeout=90);delta=terminal['revision']
         self.assertEqual(rows[0]['mode'],'delta')
         changed=self.canonical(delta)
         full=self.cli('index','--full',timeout=90)[1]['revision']
         self.assertEqual(changed,self.canonical(full))
+        declarations, _ = self.cli('resolve', 'newline_probe', '--revision', full)
+        self.assertTrue(declarations)
+        found = self.cli_record('source', declarations[0]['id'], '--revision', full)
+        self.assertEqual(found['range']['begin_line'], prefix.count(b'\n') + 1)
+        self.assertEqual(found['range']['end_line'], prefix.count(b'\n') + 4)
+        self.assertEqual(found['text'], probe)
         # A captured build control changed: require an explicit export, retain the head.
         manifest=self.project/'app/Cargo.toml';manifest.write_text(manifest.read_text()+'\n# changed\n')
         self.cli('index',code=1)

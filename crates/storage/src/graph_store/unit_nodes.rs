@@ -209,12 +209,19 @@ pub(crate) fn seed(stage: &Connection) -> Result<()> {
     Ok(())
 }
 pub(crate) fn promote(db: &Connection) -> Result<()> {
+    // Calls are promoted separately. Match the partial stage_edges_fact index here.
     db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS graph_replaced(source_file TEXT,world TEXT,PRIMARY KEY(source_file,world));
       DELETE FROM node_units WHERE unit_pk IN(SELECT unit_pk FROM staged.stage_active_units) AND node_pk IN(SELECT n.node_pk FROM graph_nodes n LEFT JOIN source_files f ON f.file_pk=n.source_file WHERE coalesce(f.path,'')='' OR EXISTS(SELECT 1 FROM temp.graph_replaced r WHERE r.source_file=f.path AND r.world=n.world));
       INSERT INTO node_units(unit_pk,node_pk,node_hash,declaration_hash,arity_key) SELECT m.unit_pk,n.node_pk,m.node_hash,m.declaration_hash,m.arity_key FROM staged.stage_node_units m JOIN graph_nodes n ON n.id=m.node_id WHERE 1
       ON CONFLICT(unit_pk,node_pk) DO UPDATE SET node_hash=excluded.node_hash,declaration_hash=excluded.declaration_hash,arity_key=excluded.arity_key;
       DELETE FROM graph_nodes WHERE NOT EXISTS(SELECT 1 FROM node_units m WHERE m.node_pk=graph_nodes.node_pk);
-      UPDATE graph_edges AS e SET unit_pk=(SELECT s.unit_pk FROM staged.stage_edges s WHERE s.fact_hash=e.fact_hash AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world) WHERE EXISTS(SELECT 1 FROM staged.stage_edges s WHERE s.fact_hash=e.fact_hash AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world);
+      UPDATE graph_edges AS e
+      SET unit_pk=(SELECT s.unit_pk FROM staged.stage_edges s
+                   WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash
+                     AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world)
+      WHERE EXISTS(SELECT 1 FROM staged.stage_edges s
+                   WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash
+                     AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world);
       UPDATE graph_annotations AS a SET unit_pk=(SELECT s.unit_pk FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world) WHERE EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world);")?;
     Ok(())
 }

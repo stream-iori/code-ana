@@ -11,6 +11,14 @@
     <compilerarg value="--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED"/>
   </javac>
   <jar destfile="${project.build.outputDirectory}/META-INF/anatomist/javac-worker17.jar" basedir="${project.build.directory}/worker17-classes"/>
+  <mkdir dir="${project.build.directory}/worker25-classes"/>
+  <javac fork="true" executable="${java25.home}/bin/javac" srcdir="${project.basedir}/src/worker/java" destdir="${project.build.directory}/worker25-classes" source="25" target="25" encoding="UTF-8" includeantruntime="false">
+    <compilerarg value="--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED"/>
+    <compilerarg value="--add-exports=jdk.compiler/com.sun.tools.javac.parser=ALL-UNNAMED"/>
+    <compilerarg value="--add-exports=jdk.compiler/com.sun.tools.javac.tree=ALL-UNNAMED"/>
+    <compilerarg value="--add-exports=jdk.compiler/com.sun.tools.javac.util=ALL-UNNAMED"/>
+  </javac>
+  <jar destfile="${project.build.outputDirectory}/META-INF/anatomist/javac-worker25.jar" basedir="${project.build.directory}/worker25-classes"/>
   <mkdir dir="${project.build.directory}/maven-input-classes"/>
   <javac srcdir="${project.basedir}/src/maven-worker/java" destdir="${project.build.directory}/maven-input-classes" source="8" target="8" encoding="UTF-8" includeantruntime="false"><classpath refid="maven.compile.classpath"/><compilerarg value="-Xlint:-options"/></javac>
   <copy todir="${project.build.directory}/maven-input-classes"><fileset dir="${project.basedir}/src/maven-worker/resources"/></copy>
