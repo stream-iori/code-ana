@@ -65,6 +65,33 @@
 
 发布 358,117 条事实。2,861 份 MAIN Java 的覆盖记录、调用点与目标、派生装配关系与上轮一致，报告仍标记 816 份部分语义覆盖。六类复杂查询以及 SQLite 完整性和外键检查均通过。证据位于 `target/index-pipeline-iopengw/`，本地多语言包位于 `target/index-pipeline/package/`。
 
+## Rust 冻结正文复用与多语言计时（2026-11-25）
+
+Rust 按 crate 一次登记文件。同一冻结路径只读取和校验一次，各 world 继续使用各自的虚拟文件和 cfg。生产路径在实际分析时检查取消与期限，带资源预算的组件路径继续校验 AST 节点数和深度。详见 [Rust worker](modules/rust-worker.md#冻结输入与执行)和[运行与诊断](modules/operations.md)。
+
+同一份自建 Rust fixture 有 41 个源码路径和 82 个 world 内的文件实例。`69c396a` 加计时构成基线。基线与修改后各使用空应用目录、相同已准备输入和 Release 配置进行一次全量测量，公开图的规范化 SHA-256 一致。
+
+| Rust 指标 | 诊断基线 | 修改后 |
+|---|---:|---:|
+| 冻结正文读取 / SHA-256 次数 | 82 / 82 | 41 / 41 |
+| 读取字节 | 242,238 | 121,119 |
+| rust-analyzer 数据库构造 | 27.69 ms | 13.85 ms |
+| AST 预扫文件数 / 耗时 | 82 / 58.95 ms | 0 / 0 ms |
+| worker Analyze 到 End | 0.76 s | 1.38 s |
+| 候选阶段 | 1.59 s | 2.70 s |
+| CLI 全量耗时 | 2.77 s | 4.93 s |
+| 进程树采样峰值 RSS | 107.8 MiB | 115.9 MiB |
+
+读取和预扫次数已下降。这次 CLI 观测耗时增加 2.16 s，候选阶段增加 1.11 s，采集时主机有其他负载。候选阶段含等待生产者，与 worker 分析及交付区间重叠。单轮只能反映这两次运行，RSS 每 0.5 秒采样一次。
+
+| 修改后单轮 | CLI 全量 | 峰值 RSS | 捕获 / 候选 | 后端阶段 |
+|---|---:|---:|---:|---|
+| Python | 6.49 s | 205.6 MiB | 0.70 / 2.76 s | 冻结读取 200 ms，求解 519 ms，事实提取 15 ms |
+| JS/TS | 3.95 s | 105.2 MiB | 1.45 / 1.41 s | Go Program 10 ms，语义 34 ms，归档 101 ms。Rust 校验投影 432 ms，包含交付回压。 |
+| Java、Rust、Python、JS/TS | 18.07 s | 563.2 MiB | 0.30 / 8.34 s | Analyze 到 End 分别为 3.83、0.63、0.59、0.14 s |
+
+四后端的结果发布在同一 revision，提交阶段为 15 ms，内容安装在候选完成时已结束。CLI 耗时在输入准备和 daemon 启动后起算。Release 摘要、输入摘要、阶段日志、规范化图库和原失败回执位于 `target/multilang-index-profile/`。本轮范围为自建 fixture，容量与稳定性能留待独立验收。
+
 ## 本仓 dogfood 与 Java 25（2026-11-24）
 
 | 范围 | 本机结果 | `target/codeana-dogfood/` 中的证据 |

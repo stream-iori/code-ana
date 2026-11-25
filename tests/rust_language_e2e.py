@@ -92,6 +92,8 @@ cfg=['target_os="invented"']
 
 class RustHarness(ProductHarness):
     fixture_name = "workspace"
+    capture_timings = False
+
     def setUp(self):
         start = time.monotonic_ns()
         self.temp = tempfile.TemporaryDirectory(prefix='rust-language-',
@@ -113,7 +115,11 @@ class RustHarness(ProductHarness):
         self.log = None
         self.addCleanup(self.cleanup)
         self.log = open(self.root/'daemon.log','a')
-        self.daemon = subprocess.Popen([str(BIN/'codeana-daemon'),'--home',str(self.home)],stdout=self.log,stderr=self.log)
+        daemon_env = dict(os.environ)
+        if self.capture_timings:
+            daemon_env['CODEANA_PERFORMANCE_TIMINGS_DIR'] = str(self.root/'timings')
+        self.daemon = subprocess.Popen([str(BIN/'codeana-daemon'),'--home',str(self.home)],
+                                       stdout=self.log, stderr=self.log, env=daemon_env)
         until=time.monotonic()+10
         while not (self.home/'endpoint.json').exists():
             if self.daemon.poll() is not None or time.monotonic()>until:
@@ -134,6 +140,8 @@ class RustHarness(ProductHarness):
             return result
 
 class RustLanguage(RustHarness):
+    capture_timings = True
+
     def test_real_parser_worlds_queries_incremental_and_strict(self):
         rows,terminal=self.cli('index',timeout=90)
         first=terminal['revision']
@@ -191,6 +199,27 @@ class RustLanguage(RustHarness):
         manifest=self.project/'app/Cargo.toml';manifest.write_text(manifest.read_text()+'\n# changed\n')
         self.cli('index',code=1)
         self.assertEqual(self.cli('overview')[1]['revision'],full)
+        self.assert_index_timings()
+
+    def assert_index_timings(self):
+        log = self.home/'logs/daemon.jsonl'
+        events = [json.loads(line) for line in log.read_bytes().splitlines(keepends=True)
+                  if line.endswith(b'\n')]
+        result = next(e for e in events if e['event'] == 'worker_report'
+                      and e['data']['stage'] == 'RESULT' and e['data']['backend'] == 'rust')
+        unit = result['data']['unit']
+        prepared = [e for e in events if e['event'] == 'index_unit_prepare'
+                    and e['task_id'] == result['task_id'] and e['data']['unit'] == unit]
+        self.assertEqual(len(prepared), 1)
+        self.assertEqual(prepared[0]['data']['backend'], 'rust')
+        self.assertLessEqual(prepared[0]['end_ns'], result['end_ns'])
+        attempt = result['data']['attempt']
+        reports = list((self.root/'timings').glob(f'worker-rust-{attempt}-*.json'))
+        self.assertEqual(len(reports), 1)
+        metrics = json.loads(reports[0].read_text())['metrics']
+        self.assertGreater(metrics['rust_source_read']['calls'], 0)
+        self.assertEqual(metrics['rust_source_read']['calls'], metrics['rust_source_verify']['calls'])
+        self.assertEqual(metrics['rust_ast_preflight']['calls'], 0)
 
 class RustDependencies(RustHarness):
     fixture_name = 'dependency-depth'

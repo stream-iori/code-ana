@@ -2,6 +2,7 @@
 use crate::{Analysis, FrozenModule, facade};
 use aho_corasick::{AhoCorasick, AhoCorasickBuilder, AhoCorasickKind, MatchKind};
 use anyhow::{Context, Result, ensure};
+use codeana_contracts::performance::{Metric, Timer};
 use codeana_model::{AnalysisContext, hash, python::AnalysisConfig};
 use pyrefly_python::module_name::ModuleName;
 use std::{
@@ -70,6 +71,7 @@ pub fn analyze_with_context(
     );
     let mut remap = BTreeMap::new();
     let mut sources = BTreeMap::new();
+    let frozen_inputs = Timer::start(Metric::PythonFrozenInputs, 0, false);
     for root in &config.inputs.roots {
         for file in &root.files {
             check()?;
@@ -113,6 +115,7 @@ pub fn analyze_with_context(
             }
         }
     }
+    drop(frozen_inputs);
     let mut output = Vec::new();
     budget.charge(
         remap.len() as u64,

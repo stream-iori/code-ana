@@ -1,7 +1,9 @@
 package engine
 
 import (
+	"context"
 	"testing"
+	"time"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 	"google.golang.org/protobuf/encoding/protowire"
@@ -55,5 +57,38 @@ func TestWireRejectsDuplicateOperationsAndMergedSeedsBeforeDecode(t *testing.T) 
 	remaining := uint64(2)
 	if err := admitWire(encoded, (&pb.Request{}).ProtoReflect().Descriptor(), 1, &remaining); err == nil {
 		t.Fatal("wire values admitted past the predecode limit")
+	}
+}
+
+func TestCancellationAndDeadlineHaveDifferentWireFailures(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	now := time.Now()
+	for _, tc := range []struct {
+		name    string
+		ctx     context.Context
+		created time.Time
+		code    pb.FailureCode
+		state   uint32
+	}{
+		{"cancelled", ctx, now, pb.FailureCode_CANCELLED, CancelledState},
+		{"deadline", context.Background(), now.Add(-time.Second), pb.FailureCode_TIMEOUT, FailedState},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			request := wireFixture()
+			*request.DeadlineMs = 1
+			encoded, err := proto.Marshal(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			completion := Execute(tc.ctx, tc.created, encoded, MaxResultBytes)
+			var result pb.Result
+			if err := proto.Unmarshal(completion.Bytes, &result); err != nil {
+				t.Fatal(err)
+			}
+			if completion.State != tc.state || result.RequestId != request.RequestId || result.GetFailure().GetCode() != tc.code {
+				t.Fatal(completion.State, result.String())
+			}
+		})
 	}
 }

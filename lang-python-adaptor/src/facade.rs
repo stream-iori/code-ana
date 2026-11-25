@@ -1,6 +1,7 @@
 //! The only layer allowed to hold Pyrefly state and compiler objects.
 mod comments;
 use anyhow::{Context, Result, ensure};
+use codeana_contracts::performance::{Metric, Timer};
 use codeana_model::{AnalysisContext, AnalysisFailure};
 pub use comments::Comment;
 use pyrefly::state::{load::FileContents, lsp::FindPreference, require::Require, state::State};
@@ -423,6 +424,7 @@ fn analyze_inner(
         ThreadCount::Inline,
     );
     let solving = std::time::Instant::now();
+    let solve = Timer::start(Metric::PythonSolve, 0, false);
     eprintln!("codeana-python-phase=backend_run");
     let mut transaction = state.new_committable_transaction(Require::Everything, None);
     transaction.as_mut().set_memory(memory);
@@ -431,12 +433,14 @@ fn analyze_inner(
         .run(&handles, Require::Everything, None);
     budget.checkpoint()?;
     state.commit_transaction(transaction, None);
+    drop(solve);
     eprintln!(
         "codeana-python-timing backend_solve_ms={}",
         solving.elapsed().as_millis()
     );
     eprintln!("codeana-python-phase=backend_facts");
     let extracting = std::time::Instant::now();
+    let _facts = Timer::start(Metric::PythonFacts, 0, false);
     let transaction = state.transaction();
     let mut output = Analysis::default();
     let mut by_path: BTreeMap<String, Vec<Handle>> = BTreeMap::new();

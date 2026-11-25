@@ -285,10 +285,10 @@ selector = "typescript_faults_e2e.TypeScriptFaults.test_real_go_cancellation_kee
 backends = ["typescript"]
 
 [[scenario]]
-id = "go-cancel-preserves-seed"
+id = "go-cancel-discards-partial-facts"
 group = "go"
 level = "unit"
-selector = "TestSemanticExtractionKeepsSeedAndReturnsNoPartialFactsOnRefusal"
+selector = "TestCancelledExtractionDoesNotReturnPartialFacts"
 backends = ["typescript"]
 platform = "darwin-arm64"
 

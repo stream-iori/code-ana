@@ -3,6 +3,7 @@ package engine
 import (
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -86,5 +87,47 @@ func TestFactArchiveContainsDeclarationsAndExactCrossTagCallEndpoints(t *testing
 	}
 	if greet == "" || calls != 2 || len(nodes) < 4 {
 		t.Fatal(greet, calls, len(nodes))
+	}
+}
+
+func TestFactTimingsAreOptInAndCannotReplaceAnExistingReport(t *testing.T) {
+	const env = "CODEANA_PERFORMANCE_TIMINGS_DIR"
+	t.Setenv(env, "enabled")
+	project, execution := compilerFixture(t)
+	request := &pb.Analyze{
+		Project: project, Scratch: t.TempDir(), PublicationRoot: "/src", SemanticProfile: "fixture",
+	}
+	archive, err := writeSemanticFacts(context.Background(), request, execution)
+	if err != nil || archive.Count == 0 {
+		t.Fatal(archive, err)
+	}
+	path := filepath.Join(request.Scratch, "typescript-timings.json")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var report map[string]int64
+	if err := json.Unmarshal(data, &report); err != nil {
+		t.Fatal(err)
+	}
+	if len(report) != 3 || report["program_ns"] <= 0 || report["semantics_ns"] <= 0 || report["archive_ns"] <= 0 {
+		t.Fatal(report)
+	}
+	newAnalysisTimings().save(request.Scratch)
+	after, err := os.ReadFile(path)
+	if err != nil || string(after) != string(data) {
+		t.Fatal("existing timings were changed", err)
+	}
+
+	if err := os.Unsetenv(env); err != nil {
+		t.Fatal(err)
+	}
+	request.Scratch = t.TempDir()
+	archive, err = writeSemanticFacts(context.Background(), request, execution)
+	if err != nil || archive.Count == 0 {
+		t.Fatal(archive, err)
+	}
+	if _, err := os.Stat(filepath.Join(request.Scratch, "typescript-timings.json")); !os.IsNotExist(err) {
+		t.Fatal("unexpected timings with diagnostics disabled", err)
 	}
 }

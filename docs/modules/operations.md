@@ -94,7 +94,7 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 | 查询与读锁 | `queue`、`coord_wait`、`coord_hold`、`catalog_open`、`revision_catalog`、`revision_decode`、`pool_wait`、`sqlite_open`、`sqlite_validate`、`reader_metadata`、`graph_scan` 和 `query_execute` |
 | 批次与结果 | `branch_end` 独立记录起止、错误码及分支。`delivery_encode`、`persist_events` 和终态记录交付过程。批次各分支按真实重叠区间对照。 |
 | 图库与源码 | `connection_pool` 记录命中、打开、归还或关闭。`source_metrics` 记录应用读取字节、SHA-256 次数、位置表准备和缓存命中。 |
-| 后台工作 | 捕获、分析、候选、`publication` 及 `gc` 的时间区间。发布记录另含协调锁与提交点。`worker_attempt` 记录后端、尝试编号和采样进程组 RSS。 |
+| 后台工作 | 捕获、分析、候选、`publication` 及 `gc` 的时间区间。详细模式的 `index_unit_prepare` 记录每个就绪 unit 的输入准备与 worker 握手。发布记录另含协调锁与提交点。`worker_attempt` 记录后端、尝试编号和采样进程组 RSS。 |
 | 索引与定时刷新 | `index_refresh_submitted` 关联任务，`index_refresh_skipped` 给出跳过原因，`index_refresh_prepare` 记录准备耗时。详情中的 `index_capture` 记录捕获清单和触发来源。任务终态的 `trigger` 区分 `periodic` 和 `manual`，已提交或验证未变时包含清单摘要。 |
 | 索引写入 | `index_capture_timing`、`index_blob_install` 和 `index_blob_wait` 分别记录冻结输入、内容安装和候选完成后等待安装的时间。详细模式的 `blob-install-detail` 有文件同步次数和字节数，候选库阶段记录 FTS、调用、装配和索引重建。 |
 | 新鲜度与版本守卫 | `index_input_changed` 关联已确认落后的 revision，`evidence` 给出捕获输入、分析上下文或已保存的输入观察证据。 `revision_changed` 记录期望和活动版本。 |
@@ -104,6 +104,16 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 | 定时器 | 提交、跳过、失败和确认未变事件带工作区标识，可直接定位只跳过而未创建任务的定时器。 |
 
 `utc_ms` 用于按记录时间过滤。同机单次采集的 `start_ns`、`end_ns` 可对齐并发，`elapsed_us` 用于阶段分布。同步阶段在同一线程上采样时才有 `cpu_ns`。进程组 RSS 峰值来自 worker 启动以来的采样。物理磁盘 I/O 和 OS 调度等待当前为 `null`。应用层读取与图流队列分别计量。
+
+用 daemon 的 `worker_report` 关联 task、unit 和 attempt，再在证据目录按 attempt 找 worker 计时文件。
+
+| 报告 | 阶段 |
+|---|---|
+| `worker-rust-*.json` | 冻结正文读取与摘要校验、AST 预扫、数据库构造、声明、绑定、记录生成与发送 |
+| `worker-python-*.json` | 冻结输入读取与校验、各上下文的 Pyrefly 求解及事实提取、记录生成与发送。发送计时从第一批记录起算。 |
+| `worker-typescript-*.json` | Rust 冻结输入加载，Go Program、语义和归档，Rust 校验解码、图投影与发送。Go 计时以任务私有文件传回。 |
+
+跨运行时和异步发送只记录墙钟时间。后端处理可与上下游重叠，父子区间也有包含关系。诊断文件缺失应结合 worker stderr 和 attempt 状态解释。
 
 ### 抽取排查轮廓
 

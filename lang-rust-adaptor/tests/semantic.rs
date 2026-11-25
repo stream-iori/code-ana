@@ -1,10 +1,11 @@
 use anyhow::Result;
+use codeana_contracts::performance::Capture;
 use codeana_model::GraphAccess;
 use codeana_model::{
-    hash,
+    AnalysisContext, AnalysisFailure, AnalysisLimits, hash,
     rust::{AnalysisConfig, CrateInput, FrozenFile, Inputs},
 };
-use codeana_rust_adaptor::{analyze, incremental, records};
+use codeana_rust_adaptor::{analyze, analyze_with_context, incremental, records};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -190,6 +191,87 @@ fn cancellation_and_frozen_input_drift_fail_before_publication() -> Result<()> {
             .to_string()
             .contains("RUST_INPUT_CHANGED")
     );
+    Ok(())
+}
+
+#[test]
+fn shared_frozen_sources_keep_separate_worlds_and_only_account_syntax_when_bounded() -> Result<()> {
+    let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let mut config = config(scratch.path(), false);
+    let mut extra = config.inputs.crates[0].clone();
+    extra.id = "core-extra".into();
+    extra.world = "world-core-extra".into();
+    extra.cfg.push("feature=\"extra\"".into());
+    for file in config
+        .files
+        .iter_mut()
+        .filter(|f| f.path.starts_with("core/"))
+    {
+        file.crates.extend([extra.id.clone(), extra.id.clone()]);
+    }
+    config.inputs.crates.push(extra);
+
+    let capture = Capture::enabled();
+    let execution = AnalysisContext::execution(None);
+    let analysis = capture.sync(|| analyze_with_context(&config, &|| Ok(()), &execution))?;
+    let answers: Vec<_> = analysis
+        .declarations
+        .iter()
+        .filter(|d| d.name == "answer")
+        .collect();
+    assert_eq!(answers.len(), 2);
+    assert_ne!(answers[0].world, answers[1].world);
+    assert_ne!(answers[0].id, answers[1].id);
+    assert_eq!(answers[0].start, answers[1].start);
+    assert_eq!(answers[0].end, answers[1].end);
+    assert_eq!(
+        analysis
+            .declarations
+            .iter()
+            .filter(|d| d.name == "feature_only")
+            .map(|d| d.world.as_str())
+            .collect::<Vec<_>>(),
+        ["world-core-extra"]
+    );
+    let counts = serde_json::to_value(capture.snapshot())?;
+    assert_eq!(counts["metrics"]["rust_source_read"]["calls"], 3);
+    assert_eq!(counts["metrics"]["rust_source_verify"]["calls"], 3);
+    assert_eq!(counts["metrics"]["rust_ast_preflight"]["calls"], 0);
+
+    let bounded = AnalysisContext::new(
+        AnalysisLimits {
+            max_depth: 1,
+            ..Default::default()
+        },
+        None,
+    )?;
+    let failure = analyze_with_context(&config, &|| Ok(()), &bounded).unwrap_err();
+    assert!(
+        matches!(failure.downcast_ref::<AnalysisFailure>(), Some(AnalysisFailure::Limit { resource, .. }) if resource == "depth")
+    );
+    Ok(())
+}
+
+#[test]
+fn conflicting_hashes_for_a_shared_frozen_path_and_stopped_execution_fail() -> Result<()> {
+    let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let mut config = config(scratch.path(), false);
+    let execution = AnalysisContext::execution(Some(std::time::Instant::now()));
+    let failure = analyze_with_context(&config, &|| Ok(()), &execution).unwrap_err();
+    assert_eq!(failure.downcast_ref(), Some(&AnalysisFailure::Deadline));
+
+    let execution = AnalysisContext::execution(None);
+    execution.cancel();
+    let failure = analyze_with_context(&config, &|| Ok(()), &execution).unwrap_err();
+    assert_eq!(failure.downcast_ref(), Some(&AnalysisFailure::Cancelled));
+
+    let mut alias = config.files[0].clone();
+    alias.path = "core/src/alias.rs".into();
+    alias.hash = hash("different bytes");
+    config.files.push(alias);
+    let failure =
+        analyze_with_context(&config, &|| Ok(()), &AnalysisContext::execution(None)).unwrap_err();
+    assert_eq!(failure.to_string(), "RUST_INPUT_CHANGED: core/src/alias.rs");
     Ok(())
 }
 

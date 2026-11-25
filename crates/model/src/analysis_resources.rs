@@ -144,6 +144,10 @@ impl AnalysisContext {
         }));
         context
     }
+    /// Whether analysis accounts for work, retained memory, nodes and depth.
+    pub fn accounts_resources(&self) -> bool {
+        self.execution.is_none()
+    }
     /// Tightening applies to all clones/scopes and can never renew a deadline.
     pub fn tighten_deadline(&self, deadline: Instant) -> Result<(), AnalysisFailure> {
         let mut state = self.state.lock().unwrap();

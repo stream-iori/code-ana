@@ -12,7 +12,11 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, execution *Exe
 		return nil, invalid("semantic profile required")
 	}
 
+	timings := newAnalysisTimings()
+	defer timings.save(analyze.Scratch)
+	started := timings.start()
 	program, err := OpenProgram(analyze.Project, execution)
+	timings.finish("program_ns", started)
 	if err != nil {
 		return nil, err
 	}
@@ -21,11 +25,15 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, execution *Exe
 	}
 	program.publicationRoot = analyze.PublicationRoot
 
+	started = timings.start()
 	facts, err := program.Semantics(ctx)
+	timings.finish("semantics_ns", started)
 	if err != nil {
 		return nil, err
 	}
 
+	started = timings.start()
+	defer timings.finish("archive_ns", started)
 	writer, err := NewArchive(analyze.Scratch, execution)
 	if err != nil {
 		return nil, err

@@ -1,6 +1,9 @@
 //! Fresh-process worker IPC over authenticated frozen inputs and the native owner.
+mod timings;
+
 use crate::{frozen, native::Native};
 use anyhow::{Context, Result, bail, ensure};
+use codeana_contracts::performance::{Capture, Metric, Report, Timer, measure};
 use codeana_contracts::{
     envelope, map, protobuf::typescript::v1 as p, worker as w, worker::envelope::Body,
 };
@@ -228,17 +231,20 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                         "INPUT_DRIFT"
                     );
                     let deadline = analysis::task_deadline(a.deadline_ms)?;
-                    analyze(
-                        selected,
-                        a,
-                        &attempt,
-                        owner,
-                        deadline,
-                        &mut input,
-                        &mut output,
-                        &mut frames,
-                    )
-                    .await?;
+                    let timings = Report::worker(AnalysisBackend::TypeScript, &attempt);
+                    timings
+                        .capture
+                        .scope(analyze(
+                            selected,
+                            a,
+                            &attempt,
+                            owner,
+                            deadline,
+                            &mut input,
+                            &mut output,
+                            &mut frames,
+                        ))
+                        .await?;
                     state.completed()?;
                 }
                 Some(Body::Ack(a)) => {
@@ -296,7 +302,9 @@ async fn analyze(
 ) -> Result<()> {
     let compiler = owner.call(|n| Ok(n.compiler.clone())).await?;
     let check = move || analysis::remaining_ms(deadline).map(|_| ());
-    let project = frozen::load(&selected.config.snapshot, &selected.unit, &compiler, check)?;
+    let project = measure(Metric::TypeScriptFrozenInputs, 0, false, || {
+        frozen::load(&selected.config.snapshot, &selected.unit, &compiler, check)
+    })?;
     let runtime = owner.call(|n| Ok(n.runtime.clone())).await?;
     let mut request = p::Request {
         version: typescript::ANALYSIS_VERSION,
@@ -341,6 +349,8 @@ async fn analyze(
             true
         }
     };
+    let capture = Capture::current();
+    timings::collect(&capture, &selected.config.scratch);
     eprintln!("codeana-typescript-phase=archive");
     let bytes = owner.call(Native::result).await?;
     let result = codeana_contracts::typescript::decode_result(&bytes)?;
@@ -376,7 +386,8 @@ async fn analyze(
     let (sender, mut records) = GraphStream::channel();
     let stopped = Arc::new(AtomicBool::new(false));
     let check_stopped = stopped.clone();
-    let work = tokio::task::spawn_blocking(move || {
+    let produce = move || {
+        let _projection = Timer::start(Metric::TypeScriptProjection, 0, false);
         let check = || {
             ensure!(
                 !check_stopped.load(Ordering::Relaxed),
@@ -402,9 +413,11 @@ async fn analyze(
                 .emit(&check, push)
             },
         )
-    });
+    };
+    let work = tokio::task::spawn_blocking(move || capture.sync(produce));
     eprintln!("codeana-typescript-phase=transport");
     let delivered = async {
+        let _delivery = Timer::wall(Metric::WorkerDelivery);
         write_frame(
             output,
             &envelope(

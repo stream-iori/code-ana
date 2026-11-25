@@ -1,6 +1,7 @@
 //! Process-isolated Pyrefly worker. Only captured inputs enter the backend.
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
+use codeana_contracts::performance::{Capture, Metric, Report, Timer};
 use codeana_contracts::{envelope, map, worker as w, worker::envelope::Body};
 use codeana_graph_io::stream::{GraphStream, GraphStreamEvent};
 use codeana_model::*;
@@ -13,6 +14,9 @@ use std::{
     },
 };
 use tokio::net::UnixStream;
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Parser)]
 struct Args {
@@ -71,7 +75,8 @@ async fn analyze(
     let _stop = Stop(stopped.clone());
     let (sender, mut records) = GraphStream::channel();
     let meter = budget;
-    let work = tokio::task::spawn_blocking(move || -> Result<_> {
+    let capture = Capture::current();
+    let produce = move || -> Result<_> {
         let check = || {
             if stopped.load(Ordering::Relaxed) {
                 meter.cancel();
@@ -84,6 +89,7 @@ async fn analyze(
         let analysis =
             codeana_python_adaptor::frozen::analyze_with_context(&config, &check, &meter)?;
         eprintln!("codeana-python-phase=records");
+        let _records = Timer::start(Metric::PythonRecords, 0, false);
 
         codeana_graph_io::producer::produce(&sender, u64::MAX, u64::MAX, &check, |push| {
             codeana_python_adaptor::records::emit_with_context(
@@ -94,9 +100,13 @@ async fn analyze(
                 push,
             )
         })
-    });
+    };
+    let work = tokio::task::spawn_blocking(move || capture.sync(produce));
     let mut seq = 0;
+    let mut delivery = None;
     while let Some(item) = records.recv().await {
+        // Python sends Begin before solving, so start delivery at the first available row batch.
+        delivery.get_or_insert_with(|| Timer::wall(Metric::WorkerDelivery));
         match item.event {
             GraphStreamEvent::Batch(rows) => {
                 let frame = envelope(attempt, Body::Chunk(w::Chunk { seq, rows }));
@@ -239,6 +249,7 @@ async fn session(socket: UnixStream) -> Result<()> {
                 let deadline =
                     codeana_worker_runtime::analysis::task_deadline(request.deadline_ms)?;
                 let execution = AnalysisContext::execution(deadline);
+                let timings = Report::worker(AnalysisBackend::Python, &attempt);
                 let result = tokio::select! {
                     biased;
                     incoming = frames.next_cancel(&mut input) => {
@@ -248,7 +259,7 @@ async fn session(socket: UnixStream) -> Result<()> {
                             write_frame(&mut writer, &envelope(&attempt, Body::Failure(failure)))).await;
                         return Ok(());
                     }
-                    result = analyze(config.clone(), manifest, request, &attempt, &mut writer, execution) => result,
+                    result = timings.capture.scope(analyze(config.clone(), manifest, request, &attempt, &mut writer, execution)) => result,
                 };
                 if let Err(error) = result {
                     let failure =

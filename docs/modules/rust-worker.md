@@ -92,11 +92,15 @@ coverage/diagnostics 按文件和 world 保存。任何 partial 使 `index --str
 | 公共产品路径 | `python3 tests/rust_language_e2e.py`：真实 worker、world、查询、delta/full、strict、过期清单；build.rs 陷阱证明未编译 |
 | 自身源码 | `scripts/rust-source-dogfood.py`；当前源码功能回执 `optimized-functional`，固定旧输入 512 MiB 单轮 `optimized-512m`；256 MiB 失败 `memory-v2` 保留 |
 
-物理 schema 17、graph model 6、worker 25。Java 公开 ID 算法不变；旧图库需 `index --full`，旧 bundle 必须按当前协议重建。开发回归和 dogfood 不等于 Java Native 正式验收、Linux 放行或完整 Rust 语义支持。
+图库与 worker 版本见 [公共契约](../contracts.md#现行版本)。旧图库需 `index --full`，旧 bundle 按当前协议重建。开发回归和 dogfood 的验收范围见 [当前实现](../current-state.md)。
 
 ## 冻结输入与执行
 
 准备阶段生成规范输入清单。捕获读取每个目录的输入快照，worker 读取封存内容并检查输入身份。保留任务取消、期限、有限帧和可验证 End。
+
+`facade/inputs.rs` 先按 crate 登记冻结文件，保留输入顺序。一个任务内每个实际冻结路径只读一次，并校验长度、SHA-256 和 UTF-8。多个逻辑文件或 world 使用同一路径时复用校验后的正文，最后一个使用者取走原正文。各 crate 实例仍拥有自己的虚拟文件、cfg 和坐标。
+
+生产 worker 在文件加载和实质分析期间检查取消与期限。带资源预算的组件入口在提取前额外检查 AST 节点数和深度。
 
 ## 流水线与诊断
 
@@ -111,6 +115,8 @@ blocking 行生成 → 有界队列 → async IPC → 有界 GraphStream → blo
 不增加 HIR 并行度或常驻 Salsa。按文件缓存行首索引和声明/关系分组，任务内缓存源码定位与 canonical path；位置保持一基 UTF-16。接口摘要排除执行体，关联常量、签名、导入和 impl 头仍参与失效。尚未开始 HIR 的无变化 worker 正常退休。
 
 队列每侧默认 4 批 / 8 MiB，最多 64 行/批，Rust 按 256 KiB 常规切批；大行独占，详见契约。`rust_stream` 披露 daemon 队列估算峰值、发送等待和消费等待；`rust_worker_memory` 包含 worker 的 phase_ms 与队列摘要。`record_validate_ingest` 包含等生产者的时间，与分析/传输有重叠，不能将阶段直接相加。
+
+详细模式下，`worker-rust-*.json` 分别记录源码读取和摘要校验的次数、字节，以及 AST 预扫、数据库构造、声明、绑定、记录生成和发送时间。读取与校验包含在数据库构造内，记录生成与发送可能重叠。详见 [运行与诊断](operations.md)。
 
 自身验证继续使用 `scripts/rust-source-dogfood.py`：`--functional` / `--measure` 分开用途，`--worker-memory-mib 512` 同时配置项目和独立用户上限，`--profile debug|release` 选择已构建二进制。`--reuse-inputs --reference-evidence <旧证据目录>` 验证并复用冻结源码及输入，不重导。已有 marker/receipt 或非空 home 一律拒绝覆盖。回执含耗时、同一时刻 daemon+worker 树 RSS 总和、独立峰值、SQLite/dbstat 与 blob 大小；保留原失败回执。
 

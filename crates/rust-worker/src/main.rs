@@ -1,6 +1,7 @@
 //! Process-isolated Rust analysis over immutable captured inputs.
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
+use codeana_contracts::performance::{Capture, Metric, Report, Timer};
 use codeana_contracts::{envelope, map, worker as w, worker::envelope::Body};
 use codeana_model::*;
 use codeana_worker_runtime::{FrameReader, write_frame};
@@ -153,6 +154,7 @@ async fn session(socket: UnixStream) -> Result<()> {
                 ensure!(manifest.id() == captured.id(), "INPUT_DRIFT");
                 let deadline = codeana_worker_runtime::analysis::task_deadline(a.deadline_ms)?;
                 let execution = AnalysisContext::execution(deadline);
+                let timings = Report::worker(AnalysisBackend::Rust, &attempt);
                 let result = tokio::select! {
                     biased;
                     incoming = frames.next_cancel(&mut input) => {
@@ -162,7 +164,7 @@ async fn session(socket: UnixStream) -> Result<()> {
                             write_frame(&mut ipc, &envelope(&attempt, Body::Failure(failure)))).await;
                         return Ok(());
                     }
-                    result = analyze_stream(config.clone(), a, manifest, attempt.clone(), &mut ipc, execution) => result,
+                    result = timings.capture.scope(analyze_stream(config.clone(), a, manifest, attempt.clone(), &mut ipc, execution)) => result,
                 };
                 if let Err(error) = result {
                     let failure =
@@ -213,7 +215,8 @@ async fn analyze_stream(
     let (sender, mut records) = GraphStream::channel();
     let metrics = sender.metrics.clone();
     let meter = budget;
-    let work = tokio::task::spawn_blocking(move || -> Result<(u64, String)> {
+    let capture = Capture::current();
+    let produce = move || -> Result<(u64, String)> {
         let check = || {
             ensure!(!stopped.load(Ordering::Relaxed), "CANCELLED");
             meter.checkpoint()?;
@@ -279,6 +282,7 @@ async fn analyze_stream(
             .map_err(|_| anyhow::anyhow!("CANCELLED"))?;
         eprintln!("codeana-rust-phase=records");
         let started = std::time::Instant::now();
+        let _records = Timer::start(Metric::RustRecords, 0, false);
 
         let (count, checksum) =
             codeana_graph_io::producer::produce(&sender, u64::MAX, u64::MAX, &check, |push| {
@@ -295,7 +299,8 @@ async fn analyze_stream(
             started.elapsed().as_millis()
         );
         Ok((count, checksum))
-    });
+    };
+    let work = tokio::task::spawn_blocking(move || capture.sync(produce));
     let header = match header_rx.await {
         Ok(header) => header,
         Err(_) => {
@@ -305,6 +310,7 @@ async fn analyze_stream(
             };
         }
     };
+    let _delivery = Timer::wall(Metric::WorkerDelivery);
     write_frame(writer, &envelope(&attempt, Body::Begin(header))).await?;
     let mut seq = 0;
     while let Some(item) = records.recv().await {

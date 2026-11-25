@@ -1,6 +1,7 @@
 //! Source-level extraction. HIR handles binding; syntax supplies exact occurrence ranges.
 use crate::facade::AnalyzerFacade;
 use anyhow::{Result, ensure};
+use codeana_contracts::performance::{Metric, Timer, measure};
 use codeana_model::{
     key,
     rust::{AnalysisConfig, DeclarationKind, RustRelation, RustResolution, RustVisibility},
@@ -208,9 +209,11 @@ pub fn analyze_with_context(
 ) -> Result<Analysis> {
     cancelled()?;
     budget.checkpoint()?;
-    for file in &config.files {
-        cancelled()?;
-        budget.charge(1, 0, file.path.len() as u64)?;
+    if budget.accounts_resources() {
+        for file in &config.files {
+            cancelled()?;
+            budget.charge(1, 0, file.path.len() as u64)?;
+        }
     }
     ensure!(
         matches!(config.mode.as_str(), "syntax" | "semantic"),
@@ -218,7 +221,9 @@ pub fn analyze_with_context(
     );
     eprintln!("codeana-rust-phase=database_load");
     let started = std::time::Instant::now();
-    let analyzer = AnalyzerFacade::new_with_context(config, Some(budget))?;
+    let analyzer = measure(Metric::RustDatabaseLoad, 0, false, || {
+        AnalyzerFacade::new(config, budget, cancelled)
+    })?;
     eprintln!(
         "codeana-rust-timing database_load_ms={}",
         started.elapsed().as_millis()
@@ -229,23 +234,32 @@ pub fn analyze_with_context(
         Ok(())
     };
     ra_ap_hir::attach_db(&analyzer.db, || {
-        // Bound source syntax before extraction creates further retained collections.
-        let sema = Semantics::new(&analyzer.db);
-        for file in analyzer.files.keys() {
-            let tree = sema.parse_guess_edition(*file);
-            for node in tree.syntax().descendants() {
-                check()?;
-                budget.charge(0, 1, 64)?;
-                let mut depth = 0;
-                for _ in node.ancestors() {
-                    check()?;
-                    depth += 1;
-                    budget.observe_depth(depth)?;
-                }
-            }
+        if budget.accounts_resources() {
+            validate_syntax(&analyzer, &check, budget)?;
         }
         analyze_attached(config, &check, &analyzer, budget)
     })
+}
+
+fn validate_syntax(
+    analyzer: &AnalyzerFacade,
+    check: &dyn Fn() -> Result<()>,
+    budget: &codeana_model::AnalysisContext,
+) -> Result<()> {
+    let sema = Semantics::new(&analyzer.db);
+    for file in analyzer.files.keys() {
+        let _preflight = Timer::start(Metric::RustAstPreflight, 0, false);
+        let tree = sema.parse_guess_edition(*file);
+        for node in tree.syntax().descendants() {
+            check()?;
+            budget.charge(0, 1, 64)?;
+            for (depth, _) in node.ancestors().enumerate() {
+                check()?;
+                budget.observe_depth(depth as u32 + 1)?;
+            }
+        }
+    }
+    Ok(())
 }
 
 type SourceTree = (FileId, usize, usize, SyntaxNode, bool);
@@ -283,8 +297,10 @@ fn analyze_attached(
     };
     eprintln!("codeana-rust-phase=declarations");
     let declarations_started = std::time::Instant::now();
-    extraction.collect_sources()?;
-    extraction.collect_declarations()?;
+    measure(Metric::RustDeclarations, 0, false, || {
+        extraction.collect_sources()?;
+        extraction.collect_declarations()
+    })?;
     eprintln!(
         "codeana-rust-timing declarations_ms={}",
         declarations_started.elapsed().as_millis()
@@ -307,8 +323,10 @@ fn analyze_attached(
     }
     eprintln!("codeana-rust-phase=bindings");
     let bindings_started = std::time::Instant::now();
-    extraction.collect_implementations()?;
-    extraction.collect_bindings()?;
+    measure(Metric::RustBindings, 0, false, || {
+        extraction.collect_implementations()?;
+        extraction.collect_bindings()
+    })?;
     eprintln!(
         "codeana-rust-timing bindings_ms={}",
         bindings_started.elapsed().as_millis()

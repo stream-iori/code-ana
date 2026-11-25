@@ -169,12 +169,14 @@ impl IndexTask {
         sessions: &mut RunningUnits,
         cancel: &CancellationToken,
     ) -> Result<()> {
+        use codeana_contracts::diagnostics::{self, Clock};
         for (index, unit) in plan
             .units
             .iter()
             .filter(|u| u.availability == UnitAvailability::Ready)
             .enumerate()
         {
+            let preparing = diagnostics::detailed().then(Clock::start);
             let child = capture.unit_capture(&unit.id)?;
             let directory = sessions.scratch.path().join(format!("u{index}"));
             std::fs::create_dir(&directory)?;
@@ -204,6 +206,14 @@ impl IndexTask {
                 )
                 .await?;
             validate_java_context(running, false)?;
+            if let Some(started) = preparing {
+                diagnostics::current().event(
+                    "index_unit_prepare",
+                    None,
+                    started,
+                    serde_json::json!({"unit": unit.id, "backend": unit.language.as_str()}),
+                );
+            }
         }
         Ok(())
     }

@@ -1,6 +1,9 @@
 //! The only module that constructs rust-analyzer's database. No loader or proc-macro server.
+mod inputs;
+
 use anyhow::{Context, Result, ensure};
-use codeana_model::rust::AnalysisConfig;
+use codeana_model::{AnalysisContext, rust::AnalysisConfig};
+use inputs::FrozenSources;
 use ra_ap_base_db::{
     CrateGraphBuilder, CrateName, CrateOrigin, CrateWorkspaceData, DependencyBuilder, Env,
     FileChange, SourceRoot,
@@ -20,15 +23,12 @@ pub struct AnalyzerFacade {
 }
 
 impl AnalyzerFacade {
-    #[cfg(test)]
-    pub fn new(config: &AnalysisConfig) -> Result<Self> {
-        Self::new_with_context(config, None)
-    }
-    pub fn new_with_context(
+    pub fn new(
         config: &AnalysisConfig,
-        budget: Option<&codeana_model::AnalysisContext>,
+        budget: &AnalysisContext,
+        cancelled: &dyn Fn() -> Result<()>,
     ) -> Result<Self> {
-        if let Some(budget) = budget {
+        if budget.accounts_resources() {
             budget.charge(
                 config.inputs.crates.len() as u64,
                 config.inputs.crates.len() as u64,
@@ -36,6 +36,7 @@ impl AnalyzerFacade {
             )?;
         }
         config.inputs.validate().map_err(anyhow::Error::msg)?;
+        let (files_by_crate, mut sources) = FrozenSources::group(config, cancelled)?;
         // 0.0.349's LRU setter is a no-op; this is not a memory budget.
         let mut db = RootDatabase::new(None);
         let mut change = FileChange::default();
@@ -44,43 +45,16 @@ impl AnalyzerFacade {
         let mut files = BTreeMap::new();
         let mut crates = BTreeMap::new();
         let mut next_file = 0;
-        for (crate_index, input) in config.inputs.crates.iter().enumerate() {
+        for (crate_index, (input, members)) in
+            config.inputs.crates.iter().zip(files_by_crate).enumerate()
+        {
+            cancelled()?;
             let mut set = FileSet::default();
             let mut root = None;
-            for (file_index, file) in config
-                .files
-                .iter()
-                .enumerate()
-                .filter(|(_, f)| f.crates.contains(&input.id))
-            {
-                let source_bytes = std::fs::metadata(&file.input)?.len();
-                ensure!(source_bytes <= 8 << 20, "RUST_SOURCE_BUDGET");
-                if let Some(budget) = budget {
-                    // Same physical source can be copied into several crate/world instances.
-                    budget.charge(
-                        1,
-                        1,
-                        source_bytes
-                            .saturating_add(file.path.len() as u64)
-                            .saturating_add(256),
-                    )?;
-                }
-                let mut bytes = Vec::new();
-                use std::io::Read;
-                std::fs::File::open(&file.input)?
-                    .take(source_bytes + 1)
-                    .read_to_end(&mut bytes)?;
-                ensure!(
-                    bytes.len() as u64 == source_bytes,
-                    "RUST_INPUT_CHANGED: {}",
-                    file.path
-                );
-                ensure!(
-                    codeana_model::hash(&bytes) == file.hash,
-                    "RUST_INPUT_CHANGED: {}",
-                    file.path
-                );
-                let text = String::from_utf8(bytes).context("RUST_SOURCE_ENCODING")?;
+            for file_index in members {
+                cancelled()?;
+                let file = &config.files[file_index];
+                let text = sources.take(file, budget)?;
                 let id = FileId::from_raw(next_file);
                 next_file += 1;
                 set.insert(
@@ -226,7 +200,7 @@ mod tests {
             mode: codeana_model::rust::RustAnalysisMode::Semantic,
             scratch: scratch.path().into(),
         };
-        let analyzer = AnalyzerFacade::new(&config)?;
+        let analyzer = AnalyzerFacade::new(&config, &AnalysisContext::execution(None), &|| Ok(()))?;
         ra_ap_hir::attach_db(&analyzer.db, || {
             let semantics = Semantics::new(&analyzer.db);
             let app_file = analyzer.files.iter().find(|(_, (c, _))| *c == 1).unwrap().0;

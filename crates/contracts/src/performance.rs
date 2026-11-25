@@ -60,8 +60,25 @@ pub enum Metric {
     DescriptorDecode,
     DescriptorBytes,
     BundleVerify,
+    RustSourceRead,
+    RustSourceVerify,
+    RustAstPreflight,
+    RustDatabaseLoad,
+    RustDeclarations,
+    RustBindings,
+    RustRecords,
+    PythonFrozenInputs,
+    PythonSolve,
+    PythonFacts,
+    PythonRecords,
+    TypeScriptFrozenInputs,
+    TypeScriptProgram,
+    TypeScriptSemantics,
+    TypeScriptArchive,
+    TypeScriptProjection,
+    WorkerDelivery,
 }
-const NAMES: [&str; 39] = [
+const NAMES: [&str; Metric::WorkerDelivery as usize + 1] = [
     "engine_load",
     "engine_start",
     "engine_poll",
@@ -101,6 +118,23 @@ const NAMES: [&str; 39] = [
     "descriptor_decode",
     "descriptor_bytes",
     "bundle_verify",
+    "rust_source_read",
+    "rust_source_verify",
+    "rust_ast_preflight",
+    "rust_database_load",
+    "rust_declarations",
+    "rust_bindings",
+    "rust_records_and_backpressure",
+    "python_frozen_inputs",
+    "python_solve",
+    "python_facts",
+    "python_records_and_backpressure",
+    "typescript_frozen_inputs",
+    "typescript_program",
+    "typescript_semantics",
+    "typescript_archive",
+    "typescript_verify_and_project",
+    "worker_delivery",
 ];
 #[derive(Clone, Copy, Default, Serialize)]
 pub struct Counter {
@@ -142,6 +176,21 @@ impl Capture {
         Self(Some(Arc::new(Mutex::new(
             [Counter::default(); NAMES.len()],
         ))))
+    }
+    pub fn is_enabled(&self) -> bool {
+        self.0.is_some()
+    }
+    /// Import wall time measured inside a foreign runtime.
+    pub fn record_wall_ns(&self, metric: Metric, elapsed_ns: u64) {
+        if let Some(counters) = &self.0 {
+            let mut counters = counters.lock().unwrap_or_else(|p| p.into_inner());
+            let value = &mut counters[metric as usize];
+            value.calls += 1;
+            value.samples += 1;
+            value.sampling_stride = 1;
+            value.measured_ns = value.measured_ns.saturating_add(elapsed_ns);
+            value.maximum_ns = value.maximum_ns.max(elapsed_ns);
+        }
     }
     pub async fn scope<F: Future>(&self, future: F) -> F::Output {
         match &self.0 {
@@ -193,6 +242,13 @@ pub struct Timer {
 }
 impl Timer {
     pub fn start(metric: Metric, bytes: u64, sampled: bool) -> Self {
+        Self::start_interval(metric, bytes, sampled, true)
+    }
+    /// Async intervals can migrate between OS threads, so record wall time only.
+    pub fn wall(metric: Metric) -> Self {
+        Self::start_interval(metric, 0, false, false)
+    }
+    fn start_interval(metric: Metric, bytes: u64, sampled: bool, measure_cpu: bool) -> Self {
         let counter = CURRENT
             .try_with(Clone::clone)
             .ok()
@@ -212,6 +268,7 @@ impl Timer {
             }
         }
         let cpu_start = if start.is_some()
+            && measure_cpu
             && !matches!(metric, Metric::FrameReadWait | Metric::FrameWriteWait)
         {
             thread_cpu()
@@ -268,6 +325,15 @@ pub struct Report {
     output: Option<PathBuf>,
 }
 impl Report {
+    pub fn worker(backend: codeana_model::AnalysisBackend, attempt: &str) -> Self {
+        match crate::diagnostics::safe_id(attempt) {
+            Some(attempt) => Self::new(&format!("worker-{}-{attempt}", backend.as_str())),
+            None => Self {
+                capture: Capture::default(),
+                output: None,
+            },
+        }
+    }
     pub fn new(name: &str) -> Self {
         Self {
             capture: Capture::from_env(),
@@ -303,6 +369,29 @@ impl Drop for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn foreign_intervals_record_wall_time_without_cpu_samples() {
+        let capture = Capture::enabled();
+        capture.record_wall_ns(Metric::TypeScriptProgram, 13);
+        capture.record_wall_ns(Metric::TypeScriptProgram, 17);
+        capture.sync(|| drop(Timer::wall(Metric::WorkerDelivery)));
+        let snapshot = capture.snapshot().unwrap();
+        let program = snapshot.metrics["typescript_program"];
+        assert_eq!((program.calls, program.measured_ns), (2, 30));
+        assert_eq!(program.maximum_ns, 17);
+        assert_eq!(program.cpu_samples, 0);
+        assert_eq!(snapshot.metrics["worker_delivery"].cpu_samples, 0);
+    }
+
+    #[test]
+    fn empty_attempt_cannot_name_a_worker_report() {
+        let report = Report::worker(codeana_model::AnalysisBackend::Rust, "");
+        report.capture.record_wall_ns(Metric::WorkerDelivery, 1);
+        assert!(report.capture.snapshot().is_none());
+        assert!(report.output.is_none());
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn counters_follow_task_across_await_without_leaking_to_child() {
         let capture = Capture::enabled();
