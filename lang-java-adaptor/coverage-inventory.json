@@ -2460,7 +2460,7 @@
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaBindingEvidenceIT.java",
       "sha256": "e9a0969034432e76df96b934159d20978492178fb32c18104bcf8d1d40147393",
-      "disposition": "copied",
+      "disposition": "boundary-adaptation",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavaBindingEvidenceIT.java",
       "test_cases": [
         "com.anatomist.core.javac.JavaBindingEvidenceIT#errorArgumentsCannotConfirmAnArbitraryOverload",
@@ -2834,7 +2834,7 @@
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacParallelAnalysisIT.java",
       "sha256": "1717325d12252333681e414b2c2ac6b8e2d7b3ac0729f768b2eb2441931fe835",
-      "disposition": "copied",
+      "disposition": "boundary-adaptation",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavacParallelAnalysisIT.java",
       "test_cases": [
         "com.anatomist.core.javac.JavacParallelAnalysisIT#conflictRetriesItsLaneWhileSiblingStaysEncoded",

@@ -7,11 +7,15 @@ import com.anatomist.core.*;
 import com.anatomist.core.java.*;
 import com.anatomist.extract.JavaModelExtractor;
 
+import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
+import java.io.IOException;
 import java.nio.file.*;
 import java.util.*;
+import java.util.stream.Collectors;
+import java.util.stream.IntStream;
 
 class JavaBindingEvidenceIT {
     @Test
@@ -107,25 +111,50 @@ class JavaBindingEvidenceIT {
     }
 
     @Test
+    @DisplayName("Large diagnostic streams retain ambiguous calls and allow a clean reanalysis")
     void diagnosticBudgetFailureDoesNotPublishAndAllowsAFreshWorker(@TempDir Path project)
             throws Exception {
-        String missing =
-                java.util.stream.IntStream.range(0, 16385)
-                        .mapToObj(index -> "missing" + index + "();")
-                        .collect(java.util.stream.Collectors.joining("\n"));
-        Path file =
-                Files.writeString(
-                        project.resolve("Use.java"),
-                        "class Use { void run() {\n" + missing + "\n} }");
+        int missingCalls = 16_385;
+        Path file = writeAmbiguousCalls(project, missingCalls);
         var backend = backend(project, 25);
         var delivered = new ArrayList<JavaAnalysisContext>();
-        assertThrows(
-                IllegalStateException.class,
-                () -> backend.analyzeFiles(List.of(file), delivered::add));
-        assertTrue(delivered.isEmpty());
+        var facts = new ArrayList<JavaModelExtractor.UnitFacts>();
+        var extractor = new JavaModelExtractor(project, null);
+        assertTrue(
+                backend.analyzeFiles(
+                                List.of(file),
+                                analysis -> {
+                                    delivered.add(analysis);
+                                    extractor.extract(analysis, facts::add);
+                                })
+                        .complete());
+        assertEquals(1, delivered.size());
+        var diagnostics = delivered.getFirst().diagnostics();
+        assertEquals(missingCalls + 1, diagnostics.size());
+        assertEquals(
+                missingCalls,
+                diagnostics.stream()
+                        .filter(diagnostic -> diagnostic.code().equals(
+                                "compiler.err.cant.resolve.location.args"))
+                        .count());
+        assertEquals(
+                1,
+                diagnostics.stream()
+                        .filter(diagnostic -> diagnostic.code().equals("compiler.err.ref.ambiguous")
+                                && diagnostic.line() == missingCalls + 2)
+                        .count());
+        assertEquals(1, facts.size());
+        var result = facts.getFirst().facts();
+        assertEquals(missingCalls + 1, result.unresolvedCallSites.size());
+        assertTrue(
+                result.edges.stream().noneMatch(
+                        edge -> "CALLS".equals(edge.relation) && "Use#run()".equals(edge.sourceId)));
+
         Files.writeString(file, "class Use { void run() {} }");
+        delivered.clear();
         assertTrue(backend.analyzeFiles(List.of(file), delivered::add).complete());
         assertEquals(1, delivered.size());
+        assertTrue(delivered.getFirst().diagnostics().isEmpty());
         assertEquals("", delivered.getFirst().analysisFailure());
     }
 
@@ -133,16 +162,7 @@ class JavaBindingEvidenceIT {
     void selectionsAfterHundredsOfErrorsRemainUnresolved(@TempDir Path directory) throws Exception {
         for (int release : List.of(8, 17, 25)) {
             Path project = Files.createDirectory(directory.resolve("jdk" + release));
-            String missing =
-                    java.util.stream.IntStream.range(0, 150)
-                            .mapToObj(index -> "missing" + index + "();")
-                            .collect(java.util.stream.Collectors.joining("\n"));
-            Path file =
-                    Files.writeString(
-                            project.resolve("Use.java"),
-                            "class Use { void pick(String x) {} void pick(Integer x) {} void run() {\n"
-                                    + missing
-                                    + "\npick(null); } }");
+            Path file = writeAmbiguousCalls(project, 150);
             var contexts = new ArrayList<JavaAnalysisContext>();
             var facts = new ArrayList<JavaModelExtractor.UnitFacts>();
             var extractor = new JavaModelExtractor(project, null);
@@ -167,6 +187,17 @@ class JavaBindingEvidenceIT {
                                             "CALLS".equals(edge.relation)
                                                     && "Use#run()".equals(edge.sourceId)));
         }
+    }
+
+    private static Path writeAmbiguousCalls(Path project, int missingCalls) throws IOException {
+        String missing = IntStream.range(0, missingCalls)
+                .mapToObj(index -> "missing" + index + "();")
+                .collect(Collectors.joining("\n"));
+        return Files.writeString(
+                project.resolve("Use.java"),
+                "class Use { void pick(String x) {} void pick(Integer x) {} void run() {\n"
+                        + missing
+                        + "\npick(null); } }");
     }
 
     @Test

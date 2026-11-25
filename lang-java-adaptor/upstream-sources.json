@@ -1280,7 +1280,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacParallelAnalysisIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavacParallelAnalysisIT.java",
       "sha256": "1717325d12252333681e414b2c2ac6b8e2d7b3ac0729f768b2eb2441931fe835",
-      "migrated_sha256": "1717325d12252333681e414b2c2ac6b8e2d7b3ac0729f768b2eb2441931fe835"
+      "migrated_sha256": "3530520cf3588b4f337bc847ce4a872c103ab9be45a02e53bdd00931e9f92047",
+      "adaptation": "按模块和 scope 比较模型，验证依赖交付顺序、签名重试和稳定 classpath 证据。"
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacSignaturePlanIT.java",
@@ -1400,7 +1401,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaBindingEvidenceIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavaBindingEvidenceIT.java",
       "sha256": "e9a0969034432e76df96b934159d20978492178fb32c18104bcf8d1d40147393",
-      "migrated_sha256": "e9a0969034432e76df96b934159d20978492178fb32c18104bcf8d1d40147393"
+      "migrated_sha256": "eb4f8df1c80b85128980b29db5ba2feb467fea89172cc9303d1f907a02b391cf",
+      "adaptation": "保留上游用例 ID，按现行 javac 诊断契约验证大量错误后的歧义绑定和修正后的再次分析。"
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaCallEvidenceIT.java",

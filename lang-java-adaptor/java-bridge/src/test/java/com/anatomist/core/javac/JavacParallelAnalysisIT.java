@@ -10,8 +10,20 @@ import org.junit.jupiter.api.io.TempDir;
 
 import java.nio.file.*;
 import java.util.*;
+import java.util.function.Function;
+import java.util.stream.Collectors;
 
 class JavacParallelAnalysisIT {
+    private record ContextKey(String module, SourceScope scope) {
+        ContextKey(JavaAnalysisContext context) {
+            this(context.module(), context.scope());
+        }
+    }
+
+    private static final ContextKey A = new ContextKey("a", SourceScope.MAIN);
+    private static final ContextKey B = new ContextKey("b", SourceScope.MAIN);
+    private static final ContextKey C = new ContextKey("c", SourceScope.MAIN);
+
     @Test
     void conflictRetriesItsLaneWhileSiblingStaysEncoded(@TempDir Path root) throws Exception {
         List<SourceRoot> roots = new ArrayList<>();
@@ -43,7 +55,7 @@ class JavacParallelAnalysisIT {
                             dependencies,
                             name));
         }
-        List<JavaAnalysisContext> baseline = null;
+        Map<ContextKey, JavaAnalysisContext> baseline = null;
         for (int threads : List.of(1, 2, 4, 8)) {
             var options =
                     new JavacOptions(
@@ -65,9 +77,7 @@ class JavacParallelAnalysisIT {
             backend.setMavenInputs(new JavacMavenInputs(modules, Map.of(), "conflict", true));
             List<JavaAnalysisContext> contexts = new ArrayList<>();
             assertTrue(backend.analyzeFiles(files, contexts::add).complete());
-            assertEquals(
-                    List.of("a", "b", "c"),
-                    contexts.stream().map(JavaAnalysisContext::module).toList());
+            var models = assertModelsDelivered(contexts, B, C);
             assertEquals(4, backend.executionEvidence().size());
             assertEquals(
                     1,
@@ -79,10 +89,10 @@ class JavacParallelAnalysisIT {
                             .filter(row -> row.get("attempt_id").equals(1))
                             .allMatch(row -> row.get("task_id").equals(2L)));
             assertTrue(
-                    contexts.get(1).diagnostics().stream()
+                    models.get(B).diagnostics().stream()
                             .anyMatch(d -> d.code().contains("duplicate.class")));
-            if (baseline == null) baseline = contexts;
-            else assertEquals(baseline, contexts);
+            if (baseline == null) baseline = models;
+            else assertEquals(baseline, models);
             try (var paths = Files.list(options.cacheDirectory())) {
                 assertTrue(
                         paths.noneMatch(
@@ -128,7 +138,7 @@ class JavacParallelAnalysisIT {
                             name));
         }
         var inputs = new JavacMavenInputs(modules, Map.of(), "parallel", true);
-        List<JavaAnalysisContext> baseline = null;
+        Map<ContextKey, JavaAnalysisContext> baseline = null;
         String identity = null;
         List<Map<String, Object>> evidence = null;
         for (int threads : List.of(1, 2, 4, 8)) {
@@ -152,9 +162,7 @@ class JavacParallelAnalysisIT {
             backend.setMavenInputs(inputs);
             List<JavaAnalysisContext> contexts = new ArrayList<>();
             assertTrue(backend.analyzeFiles(files, contexts::add).complete());
-            assertEquals(
-                    List.of("a", "c", "b"),
-                    contexts.stream().map(JavaAnalysisContext::module).toList());
+            var models = assertModelsDelivered(contexts, B);
             assertEquals(
                     List.of("a", "b", "c"),
                     backend.taskClasspathEvidence().stream()
@@ -167,11 +175,11 @@ class JavacParallelAnalysisIT {
                             .distinct()
                             .count());
             if (baseline == null) {
-                baseline = contexts;
+                baseline = models;
                 identity = backend.environmentFingerprint();
                 evidence = backend.taskClasspathEvidence();
             } else {
-                assertEquals(baseline, contexts);
+                assertEquals(baseline, models);
                 assertEquals(identity, backend.environmentFingerprint());
                 assertEquals(evidence, backend.taskClasspathEvidence());
             }
@@ -197,5 +205,19 @@ class JavacParallelAnalysisIT {
                                 .orElse(false));
             assertTrue(backend.analyzeFiles(files, context -> {}).complete());
         }
+    }
+
+    private static Map<ContextKey, JavaAnalysisContext> assertModelsDelivered(
+            List<JavaAnalysisContext> contexts, ContextKey... dependentsOfA) {
+        var models = contexts.stream()
+                .collect(Collectors.toUnmodifiableMap(ContextKey::new, Function.identity()));
+        assertEquals(Set.of(A, B, C), models.keySet());
+        var delivery = contexts.stream().map(ContextKey::new).toList();
+        for (ContextKey dependent : dependentsOfA) {
+            assertTrue(
+                    delivery.indexOf(A) < delivery.indexOf(dependent),
+                    () -> "delivery order: " + delivery);
+        }
+        return models;
     }
 }
