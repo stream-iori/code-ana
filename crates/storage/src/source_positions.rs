@@ -42,7 +42,7 @@ fn read_map(
 }
 
 pub(super) fn stage(
-    scope: &sql_budget::Scope<'_>,
+    scope: &index_db::Scope<'_>,
     directory: &Path,
     manifest: &Manifest,
     baseline: Option<&ReadContext>,
@@ -62,9 +62,11 @@ pub(super) fn stage(
             body BLOB NOT NULL, PRIMARY KEY(hash,rules)) WITHOUT ROWID;
         BEGIN;",
     )?;
-    let charge = |work, bytes| {
-        context.common_host().map_or(Ok(()), |host| {
-            host.charge(work, 0, bytes).map_err(DomainError::analysis)
+    let charge = |_, _| {
+        scope.check().map_err(|error| {
+            error
+                .downcast::<DomainError>()
+                .unwrap_or_else(|error| DomainError::new(ErrorCode::Cancelled, error.to_string()))
         })
     };
     let mut stored = BTreeSet::new();

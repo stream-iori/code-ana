@@ -51,20 +51,17 @@ def main():
         conformance=json.loads(log.read_text());assert conformance['status']=='passed'
         assert len(conformance['case_ids'])==len(set(conformance['case_ids']))==conformance['checks']==20
         report['abi_cases']=conformance['case_ids']
-        for name,exit_code in [('success',0),('prepare',0),('quota',1),('invalid',1),('cancel-before-start',130)]:
+        for name,exit_code in [('success',0),('prepare',0),('invalid',1),('cancel-before-start',130)]:
             evidence=output/name
             run(name,[binary,'--sdk',sdk,'--component',fixtures,'--evidence',evidence,'--case',name],exit_code)
             receipt=json.loads((evidence/'receipt.json').read_text())
             assert receipt['component_only'] and isinstance(receipt['semantic_partial'],bool) and not receipt['complete_plan']
-            assert receipt['analysis_usage']['work']>0 and receipt['analysis_usage']['payload_bytes']>0
             if name=='success':
                 assert receipt['coverage_rows']==10 and not receipt['semantic_partial']
-                assert receipt['accounting_owner']=='HostOwned' and receipt['verified_graph']['count']>5
+                assert receipt['verified_graph']['count'] > 5
                 declarations=receipt['semantic_declarations'];greet=[d['id'] for d in declarations if d['name']=='greet' and d['kind']=='function'];assert len(greet)==1
                 calls=receipt['semantic_calls'];assert len(calls)==2 and all(c['target']==greet[0] and json.loads(c['metadata'])['target_kind']=='implementation' for c in calls),calls
-                assert receipt['analysis_usage']['failure'] is None
             elif name=='prepare':
-                assert receipt['verified_graph'] is None and receipt['accounting_owner']=='HostOwned'
                 native=json.loads((evidence/'native-inputs.json').read_text())
                 assert native['schema_version']==1 and len(native['contexts'])==1
                 manifest=json.loads((sdk/'manifest.json').read_text())
@@ -76,15 +73,11 @@ def main():
                 assert sorted(file['path'].rsplit('/',1)[-1] for file in inventory['files'])==['a.ts','b.ts','tsconfig.json']
             else:
                 assert receipt['verified_graph'] is None
-                if name=='quota':
-                    assert receipt['accounting_owner']=='HostOwned'
-                    assert receipt['analysis_usage']['failure']['Limit']['resource']=='work'
-                else:assert receipt['accounting_owner']=='Unknown'
         for name,exit_code in [('panic',1),('running-close',130)]:
             evidence=output/name
             run(name,[binary,'--sdk',fixture_sdk,'--dev-abi-fixture','--component',fixtures,'--evidence',evidence,'--case',name],exit_code,fixture_mode=name)
             receipt=json.loads((evidence/'receipt.json').read_text())
-            assert receipt['development_fixture'] and receipt['verified_graph'] is None and receipt['accounting_owner']=='Unknown'
+            assert receipt['development_fixture'] and receipt['verified_graph'] is None
             if name=='running-close':assert receipt['running_close_pending_observed']
             else:assert receipt['outcome']['Failure']['code']==8
         log=run('fixture-sdk-rejected',[binary,'--sdk',fixture_sdk,'--runtime-info'],1)

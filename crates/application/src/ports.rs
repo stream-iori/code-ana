@@ -75,6 +75,7 @@ pub struct IndexPublication {
 
 pub trait IndexRepository: Clone + Send + Sync + 'static {
     type Candidate: Send + 'static;
+    type InstalledBlobs: Send + 'static;
     type Baseline: IndexBaselineReader;
     type BaselineLease: Send;
     fn home(&self) -> &Path;
@@ -97,11 +98,16 @@ pub trait IndexRepository: Clone + Send + Sync + 'static {
         request: StageRequest<'_>,
         records: impl Iterator<Item = Result<GraphRecord>>,
     ) -> Result<Self::Candidate>;
-    fn persist_and_publish(
+    fn install_blobs(
+        &self,
+        blobs: BTreeMap<String, CapturedBlob>,
+        check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<Self::InstalledBlobs>;
+    fn publish(
         &self,
         candidate: Self::Candidate,
         task: &TaskId,
-        blobs: BTreeMap<String, CapturedBlob>,
+        blobs: Self::InstalledBlobs,
         publication: IndexPublication,
         cancel: &CancellationToken,
         fence: &PublicationFence,
@@ -109,10 +115,7 @@ pub trait IndexRepository: Clone + Send + Sync + 'static {
 }
 pub struct BaselineRequest<'a> {
     pub id: &'a str,
-    pub root: &'a Path,
-    pub context: Option<&'a GraphStagingContext>,
     pub cancellation: &'a dyn Fn() -> Result<()>,
-    pub check_directory: &'a dyn Fn(&Path, u64) -> Result<()>,
 }
 pub enum StageInput<'a> {
     Analysis(&'a AnalysisHeader),
@@ -124,7 +127,6 @@ pub struct StageRequest<'a> {
     pub input: StageInput<'a>,
     pub expected: &'a str,
     pub cancellation: &'a dyn Fn() -> Result<()>,
-    pub check_directory: &'a dyn Fn(&Path, u64) -> Result<()>,
 }
 #[derive(Clone)]
 pub(super) struct IndexService<R: IndexRepository> {
@@ -139,7 +141,6 @@ impl<R: IndexRepository> IndexService<R> {
         records: impl Iterator<Item = Result<GraphRecord>>,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
     ) -> Result<R::Candidate> {
         self.repository.stage(
             StageRequest {
@@ -148,7 +149,6 @@ impl<R: IndexRepository> IndexService<R> {
                 input: StageInput::Units(updates),
                 expected,
                 cancellation: &cancellation,
-                check_directory: &check_directory,
             },
             records,
         )
@@ -199,7 +199,6 @@ impl<R: IndexRepository> IndexService<R> {
         records: impl Iterator<Item = Result<GraphRecord>>,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
     ) -> Result<R::Candidate> {
         self.repository.stage(
             StageRequest {
@@ -208,16 +207,64 @@ impl<R: IndexRepository> IndexService<R> {
                 input: StageInput::Analysis(header),
                 expected,
                 cancellation: &cancellation,
-                check_directory: &check_directory,
             },
             records,
         )
+    }
+    pub async fn install_blobs(
+        &self,
+        blobs: BTreeMap<String, CapturedBlob>,
+        cancel: CancellationToken,
+        fence: std::sync::Arc<PublicationFence>,
+    ) -> Result<R::InstalledBlobs> {
+        crate::publication::PublicationCoordinator::install_blobs(
+            self.repository.clone(),
+            blobs,
+            cancel,
+            fence,
+        )
+        .await
+    }
+    pub async fn stage_with_blobs<T>(
+        &self,
+        stage: impl std::future::Future<Output = Result<T>>,
+        blobs: BTreeMap<String, CapturedBlob>,
+        cancel: &CancellationToken,
+        fence: std::sync::Arc<PublicationFence>,
+    ) -> Result<(T, R::InstalledBlobs)> {
+        use codeana_contracts::diagnostics::{self, Clock};
+        let install = self.install_blobs(blobs, cancel.clone(), fence);
+        tokio::pin!(stage, install);
+        // A failed branch cancels its peer and waits for worker or storage cleanup.
+        let (candidate, installed, ready) = tokio::select! {
+            result = &mut stage => match result {
+                Ok(candidate) => {
+                    let ready = Clock::start();
+                    (candidate, install.await?, ready)
+                }
+                Err(error) => {
+                    cancel.cancel();
+                    let _ = install.await;
+                    return Err(error);
+                }
+            },
+            result = &mut install => match result {
+                Ok(installed) => (stage.await?, installed, Clock::start()),
+                Err(error) => {
+                    cancel.cancel();
+                    let _ = stage.await;
+                    return Err(error);
+                }
+            },
+        };
+        diagnostics::current().event("index_blob_wait", None, ready, serde_json::Value::Null);
+        Ok((candidate, installed))
     }
     pub async fn publish(
         &self,
         candidate: R::Candidate,
         task: TaskId,
-        blobs: BTreeMap<String, CapturedBlob>,
+        blobs: R::InstalledBlobs,
         publication: IndexPublication,
         cancel: CancellationToken,
         fence: std::sync::Arc<PublicationFence>,
@@ -248,11 +295,12 @@ impl IndexService<storage::IndexAdapter> {
 
 pub(super) mod storage {
     use super::*;
-    use codeana_storage::{ReadContext, StagedCandidate, Store};
+    use codeana_storage::{InstalledBlobs, ReadContext, StagedCandidate, Store};
     #[derive(Clone)]
     pub struct IndexAdapter(pub Store);
     impl IndexRepository for IndexAdapter {
         type Candidate = StagedCandidate;
+        type InstalledBlobs = InstalledBlobs;
         type Baseline = ReadContext;
         type BaselineLease = codeana_storage::RevisionPin;
         fn home(&self) -> &Path {
@@ -275,10 +323,7 @@ pub(super) mod storage {
             self.0.with_analysis_reader(
                 request.id,
                 codeana_storage::AnalysisRead {
-                    root: request.root,
-                    context: request.context,
                     cancellation: request.cancellation,
-                    check_directory: request.check_directory,
                 },
                 read,
             )
@@ -305,7 +350,6 @@ pub(super) mod storage {
                     records,
                     request.expected,
                     request.cancellation,
-                    request.check_directory,
                     request.context,
                 ),
                 StageInput::Analysis(header) => self.0.stage_owned_graph_records_with_context(
@@ -314,16 +358,22 @@ pub(super) mod storage {
                     records,
                     request.expected,
                     request.cancellation,
-                    request.check_directory,
                     request.context,
                 ),
             }
         }
-        fn persist_and_publish(
+        fn install_blobs(
+            &self,
+            blobs: BTreeMap<String, CapturedBlob>,
+            check: &(dyn Fn() -> Result<()> + Sync),
+        ) -> Result<InstalledBlobs> {
+            self.0.install_captured_blobs(&blobs, check)
+        }
+        fn publish(
             &self,
             candidate: StagedCandidate,
             task: &TaskId,
-            blobs: BTreeMap<String, CapturedBlob>,
+            blobs: InstalledBlobs,
             publication: IndexPublication,
             cancel: &CancellationToken,
             fence: &PublicationFence,
@@ -333,8 +383,6 @@ pub(super) mod storage {
                 DomainError::new(ErrorCode::Cancelled, "")
             );
             codeana_storage::test_fault(&self.0.home, "before_publish")?;
-            let _pins = self.0.pin_blobs(blobs.keys());
-            self.0.put_blob_files(&blobs)?;
             ensure!(
                 !cancel.is_cancelled(),
                 DomainError::new(ErrorCode::Cancelled, "")
@@ -348,8 +396,14 @@ pub(super) mod storage {
                     })
                 })
                 .transpose()?;
-            self.0
-                .publish_staged_named(candidate, task, fence, snapshot, Some(publication.source))
+            self.0.publish_staged_named(
+                candidate,
+                task,
+                fence,
+                snapshot,
+                Some(publication.source),
+                Some(&blobs),
+            )
         }
     }
     impl IndexBaselineReader for ReadContext {
@@ -454,9 +508,15 @@ mod tests {
     struct Repository {
         publications: Arc<AtomicUsize>,
         conflict: bool,
+        install_gate: Option<Arc<InstallGate>>,
+    }
+    struct InstallGate {
+        started: tokio::sync::Notify,
+        release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
     }
     impl IndexRepository for Repository {
         type Candidate = Candidate;
+        type InstalledBlobs = ();
         type Baseline = Baseline;
         type BaselineLease = ();
         fn pin_baseline(&self, _: &str, _: Option<&AnalysisContext>) -> Result<(Revision, ())> {
@@ -491,11 +551,25 @@ mod tests {
         ) -> Result<Candidate> {
             Err(DomainError::new(ErrorCode::InvalidMode, "fixture has no rows").into())
         }
-        fn persist_and_publish(
+        fn install_blobs(
+            &self,
+            _: BTreeMap<String, CapturedBlob>,
+            check: &(dyn Fn() -> Result<()> + Sync),
+        ) -> Result<()> {
+            if let Some(gate) = &self.install_gate {
+                gate.started.notify_one();
+                gate.release
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(std::time::Duration::from_secs(5))?;
+            }
+            check()
+        }
+        fn publish(
             &self,
             _candidate: Candidate,
             _: &TaskId,
-            _: BTreeMap<String, CapturedBlob>,
+            _: (),
             _: IndexPublication,
             _: &CancellationToken,
             _: &PublicationFence,
@@ -526,6 +600,7 @@ mod tests {
             let service = IndexService::new(Repository {
                 publications: publications.clone(),
                 conflict,
+                install_gate: None,
             });
             let candidate = Candidate {
                 summary: IndexSummary::default(),
@@ -539,7 +614,7 @@ mod tests {
                 .publish(
                     candidate,
                     "task".into(),
-                    BTreeMap::new(),
+                    (),
                     IndexPublication {
                         source: IndexSource::default(),
                         snapshot: None,
@@ -555,5 +630,87 @@ mod tests {
             );
             assert_eq!(drops.load(Ordering::SeqCst), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn candidate_progresses_while_blob_installation_is_blocked() -> Result<()> {
+        let (release, receiver) = std::sync::mpsc::channel();
+        let gate = Arc::new(InstallGate {
+            started: tokio::sync::Notify::new(),
+            release: std::sync::Mutex::new(receiver),
+        });
+        let publications = Arc::new(AtomicUsize::new(0));
+        let service = IndexService::new(Repository {
+            publications: publications.clone(),
+            conflict: false,
+            install_gate: Some(gate.clone()),
+        });
+        let cancel = CancellationToken::new();
+        let fence = Arc::new(PublicationFence::default());
+        let stage = async {
+            gate.started.notified().await;
+            assert_eq!(publications.load(Ordering::SeqCst), 0);
+            release.send(())?;
+            Ok(Candidate {
+                summary: IndexSummary::default(),
+                drops: Arc::new(AtomicUsize::new(0)),
+            })
+        };
+        let (candidate, ()) = service
+            .stage_with_blobs(stage, BTreeMap::new(), &cancel, fence.clone())
+            .await?;
+        service
+            .publish(
+                candidate,
+                "task".into(),
+                (),
+                IndexPublication {
+                    source: IndexSource::default(),
+                    snapshot: None,
+                },
+                cancel,
+                fence,
+            )
+            .await?;
+        assert_eq!(publications.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn failed_blob_installation_joins_cancelled_staging() {
+        let (release, receiver) = std::sync::mpsc::channel();
+        drop(release);
+        let service = IndexService::new(Repository {
+            publications: Arc::new(AtomicUsize::new(0)),
+            conflict: false,
+            install_gate: Some(Arc::new(InstallGate {
+                started: tokio::sync::Notify::new(),
+                release: std::sync::Mutex::new(receiver),
+            })),
+        });
+        let task = CancellationToken::new();
+        let branches = task.child_token();
+        let mut cleaned = false;
+        let stage = async {
+            branches.cancelled().await;
+            tokio::task::yield_now().await;
+            cleaned = true;
+            Ok(())
+        };
+        let error = service
+            .stage_with_blobs(
+                stage,
+                BTreeMap::new(),
+                &branches,
+                Arc::new(PublicationFence::default()),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<std::sync::mpsc::RecvTimeoutError>(),
+            Some(&std::sync::mpsc::RecvTimeoutError::Disconnected)
+        );
+        assert!(cleaned);
+        assert!(!task.is_cancelled());
     }
 }

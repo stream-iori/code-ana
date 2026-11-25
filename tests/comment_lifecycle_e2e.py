@@ -110,30 +110,6 @@ class CommentLifecycle(JavaProductHarness):
         historical = self.cli('search-comments', '库存', '--revision', 'snapshot:before')[0]
         self.assertEqual([r['comment']['id'] for r in rows], [r['comment']['id'] for r in historical])
         self.assertFalse(self.cli('search-comments', '库存')[0])
-
-    def test_resource_output_and_scratch_failures_preserve_comments_and_head(self):
-        first = self.prepare_comments()
-        original_source = self.source().read_bytes()
-        config = self.project / '.code-ana/config.toml'
-        original_config = config.read_text()
-        before = self.canonical_comments(first)
-        for policy in ('payload', 'scratch', 'rows'):
-            for full in (False, True):
-                with self.subTest(policy=policy, full=full):
-                    self.source().write_bytes(original_source + b'\n/* ' + b'oversizedComment ' * 10000 + b' */\n')
-                    extra = {'payload': '\n[resources.index.analysis]\nmax_payload_bytes=16777216\n',
-                             'scratch': '\n[resources.index]\njava_scratch_bytes=16384\n',
-                             'rows': '\n[resources.index]\njava_fact_limit=1\n'}[policy]
-                    config.write_text(original_config + extra)
-                    _, failed = self.cli('index', *(('--full',) if full else ()), code=1, timeout=180)
-                    self.assertEqual(failed['publication'], 'retained')
-                    self.assertEqual(self.cli('overview')[1]['revision'], first)
-                    self.assertEqual(before, self.canonical_comments(first))
-        config.write_text(original_config)
-        self.source().write_bytes(original_source)
-        _, retried = self.cli('index', '--full', timeout=180)
-        self.assertEqual(before, self.canonical_comments(retried['revision']))
-
     def test_active_source_hash_and_presentation_changes_do_not_rebuild_semantics(self):
         first = self.prepare_comments()
         before = self.canonical_comments(first)

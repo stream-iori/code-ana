@@ -3,17 +3,14 @@ use super::*;
 
 pub(super) fn capture(
     reader: &std::cell::RefCell<capture::CaptureReader>,
-    manifest: &mut Manifest,
-    blobs: &mut BTreeMap<String, CapturedBlob>,
-    total: &mut usize,
-    spool: &std::sync::Arc<tempfile::TempDir>,
+    manifest: &mut CaptureManifest,
     excludes: &globset::GlobSet,
     timing: (std::time::Instant, std::time::Duration),
 ) -> Result<()> {
     let project = reader.borrow().project_root().to_path_buf();
     let root = project.as_path();
     let mut directories = BTreeSet::new();
-    for source in manifest.files.iter().filter(|s| s.language == "java") {
+    for source in manifest.files().filter(|s| s.language == "java") {
         let mut directory = Path::new(&source.path).parent();
         let mut depth = 0;
         while let Some(path) = directory {
@@ -72,29 +69,16 @@ pub(super) fn capture(
             ));
         }
     }
-    ensure!(
-        files.len() <= 4096,
-        codeana_model::DomainError::new(codeana_model::ErrorCode::LombokConfigFileBudget, "")
-    );
-    let mut configuration_bytes = 0;
     for (relative, physical) in files {
         ensure!(
             timing.0.elapsed() < timing.1,
             codeana_model::DomainError::new(codeana_model::ErrorCode::CaptureTimeout, "")
         );
-        let bytes = reader.borrow_mut().read(&physical, 1024 * 1024)?;
-        configuration_bytes += bytes.len();
-        ensure!(
-            configuration_bytes <= 8 * 1024 * 1024,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::LombokConfigByteBudget, "")
-        );
-        add_captured(
+        let identity = reader.borrow_mut().file_identity(&physical, 1024 * 1024)?;
+        register_captured(
             manifest,
-            blobs,
-            total,
-            spool,
             relative.clone(),
-            bytes,
+            identity,
             (
                 String::new(),
                 "JAVA_CONFIG".into(),
@@ -104,14 +88,14 @@ pub(super) fn capture(
         )?;
         // A generic resource inventory may have captured this file earlier. Its hash must
         // agree; the dedicated control scope then provides shared semantic visibility.
-        let unit = manifest
-            .files
-            .iter_mut()
-            .find(|s| s.path == relative)
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::LombokConfigCapture,
-                "",
-            ))?;
+        let unit =
+            manifest
+                .files_at_mut(&relative)
+                .next()
+                .context(codeana_model::DomainError::new(
+                    codeana_model::ErrorCode::LombokConfigCapture,
+                    "",
+                ))?;
         unit.module.clear();
         unit.language.clear();
         unit.scope = "JAVA_CONFIG".into();

@@ -32,9 +32,6 @@ pub struct FrozenInputs {
 pub struct AnalysisConfig {
     pub snapshot: FrozenInputs,
     pub scratch: PathBuf,
-    pub result_bytes: u64,
-    pub fact_limit: u64,
-    pub scratch_bytes: u64,
 }
 impl FrozenInputs {
     pub fn validate(&self) -> Result<(), String> {

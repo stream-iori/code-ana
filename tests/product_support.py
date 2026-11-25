@@ -260,7 +260,7 @@ class JavaProductHarness(ProductHarness):
         self.root=pathlib.Path(self.temp.name);self.home=self.root/'home';self.project=self.root/'project'
         self.daemon=None;self.log=None
         self.home.mkdir(mode=0o700)
-        (self.home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_worker_memory_bytes=1073741824\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(JDK))+'\n')
+        (self.home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(JDK))+'\n')
         shutil.copytree(ROOT/'tests/fixtures/java-native/base',self.project)
         self.addCleanup(self.cleanup)
         self.log=open(self.root/'daemon.log','a')

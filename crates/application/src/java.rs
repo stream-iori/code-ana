@@ -1,5 +1,4 @@
 //! Prepare a Java task from the captured bytes and the daemon's frozen user generation.
-use crate::resources::DiskBudget;
 use anyhow::{Context, Result, ensure};
 use codeana_config::{Capture, UserConfig};
 use codeana_contracts::{map, worker as w};
@@ -14,13 +13,11 @@ pub struct PreparedJava {
     pub library: PathBuf,
     pub backend: &'static str,
     pub config: w::JavaConfig,
-    pub disk_budget: DiskBudget,
     pub(super) scratch: std::sync::Arc<tempfile::TempDir>,
     toolchain: Vec<(PathBuf, String)>,
 }
 impl PreparedJava {
     pub fn verify(&self) -> Result<()> {
-        self.disk_budget.check()?;
         for (path, expected) in &self.toolchain {
             ensure!(
                 hash_file(path)? == *expected,
@@ -108,36 +105,6 @@ fn host_toolchain_inputs(home: &Path) -> Result<(String, Vec<(PathBuf, String)>)
     );
     Ok((identity, files))
 }
-fn compiler_parallelism(
-    memory: u64,
-    heap: u64,
-    requested: Option<u32>,
-    native_heap: u64,
-) -> Result<u32> {
-    let mib = 1024 * 1024;
-    let host = native_heap + 256 * mib;
-    if let Some(count) = requested {
-        ensure!(
-            (1..=8).contains(&count),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::JavaParallelismRange, "")
-        );
-        // Reserve native host/model space and per-JVM non-heap space. RSS monitoring
-        // remains authoritative; a reservation is not a capacity guarantee.
-        ensure!(
-            memory >= host + u64::from(count) * (heap + 64 * mib),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::JavaParallelismMemoryBudget,
-                ""
-            )
-        );
-        return Ok(count);
-    }
-    Ok(if memory >= host + 2 * (heap + 64 * mib) {
-        2
-    } else {
-        1
-    })
-}
 fn context_worlds(
     manifest: &Manifest,
     module: &str,
@@ -166,7 +133,6 @@ struct JavaBundle {
 }
 struct PreparedInputs {
     scratch: tempfile::TempDir,
-    disk_budget: DiskBudget,
     input: PathBuf,
 }
 struct JavaToolchain {
@@ -182,7 +148,7 @@ struct JavaToolchain {
 pub fn prepare(c: &Capture, user: &UserConfig, user_home: &Path) -> Result<PreparedJava> {
     let bundle = prepare_bundle()?;
     let inputs = codeana_contracts::diagnostics::measure("java_source_copy", || {
-        prepare_captured_inputs(c, user)
+        prepare_captured_inputs(c, user_home)
     })?;
     let modules: Vec<_> = c
         .effective
@@ -208,7 +174,6 @@ pub fn prepare(c: &Capture, user: &UserConfig, user_home: &Path) -> Result<Prepa
         library: bundle.library,
         backend: bundle.backend,
         config,
-        disk_budget: inputs.disk_budget,
         scratch: std::sync::Arc::new(inputs.scratch),
         toolchain: toolchain.inputs,
     })
@@ -239,42 +204,10 @@ fn prepare_bundle() -> Result<JavaBundle> {
         root,
     })
 }
-fn prepare_captured_inputs(c: &Capture, user: &UserConfig) -> Result<PreparedInputs> {
-    let scratch = tempfile::Builder::new().prefix("codeana-java-").tempdir()?;
-    let captured_bytes = c
-        .blobs
-        .values()
-        .try_fold(0u64, |total, blob| -> Result<u64> {
-            total.checked_add(blob.as_ref().metadata()?.len()).context(
-                codeana_model::DomainError::new(codeana_model::ErrorCode::TaskScratchOverflow, ""),
-            )
-        })?;
-    let largest_blob = c
-        .blobs
-        .values()
-        .map(|blob| blob.as_ref().metadata().map(|m| m.len()))
-        .collect::<std::io::Result<Vec<_>>>()?
-        .into_iter()
-        .max()
-        .unwrap_or(0);
-    let mut disk_budget = DiskBudget::new(
-        scratch.path().to_path_buf(),
-        c.effective
-            .config
-            .resources
-            .index
-            .java_scratch_bytes
-            .unwrap_or(2 * 1024 * 1024 * 1024),
-        captured_bytes,
-        largest_blob
-            + if user.daemon.java_signature_cache.unwrap_or(true) {
-                64 * 1024 * 1024
-            } else {
-                0
-            },
-        "JAVA_SCRATCH_BUDGET",
-    );
-    disk_budget.check()?;
+fn prepare_captured_inputs(c: &Capture, home: &Path) -> Result<PreparedInputs> {
+    let scratch = tempfile::Builder::new()
+        .prefix("analysis-java-")
+        .tempdir_in(home)?;
     let input = scratch.path().join("input");
     std::fs::create_dir(&input)?;
     let mut copied = std::collections::BTreeMap::new();
@@ -299,18 +232,9 @@ fn prepare_captured_inputs(c: &Capture, user: &UserConfig) -> Result<PreparedInp
             codeana_model::ErrorCode::InputParent,
             "",
         ))?)?;
-        disk_budget.include_input(bytes.as_ref().metadata()?.len())?;
-        std::fs::copy(bytes.as_ref(), &path)?;
-        ensure!(
-            hash_file(&path)? == unit.hash,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::CaptureBlobHash, "")
-        );
+        bytes.materialize(&path, &unit.hash)?;
     }
-    Ok(PreparedInputs {
-        scratch,
-        disk_budget,
-        input,
-    })
+    Ok(PreparedInputs { scratch, input })
 }
 #[derive(Serialize)]
 pub(super) struct ToolchainEvidence {
@@ -757,27 +681,6 @@ fn prepare_contexts(
                 spring: !prerequisite && module.extensions.spring.enabled.unwrap_or(false),
                 spring_xml: !prerequisite && module.extensions.spring.xml.unwrap_or(false),
                 sofa: !prerequisite && module.extensions.sofa.enabled.unwrap_or(false),
-                model_decode_bytes: c
-                    .effective
-                    .config
-                    .resources
-                    .index
-                    .java_model_decode_bytes
-                    .unwrap_or(512 * 1024 * 1024),
-                model_archive_bytes: c
-                    .effective
-                    .config
-                    .resources
-                    .index
-                    .java_model_archive_bytes
-                    .unwrap_or(64 * 1024 * 1024),
-                model_record_limit: c
-                    .effective
-                    .config
-                    .resources
-                    .index
-                    .java_model_record_limit
-                    .unwrap_or(100000),
                 ..Default::default()
             });
         }
@@ -816,50 +719,18 @@ fn prepare_config(
             toolchain.release,
             &toolchain.digest,
         )),
-        parallelism: compiler_parallelism(
-            c.effective
-                .config
-                .resources
-                .index
-                .worker_memory_bytes
-                .unwrap_or(
-                    user.limits
-                        .max_worker_memory_bytes
-                        .unwrap_or(256 * 1024 * 1024),
-                ),
-            c.effective
-                .config
-                .resources
-                .index
-                .java_compiler_heap_bytes
-                .unwrap_or(128 * 1024 * 1024),
-            c.effective.config.resources.index.java_parallelism,
-            c.effective
-                .config
-                .resources
-                .index
-                .java_native_heap_bytes
-                .unwrap_or(256 * 1024 * 1024),
-        )?,
+        parallelism: c
+            .effective
+            .config
+            .resources
+            .index
+            .java_parallelism
+            .unwrap_or(2),
         cache_root: user_home
             .join("cache/java-signatures")
             .to_string_lossy()
             .into_owned(),
         signature_cache: user.daemon.java_signature_cache.unwrap_or(true),
-        result_bytes: c
-            .effective
-            .config
-            .resources
-            .index
-            .java_result_bytes
-            .unwrap_or(MAX_RESULT as u64),
-        fact_limit: c
-            .effective
-            .config
-            .resources
-            .index
-            .java_fact_limit
-            .unwrap_or(MAX_FACTS as u32),
         native_heap_bytes: c
             .effective
             .config
@@ -1049,30 +920,5 @@ mod tests {
             );
             std::fs::write(path, bytes).unwrap();
         }
-    }
-
-    #[test]
-    fn explicit_pool_size_must_fit_worker_process_tree_budget() {
-        let mib = 1024 * 1024;
-        assert_eq!(
-            compiler_parallelism(256 * mib, 128 * mib, None, 256 * mib).unwrap(),
-            1
-        );
-        assert_eq!(
-            compiler_parallelism(1024 * mib, 128 * mib, None, 256 * mib).unwrap(),
-            2
-        );
-        assert_eq!(
-            compiler_parallelism(2048 * mib, 128 * mib, Some(8), 256 * mib).unwrap(),
-            8
-        );
-        assert!(compiler_parallelism(1024 * mib, 128 * mib, Some(8), 256 * mib).is_err());
-        assert!(compiler_parallelism(2048 * mib, 512 * mib, Some(8), 256 * mib).is_err());
-        assert!(compiler_parallelism(2048 * mib, 128 * mib, Some(9), 256 * mib).is_err());
-        assert!(compiler_parallelism(1024 * mib, 512 * mib, Some(1), 512 * mib).is_err());
-        assert_eq!(
-            compiler_parallelism(1536 * mib, 512 * mib, Some(1), 512 * mib).unwrap(),
-            1
-        );
     }
 }

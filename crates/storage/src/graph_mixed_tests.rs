@@ -113,10 +113,7 @@ fn counts(db: &Connection) -> Result<Vec<i64>> {
 fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() -> Result<()> {
     let ids = ["delta", "full", "gone", "keep", "offline"];
     let (_directory, store, before, template) = fixture(&ids)?;
-    let host = AnalysisContext::new(AnalysisLimits::default(), None).unwrap();
     let initial_context = GraphStagingContext {
-        shared_host: None,
-        hosts: BTreeMap::from([(AnalysisBackend::Java, host.clone())]),
         source: Arc::new(|_, _| {
             Err(DomainError::new(
                 ErrorCode::GraphSourceNotCaptured,
@@ -133,14 +130,12 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
             records(&template[0], &before, &ids.map(|id| (id, 1))).into_iter(),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             Some(&initial_context),
         )?,
         "mixed-first",
     )?;
     let first_reader = store.read(&first.id)?;
     assert_eq!(counts(&first_reader.connection)?, [10, 5, 5]);
-    assert!(host.usage().work > 0 && host.usage().payload_bytes > 0);
 
     let mut after = before.clone();
     after.profile = hash("new-project-profile");
@@ -210,7 +205,6 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
             records(&template[0], &after, &[("keep", 1)]).into_iter(),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )
         .err()
@@ -238,51 +232,12 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
                     failed,
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                     None
                 )
                 .is_err()
         );
         assert_eq!(store.head("t")?, first.id);
     }
-    let limited = AnalysisContext::new(
-        AnalysisLimits {
-            max_work: 1,
-            ..AnalysisLimits::default()
-        },
-        None,
-    )
-    .unwrap();
-    let context = GraphStagingContext {
-        shared_host: None,
-        hosts: BTreeMap::from([(AnalysisBackend::Java, limited.clone())]),
-        source: Arc::new(|_, _| {
-            Err(DomainError::new(
-                ErrorCode::GraphSourceNotCaptured,
-                "unexpected source read",
-            ))
-        }),
-    };
-    let failure = store
-        .stage_mixed_graph_records_with_context(
-            after.clone(),
-            updates.clone(),
-            std::iter::empty(),
-            &first.id,
-            || Ok(()),
-            |_, _| Ok(()),
-            Some(&context),
-        )
-        .err()
-        .context("merge budget was ignored")?;
-    assert_eq!(
-        failure
-            .downcast_ref::<DomainError>()
-            .context(format!("{failure:#}"))?
-            .code,
-        DomainError::analysis(limited.usage().failure.unwrap()).code
-    );
-    assert_eq!(store.head("t")?, first.id);
     let mixed = store.publish_staged(
         store.stage_mixed_graph_records_with_context(
             after.clone(),
@@ -290,7 +245,6 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
             records(&template[0], &after, &[("delta", 2), ("full", 2)]).into_iter(),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "mixed-five-modes",
@@ -340,7 +294,6 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
             .into_iter(),
             &mixed.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "mixed-full-control",
@@ -361,7 +314,6 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
             std::iter::empty(),
             &full.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "mixed-zero-output-full",
@@ -393,7 +345,6 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
             std::iter::empty(),
             &no_output.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "mixed-remove-to-zero",
@@ -421,7 +372,6 @@ fn delta_cannot_borrow_a_peer_full_replacement_through_auxiliary_metadata() -> R
             records(&template[0], &revision, &[("left", 1), ("right", 1)]).into_iter(),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "auxiliary-range-first",
@@ -455,7 +405,6 @@ fn delta_cannot_borrow_a_peer_full_replacement_through_auxiliary_metadata() -> R
             std::iter::once(Ok(row)),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )
         .err()
@@ -496,7 +445,6 @@ fn shared_global_membership_survives_a_peer_snapshot_and_rejects_incompatible_re
             initial.into_iter(),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "shared-members-first",
@@ -517,7 +465,6 @@ fn shared_global_membership_survives_a_peer_snapshot_and_rejects_incompatible_re
             std::iter::empty(),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "shared-members-retained",
@@ -535,7 +482,6 @@ fn shared_global_membership_survives_a_peer_snapshot_and_rejects_incompatible_re
             std::iter::once(shared("left", 2)),
             &mixed.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )
         .err()
@@ -560,7 +506,6 @@ fn shared_global_membership_survives_a_peer_snapshot_and_rejects_incompatible_re
             fresh.into_iter(),
             &mixed.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "shared-members-refreshed",

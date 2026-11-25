@@ -2,7 +2,6 @@ package engine
 
 import (
 	"context"
-	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 	"testing"
 )
 
@@ -11,7 +10,7 @@ func TestImplicitConstructorsKeepDeclarationEvidenceWithoutInventingBodies(t *te
 export class Explicit { constructor(value: number) {} }
 new Empty(); new Explicit(1);
 `
-	program, meter := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
+	program, execution := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
 	facts, err := program.Semantics(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -37,7 +36,7 @@ new Empty(); new Explicit(1);
 		}
 	}
 	root := t.TempDir()
-	writer, err := NewArchive(root, &pb.OutputLimits{ArchiveBytes: 1 << 20, Rows: 1000, ScratchBytes: 1 << 20}, meter)
+	writer, err := NewArchive(root, execution)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -13,7 +13,6 @@ pub(super) struct PlannedUnit {
 pub(super) struct IndexPlan {
     pub baseline: RevisionId,
     pub fixture_sources: Vec<SourceUnit>,
-    pub participants: Vec<AnalysisBackend>,
     pub units: Vec<PlannedUnit>,
 }
 pub(super) fn language(name: &str) -> Option<AnalysisBackend> {
@@ -40,59 +39,18 @@ impl IndexPlan {
             .filter(|u| u.availability == UnitAvailability::Removed)
             .filter_map(|u| u.previous.as_ref())
     }
-    pub fn configure(&self, coordinator: &mut AnalysisCoordinator) -> Result<()> {
-        for backend in &self.participants {
-            let ids = self
-                .units
-                .iter()
-                .filter(|u| u.language == *backend)
-                .map(|u| u.id.to_string())
-                .collect::<Vec<_>>();
-            coordinator
-                .configure_instances(*backend, &ids)
-                .map_err(DomainError::analysis)?;
-        }
-        for unit in self
-            .units
-            .iter()
-            .filter(|u| u.availability != UnitAvailability::Ready)
-        {
-            coordinator
-                .retire_reserved(unit.language, &unit.id)
-                .map_err(DomainError::analysis)?;
-        }
-        Ok(())
-    }
     #[cfg(test)]
-    pub fn build(capture: &Capture, budget: Option<&AnalysisContext>) -> Result<Self> {
-        Self::with_baseline(capture, None, budget)
+    pub fn build(capture: &Capture) -> Result<Self> {
+        Self::with_baseline(capture, None)
     }
     pub fn with_baseline(
         capture: &Capture,
         baseline: Option<&UnitOwnershipLedger>,
-        budget: Option<&AnalysisContext>,
     ) -> Result<Self> {
         let effective = &capture.effective;
-        let admit = |id: &str, bytes: usize| -> Result<()> {
-            ensure!(
-                !id.is_empty() && id.len() <= 256,
-                "ANALYSIS_UNIT_ID_REQUIRED"
-            );
-            if let Some(budget) = budget {
-                budget
-                    .charge(
-                        1,
-                        0,
-                        (std::mem::size_of::<PlannedUnit>() + id.len() + bytes) as u64,
-                    )
-                    .map_err(DomainError::analysis)?;
-            }
-            Ok(())
-        };
         let mut units: Vec<PlannedUnit> = Vec::new();
         if !effective.input_units.is_empty() {
             for (index, unit) in effective.input_units.iter().enumerate() {
-                admit(&unit.prepared.id, 0)?;
                 ensure!(
                     !units.iter().any(|u| u.id == unit.prepared.id),
                     "ANALYSIS_UNIT_ID_DUPLICATE"
@@ -131,7 +89,6 @@ impl IndexPlan {
                         .values()
                         .filter(|view| view.backend == backend)
                     {
-                        admit(&view.unit, 0)?;
                         units.push(PlannedUnit {
                             id: view.unit.clone(),
                             language: backend,
@@ -143,7 +100,6 @@ impl IndexPlan {
                     }
                     ensure!(found, "CAPTURE_UNIT_VIEW_MISSING");
                 } else {
-                    admit(backend.as_str(), 0)?;
                     units.push(PlannedUnit {
                         id: backend.as_str().into(),
                         language: backend,
@@ -161,11 +117,11 @@ impl IndexPlan {
                         current.language == old.backend,
                         "ANALYSIS_UNIT_BACKEND_CHANGED"
                     );
-                    admit(&old.unit, codeana_model::retained_size(old)? as usize)?;
+
                     current.previous = Some(old.clone());
                     continue;
                 }
-                admit(&old.unit, codeana_model::retained_size(old)? as usize)?;
+
                 units.push(PlannedUnit {
                     id: old.unit.clone(),
                     language: old.backend,
@@ -175,17 +131,16 @@ impl IndexPlan {
                 });
             }
         }
+        ensure!(
+            units
+                .iter()
+                .all(|unit| !unit.id.is_empty() && unit.id.len() <= 256),
+            "ANALYSIS_UNIT_ID_REQUIRED"
+        );
         units.sort_by(|a, b| (a.language, &a.id).cmp(&(b.language, &b.id)));
-        let participants = units
-            .iter()
-            .map(|u| u.language)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect();
         Ok(Self {
             baseline: RevisionId::default(),
             fixture_sources: vec![],
-            participants,
             units,
         })
     }
@@ -196,7 +151,7 @@ mod tests {
     use codeana_config::inputs::{InputMode, PreparedUnit, ResolvedUnit};
 
     #[test]
-    fn removed_and_files_only_units_reserve_static_shares_without_execution() {
+    fn removed_and_files_only_units_remain_in_the_plan() {
         let mut c = capture();
         c.effective.input_units = vec![
             unit("ready", "python", Some(c.effective.clone())),
@@ -220,7 +175,7 @@ mod tests {
             version: UNIT_OWNERSHIP_VERSION,
             units: vec![old.clone()],
         };
-        let plan = IndexPlan::with_baseline(&c, Some(&ledger), None).unwrap();
+        let plan = IndexPlan::with_baseline(&c, Some(&ledger)).unwrap();
         assert_eq!(
             plan.units
                 .iter()
@@ -233,40 +188,6 @@ mod tests {
             ]
         );
         assert_eq!(plan.removed().next(), Some(&old));
-        assert_eq!(
-            plan.participants,
-            [AnalysisBackend::Java, AnalysisBackend::Python]
-        );
-        let mut coordinator = AnalysisCoordinator::new(
-            "task",
-            AnalysisLimits::default(),
-            AnalysisUsage::default(),
-            &plan.participants,
-            None,
-        )
-        .unwrap();
-        plan.configure(&mut coordinator).unwrap();
-        assert!(
-            coordinator
-                .issue_instance(AnalysisBackend::Java, "deleted")
-                .is_err()
-        );
-        assert!(
-            coordinator
-                .issue_instance(AnalysisBackend::Python, "missing")
-                .is_err()
-        );
-        coordinator
-            .issue_instance(AnalysisBackend::Python, "ready")
-            .unwrap();
-        assert_eq!(
-            coordinator.snapshot().languages[0].workers[0]
-                .usage
-                .as_ref()
-                .unwrap()
-                .work,
-            0
-        );
     }
 
     fn capture() -> Capture {
@@ -349,8 +270,7 @@ mod tests {
             "schema_version=1\nkind='project'\n[languages.typescript]\nenabled=true\n[languages.typescript.discovery]\ninputs_manifest='.code-ana/native.json'\n[[modules]]\nid='app'\nlanguage='typescript'\nroot='.'\n",
         )?;
         let frozen = codeana_config::capture(&root, &Request::default())?;
-        let plan = IndexPlan::build(&frozen, None)?;
-        assert_eq!(plan.participants, [AnalysisBackend::TypeScript]);
+        let plan = IndexPlan::build(&frozen)?;
         assert_eq!(
             plan.units
                 .iter()
@@ -370,7 +290,7 @@ mod tests {
     }
 
     #[test]
-    fn empty_and_deleted_modules_keep_their_resource_reservation() {
+    fn empty_modules_are_planned_without_starting_workers() {
         let mut c = capture();
         for name in ["python", "java", "rust", "python"] {
             c.effective.config.modules.push(codeana_config::Module {
@@ -378,8 +298,7 @@ mod tests {
                 ..Default::default()
             });
         }
-        let plan = IndexPlan::build(&c, None).unwrap();
-        assert_eq!(plan.participants.len(), 3);
+        let plan = IndexPlan::build(&c).unwrap();
         assert_eq!(plan.units.len(), 3);
         assert!(!plan.executes(AnalysisBackend::Java));
         assert!(!plan.executes(AnalysisBackend::Rust));
@@ -396,7 +315,7 @@ mod tests {
             unit("rust-a", "rust", Some(c.effective.clone())),
             unit("python-a", "python", Some(c.effective.clone())),
         ];
-        let plan = IndexPlan::build(&c, None).unwrap();
+        let plan = IndexPlan::build(&c).unwrap();
         assert_eq!(
             plan.units
                 .iter()
@@ -419,45 +338,26 @@ mod tests {
     fn planned_unit_ids_ignore_contents_and_locations_but_reject_collisions() {
         let mut c = capture();
         c.effective.input_units = vec![unit("stable-entry", "python", Some(c.effective.clone()))];
-        let first = IndexPlan::build(&c, None).unwrap();
+        let first = IndexPlan::build(&c).unwrap();
         c.root = "/a/new/scratch".into();
         c.effective.semantic_digest = "new-source-content".into();
-        let second = IndexPlan::build(&c, None).unwrap();
+        let second = IndexPlan::build(&c).unwrap();
         assert_eq!(first.units[0].id, second.units[0].id);
         c.effective
             .input_units
             .push(unit("stable-entry", "java", Some(c.effective.clone())));
-        assert!(IndexPlan::build(&c, None).is_err());
+        assert!(IndexPlan::build(&c).is_err());
         c.effective.input_units.truncate(1);
         c.effective.input_units[0].prepared.id.clear();
-        assert!(IndexPlan::build(&c, None).is_err());
+        assert!(IndexPlan::build(&c).is_err());
     }
 
     #[test]
     fn a_files_only_unit_does_not_require_a_worker() {
         let mut c = capture();
         c.effective.input_units = vec![unit("external", "python", None)];
-        let plan = IndexPlan::build(&c, None).unwrap();
+        let plan = IndexPlan::build(&c).unwrap();
         assert_eq!(plan.units[0].availability, UnitAvailability::FilesOnly);
         assert!(!plan.executes(AnalysisBackend::Python));
-    }
-    #[test]
-    fn plan_allocation_uses_the_existing_sticky_task_account() {
-        let mut c = capture();
-        c.effective.config.modules.push(codeana_config::Module {
-            language: "java".into(),
-            ..Default::default()
-        });
-        let budget = AnalysisContext::new(
-            AnalysisLimits {
-                max_payload_bytes: 1,
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap();
-        let error = IndexPlan::build(&c, Some(&budget)).err().unwrap();
-        assert!(error.to_string().contains("ANALYSIS_RESOURCE_LIMIT"));
-        assert!(budget.checkpoint().is_err());
     }
 }

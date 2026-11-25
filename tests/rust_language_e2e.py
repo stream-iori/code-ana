@@ -195,10 +195,7 @@ class RustLanguage(RustHarness):
 class RustDependencies(RustHarness):
     fixture_name = 'dependency-depth'
 
-    def test_direct_dependencies_filters_stale_copies_and_memory_policy(self):
-        doctor = self.cli('doctor')[0][0]
-        self.assertEqual(doctor['rust_worker_memory_bytes'], 268435456)
-        self.assertEqual(doctor['worker_memory_cap_bytes'], 268435456)
+    def test_direct_dependencies_filter_and_reject_stale_copies(self):
         config = self.project/'.code-ana/config.toml'
         config.write_text('schema_version=1\nkind="project"\n[languages.rust]\nenabled=true\n[scan]\nscopes=["MAIN"]\nexclude=["app/src/hidden/**","app/build.rs"]\n')
         initial = exporter.export(self.project, self.project/'.code-ana/rust-inputs.json')
@@ -222,17 +219,9 @@ class RustDependencies(RustHarness):
         sources = [f['path'] for f in revision['manifest']['files'] if f['language']=='rust']
         self.assertFalse(any('ignored/' in p or 'hidden/' in p or '/tests/' in p for p in sources))
         self.assertEqual(len(sources), 2)
-        # Changing only execution budgets needs no export and preserves the semantic profile.
-        config.write_text(config.read_text()+'\n[resources.index]\nworker_memory_bytes=134217728\n')
-        rows, terminal = self.cli('index', timeout=90)
-        self.assertEqual(rows[0]['mode'], 'delta')
-        head = terminal['revision']
-        config.write_text(config.read_text().replace('134217728', '536870912'))
-        self.cli('index', code=1, timeout=90)
-        self.assertEqual(self.cli('overview')[1]['revision'], head)
-        config.write_text(config.read_text().replace('536870912', '268435456').replace('src/ignored/**', 'src/**'))
+        config.write_text(config.read_text().replace('src/ignored/**', 'src/**'))
         self.cli('index', code=1)
-        self.assertEqual(self.cli('overview')[1]['revision'], head)
+        self.assertEqual(self.cli('overview')[1]['revision'], first)
 
 if __name__=='__main__':
     unittest.main()

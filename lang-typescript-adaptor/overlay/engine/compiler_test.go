@@ -5,10 +5,9 @@ import (
 	"testing"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
-	w "github.com/microsoft/typescript-go/codeana/workerpb"
 )
 
-func compilerFixture(t *testing.T) (*pb.FrozenProject, *Meter) {
+func compilerFixture(t *testing.T) (*pb.FrozenProject, *Execution) {
 	t.Helper()
 	project := frozenFixture("/src")
 	project.Files = []*pb.FrozenFile{
@@ -19,16 +18,13 @@ func compilerFixture(t *testing.T) (*pb.FrozenProject, *Meter) {
 	project.Context.ConfigPath = "/src/tsconfig.json"
 	project.Context.RootFiles = []string{"/src/a.ts", "/src/b.ts"}
 	project.Context.Directories = []*pb.Directory{{ListingComplete: true, Path: "/", Directories: []string{"src"}}, {ListingComplete: true, Path: "/src", Files: []string{"a.ts", "b.ts", "tsconfig.json"}}}
-	meter, err := NewMeter(context.Background(), &w.AnalysisBudgetGrant{Id: "compiler", Language: "typescript", Limits: &w.AnalysisBudgetLimits{MaxWork: 5_000_000, MaxNodes: 1_000_000, MaxPayloadBytes: 1 << 30, MaxDepth: 256}}, &w.AnalysisBudgetUsage{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return project, meter
+	execution := &Execution{ctx: context.Background()}
+	return project, execution
 }
 
 func TestRealCheckerResolvesBothAliasCallsFromOnlyCapturedUTF8Bytes(t *testing.T) {
-	project, meter := compilerFixture(t)
-	program, err := OpenProgram(project, meter)
+	project, execution := compilerFixture(t)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,25 +41,22 @@ func TestRealCheckerResolvesBothAliasCallsFromOnlyCapturedUTF8Bytes(t *testing.T
 			t.Fatal(call)
 		}
 	}
-	if meter.Receipt("archive", true).Usage.Work == 0 {
-		t.Fatal("compiler analysis was not charged")
-	}
 }
 
 func TestCompilerCannotSilentlyRediscoverDifferentRootFiles(t *testing.T) {
-	project, meter := compilerFixture(t)
+	project, execution := compilerFixture(t)
 	project.Context.RootFiles = []string{"/src/b.ts", "/src/a.ts"}
-	if program, err := OpenProgram(project, meter); err == nil || program != nil {
+	if program, err := OpenProgram(project, execution); err == nil || program != nil {
 		t.Fatal("changed root order accepted")
 	}
 }
 
 func TestCheckerPathsMapToCapturedIdentityWithCaseInsensitiveRoots(t *testing.T) {
-	project, meter := compilerFixture(t)
+	project, execution := compilerFixture(t)
 	project.Context.CaseSensitive = boolPointer(false)
 	project.Files[0].File.Path = "/src/A.ts"
 	project.Context.Directories[1].Files[0] = "A.ts"
-	program, err := OpenProgram(project, meter)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}

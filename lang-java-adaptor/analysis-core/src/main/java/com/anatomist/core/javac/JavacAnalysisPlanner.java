@@ -14,6 +14,7 @@ final class JavacAnalysisPlanner {
 
     private final List<Task> tasks;
     private final Set<Long> completed = new HashSet<>();
+    private final Set<Long> running = new HashSet<>();
 
     JavacAnalysisPlanner(List<JavacContexts.Context> contexts) {
         Map<String, Long> identities = new LinkedHashMap<>();
@@ -69,8 +70,17 @@ final class JavacAnalysisPlanner {
                 .filter(
                         task ->
                                 !completed.contains(task.id())
+                                        && !running.contains(task.id())
                                         && completed.containsAll(task.prerequisites()))
                 .toList();
+    }
+
+    void started(Task task) {
+        if (!tasks.contains(task)
+                || completed.contains(task.id())
+                || !completed.containsAll(task.prerequisites())
+                || !running.add(task.id()))
+            throw new IllegalStateException("invalid javac task start: " + task.id());
     }
 
     void completed(Task task) {
@@ -78,6 +88,7 @@ final class JavacAnalysisPlanner {
                 || !completed.containsAll(task.prerequisites())
                 || !completed.add(task.id()))
             throw new IllegalStateException("invalid javac task completion: " + task.id());
+        running.remove(task.id());
     }
 
     boolean finished() {

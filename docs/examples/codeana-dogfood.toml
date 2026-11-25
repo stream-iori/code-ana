@@ -5,13 +5,6 @@ kind = "project"
 scopes = ["MAIN"]
 exclude = ["target/**", "dist/**", "**/target/**", "**/__pycache__/**", "**/fixtures/**", "**/validation/**", "**/archived-tests/**", "**/migration-audit/**"]
 
-[resources.index]
-worker_memory_bytes = 4294967296
-host_scratch_bytes = 17179869184
-rust_result_bytes = 536870912
-rust_fact_limit = 2000000
-java_model_record_limit = 1000000
-
 [languages.rust]
 enabled = true
 mode = "semantic"

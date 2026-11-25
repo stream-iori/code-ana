@@ -620,10 +620,6 @@ impl Extraction<'_> {
                         .contains(&(source.path.clone(), input.world.clone()))
                     && published.insert(id.clone())
                 {
-                    ensure!(
-                        output.declarations.len() < config.fact_limit as usize,
-                        "RUST_FACT_BUDGET"
-                    );
                     let resolved = def.is_some() || matches!(kind.as_str(), "impl" | "field");
                     output.declarations.push(Declaration {
                         id,
@@ -938,10 +934,6 @@ impl Extraction<'_> {
                     syntax,
                     resolution,
                 });
-                ensure!(
-                    output.declarations.len() + output.relations.len() < config.fact_limit as usize,
-                    "RUST_FACT_BUDGET"
-                );
             }
         }
         Ok(())

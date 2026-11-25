@@ -17,10 +17,9 @@ import java.util.*;
 
 /** Task lifetime at the native boundary. All semantics belong to the migrated core. */
 public final class AnalysisSession implements AutoCloseable {
-    public static final int REQUEST_VERSION = 14;
-    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-resource2-analysis14";
+    public static final int REQUEST_VERSION = 15;
+    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-analysis15";
     private final AnalysisRequest request;
-    private final AnalysisLimits limits;
     private final Path taskRoot;
     private GraphArchive output;
     private volatile Thread executing;
@@ -34,7 +33,7 @@ public final class AnalysisSession implements AutoCloseable {
 
     public AnalysisSession(Map<String, Object> request, AnalysisObserver observer)
             throws IOException {
-        this(request, observer, com.anatomist.core.AnalysisContext.fromRequest(request));
+        this(request, observer, com.anatomist.core.AnalysisContext.forExecution(request));
     }
     public AnalysisSession(Map<String,Object> request, AnalysisObserver observer, com.anatomist.core.AnalysisContext resources) throws IOException {
         if (Json.number(request,"version") != REQUEST_VERSION) throw new IllegalArgumentException("ABI_REQUEST_VERSION");
@@ -57,7 +56,6 @@ public final class AnalysisSession implements AutoCloseable {
             }
             throw failure;
         }
-        limits = this.request.limits();
     }
 
     public void cancel() {
@@ -87,9 +85,7 @@ public final class AnalysisSession implements AutoCloseable {
         var plan = prepareAnalysis();
         extractJava(plan);
         extractResources(plan);
-        var result = sealAnalysis(plan).wire();
-        result.put("analysis_usage", resources.receipt());
-        return result;
+        return sealAnalysis(plan).wire();
     }
 
     private record Plan(
@@ -121,8 +117,7 @@ public final class AnalysisSession implements AutoCloseable {
         output =
                 new GraphArchive(
                         request.scratch().resolve("anatomist-rows.bin"),
-                        limits.bytes,
-                        limits.facts, resources);
+                        resources);
         AnatomistRows projection = new AnatomistRows(project, output);
         projection.row(
                 dev.codeana.graph.GraphRecords.Table.PROJECT_META,
@@ -195,19 +190,6 @@ public final class AnalysisSession implements AutoCloseable {
                 new JavacOptions(home, true, true, false, false, cache, threads, heap);
         var toolchain = JavacToolchain.resolve(options, request.targetJava(), null);
         var timings = observer.timings();
-        Map<String, JavacBackend.ModelBudget> modelBudgets = new HashMap<>();
-        for (var c : project.contexts)
-            modelBudgets.put(
-                    c.module() + "@" + c.scope(),
-                    new JavacBackend.ModelBudget(
-                            c.options().modelArchiveBytes(), c.options().modelRecordLimit()));
-        var decodeBudgets =
-                project.contexts.stream()
-                        .map(c -> c.options().modelDecodeBytes())
-                        .distinct()
-                        .toList();
-        if (decodeBudgets.size() > 1)
-            throw new IllegalArgumentException("JAVA_MODEL_DECODE_BUDGET_CONFLICT");
         Map<String, JavaFrameworkContext> frameworks = new HashMap<>();
         Map<String, JavaModelAnalyzerRegistry> registries = new HashMap<>();
         for (var c : project.contexts) {
@@ -254,8 +236,8 @@ public final class AnalysisSession implements AutoCloseable {
                 };
         var run =
                 new JavacRunConfiguration(
-                        modelBudgets,
-                        decodeBudgets.isEmpty() ? 512L << 20 : decodeBudgets.getFirst(),
+                        Map.of(),
+                        512L << 20,
                         request.signatureCache(),
                         request.compilerTimeout(),
                         timings,
@@ -500,8 +482,12 @@ public final class AnalysisSession implements AutoCloseable {
             }
         }
 
-        final Map<String, SymbolFact> symbols = new LinkedHashMap<>();
-        final Set<TypeRelationFact> relations = new LinkedHashSet<>();
+        // Resource resolution follows source identity even when javac contexts finish in a different order.
+        final Map<String, SymbolFact> symbols = new TreeMap<>();
+        final Set<TypeRelationFact> relations = new TreeSet<>(
+                Comparator.comparing(TypeRelationFact::sourceType, Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(TypeRelationFact::targetType, Comparator.nullsFirst(Comparator.naturalOrder()))
+                        .thenComparing(TypeRelationFact::relation));
         final Map<String, BeanRefTarget> beans = new LinkedHashMap<>();
         final Set<String> ambiguousBeans = new HashSet<>();
 
@@ -514,8 +500,6 @@ public final class AnalysisSession implements AutoCloseable {
                             + symbol.sourceFile()
                             + "\n"
                             + symbol.symbolId();
-            // Keep the same last-observation order as the previous snapshot catalogue.
-            symbols.remove(key);
             symbols.put(key, symbol);
         }
 

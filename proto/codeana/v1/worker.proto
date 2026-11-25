@@ -10,7 +10,7 @@ message PythonBuildContext { string python_version = 1; string platform = 2; str
 message TypeScriptBuildContext { string compiler_version = 1; string upstream_commit = 2; string adapter = 3; }
 message BuildContext {
  string unit = 1; repeated string modules = 2; reserved 3, 4;
- string producer = 5; repeated string capabilities = 6; AnalysisBudgetReceipt analysis_usage = 7;
+ string producer = 5; repeated string capabilities = 6; reserved 7;
  repeated string worlds = 8; string semantic_digest = 9;
  oneof details {
   JavaBuildContext java = 10;
@@ -21,7 +21,7 @@ message BuildContext {
  repeated string source_languages = 14;
 }
 message BuildAdvice { repeated string missing = 1; string cwd = 2; repeated string argv = 3; string purpose = 4; repeated string expected = 5; string impact = 6; string retry = 7; string capture = 8; string module = 9; string world = 10; }
-message Hello { uint32 protocol = 1; uint32 fact_ir = 2; string producer = 3; AnalysisBudgetGrant analysis_grant = 4; optional uint64 deadline_ms = 5; AnalysisBudgetReceipt analysis_usage = 6; }
+message Hello { uint32 protocol = 1; uint32 fact_ir = 2; string producer = 3; reserved 4; optional uint64 deadline_ms = 5; reserved 6; }
 message JavaSource { SourceUnit unit = 1; string input = 2; bool publish = 3; }
 message JavaContext {
  string id = 1; string module = 2; string world = 3; string scope = 4;
@@ -29,14 +29,13 @@ message JavaContext {
  string lombok = 8; bool spring = 9; bool spring_xml = 10; bool sofa = 11; repeated JavaSource resources = 12; bool lombok_strict = 13;
  repeated uint32 source_indices = 14; repeated uint32 publish_indices = 15;
  repeated uint32 classpath_indices = 16; repeated uint32 resource_indices = 17;
- uint32 model_record_limit = 18;
- uint64 model_archive_bytes = 19;
+ reserved 18, 19;
  bool prerequisite = 20;
  repeated string dependency_modules = 21;
  repeated string source_roots = 22;
  repeated string external_exclude_patterns = 23;
  bool external_policy_configured = 24;
- uint64 model_decode_bytes = 25;
+ reserved 25;
 }
 enum JavaDependencyMode { RESOLVED = 0; SOURCE_ONLY_REQUESTED = 1; SOURCE_ONLY_FALLBACK = 2; }
 message MavenDependencyFailure {
@@ -51,22 +50,15 @@ message JavaConfig {
  repeated JavaSource input_table = 11; repeated string classpath_table = 12; bool compact_inputs = 13;
  uint32 compiler_timeout_seconds = 14;
  uint64 native_heap_bytes = 15;
- uint64 result_bytes = 16;
- uint32 fact_limit = 17;
+ reserved 16, 17;
  JavaDependencyMode dependency_mode = 18;
  MavenDependencyFailure dependency_failure = 19;
  uint32 target_java = 20;
  string actual_java_version = 21; repeated string toolchain_aliases = 22;
 }
-message RustConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; uint64 result_bytes = 4; uint64 fact_limit = 5; }
-message PythonConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; uint64 result_bytes = 4; uint64 fact_limit = 5; uint64 scratch_bytes = 6; }
-message TypeScriptConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; uint64 result_bytes = 4; uint64 fact_limit = 5; uint64 scratch_bytes = 6; }
-// Protocol 22 analysis budget contract. Grants are reservations, usage is cumulative.
-message AnalysisBudgetLimits { uint64 max_work = 1; uint64 max_nodes = 2; uint64 max_payload_bytes = 3; uint32 max_depth = 4; }
-message AnalysisBudgetGrant { string id = 1; string language = 2; AnalysisBudgetLimits limits = 3; }
-message AnalysisBudgetFailure { string code = 1; string resource = 2; uint64 limit = 3; uint64 used = 4; uint64 requested = 5; }
-message AnalysisBudgetUsage { uint64 work = 1; uint64 nodes = 2; uint64 payload_bytes = 3; uint32 max_depth = 4; AnalysisBudgetFailure failure = 5; }
-message AnalysisBudgetReceipt { string grant_id = 1; AnalysisBudgetUsage usage = 2; string phase = 3; optional bool usage_known = 4; }
+message RustConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; reserved 4, 5; }
+message PythonConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; reserved 4, 5, 6; }
+message TypeScriptConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; reserved 4, 5, 6; }
 message Discover {
  Manifest manifest = 1;
  oneof config {
@@ -75,21 +67,21 @@ message Discover {
   PythonConfig python = 4;
   TypeScriptConfig typescript = 7;
  }
- AnalysisBudgetGrant analysis_grant = 5;
+ reserved 5;
  optional uint64 deadline_ms = 6;
  string unit = 8;
  repeated string source_languages = 9;
 }
-message Analyze { Manifest manifest = 1; string profile = 2; string baseline = 3; bool full = 4; reserved 5; bytes baseline_summary_json = 6; AnalysisBudgetGrant analysis_grant = 7; optional uint64 deadline_ms = 8; }
+message Analyze { Manifest manifest = 1; string profile = 2; string baseline = 3; bool full = 4; reserved 5; bytes baseline_summary_json = 6; reserved 7; optional uint64 deadline_ms = 8; }
 // Protocol 19: Begin/Chunk are provisional. Only a verified End permits candidate finalization.
 message Begin { string mode = 1; string baseline = 2; string manifest = 3; string profile = 4; string producer = 5; repeated Owner replacements = 6; }
 message Chunk { uint64 seq = 1; reserved 2; repeated codeana.graph.v1.Row rows = 3; }
-message End { uint64 chunks = 1; uint64 count = 2; string checksum = 3; AnalysisBudgetReceipt analysis_usage = 4; }
-message Replan { string reason = 1; AnalysisBudgetReceipt analysis_usage = 2; }
+message End { uint64 chunks = 1; uint64 count = 2; string checksum = 3; reserved 4; }
+message Replan { string reason = 1; reserved 2; }
 message Reuse {}
-message Reused { AnalysisBudgetReceipt analysis_usage = 1; }
+message Reused { reserved 1; }
 message Cancel {}
 message Ack { string revision = 1; }
 message Acked { string revision = 1; }
-message Failure { string code = 1; string message = 2; AnalysisBudgetReceipt analysis_usage = 3; }
+message Failure { string code = 1; string message = 2; reserved 3; }
 message Envelope { reserved 14, 15; string attempt = 1; oneof body { Hello hello = 2; Discover discover = 3; BuildContext context = 4; Analyze analyze = 5; Begin begin = 6; Chunk chunk = 7; End end = 8; Replan replan = 9; Cancel cancel = 10; Ack ack = 11; Failure failure = 12; BuildAdvice advice = 13; Acked acked = 16; Reuse reuse = 17; Reused reused = 18; } }

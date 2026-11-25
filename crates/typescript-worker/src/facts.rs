@@ -6,7 +6,7 @@ use anyhow::{Context, Result, ensure};
 use codeana_contracts::typescript::admit_fact;
 use codeana_contracts::{graph::Row, graph_delivery::OutputLimits, protobuf::typescript::v1 as p};
 use codeana_graph_io::archive::{Builder, GraphArchive, RECORD_LIMIT};
-use codeana_model::{AnalysisContext, DomainError};
+use codeana_model::DomainError;
 use prost::Message;
 use sha2::{Digest, Sha256};
 use std::{
@@ -23,9 +23,6 @@ pub struct Input<'a> {
     pub publication_root: &'a str,
     pub profile: &'a str,
     pub compiler_version: &'a str,
-    pub limits: OutputLimits,
-    pub scratch_bytes: u64,
-    pub budget: &'a AnalysisContext,
 }
 
 impl Input<'_> {
@@ -38,14 +35,9 @@ impl Input<'_> {
         check()?;
         ensure!(d.path == "facts.rows", "TYPESCRIPT_FACT_PATH");
         ensure!(
-            d.bytes >= 4
-                && d.bytes <= self.scratch_bytes
-                && d.count <= self.limits.facts
-                && d.count <= (d.bytes - 4) / 5,
+            d.bytes >= 4 && d.count <= (d.bytes - 4) / 5,
             "TYPESCRIPT_FACT_DESCRIPTOR"
         );
-        let budget = self.budget;
-        budget.charge(1, 1, 8192)?;
         let file = codeana_graph_io::reader::open_owned_file(self.root, &self.root.join(&d.path))?;
         ensure!(file.metadata()?.len() == d.bytes, "TYPESCRIPT_FACT_SIZE");
         let mut file = BufReader::new(file);
@@ -57,22 +49,15 @@ impl Input<'_> {
         let mut remaining = d.bytes - 4;
         let mut bytes = Vec::new();
         let mut projection = projection::Projection::new(&self)?;
-        let mut row_count = 0;
-        let mut row_bytes: u64 = 4;
         let mut emit = |row: Row| {
             check()?;
-            let size = row.encoded_len();
             ensure!(
-                size <= RECORD_LIMIT
-                    && row_count < self.limits.facts
-                    && (size as u64 + 4) <= self.limits.bytes.saturating_sub(row_bytes),
+                row.encoded_len() <= RECORD_LIMIT,
                 DomainError::adapter(
                     "TYPESCRIPT_OUTPUT_LIMIT".into(),
-                    "graph output limit".to_owned()
+                    "graph record length".to_owned()
                 )
             );
-            row_count += 1;
-            row_bytes += size as u64 + 4;
             push(row)
         };
         projection.providers(&mut emit)?;
@@ -82,12 +67,11 @@ impl Input<'_> {
             file.read_exact(&mut prefix)?;
             let size = u32::from_be_bytes(prefix) as usize;
             ensure!(
-                remaining >= 4 && size > 0 && size as u64 <= remaining - 4,
+                remaining >= 4 && size > 0 && size <= RECORD_LIMIT && size as u64 <= remaining - 4,
                 "TYPESCRIPT_FACT_FRAME_SIZE"
             );
             remaining -= size as u64 + 4;
             if size > bytes.capacity() {
-                budget.charge(1, 0, (size - bytes.capacity()) as u64)?;
                 bytes.clear();
                 bytes.try_reserve_exact(size)?;
             }
@@ -95,10 +79,7 @@ impl Input<'_> {
             file.read_exact(&mut bytes)?;
             digest.update(prefix);
             digest.update(&bytes);
-            // Meter protobuf objects before decoding, including repeated empty fields.
-            budget.charge(1 + size as u64 / 64, 0, 0)?;
-            let fields = admit_fact(&bytes)?;
-            budget.charge(fields + 1, fields + 1, size as u64 + fields * 64)?;
+            admit_fact(&bytes)?;
             let fact = p::Fact::decode(bytes.as_slice())?;
             projection.record(fact.record.context("TYPESCRIPT_FACT_REQUIRED")?, &mut emit)?;
         }
@@ -115,10 +96,10 @@ impl Input<'_> {
         projection.finish(&mut emit)
     }
 
-    pub fn archive(self) -> Result<GraphArchive> {
-        let budget = self.budget;
-        let mut writer = Builder::new(Some(self.root), self.limits.bytes, self.limits.facts)?;
-        self.emit(&|| Ok(budget.checkpoint()?), |row| writer.push(&row))?;
+    pub fn archive(self, check: &dyn Fn() -> Result<()>) -> Result<GraphArchive> {
+        let limits = OutputLimits::UNBOUNDED;
+        let mut writer = Builder::new(Some(self.root), limits.bytes, limits.facts)?;
+        self.emit(check, |row| writer.push(&row))?;
         writer.seal()
     }
 }
@@ -180,7 +161,6 @@ mod tests {
                 content: "😀".as_bytes().to_vec(),
             }],
         };
-        let budget = AnalysisContext::new(Default::default(), None)?;
         let mut emitted = 0;
         assert!(
             Input {
@@ -190,9 +170,6 @@ mod tests {
                 publication_root: "/src",
                 profile: "fixture",
                 compiler_version: "fixture",
-                limits: OutputLimits::default(),
-                scratch_bytes: 1 << 20,
-                budget: &budget,
             }
             .emit(&|| Ok(()), |_| {
                 emitted += 1;

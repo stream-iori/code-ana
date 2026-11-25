@@ -99,11 +99,7 @@ pub fn records(
     baseline: Option<&[SourceState]>,
 ) -> Result<Records> {
     let prepared = prepare(config, analysis, baseline);
-    let mut out = Builder::new(
-        Some(&config.scratch),
-        config.result_bytes,
-        config.fact_limit,
-    )?;
+    let mut out = Builder::new(Some(&config.scratch), u64::MAX, u64::MAX)?;
     emit(config, analysis, &prepared, |row| out.push(&row))?;
     Ok(Records {
         archive: out.seal()?,

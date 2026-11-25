@@ -1,6 +1,4 @@
 //! Storage- and transport-independent analysis facts and product contracts.
-mod analysis_grants;
-pub use analysis_grants::*;
 mod analysis_allocation;
 pub use analysis_allocation::*;
 mod analysis_identity;
@@ -53,8 +51,8 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const VERSION: u32 = 7;
 pub const GRAPH_SCHEMA_VERSION: u32 = 37;
 pub const GRAPH_SEMANTICS_VERSION: u32 = 29;
-pub const WORKER_PROTOCOL_VERSION: u32 = 25;
-pub const JAVA_ANALYSIS_VERSION: u32 = 14;
+pub const WORKER_PROTOCOL_VERSION: u32 = 26;
+pub const JAVA_ANALYSIS_VERSION: u32 = 15;
 pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (8, "compiler-bridge.jar"),
     (17, "compiler-bridge17.jar"),
@@ -75,8 +73,6 @@ pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024 * 1024;
 pub const MAX_FACTS: usize = 100_000;
 /// Explicit disk budgets for large Java tasks; control frames and defaults stay bounded separately.
-pub const MAX_JAVA_RESULT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-pub const MAX_JAVA_SCRATCH_BYTES: u64 = 32 * 1024 * 1024 * 1024;
 /// Explicit task deadline ceiling; compiler contexts keep their own smaller limit.
 pub const MAX_TASK_DEADLINE_SECONDS: u64 = 24 * 60 * 60;
 pub fn hash(bytes: impl AsRef<[u8]>) -> String {

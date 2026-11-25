@@ -57,6 +57,29 @@ class ModeledPolyArgumentTest {
     }
 
     @Test
+    void formalLookupTraversesCyclicOwnersOnceAndStillFindsAReachableFormal() {
+        var graph = new JavaTypes(List.of(
+                new JavaType(JavaType.Kind.DECLARED, "First", "First", 1, List.of(),
+                        List.of(), -1, -1, List.of(), -1, List.of()),
+                new JavaType(JavaType.Kind.DECLARED, "Second", "Second", 0, List.of(2),
+                        List.of(), -1, -1, List.of(), -1, List.of()),
+                new JavaType(JavaType.Kind.TYPEVAR, "T", "", -1, List.of(),
+                        List.of(), -1, -1, List.of(), -1, List.of()),
+                new JavaType(JavaType.Kind.TYPEVAR, "U", "", -1, List.of(),
+                        List.of(), -1, -1, List.of(), -1, List.of())));
+        var context = new JavaAnalysisContext("fixture", SourceScope.MAIN,
+                List.of(), Set.of(), List.of(), "");
+        try (var model = new JavaModel(context)) {
+            var inference = new JavaModeledCallRecovery(model, null).modeledInference;
+            var type = new JavaModeledCallRecovery.Use(graph, 0);
+            assertFalse(inference.containsFormal(type,
+                    List.of(new JavaModeledCallRecovery.Formal(graph, 3)), 0));
+            assertTrue(inference.containsFormal(type,
+                    List.of(new JavaModeledCallRecovery.Formal(graph, 2)), 0));
+        }
+    }
+
+    @Test
     void arrayComponentsAndWildcardBoundsUseStructuralMatching() {
         var context = new JavaAnalysisContext("fixture", SourceScope.MAIN,
                 List.of(), Set.of(), List.of(), "");

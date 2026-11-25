@@ -25,7 +25,6 @@ record AnalysisRequest(
         String dependencyMode,
         DependencyFailure dependencyFailure,
         List<ContextInput> contexts,
-        AnalysisLimits limits,
         BaselineDescriptor.Input baseline) {
     record DependencyFailure(String module, String pom, String coordinate, String reason) {
         static DependencyFailure parse(Object raw) {
@@ -142,7 +141,6 @@ record AnalysisRequest(
                 Objects.toString(raw.get("dependency_mode"), "resolved"),
                 DependencyFailure.parse(raw.get("dependency_failure")),
                 List.copyOf(contexts),
-                new AnalysisLimits(raw),
                 new BaselineDescriptor.Input(raw.get("baseline_summary"), diagnostic));
     }
 }

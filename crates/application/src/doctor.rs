@@ -30,9 +30,6 @@ struct DoctorRecord<'a> {
     java_sdk_error: Option<String>,
     java_toolchain: Option<java::ToolchainEvidence>,
     java_toolchain_error: Option<String>,
-    worker_memory_enforcement: &'a str,
-    worker_memory_cap_bytes: u64,
-    rust_worker_memory_bytes: Option<u64>,
     python_worker: serde_json::Value,
     typescript_worker: serde_json::Value,
     preparation: Option<PreparationReadiness<'a>>,
@@ -224,9 +221,9 @@ impl DoctorService {
                         "minimum_adapter_revision": typescript::ADAPTER_REVISION,
                         "javascript_enabled": effective.config.languages.javascript.as_ref().is_some_and(|l| l.enabled == Some(true)),
                         "typescript_enabled": effective.config.languages.typescript.as_ref().is_some_and(|l| l.enabled == Some(true)),
-                        "result_bytes": effective.config.resources.index.typescript_result_bytes.unwrap_or(MAX_RESULT as u64),
-                        "fact_limit": effective.config.resources.index.typescript_fact_limit.unwrap_or(MAX_FACTS as u64),
-                        "scratch_bytes": effective.config.resources.index.typescript_scratch_bytes.unwrap_or(512 << 20),
+
+
+
                     })
                 },
                 java_adapter: if self.workers.is_mock() {
@@ -253,26 +250,10 @@ impl DoctorService {
                     "enabled": effective.config.languages.python.as_ref().is_some_and(|p| p.enabled == Some(true)),
                     "inputs_manifest": effective.config.languages.python.as_ref().and_then(|p| p.discovery.inputs_manifest.as_ref()),
                     "readiness": "requires_index_validation",
-                    "result_bytes": effective.config.resources.index.python_result_bytes.unwrap_or(MAX_RESULT as u64),
-                    "fact_limit": effective.config.resources.index.python_fact_limit.unwrap_or(MAX_FACTS as u64),
-                    "scratch_bytes": effective.config.resources.index.python_scratch_bytes.unwrap_or(512 << 20),
+
+
+
                 }),
-                worker_memory_enforcement: "process_group_rss_sample_100ms",
-                worker_memory_cap_bytes: self.workers.memory_cap(),
-                rust_worker_memory_bytes: effective
-                    .config
-                    .languages
-                    .rust
-                    .as_ref()
-                    .filter(|l| l.enabled == Some(true))
-                    .map(|_| {
-                        effective
-                            .config
-                            .resources
-                            .index
-                            .worker_memory_bytes
-                            .unwrap_or(codeana_model::rust::DEFAULT_WORKER_MEMORY)
-                    }),
             })?],
             evidence: Evidence::complete(),
             ..Default::default()

@@ -102,8 +102,7 @@ final class JavacBatchProtocol {
                     || task.attemptId() != attempt
                     || task.laneId() != lane) throw invalid("task identity mismatch");
             long length = in.readLong();
-            if (length < 0 || length > JavacProtocol.MAX_RESPONSE_BYTES - 1024)
-                throw invalid("result exceeds task budget");
+            if (length <= 0) throw invalid("invalid result file length");
             byte[] checksum = new byte[32];
             in.readFully(checksum);
             long pid = in.readLong();

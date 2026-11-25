@@ -10,11 +10,10 @@ import (
 	"time"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
-	w "github.com/microsoft/typescript-go/codeana/workerpb"
 	"google.golang.org/protobuf/proto"
 )
 
-func preparationFixture(t *testing.T) (*pb.Prepare, *Meter) {
+func preparationFixture(t *testing.T) (*pb.Prepare, *Execution) {
 	t.Helper()
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
@@ -31,16 +30,13 @@ func preparationFixture(t *testing.T) (*pb.Prepare, *Meter) {
 		}
 	}
 	request := &pb.Prepare{Unit: "prepare-fixture", ProjectRoot: root, ConfigPath: root + "/tsconfig.json", PublishLanguages: []pb.SourceLanguage{pb.SourceLanguage_TYPESCRIPT}, AllowedRoots: []string{"/"}, Module: "fixture", Scope: "MAIN", World: "main", Scratch: t.TempDir(), InventoryBytes: 8 << 20, FileLimit: 1000, ScratchBytes: 8 << 20, CaseSensitive: boolPointer(true)}
-	meter, err := NewMeter(context.Background(), &w.AnalysisBudgetGrant{Id: "prepare", Language: "typescript", Limits: &w.AnalysisBudgetLimits{MaxWork: 10_000_000, MaxNodes: 10_000_000, MaxPayloadBytes: 1 << 30, MaxDepth: 256}}, &w.AnalysisBudgetUsage{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return request, meter
+	execution := &Execution{ctx: context.Background()}
+	return request, execution
 }
 
 func TestActualCompilerPreparationReplaysAfterLiveInputsAreDeleted(t *testing.T) {
-	request, meter := preparationFixture(t)
-	project, err := DiscoverProject(context.Background(), request, meter)
+	request, execution := preparationFixture(t)
+	project, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +54,7 @@ func TestActualCompilerPreparationReplaysAfterLiveInputsAreDeleted(t *testing.T)
 			t.Fatal(err)
 		}
 	}
-	program, err := OpenProgram(project, meter)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,19 +74,19 @@ func TestActualCompilerPreparationReplaysAfterLiveInputsAreDeleted(t *testing.T)
 }
 
 func TestPreparationInventoryIsDeterministicAndCarriesOnlyIdentities(t *testing.T) {
-	request, meter := preparationFixture(t)
-	first, err := DiscoverProject(context.Background(), request, meter)
+	request, execution := preparationFixture(t)
+	first, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := DiscoverProject(context.Background(), request, meter)
+	second, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !proto.Equal(first, second) {
 		t.Fatal("identical preparation changed observations")
 	}
-	archive, err := sealInventory(request, first, meter)
+	archive, err := sealInventory(request, first, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -105,15 +101,15 @@ func TestPreparationInventoryIsDeterministicAndCarriesOnlyIdentities(t *testing.
 	if len(inventory.Files) != 3 || archive.Count != 3 || archive.Bytes != uint64(len(data)) || !proto.Equal(inventory.Context, first.Context) {
 		t.Fatal("wrong sealed inventory")
 	}
-	if _, err := sealInventory(request, first, meter); err == nil {
+	if _, err := sealInventory(request, first, execution); err == nil {
 		t.Fatal("existing inventory overwritten")
 	}
 }
 
 func TestPreparationRootsLinksAndQuotaAreEnforcedBeforeReading(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	request.AllowedRoots = []string{request.ProjectRoot}
-	observed, err := NewObservedFS(request, meter)
+	observed, err := NewObservedFS(request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +120,7 @@ func TestPreparationRootsLinksAndQuotaAreEnforcedBeforeReading(t *testing.T) {
 	if err := os.Symlink(outside, request.ProjectRoot+"/escape"); err != nil {
 		t.Fatal(err)
 	}
-	observed, err = NewObservedFS(request, meter)
+	observed, err = NewObservedFS(request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +128,7 @@ func TestPreparationRootsLinksAndQuotaAreEnforcedBeforeReading(t *testing.T) {
 		t.Fatal("symlink escape accepted")
 	}
 	request.InventoryBytes = 8
-	observed, err = NewObservedFS(request, meter)
+	observed, err = NewObservedFS(request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +138,8 @@ func TestPreparationRootsLinksAndQuotaAreEnforcedBeforeReading(t *testing.T) {
 }
 
 func TestPrepareOperationRunsThroughProductionExecute(t *testing.T) {
-	request, meter := preparationFixture(t)
-	wire := &pb.Request{Version: RequestVersion, RequestId: "prepare/1", ExpectedRuntime: RuntimeIdentity(), Grant: meter.grant, Seed: &w.AnalysisBudgetUsage{}, DeadlineMs: new(uint64), Operation: &pb.Request_Prepare{Prepare: request}}
+	request, _ := preparationFixture(t)
+	wire := &pb.Request{Version: RequestVersion, RequestId: "prepare/1", ExpectedRuntime: RuntimeIdentity(), DeadlineMs: new(uint64), Operation: &pb.Request_Prepare{Prepare: request}}
 	data, err := proto.Marshal(wire)
 	if err != nil {
 		t.Fatal(err)
@@ -153,7 +149,7 @@ func TestPrepareOperationRunsThroughProductionExecute(t *testing.T) {
 	if err := proto.Unmarshal(completion.Bytes, &result); err != nil {
 		t.Fatal(err)
 	}
-	if completion.State != CompleteState || result.GetPrepared() == nil || result.Receipt == nil || !result.Receipt.GetUsageKnown() {
+	if completion.State != CompleteState || result.GetPrepared() == nil {
 		t.Fatal(completion.State, &result)
 	}
 }
@@ -175,7 +171,7 @@ func TestIncompleteDirectoryPresenceCannotCertifyMissingChildren(t *testing.T) {
 }
 
 func TestPreparationWitnessesAncestorAbsenceButRejectsPositiveGlobalInputs(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	outer, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +192,7 @@ func TestPreparationWitnessesAncestorAbsenceButRejectsPositiveGlobalInputs(t *te
 	request.ProjectRoot = child
 	request.ConfigPath = filepath.Join(child, "tsconfig.json")
 	request.AllowedRoots = []string{child}
-	project, err := DiscoverProject(context.Background(), request, meter)
+	project, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -212,7 +208,7 @@ func TestPreparationWitnessesAncestorAbsenceButRejectsPositiveGlobalInputs(t *te
 	if err := os.WriteFile(filepath.Join(outer, "package.json"), []byte(`{"type":"module"}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	observed, err := NewObservedFS(request, meter)
+	observed, err := NewObservedFS(request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +218,7 @@ func TestPreparationWitnessesAncestorAbsenceButRejectsPositiveGlobalInputs(t *te
 	if err := os.Mkdir(filepath.Join(outer, "node_modules"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	observed, err = NewObservedFS(request, meter)
+	observed, err = NewObservedFS(request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -232,7 +228,7 @@ func TestPreparationWitnessesAncestorAbsenceButRejectsPositiveGlobalInputs(t *te
 }
 
 func TestProductStateIsOutsideTheCompilerViewAndNewGenerationsDoNotInvalidateInputs(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	request.AllowedRoots = []string{request.ProjectRoot}
 	state := filepath.Join(request.ProjectRoot, ".code-ana")
 	if err := os.Mkdir(state, 0700); err != nil {
@@ -244,7 +240,7 @@ func TestProductStateIsOutsideTheCompilerViewAndNewGenerationsDoNotInvalidateInp
 	if err := os.WriteFile(request.ConfigPath, []byte(`{"compilerOptions":{"noLib":true,"module":"ESNext","moduleResolution":"bundler"},"include":["**/*.ts"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	first, err := DiscoverProject(context.Background(), request, meter)
+	first, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -256,17 +252,17 @@ func TestProductStateIsOutsideTheCompilerViewAndNewGenerationsDoNotInvalidateInp
 	if err := os.Mkdir(filepath.Join(state, "generation-next"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	second, err := DiscoverProject(context.Background(), request, meter)
+	second, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if !proto.Equal(first, second) {
 		t.Fatal("generation-only state invalidated semantic input")
 	}
-	if _, err := OpenProgram(first, meter); err != nil {
+	if _, err := OpenProgram(first, execution); err != nil {
 		t.Fatal(err)
 	}
-	observed, err := NewObservedFS(request, meter)
+	observed, err := NewObservedFS(request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -298,7 +294,7 @@ func TestResolutionClosureUsesCompilerOptionsAndReplaysWithoutLiveFiles(t *testi
 
 	for _, test := range cases {
 		t.Run(test.Name, func(t *testing.T) {
-			request, meter := preparationFixture(t)
+			request, execution := preparationFixture(t)
 			request.AllowedRoots = []string{request.ProjectRoot}
 			for name, text := range test.Files {
 				destination := filepath.Join(request.ProjectRoot, name)
@@ -314,11 +310,11 @@ func TestResolutionClosureUsesCompilerOptionsAndReplaysWithoutLiveFiles(t *testi
 					t.Fatal(err)
 				}
 			}
-			project, err := DiscoverProject(context.Background(), request, meter)
+			project, err := DiscoverProject(context.Background(), request, execution)
 			if err != nil {
 				t.Fatal(err)
 			}
-			repeated, err := DiscoverProject(context.Background(), request, meter)
+			repeated, err := DiscoverProject(context.Background(), request, execution)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -355,7 +351,7 @@ func TestResolutionClosureUsesCompilerOptionsAndReplaysWithoutLiveFiles(t *testi
 					t.Fatal(err)
 				}
 			}
-			program, err := OpenProgram(project, meter)
+			program, err := OpenProgram(project, execution)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -377,7 +373,7 @@ func TestResolutionClosureUsesCompilerOptionsAndReplaysWithoutLiveFiles(t *testi
 }
 
 func TestMissingReferencedDeclarationsStayMissingAndFrozen(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	request.AllowedRoots = []string{request.ProjectRoot}
 	for name, text := range map[string]string{
 		"tsconfig.json":      `{"compilerOptions":{"noLib":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["entry.ts"],"references":[{"path":"./lib"}]}`,
@@ -393,7 +389,7 @@ func TestMissingReferencedDeclarationsStayMissingAndFrozen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	project, err := DiscoverProject(context.Background(), request, meter)
+	project, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -419,7 +415,7 @@ func TestMissingReferencedDeclarationsStayMissingAndFrozen(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	program, err := OpenProgram(project, meter)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -437,13 +433,13 @@ func TestMissingReferencedDeclarationsStayMissingAndFrozen(t *testing.T) {
 		t.Fatal("unresolved call sites lost", calls)
 	}
 	project.Context.References = nil
-	if _, err := OpenProgram(project, meter); err == nil {
+	if _, err := OpenProgram(project, execution); err == nil {
 		t.Fatal("forged reference identity accepted")
 	}
 }
 
 func TestCaseInsensitivePreparationRecordsPhysicalFileAndLinkSpelling(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	request.AllowedRoots = []string{request.ProjectRoot}
 	actual := filepath.Join(request.ProjectRoot, "Actual.ts")
 	if err := os.WriteFile(actual, []byte(`export function greet(value: number) {return value+1;}`), 0600); err != nil {
@@ -462,7 +458,7 @@ func TestCaseInsensitivePreparationRecordsPhysicalFileAndLinkSpelling(t *testing
 	if err := os.WriteFile(request.ConfigPath, []byte(`{"compilerOptions":{"noLib":true,"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["entry.ts"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	project, err := DiscoverProject(context.Background(), request, meter)
+	project, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +482,7 @@ func TestCaseInsensitivePreparationRecordsPhysicalFileAndLinkSpelling(t *testing
 			t.Fatal(err)
 		}
 	}
-	program, err := OpenProgram(project, meter)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -506,7 +502,7 @@ func TestCaseInsensitivePreparationRecordsPhysicalFileAndLinkSpelling(t *testing
 }
 
 func TestRootlessSolutionKeepsReferenceControlsWithoutPublishingSources(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	leaf := filepath.Join(request.ProjectRoot, "leaf")
 	if err := os.Mkdir(leaf, 0700); err != nil {
 		t.Fatal(err)
@@ -520,7 +516,7 @@ func TestRootlessSolutionKeepsReferenceControlsWithoutPublishingSources(t *testi
 			t.Fatal(err)
 		}
 	}
-	project, err := DiscoverProject(context.Background(), request, meter)
+	project, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,7 +536,7 @@ func TestRootlessSolutionKeepsReferenceControlsWithoutPublishingSources(t *testi
 	if !controls[request.ConfigPath] || !controls[filepath.Join(leaf, "tsconfig.json")] {
 		t.Fatal("solution/reference controls missing", controls)
 	}
-	program, err := OpenProgram(project, meter)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -550,7 +546,7 @@ func TestRootlessSolutionKeepsReferenceControlsWithoutPublishingSources(t *testi
 }
 
 func TestNestedProgramsCannotObserveAncestorIndexerState(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	parent := request.ProjectRoot
 	request.ProjectRoot = filepath.Join(parent, "nested")
 	if err := os.Mkdir(request.ProjectRoot, 0700); err != nil {
@@ -565,7 +561,7 @@ func TestNestedProgramsCannotObserveAncestorIndexerState(t *testing.T) {
 		t.Fatal(err)
 	}
 	request.AllowedRoots = []string{parent}
-	observed, err := NewObservedFS(request, meter)
+	observed, err := NewObservedFS(request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}

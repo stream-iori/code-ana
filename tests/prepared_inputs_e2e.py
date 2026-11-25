@@ -101,10 +101,6 @@ class PreparedInputs(PreparedHarness):
             self.assertEqual(db.execute('SELECT count(*) FROM nodes').fetchone()[0], 0)
         report = self.cli('report', removed['report'])[0][0]
         self.assertEqual(report['contexts'], [])
-        slots = report['analysis_resources']['coordinator']['languages']
-        self.assertEqual([s['allocation']['language'] for s in slots], ['python'])
-        self.assertEqual(len(slots[0]['workers']), 3)
-        self.assertTrue(all(w['state']=='complete' and w['usage']['work']==0 for w in slots[0]['workers']))
 
     def test_native_unit_views_and_old_catalog_rejection(self):
         import tomllib
@@ -186,14 +182,10 @@ class PreparedInputs(PreparedHarness):
         self.assertNotEqual(catalog_before, self.catalog())
         self.assertNotEqual(first['revision'], second['revision'])
         self.assertEqual(self.cli('search-comments', '准备库存文档', '--strict')[0], before)
-        report = self.cli('report', second['report'])[0][0]
-        self.assertTrue(all(w['phase']=='reused' for slot in report['analysis_resources']['coordinator']['languages'] for w in slot['workers']))
         (self.project/'app-a/main_a.py').write_text((self.project/'app-a/main_a.py').read_text()+'\n# changed source\n')
         self.cli('index', code=1, timeout=120)
         self.assertEqual(self.cli('overview')[1]['revision'], second['revision'])
         _, third = self.cli('index', '--prepare', timeout=120)
-        report = self.cli('report', third['report'])[0][0]
-        self.assertTrue(any(w['phase']!='reused' for slot in report['analysis_resources']['coordinator']['languages'] for w in slot['workers']))
 
     def test_python_isolation_explicit_dependency_reuse_and_global_report(self):
         self.add_python_comment_inputs()
@@ -227,7 +219,7 @@ class PreparedInputs(PreparedHarness):
         self.assertEqual(second['publication'], 'unchanged')
         self.assertEqual(second['revision'], first)
         report = self.cli('report', result['report'])[0][0]
-        self.assertEqual(report['schema_version'], 5)
+        self.assertEqual(report['schema_version'], 6)
         self.assertEqual(report['diagnostics'], [])
         self.assertEqual({c['unit'] for c in report['contexts']}, {'app-a','app-b','common'})
         self.assertTrue(all(c['details']['backend']=='python' and c['source_languages']==['python'] and c['semantic_digest'] for c in report['contexts']))
@@ -245,8 +237,6 @@ class PreparedInputs(PreparedHarness):
         (self.project/'app-b/pyproject.toml').unlink()
         self.config = '''schema_version=1
 kind="project"
-[resources.index]
-worker_memory_bytes=1073741824
 [languages.python]
 enabled=true
 [inputs]
@@ -369,8 +359,6 @@ source_roots=[{path=".",scope="MAIN"}]
         self.assertEqual(failed['code'], 'TARGET_JDK_REQUIRED')
         self.assertEqual(failed['publication'], 'retained')
         self.assertEqual(self.cli('overview')[1]['revision'], initial['revision'])
-        report = self.cli('report', failed['report'])[0][0]
-        java = next(slot for slot in report['analysis_resources']['coordinator']['languages'] if slot['allocation']['language']=='java')
         self.assertEqual(len(java['workers']), 2)
         self.assertTrue(any(w.get('phase')=='discover' and w['usage']['work'] > 0 for w in java['workers']))
         pid = json.loads((self.home/'endpoint.json').read_text())['pid']
@@ -409,7 +397,6 @@ source_roots=[{path=".",scope="MAIN"}]
         report = self.cli('report', repeated['report'])[0][0]
         java = [c for c in report['contexts'] if c['details']['backend']=='java']
         self.assertEqual({c['unit'] for c in java}, {'first','second'})
-        self.assertTrue(all(w['phase']=='reused' for slot in report['analysis_resources']['coordinator']['languages'] for w in slot['workers']))
         original = {u['unit']:u for u in self.ownership(repeated['revision'])['units']}
         self.assertTrue(original['second']['sources'])
         # Removing one instance must keep the shared physical source in the other.
@@ -419,11 +406,6 @@ source_roots=[{path=".",scope="MAIN"}]
         owners = self.ownership(removed['revision'])['units']
         self.assertNotIn('second', {u['unit'] for u in owners})
         self.assert_reclaimed(repeated['revision'])
-        report = self.cli('report', removed['report'])[0][0]
-        java_slot = next(slot for slot in report['analysis_resources']['coordinator']['languages'] if slot['allocation']['language']=='java')
-        deleted = next(w for w in java_slot['workers'] if w['grant']['id'].endswith('/instance/second'))
-        self.assertEqual(deleted['state'], 'complete')
-        self.assertEqual(deleted['usage']['work'], 0)
         with self.db(removed['revision']) as db:
             self.assertEqual({r[0] for r in db.execute("SELECT DISTINCT module FROM nodes WHERE source_file='java-shared/src/main/java/Shared.java'")}, {'first'})
 
@@ -431,8 +413,6 @@ source_roots=[{path=".",scope="MAIN"}]
     def test_meta_annotations_do_not_cross_independent_java_contexts(self):
         self.config = '''schema_version=1
 kind="project"
-[resources.index]
-worker_memory_bytes=3221225472
 [languages.java]
 enabled=true
 [languages.java.analysis]
@@ -468,15 +448,9 @@ vm_classpath=true
         check(first, 'LeftMarker')
         repeated = self.cli('index', '--prepare', timeout=180)[1]
         check(repeated['revision'], 'LeftMarker')
-        report = self.cli('report', repeated['report'])[0][0]
-        self.assertTrue(all(w['phase']=='reused' for slot in report['analysis_resources']['coordinator']['languages'] for w in slot['workers']))
         sources['java-left'].write_text(source('ChangedMarker'))
         changed_result = self.cli('index', '--prepare', timeout=180)[1]
         changed = changed_result['revision']
-        changed_report = self.cli('report', changed_result['report'])[0][0]
-        phases = {w['grant']['id'].rsplit('/', 1)[-1]: w['phase'] for slot in changed_report['analysis_resources']['coordinator']['languages'] for w in slot['workers']}
-        self.assertEqual(phases['java-right'], 'reused', phases)
-        self.assertNotEqual(phases['java-left'], 'reused', phases)
         with sqlite3.connect(self.home/'catalog.db') as catalog:
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_result java-left delta%'").fetchone()[0], 0)
         check(changed, 'ChangedMarker')
@@ -517,8 +491,6 @@ vm_classpath=true
         profile = json.loads((self.home/'revisions'/result['revision']/'revision.json').read_text())['profile']
         _, repeated = self.cli('index', '--prepare', timeout=180)
         self.assertEqual(profile, json.loads((self.home/'revisions'/repeated['revision']/'revision.json').read_text())['profile'])
-        repeated_report = self.cli('report', repeated['report'])[0][0]
-        self.assertTrue(all(w['phase']=='reused' for slot in repeated_report['analysis_resources']['coordinator']['languages'] for w in slot['workers']))
         pom = self.project/'java-a/pom.xml'
         original = pom.read_text()
         pom.write_text(original.replace('</project>', '<dependencies><dependency><groupId>fixture.missing</groupId><artifactId>unavailable</artifactId><version>1</version></dependency></dependencies></project>'))

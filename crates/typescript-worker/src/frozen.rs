@@ -1,7 +1,7 @@
 //! Materialize the private VFS strictly from authenticated captured content.
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::protobuf::typescript::v1 as p;
-use codeana_model::{AnalysisContext, AnalysisUnitId, SourceLanguage, typescript as m};
+use codeana_model::{AnalysisUnitId, SourceLanguage, typescript as m};
 use prost::Message;
 use std::{collections::BTreeMap, io::Read, os::unix::fs::OpenOptionsExt};
 
@@ -19,17 +19,9 @@ pub fn load(
     snapshot: &m::FrozenInputs,
     unit: &AnalysisUnitId,
     compiler: &m::CompilerIdentity,
-    budget: &AnalysisContext,
+    check: impl Fn() -> Result<()>,
 ) -> Result<p::FrozenProject> {
-    let metadata_bytes = codeana_model::retained_size(snapshot)?;
-    budget.charge(
-        1,
-        1,
-        metadata_bytes
-            .checked_mul(8)
-            .context("TYPESCRIPT_FROZEN_LIMIT")?
-            + 4096,
-    )?;
+    check()?;
     snapshot.validate().map_err(anyhow::Error::msg)?;
     ensure!(
         &snapshot.inputs.compiler == compiler,
@@ -91,7 +83,7 @@ pub fn load(
     let mut encoded = project.encoded_len();
     ensure!(encoded <= MAX_PROJECT_BYTES, "TYPESCRIPT_FROZEN_LIMIT");
     for file in &context.files {
-        budget.checkpoint()?;
+        check()?;
         let reference = references
             .get(file.path.as_str())
             .context("TYPESCRIPT_FROZEN_FILE_MISSING")?;
@@ -134,14 +126,6 @@ pub fn load(
             .and_then(|n| n.checked_add(32))
             .context("TYPESCRIPT_FROZEN_LIMIT")?;
         ensure!(encoded <= MAX_PROJECT_BYTES, "TYPESCRIPT_FROZEN_LIMIT");
-        budget.charge(
-            file.bytes / 4096 + 1,
-            1,
-            file.bytes
-                .checked_mul(3)
-                .context("TYPESCRIPT_FROZEN_LIMIT")?
-                + 512,
-        )?;
         let input = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -154,7 +138,7 @@ pub fn load(
         let mut content = Vec::new();
         content.try_reserve_exact(size + 1)?;
         input.take(file.bytes + 1).read_to_end(&mut content)?;
-        budget.checkpoint()?;
+        check()?;
         ensure!(
             content.len() == size && codeana_model::hash(&content) == file.sha256,
             "TYPESCRIPT_CAPTURE_FILE_CHANGED"
@@ -198,7 +182,7 @@ pub fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codeana_model::{AnalysisLimits, hash};
+    use codeana_model::hash;
     use std::sync::Arc;
     fn fixture() -> Result<(tempfile::TempDir, m::FrozenInputs)> {
         let (inventory, compiler) = crate::inputs::tests::fixture();
@@ -225,20 +209,14 @@ mod tests {
             },
         ))
     }
-    fn budget() -> AnalysisContext {
-        AnalysisContext::new(AnalysisLimits::default(), None).unwrap()
-    }
     #[test]
     fn content_comes_from_sealed_references_and_publication_follows_the_view() -> Result<()> {
         let (_spool, mut snapshot) = fixture()?;
         let context = &snapshot.inputs.contexts[0];
         assert!(!std::path::Path::new(&snapshot.files[0].source).exists());
-        let project = load(
-            &snapshot,
-            &context.unit,
-            &snapshot.inputs.compiler,
-            &budget(),
-        )?;
+        let project = load(&snapshot, &context.unit, &snapshot.inputs.compiler, || {
+            Ok(())
+        })?;
         assert_eq!(project.files[0].content, b"sealed source");
         assert_eq!(
             project.files[0].file.as_ref().unwrap().path,
@@ -249,12 +227,9 @@ mod tests {
             snapshot.files[0].input.to_str().unwrap()
         );
         snapshot.files[0].publish = false;
-        let project = load(
-            &snapshot,
-            &context.unit,
-            &snapshot.inputs.compiler,
-            &budget(),
-        )?;
+        let project = load(&snapshot, &context.unit, &snapshot.inputs.compiler, || {
+            Ok(())
+        })?;
         let file = project.files[0].file.as_ref().unwrap();
         assert_eq!(file.role, p::FileRole::Auxiliary as i32);
         assert!(file.module.is_empty() && file.scope.is_empty() && file.world.is_empty());
@@ -267,65 +242,46 @@ mod tests {
         let input = &snapshot.files[0].input;
         std::fs::write(input, b"changed bytes")?;
         assert!(
-            load(
-                &snapshot,
-                &context.unit,
-                &snapshot.inputs.compiler,
-                &budget()
-            )
+            load(&snapshot, &context.unit, &snapshot.inputs.compiler, || Ok(
+                ()
+            ))
             .is_err()
         );
         std::fs::remove_file(input)?;
         assert!(
-            load(
-                &snapshot,
-                &context.unit,
-                &snapshot.inputs.compiler,
-                &budget()
-            )
+            load(&snapshot, &context.unit, &snapshot.inputs.compiler, || Ok(
+                ()
+            ))
             .is_err()
         );
         let target = input.with_extension("target");
         std::fs::write(&target, b"sealed source")?;
         std::os::unix::fs::symlink(&target, input)?;
         assert!(
-            load(
-                &snapshot,
-                &context.unit,
-                &snapshot.inputs.compiler,
-                &budget()
-            )
+            load(&snapshot, &context.unit, &snapshot.inputs.compiler, || Ok(
+                ()
+            ))
             .is_err()
         );
         Ok(())
     }
     #[test]
-    fn identity_and_funding_are_checked_before_content_io() -> Result<()> {
+    fn identity_is_checked_before_content_io() -> Result<()> {
         let (_spool, snapshot) = fixture()?;
         std::fs::remove_file(&snapshot.files[0].input)?;
         let context = &snapshot.inputs.contexts[0];
         let mut compiler = snapshot.inputs.compiler.clone();
         compiler.library_sha256 = "e".repeat(64);
-        let error = load(&snapshot, &context.unit, &compiler, &budget()).unwrap_err();
+        let error = load(&snapshot, &context.unit, &compiler, || Ok(())).unwrap_err();
         assert!(error.to_string().contains("COMPILER_IDENTITY_MISMATCH"));
         let error = load(
             &snapshot,
             &"different-unit".into(),
             &snapshot.inputs.compiler,
-            &budget(),
+            || Ok(()),
         )
         .unwrap_err();
         assert!(error.to_string().contains("FROZEN_UNIT_MISMATCH"));
-        let quota = AnalysisContext::new(
-            AnalysisLimits {
-                max_payload_bytes: 1,
-                ..Default::default()
-            },
-            None,
-        )?;
-        let error = load(&snapshot, &context.unit, &snapshot.inputs.compiler, &quota).unwrap_err();
-        assert!(error.to_string().contains("ANALYSIS_RESOURCE_LIMIT"));
-        assert!(quota.checkpoint().is_err());
         Ok(())
     }
     #[test]
@@ -347,7 +303,7 @@ mod tests {
                 &snapshot,
                 &snapshot.inputs.contexts[0].unit,
                 &snapshot.inputs.compiler,
-                &budget(),
+                || Ok(()),
             )
             .unwrap_err();
             assert!(
@@ -378,7 +334,7 @@ mod tests {
             &snapshot,
             &snapshot.inputs.contexts[0].unit,
             &snapshot.inputs.compiler,
-            &budget(),
+            || Ok(()),
         )
         .unwrap_err();
         assert!(

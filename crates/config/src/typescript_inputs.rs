@@ -198,10 +198,7 @@ fn validate_spelling(
 pub(super) fn capture(
     project: &Path,
     effective: &ResolvedContext,
-    manifest: &mut Manifest,
-    blobs: &mut BTreeMap<String, CapturedBlob>,
-    total: &mut usize,
-    spool: &std::sync::Arc<tempfile::TempDir>,
+    manifest: &mut CaptureManifest,
     reader: &std::cell::RefCell<capture::CaptureReader>,
 ) -> Result<()> {
     use codeana_model::typescript::{FileRole, LookupKind};
@@ -216,7 +213,7 @@ pub(super) fn capture(
         .map(|context| &context.unit)
         .collect::<BTreeSet<_>>();
     for descriptor in manifest_paths(&effective.config) {
-        let (bytes, mut current) = read_inventory(project, descriptor, reader)?;
+        let (_, mut current) = read_inventory(project, descriptor, reader)?;
         current
             .contexts
             .retain(|context| selected.contains(&context.unit));
@@ -225,13 +222,13 @@ pub(super) fn capture(
             "TYPESCRIPT_MANIFEST_CHANGED"
         );
         if !reader.borrow().private_preparation() {
-            add_captured(
+            let identity = reader
+                .borrow_mut()
+                .file_identity(&inputs::checked_path(project, descriptor)?, 32 << 20)?;
+            register_captured(
                 manifest,
-                blobs,
-                total,
-                spool,
                 descriptor.into(),
-                bytes,
+                identity,
                 (
                     String::new(),
                     "PREPARATION".into(),
@@ -410,12 +407,11 @@ pub(super) fn capture(
             if file.role == FileRole::Control {
                 ensure!(!excludes.is_match(&name), "CONTROL_INPUT_EXCLUDED: {name}");
             }
-            let (blob, digest, size) = reader.borrow_mut().file(path, 32 << 20)?;
+            let (digest, size) = reader.borrow_mut().file_identity(path, 32 << 20)?;
             ensure!(
                 digest == file.sha256 && size as u64 == file.bytes,
                 PreparationRequired::at("TYPESCRIPT_INPUT_STALE", path)
             );
-            capture::registry::retain_blob(blobs, total, digest.clone(), blob, size)?;
             let publish = file.role == FileRole::Publish;
             let scope = file.scope.clone().unwrap_or_else(|| {
                 if file.role == FileRole::Control {
@@ -474,7 +470,7 @@ pub(super) fn capture(
                     }),
                 auxiliary: !selected && file.role != FileRole::Control,
             };
-            capture::registry::register(manifest, owner)?;
+            manifest.register(owner)?;
         }
     }
     Ok(())

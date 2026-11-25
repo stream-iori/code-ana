@@ -17,7 +17,6 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 REQUIRED = {
     'TestNestedProgramsCannotObserveAncestorIndexerState',
-    'TestCompilerWorkspaceFundsOnlyRequestedFilesBeforeKernelAccess',
     'TestNestedProgramUsesPublicationRootForEverySemanticSource',
     'TestParameterPropertiesSeparateLexicalParameterAndInstanceMemberSymbols',
     'TestGenericParameterPropertyReferencesSurviveCheckerBoundariesAndBadDuplicates',
@@ -38,7 +37,7 @@ REQUIRED = {
     'TestSemanticStandardLibraryTargetsRemainExternalAndVersioned',
     'TestFilteredEmptySemanticsNeverHidesAFailedFrozenView',
     'TestSemanticIdentitiesAndCoordinatesIgnoreCaptureRootAndScratch',
-    'TestSemanticExtractionKeepsSeedAndReturnsNoPartialFactsOnRefusal',
+    'TestCancelledExtractionDoesNotReturnPartialFacts',
     'TestSemanticGlobalMergesShadowingVisibilityAndEscapedNames',
     'TestNamedDeclarationIdentitySurvivesBodyAndUnrelatedPrefixEdits',
     'TestSemanticReferenceRolesUseSyntaxAndCompilerSymbols',
@@ -46,7 +45,6 @@ REQUIRED = {
     'TestSemanticSideEffectImportsAndReexportsKeepModuleEvidence',
     'TestTypeAndNamespaceMeaningsDoNotBecomeValueReads',
     'TestSourceRangesUseRawUTF8',
-    'TestByteRangeCannotRunAfterItsWorkAllowanceIsConsumed',
 }
 
 

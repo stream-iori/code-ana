@@ -9,6 +9,8 @@ import dev.codeana.common.Json;
 import java.io.*;
 import java.nio.charset.*;
 import java.nio.file.*;
+import java.nio.file.attribute.PosixFileAttributes;
+import java.nio.file.attribute.PosixFilePermission;
 import java.util.*;
 
 /** The compiler can see only immutable inputs explicitly captured by Rust. */
@@ -46,6 +48,7 @@ public final class CapturedProject {
     public final AnalysisRequest.DependencyFailure dependencyFailure;
     public final Map<String, Source> sources = new LinkedHashMap<>();
     private final Map<Path, Source> physicalSources = new HashMap<>();
+    private final Set<Path> materializedFromCapture = new HashSet<>();
     public final List<Context> contexts;
     private final List<SourceRoot> sourceRoots;
 
@@ -161,18 +164,29 @@ public final class CapturedProject {
                 throw new IllegalArgumentException("CAPTURE_IDENTITY");
             return old;
         }
-        analysisContext.charge(1, 1, Math.addExact(Files.size(row.input()), 512L + name.length() * 6L));
+        analysisContext.check();
+        Path file = root.resolve(relative);
+        Files.createDirectories(file.getParent());
+        boolean trusted = isPrivateFrozenInput(row.input(), relative);
         byte[] bytes = Json.read(row.input());
-        if (!Json.sha(bytes).equals(hash)) throw new IOException("CAPTURE_HASH_MISMATCH");
+        if (trusted) {
+            try {
+                Files.createLink(file, row.input());
+            } catch (IOException unavailable) {
+                Files.write(file, bytes, StandardOpenOption.CREATE_NEW);
+                Files.setPosixFilePermissions(file, Set.of(PosixFilePermission.OWNER_READ));
+            }
+            materializedFromCapture.add(file);
+        } else {
+            if (!Json.sha(bytes).equals(hash)) throw new IOException("CAPTURE_HASH_MISMATCH");
+            Files.write(file, bytes, StandardOpenOption.CREATE_NEW);
+        }
         boolean valid = true;
         try {
             StandardCharsets.UTF_8.newDecoder().decode(java.nio.ByteBuffer.wrap(bytes));
         } catch (CharacterCodingException failure) {
             valid = false;
         }
-        Path file = root.resolve(relative);
-        Files.createDirectories(file.getParent());
-        Files.write(file, bytes, StandardOpenOption.CREATE_NEW);
         Source s =
                 new Source(
                         name,
@@ -187,6 +201,16 @@ public final class CapturedProject {
         sources.put(name, s);
         physicalSources.put(s.file(), s);
         return s;
+    }
+
+    private boolean isPrivateFrozenInput(Path input, Path relative) throws IOException {
+        Path expected = diagnosticRoot.resolve("input").resolve(relative);
+        if (!input.equals(expected) || !input.toRealPath().equals(diagnosticRoot.toRealPath().resolve("input").resolve(relative))) return false;
+        var attributes = Files.readAttributes(input, PosixFileAttributes.class, LinkOption.NOFOLLOW_LINKS);
+        return attributes.isRegularFile()
+                && !attributes.permissions().contains(PosixFilePermission.OWNER_WRITE)
+                && !attributes.permissions().contains(PosixFilePermission.GROUP_WRITE)
+                && !attributes.permissions().contains(PosixFilePermission.OTHERS_WRITE);
     }
 
     public Source source(Path file) {
@@ -337,7 +361,11 @@ public final class CapturedProject {
     }
 
     public void verify() throws IOException {
-        for (Source s : sources.values())
-            if (!Json.sha(s.file()).equals(s.hash())) throw new IOException("CAPTURE_CHANGED");
+        for (Source source : sources.values()) {
+            analysisContext.check();
+            if (!materializedFromCapture.contains(source.file())
+                    && !Json.sha(source.file()).equals(source.hash()))
+                throw new IOException("CAPTURE_CHANGED");
+        }
     }
 }

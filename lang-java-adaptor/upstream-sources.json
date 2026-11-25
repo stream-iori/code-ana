@@ -306,8 +306,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/java/JavaContract.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/java/JavaContract.java",
       "sha256": "2ad56a306938766c789be195e39a8a25a84950e0a6be89b97fd13476aae7d2a8",
-      "migrated_sha256": "b1525e65ff0980331683ae158bcb76ed94e1e7ce9275fbd4820338100dbd7d64",
-      "adaptation": "Task-owned admission before signature/declaration projections, ASM emission and semantic JSON/coverage; SOFA SAX input/metadata uses the shared XML/task ledger; legacy diagnostic overloads remain explicit."
+      "migrated_sha256": "6ccf546c0e0823530057c82b52f34666b654f5484594ed2e275bb07fa3ada399",
+      "adaptation": "Hash shared compiler type shapes once per acyclic subtree and retain cycle-aware structural identity."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/java/JavaDeclaration.java",
@@ -442,20 +442,22 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacAnalysisCoordinator.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacAnalysisCoordinator.java",
       "sha256": "4f47cde50e1e8cfe41d78e9eb60c4138e8c06a7c8803a57d0343b4830e662477",
-      "migrated_sha256": "4f47cde50e1e8cfe41d78e9eb60c4138e8c06a7c8803a57d0343b4830e662477"
+      "migrated_sha256": "b3a3d6f30922600d628dda87f15b3a5c89cd892c296e89c1b7396dd192c2ebb5",
+      "adaptation": "Admit dependency-ready javac contexts on the next free lane and consume successful models before releasing dependents."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacAnalysisPlanner.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacAnalysisPlanner.java",
       "sha256": "9b49b3cb861fb777c7e3fd699eb86681d1b3c3e339f7b61709c0b60ab8c4bea3",
-      "migrated_sha256": "9b49b3cb861fb777c7e3fd699eb86681d1b3c3e339f7b61709c0b60ab8c4bea3"
+      "migrated_sha256": "da8ff97d2204be603115aeb5cebf462b9dd3a7ccb85d9711baef892842812940",
+      "adaptation": "Track in-flight contexts separately so the scheduler can publish prerequisites per completion."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacBackend.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacBackend.java",
       "sha256": "6290581902cb59f869e72e215a5e015b02b4f02e222e7a3a4f49acefb52fc67d",
-      "migrated_sha256": "bdfe22be6c33ca2bd1bc9b3f2c2eef0c97458672d311383aee1d2c2209825822",
-      "adaptation": "Explicit captured inputs and budgets; stable capture-relative support fingerprint; private worker extraction excluded from committed signature entries.; Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured diagnostics describe the actual ordered compiler classpath, including generated NoCode archive/directory content. Standalone upstream metadata path is unchanged.; Empty consumer publication returns before auxiliary compiler planning; explicit 64 KiB–2 GiB decode admission does not change semantic rules or fingerprints.; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。; explicit shared task admission for Lombok, extension freeze and captured configuration; hard failure propagation C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; frozen Java 8/17 compiler selection and symbol-only comment associations; target JDK 25 and compiler bridge identity",
+      "migrated_sha256": "fcc1a59d8f1317d3fdfdcbe58293bec4a54e274028de5738e23585bb87e685bb",
+      "adaptation": "Explicit captured inputs and budgets; stable capture-relative support fingerprint; private worker extraction excluded from committed signature entries.; Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured diagnostics describe the actual ordered compiler classpath, including generated NoCode archive/directory content. Standalone upstream metadata path is unchanged.; Empty consumer publication returns before auxiliary compiler planning; explicit 64 KiB–2 GiB decode admission does not change semantic rules or fingerprints.; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。; explicit shared task admission for Lombok, extension freeze and captured configuration; hard failure propagation C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; frozen Java 8/17 compiler selection and symbol-only comment associations; target JDK 25 and compiler bridge identity Consume each completed javac attempt at the task boundary and retry invalid cached inputs on its lane.",
       "adaptation_origin": "9c2ab6c465b7944530bced67b49f1cf7c0aa2adc"
     },
     {
@@ -468,7 +470,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacBatchProtocol.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacBatchProtocol.java",
       "sha256": "73d15fdd0f6d4ae028decabba5d705884c0f29cdfca6ef8b23e05b0f6e909f18",
-      "migrated_sha256": "73d15fdd0f6d4ae028decabba5d705884c0f29cdfca6ef8b23e05b0f6e909f18"
+      "migrated_sha256": "3f3f9fc3fedb142f5e8b0a08f6c8251976e7bef2e7a49864441a1e68bd99a36c",
+      "adaptation": "Check task identity, result length and digest without imposing a total result quota."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacCancellation.java",
@@ -519,8 +522,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacDecodeBudget.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacDecodeBudget.java",
       "sha256": "a102e07539e98a5758b0a058ee184908ebfb648ca5bbd07a33ea6f62b2e65c71",
-      "migrated_sha256": "26a081e0c49216db950f133c9c6c9ddfe8a3f8a1ab038d4db4a294604e228c9f",
-      "adaptation": "; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。"
+      "migrated_sha256": "3a800504499b8c192885b219793572900241b829234ce1345f084f98fdd17e61",
+      "adaptation": "Retain cancellation and wire shape in product decoding without cumulative admission."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacMavenInputs.java",
@@ -540,8 +543,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacProtocol.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacProtocol.java",
       "sha256": "6213e41a39e1f5420c9f24fd5cf9b1a6896879d04d3d31300e9dad8874a162bb",
-      "migrated_sha256": "fbf5b990d733bfe6574b46846f2d14e5fba5ee13bd7f4e159bd4b82bcf7086ee",
-      "adaptation": "; Decode allocation admission is passed explicitly per response; checksum, frame, length and model validation are unchanged.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
+      "migrated_sha256": "2ab53872abc602ffffd554cf11ef4bdb4acc6563def000c8a15e16f1f474fa0c",
+      "adaptation": "Count actual response bytes for tracing and retain per-frame structural limits."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacSignatureCache.java",
@@ -1038,9 +1041,10 @@
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaContractBudgetTest.java",
-      "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavaContractBudgetTest.java",
+      "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavaContractTest.java",
       "sha256": "58d3a9cdb6198c7b6ab7c78efecb7beea4f891e7507afa283d49805d6867ca79",
-      "migrated_sha256": "58d3a9cdb6198c7b6ab7c78efecb7beea4f891e7507afa283d49805d6867ca79"
+      "migrated_sha256": "5ec3df46ad530e895521d9fd17890c7ae34ee3c8eafcd1fb110174a168916312",
+      "adaptation": "Large linear declaration metadata verifies the metered work allowance."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaModelTest.java",
@@ -1084,8 +1088,8 @@
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/JavacWorker.java",
       "destination": "analysis-core/src/worker/java/com/anatomist/worker/JavacWorker.java",
       "sha256": "d42d7c73080db18252f22e10fdb7320e0d39f31da68f69468ee49d16815685dd",
-      "migrated_sha256": "b5dda9b07a532bdcb1552b9b554bf1e58e88657d14330139ee2d2b229c9e500f",
-      "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
+      "migrated_sha256": "b99de7c9b2a390ae097fa72c886e256dc176b5043a60af497b28edf49bcf33ad",
+      "adaptation": "Enforce per-frame sizes and preserve diagnostics without a cumulative response cap."
     },
     {
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerAnnotations.java",
@@ -1097,7 +1101,8 @@
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerBatch.java",
       "destination": "analysis-core/src/worker/java/com/anatomist/worker/WorkerBatch.java",
       "sha256": "f01170f2e6e2cd2c9a61b0afa7b0c18dec7442f2d84f8e4d01b6f70cb2be5f73",
-      "migrated_sha256": "f01170f2e6e2cd2c9a61b0afa7b0c18dec7442f2d84f8e4d01b6f70cb2be5f73"
+      "migrated_sha256": "acc158fbc08faf7acb19923223f8ba8703bf003d76bea7d7fa928af2e5d05cfe",
+      "adaptation": "Report actual result size and checksum without enforcing a cumulative byte cap."
     },
     {
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerDeclarations.java",
@@ -1300,7 +1305,7 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacWorkerSessionTest.java",
       "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavacWorkerSessionTest.java",
       "sha256": "f5f015a5bffd9a79460b6f5b9e0adeaebef47a527646fb2f4f71abd41ec20189",
-      "migrated_sha256": "eb69b752e05a1cfd7133ff9ad14d892d5d547ee42e79bac5ae306e3650637a26",
+      "migrated_sha256": "14429ac25742d57498f88754e22dfde3b02da4e2452c12b8deb878e51756b7bc",
       "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },
     {
@@ -3370,6 +3375,12 @@
   "boundary_recovery_commit": "9c2ab6c465b7944530bced67b49f1cf7c0aa2adc",
   "local_sources": [
     {
+      "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavacAnalysisCoordinatorTest.java",
+      "origin": "codeana",
+      "reason": "Controlled javac lane completion, retries, and ownership tests.",
+      "migrated_sha256": "810fb0c05f850a1ca8a0be76b362bd260aa10d4a800daa24b1396c03cf6bd8dc"
+    },
+    {
       "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavacBridgeIdentityTest.java",
       "origin": "codeana",
       "reason": "The SDK fingerprint incorporates the Java 8, 17 and 25 bridges in release order.",
@@ -3378,8 +3389,8 @@
     {
       "destination": "analysis-core/src/test/java/com/anatomist/extract/ModeledPolyArgumentTest.java",
       "origin": "codeana",
-      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds.",
-      "migrated_sha256": "ea0108c764969e15495d76662e748e059388aad7595c36f8fafc1b13b1e526cf"
+      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal.",
+      "migrated_sha256": "60d262fff01a50e8d3b63f6d53024a9550126e4657d369e2e491fc220b4280a3"
     },
     {
       "destination": "java-bridge/src/test/java/com/anatomist/extract/AnnotationMetaCacheTest.java",
@@ -3404,8 +3415,8 @@
     {
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacWorkerPool.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage.",
-      "migrated_sha256": "528b98aed981629da5dccf6a598110a580d8544aef152d42178debe6c9502291",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Report compiler completions by lane and keep worker shutdown ownership with the analysis task.",
+      "migrated_sha256": "7d7b26281ac5e0653437b3faeb4b6a5bb7208998c02c550201f5f789d415fbeb",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/core/javac/JavacBackend.java"
     },
     {
@@ -3418,8 +3429,8 @@
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledInference.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage.",
-      "migrated_sha256": "8f1a9a7cb9d20903df794c01d6dc0d8a1c6a436a45773606ca015a40a211defe",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence.",
+      "migrated_sha256": "405e7f0ead768cd8970549deefde5895e05bcb6aa87e458bd20fe1552915c2ee",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
@@ -3461,13 +3472,13 @@
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisRequest.java",
       "origin": "codeana",
       "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Java11生产请求必填grant/seed/deadline，明确用量已知状态，并在旧请求构造阶段拒绝。 C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.",
-      "migrated_sha256": "6ad3510650812bf00d29417f17c6e6492dca03bdc8e9fba15d653a586044adb8"
+      "migrated_sha256": "9c5c81d01b0edf97f3ce7bbf9573d043bf8818534ea11cec29300eb6836b0cca"
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisResult.java",
       "origin": "codeana",
       "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Java11生产请求必填grant/seed/deadline，明确用量已知状态，并在旧请求构造阶段拒绝。 C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.",
-      "migrated_sha256": "79e2e77ee911d6559c3215def7ce5a6c49554e5ae7b1ac30eaa68f1a693a2849"
+      "migrated_sha256": "d9331f88ef397612300bd71d2c952ce3d7592c2c86afc2e8fbbcde0f1e514705"
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/BaselineDescriptor.java",
@@ -3479,13 +3490,13 @@
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/ContextOptions.java",
       "origin": "codeana",
       "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage.",
-      "migrated_sha256": "482c8bea3152ccc7975c7e9f87c68651cc470df846edb6fd183d0be9e89c3c0b"
+      "migrated_sha256": "deda8454c324d38aaf8c9d1ae45b6af1f67578057dad1073bbda0d9f6ee20496"
     },
     {
       "destination": "java-bridge/src/test/java/dev/codeana/adapter/AnalysisRequestTest.java",
       "origin": "codeana",
       "reason": "Captured DTO defaults, exact numeric fields, compact input roles and verified baseline ownership. 请求解析fixture同步为Java分析协议11；旧10请求仍明确拒绝。 C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.",
-      "migrated_sha256": "ef0f48f51561efe3ad0385d4a51b0a24c6b308e15beb8fbe7627abb0237b124c"
+      "migrated_sha256": "6c1f26f00b9e5f65a7d8d85d28042ba5f24263a9babcd188af1f230e7253c6fe"
     },
     {
       "destination": "java-bridge/src/test/java/com/anatomist/framework/XmlResourceLimitTest.java",
@@ -3515,7 +3526,7 @@
       "origin": "codeana",
       "destination": "analysis-core/src/main/java/com/anatomist/core/AnalysisContext.java",
       "reason": "Shared task analysis resource ledger and cross-implementation fixtures; explicit context, no global state. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Java11生产请求必填grant/seed/deadline，明确用量已知状态，并在旧请求构造阶段拒绝。",
-      "migrated_sha256": "727a9c1c0c5ce4c885fb5572121b11c22c4d37448cc507c628f38725dac80948"
+      "migrated_sha256": "a7a657d3cc303d00ada1d0f53a2164cd43b21258c6c53c50294e8c8716e1463f"
     },
     {
       "origin": "codeana",
@@ -3603,9 +3614,9 @@
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisSession.java",
-      "migrated_sha256": "f914e372600b9612bed110028240e3ebda7245a15fdfa6f5f0498aebc7d20b66",
+      "migrated_sha256": "0e927172dff3d3f4b5d25ecd87a8256112ac05183b6d4056db543c1f9d3532cf",
       "origin": "codeana",
-      "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Advance adapter identity to graph7 for shared graph model 7 / logical schema 37; Java analysis 13 and ABI 4 unchanged."
+      "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Advance adapter identity to graph7 for shared graph model 7 / logical schema 37; Java analysis 13 and ABI 4 unchanged. Order resource-resolution inputs by source identity across parallel javac completions."
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnatomistRows.java",
@@ -3621,13 +3632,13 @@
     },
     {
       "destination": "java-bridge/src/test/java/dev/codeana/adapter/AnalysisSessionTest.java",
-      "migrated_sha256": "73cab341888d10b72d803b0f2293521197b937607044a1a479a698721f1a2504",
+      "migrated_sha256": "a546532d8697757b8b93f052bd2f1367492e52aaad636cccc38d245d7ab355c8",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary."
     },
     {
       "destination": "jvm-runner/src/main/java/dev/codeana/runner/JvmRunner.java",
-      "migrated_sha256": "345c33544b54ba43fab269867d7dde80f4714b6ce893ec121833b571dd766948",
+      "migrated_sha256": "15738e8568f9fb287b296cecbadc69e5682409d5d2afc75c159960ea0d02b81a",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },
@@ -3635,11 +3646,11 @@
       "destination": "jvm-runner/src/test/java/dev/codeana/runner/JvmRunnerTest.java",
       "origin": "codeana",
       "reason": "An outdated request returns a current failure receipt with the original usage seed.",
-      "migrated_sha256": "746367108ef53b7c264fc9fbd19c1e88b4b5c9567ffd7c72217122821562c30b"
+      "migrated_sha256": "91043f738556ef098c8b7c10ab1b016a0cc3a8766e4161166b8751e16bc5776e"
     },
     {
       "destination": "native-bridge/src/main/java/dev/codeana/bridge/NativeBridge.java",
-      "migrated_sha256": "4d02e7191dc11348982907f5c595f61afbac02c3a8d9b4394739fda194209689",
+      "migrated_sha256": "6af4e4351622c333a86652b4beb73f901a6ab4a4517aa490c5af793a105bb9b9",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },

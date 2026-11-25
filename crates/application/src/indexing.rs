@@ -10,25 +10,20 @@ use crate::{
     ports::{IndexRepository, IndexService, storage::IndexAdapter},
     reports,
     task_runner::TaskContext,
-    worker::AnalysisBinding,
     worker_service::WorkerService,
 };
 use anyhow::{Result, ensure};
 use codeana_config::Capture;
 use codeana_model::{
-    AnalysisBackend, AnalysisContext, AnalysisCoordinator, AnalysisFailure, AnalysisMode,
-    BuildContext, CandidateStatistics, DomainError, ErrorCode, Evidence, GateState,
-    GraphStagingContext, IndexAccountingMode, IndexCommand, IndexSummary, IndexTarget, Output,
-    PublicationState, Record, Revision, TaskResult, UNIT_OWNERSHIP_VERSION, UnitAvailability, now,
+    AnalysisMode, BuildContext, CandidateStatistics, DomainError, ErrorCode, Evidence, GateState,
+    GraphStagingContext, IndexCommand, IndexSummary, IndexTarget, Output, PublicationState, Record,
+    Revision, TaskResult, UNIT_OWNERSHIP_VERSION, UnitAvailability, now,
 };
 use serde::Serialize;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Mutex},
-    time::Instant,
-};
+use std::{collections::BTreeMap, sync::Arc, time::Instant};
 use tokio_util::sync::CancellationToken;
 pub(super) type StagedCandidate = <IndexAdapter as IndexRepository>::Candidate;
+pub(super) type InstalledBlobs = <IndexAdapter as IndexRepository>::InstalledBlobs;
 #[derive(Serialize)]
 struct IndexReceipt<'a> {
     mode: &'a str,
@@ -55,6 +50,7 @@ pub(super) struct PublishedIndex {
 }
 pub(super) struct CandidatePublication<'a> {
     pub candidate: StagedCandidate,
+    pub installed_blobs: Option<InstalledBlobs>,
     pub producer: &'a str,
     pub progress: Option<&'static str>,
 }
@@ -86,19 +82,11 @@ impl IndexTask {
         Ok(())
     }
 
-    fn analysis_admission_report(&self) -> Option<reports::AnalysisAdmissionReport> {
-        self.task.analysis.analysis_admission_report()
-    }
-
-    pub(super) fn staging_context(&self) -> Option<GraphStagingContext> {
-        let sources = self.task.analysis.staging_sources.lock().unwrap().clone()?;
-        let coordinator = self.task.analysis.coordinator.lock().unwrap().clone()?;
-        let coordinator = coordinator.lock().unwrap();
-        Some(GraphStagingContext {
-            hosts: coordinator.hosts(),
-            shared_host: coordinator.shared_host(),
+    fn staging_context(capture: &Capture) -> GraphStagingContext {
+        let blobs = capture.blobs.clone();
+        GraphStagingContext {
             source: Arc::new(move |hash, size| {
-                let blob = sources.get(hash).ok_or_else(|| {
+                let blob = blobs.get(hash).ok_or_else(|| {
                     DomainError::new(ErrorCode::SourceHashMismatch, "captured source missing")
                 })?;
                 let limit = usize::try_from(size)
@@ -107,7 +95,7 @@ impl IndexTask {
                     DomainError::new(ErrorCode::SourceHashMismatch, error.to_string())
                 })
             }),
-        })
+        }
     }
     pub(super) fn revision_for_contexts(
         &self,
@@ -159,12 +147,24 @@ impl IndexTask {
                 .diagnostic("index_progress", serde_json::json!({"phase": phase}));
         }
         let started = Instant::now();
+        let installed_blobs = match publication.installed_blobs {
+            Some(blobs) => blobs,
+            None => {
+                self.index
+                    .install_blobs(
+                        std::mem::take(&mut capture.blobs),
+                        cancel.clone(),
+                        self.task.control.publication.clone(),
+                    )
+                    .await?
+            }
+        };
         let revision = self
             .index
             .publish(
                 publication.candidate,
                 self.task.id.clone(),
-                std::mem::take(&mut capture.blobs),
+                installed_blobs,
                 crate::ports::IndexPublication {
                     source: capture.index_source.clone(),
                     snapshot: self.snapshot.clone(),
@@ -179,75 +179,12 @@ impl IndexTask {
         })
     }
 
-    pub(super) fn analysis_binding(
-        &self,
-        language: AnalysisBackend,
-        instance: &str,
-    ) -> Option<AnalysisBinding> {
-        self.task
-            .analysis
-            .coordinator
-            .lock()
-            .unwrap()
-            .clone()
-            .map(|coordinator| AnalysisBinding {
-                coordinator,
-                language,
-                instance: if instance.is_empty() {
-                    language.as_str().into()
-                } else {
-                    instance.into()
-                },
-            })
-    }
-
     pub(super) async fn index(
         &self,
         req: &IndexCommand,
         c: Capture,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
-        // Admit the frozen input before selecting any language or reuse path.
-        // This ledger covers frozen inputs and the plan before worker accounts exist.
-        if !self.workers.is_mock() {
-            let user = codeana_config::load_user(self.index.home())?;
-            let (mode, limits) = c
-                .effective
-                .config
-                .resources
-                .index
-                .analysis
-                .index_accounting(&user.resources.index.analysis)?;
-            let deadline = self.task.control.deadline;
-            let budget = AnalysisContext::new(limits, deadline)?;
-            *self.task.analysis.admission.lock().unwrap() = Some((mode, limits, budget.clone()));
-            let admit = || -> Result<()> {
-                budget.charge(1, 0, 0)?;
-                for file in &c.manifest.files {
-                    ensure!(
-                        !cancel.is_cancelled(),
-                        DomainError::new(ErrorCode::Cancelled, "")
-                    );
-                    budget.charge(1, 1, file.size.saturating_add(file.path.len() as u64))?;
-                }
-                for (hash, blob) in &c.blobs {
-                    budget.charge(
-                        1,
-                        1,
-                        (256 + hash.len() + blob.as_ref().as_os_str().as_encoded_bytes().len())
-                            as u64,
-                    )?;
-                }
-                Ok(())
-            };
-            if let Err(error) = admit() {
-                if let Some(failure) = error.downcast_ref::<AnalysisFailure>() {
-                    return Err(DomainError::analysis(failure.clone()).into());
-                }
-                return Err(error);
-            }
-            *self.task.analysis.staging_sources.lock().unwrap() = Some(Arc::new(c.blobs.clone()));
-        }
         let baseline_head = self.index.head(&IndexTarget::from(c.target.clone()))?;
         ensure!(
             req.expected_revision.is_empty() || req.expected_revision == baseline_head.as_str(),
@@ -256,10 +193,7 @@ impl IndexTask {
         let (baseline, _baseline_pin) = if baseline_head.is_empty() {
             (None, None)
         } else {
-            let admission = self.task.analysis.admission.lock().unwrap().clone();
-            let (revision, pin) = self
-                .index
-                .pin_baseline(&baseline_head, admission.as_ref().map(|(_, _, b)| b))?;
+            let (revision, pin) = self.index.pin_baseline(&baseline_head, None)?;
             (Some(revision), Some(pin))
         };
         if let Some(old) = baseline.as_ref().filter(|_| !self.workers.is_mock()) {
@@ -279,14 +213,12 @@ impl IndexTask {
             self.mark_stale(&c.target, &old.id, "captured_inputs")?;
         }
         let mut plan = {
-            let admission = self.task.analysis.admission.lock().unwrap().clone();
             crate::index_plan::IndexPlan::with_baseline(
                 &c,
                 baseline
                     .as_ref()
                     .and_then(|r| r.unit_ownership.as_ref())
                     .filter(|l| l.version == UNIT_OWNERSHIP_VERSION),
-                admission.as_ref().map(|(_, _, budget)| budget),
             )?
         };
         plan.baseline = baseline_head;
@@ -314,29 +246,6 @@ impl IndexTask {
                 removed.unit,
                 removed.sources.len()
             )))?;
-        }
-        if !self.workers.is_mock() {
-            let participants = &plan.participants;
-            let admission = self.task.analysis.admission.lock().unwrap();
-            if let Some((mode, limits, budget)) = admission.as_ref()
-                && (!participants.is_empty() || *mode == IndexAccountingMode::MeterOnly)
-            {
-                let mut coordinator = AnalysisCoordinator::with_mode(
-                    self.task.id.as_str(),
-                    *mode,
-                    *limits,
-                    budget.usage(),
-                    participants,
-                    self.task.control.deadline,
-                )
-                .map_err(|failure| {
-                    budget.fail(failure.clone());
-                    DomainError::analysis(failure)
-                })?;
-                plan.configure(&mut coordinator)?;
-                *self.task.analysis.coordinator.lock().unwrap() =
-                    Some(Arc::new(Mutex::new(coordinator)));
-            }
         }
         if self.workers.is_mock() {
             return self.index_fixture(req, c, &plan, cancel).await;
@@ -417,7 +326,6 @@ impl IndexTask {
                 "full" | "detailed"
             );
             let report = ReportDocument {
-                analysis_resources: self.analysis_admission_report(),
                 schema_version: crate::reports::REPORT_SCHEMA_VERSION,
                 global: crate::reports::GlobalReport::from_capture(c, true),
                 id: self.task.id.as_str().into(),

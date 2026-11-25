@@ -5,7 +5,7 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::{graph::Row, graph_rows::*, protobuf::typescript::v1 as p};
 use codeana_model::{
-    AnalysisContext, CommentBodySegment, CommentFact, CommentKind, CommentRange, SourcePositions,
+    CommentBodySegment, CommentFact, CommentKind, CommentRange, SourcePositions,
     source_positions::SourceLineBreaks,
 };
 use serde_json::json;
@@ -43,21 +43,13 @@ struct Source<'a> {
 }
 
 impl Source<'_> {
-    fn range(
-        &self,
-        range: Option<&p::ByteRange>,
-        budget: &AnalysisContext,
-    ) -> Result<CommentRange> {
+    fn range(&self, range: Option<&p::ByteRange>) -> Result<CommentRange> {
         let range = range.context("TYPESCRIPT_FACT_RANGE_REQUIRED")?;
         ensure!(
             range.start <= range.end && range.end <= self.text.len() as u64,
             "TYPESCRIPT_FACT_RANGE"
         );
-        let charge = |work, bytes| {
-            budget
-                .charge(work, 0, bytes)
-                .map_err(codeana_model::DomainError::analysis)
-        };
+        let charge = |_, _| Ok(());
         if self.positions.get().is_none() {
             let index = SourcePositions::new(self.text, SourceLineBreaks::EcmaScript, &charge)?;
             let _ = self.positions.set(index);
@@ -108,7 +100,6 @@ impl<'a> Projection<'a> {
                 .and_then(|path| path.strip_prefix('/'))
                 .filter(|path| codeana_model::safe_path(path))
                 .context("TYPESCRIPT_FACT_PUBLICATION_PATH")?;
-            input.budget.charge(1, 2, 512)?;
             ensure!(
                 sources
                     .insert(
@@ -148,7 +139,6 @@ impl<'a> Projection<'a> {
     pub fn providers(&self, emit: &mut Emit<'_>) -> Result<()> {
         for &tag in self.languages()? {
             let lang = language(tag)?;
-            self.input.budget.charge(1, 8, 1024)?;
             emit(ProviderRow {
                 provider_id: Some(provider(lang)), language: value(lang),
                 provider_version: value(self.input.compiler_version),
@@ -174,14 +164,12 @@ impl<'a> Projection<'a> {
             self.emit_declarations(emit)?;
         }
         self.phase = phase;
-        let budget = self.input.budget;
         match record {
             Declaration(d) => {
                 self.quality
                     .get_mut(d.file.as_str())
                     .context("TYPESCRIPT_FACT_SOURCE")?
-                    .declaration(&d, budget)?;
-                budget.charge(1, 1, d.id.len() as u64 + 256)?;
+                    .declaration(&d);
                 ensure!(
                     !d.id.is_empty()
                         && self
@@ -197,27 +185,27 @@ impl<'a> Projection<'a> {
                 self.quality
                     .get_mut(r.file.as_str())
                     .context("TYPESCRIPT_FACT_SOURCE")?
-                    .reference(&r, budget)?;
+                    .reference(&r);
                 self.reference(r, emit)
             }
             Call(c) => {
                 self.quality
                     .get_mut(c.file.as_str())
                     .context("TYPESCRIPT_FACT_SOURCE")?
-                    .call(&c, budget)?;
+                    .call(&c);
                 self.call(c, emit)
             }
             Comment(c) => self.comment(c, emit),
             Diagnostic(d) => {
                 if d.file.is_empty() {
                     for quality in self.quality.values_mut() {
-                        quality.diagnostic(&d, budget)?;
+                        quality.diagnostic(&d);
                     }
                 } else {
                     self.quality
                         .get_mut(d.file.as_str())
                         .context("TYPESCRIPT_FACT_SOURCE")?
-                        .diagnostic(&d, budget)?;
+                        .diagnostic(&d);
                 }
                 self.diagnostic(d, emit)
             }
@@ -236,12 +224,11 @@ impl<'a> Projection<'a> {
     }
 
     fn emit_declarations(&self, emit: &mut Emit<'_>) -> Result<()> {
-        let budget = self.input.budget;
         for d in &self.declarations {
             let source = self.source(&d.file)?;
             let f = source.file;
-            let r = source.range(d.span.as_ref(), budget)?;
-            let name = source.range(d.name_span.as_ref(), budget)?;
+            let r = source.range(d.span.as_ref())?;
+            let name = source.range(d.name_span.as_ref())?;
             let n = if name.byte_start == name.byte_end {
                 &r
             } else {
@@ -254,11 +241,6 @@ impl<'a> Projection<'a> {
                 ensure!(parent.file == d.file, "TYPESCRIPT_FACT_PARENT_SOURCE");
                 type_kind(&parent.kind).map(|_| parent.id.clone())
             };
-            budget.charge(
-                2,
-                2,
-                2048 + 4 * (d.name.len() + d.qualified_name.len() + d.file.len()) as u64,
-            )?;
             let metadata = json!({
                 "ts_symbol_group": d.symbol_group, "value_space": d.value_space,
                 "type_space": d.type_space, "namespace_space": d.namespace_space,
@@ -367,13 +349,7 @@ impl<'a> Projection<'a> {
         }
         let source = self.source(file)?;
         let f = source.file;
-        let budget = self.input.budget;
-        let r = source.range(span, budget)?;
-        budget.charge(
-            1,
-            1,
-            1024 + 4 * (file.len() + e.external.len() + e.metadata.len()) as u64,
-        )?;
+        let r = source.range(span)?;
         emit(
             EdgeRow {
                 source_ref: value(owner),
@@ -424,11 +400,6 @@ impl<'a> Projection<'a> {
             self.declaration(&r.caller)?;
         }
         let span = r.span.as_ref().context("TYPESCRIPT_FACT_RANGE_REQUIRED")?;
-        self.input.budget.charge(
-            1,
-            1,
-            512 + 6 * (r.id.len() + r.name.len() + r.role.len() + r.caller.len()) as u64,
-        )?;
         let metadata = json!({"ts_reference_id": r.id, "role": r.role, "export_name": r.name,
             "byte_start": span.start, "byte_end": span.end, "enclosing_callable": r.caller})
         .to_string();
@@ -505,16 +476,6 @@ impl<'a> Projection<'a> {
             self.declaration(&c.selected_declaration)?;
         }
         let span = c.span.as_ref().context("TYPESCRIPT_FACT_RANGE_REQUIRED")?;
-        self.input.budget.charge(
-            1,
-            1,
-            512 + 6
-                * (c.id.len()
-                    + c.target_kind.len()
-                    + c.reason.len()
-                    + c.selected_declaration.len()
-                    + c.syntax_kind.len()) as u64,
-        )?;
         let metadata = json!({"ts_call_id": c.id, "target_kind": c.target_kind,
             "selected_declaration": c.selected_declaration, "binding_reason": c.reason,
             "syntax_kind": c.syntax_kind, "byte_start": span.start, "byte_end": span.end})
@@ -547,13 +508,7 @@ impl<'a> Projection<'a> {
     fn comment(&self, c: p::CommentFact, emit: &mut Emit<'_>) -> Result<()> {
         let source = self.source(&c.file)?;
         let f = source.file;
-        let budget = self.input.budget;
-        let range = source.range(c.span.as_ref(), budget)?;
-        budget.charge(
-            1 + c.body_map.len() as u64,
-            2,
-            1024 + c.body.len() as u64 * 2 + c.body_map.len() as u64 * 160,
-        )?;
+        let range = source.range(c.span.as_ref())?;
         let mut body_map = Vec::with_capacity(c.body_map.len());
         for s in c.body_map {
             ensure!(
@@ -606,7 +561,6 @@ impl<'a> Projection<'a> {
                 self.declaration(id)?.file == comment.source_file,
                 "TYPESCRIPT_FACT_COMMENT_OWNER"
             );
-            budget.charge(1, 1, 512 + id.len() as u64)?;
             let r = &comment.range;
             emit(
                 CommentLinkRow {
@@ -632,7 +586,6 @@ impl<'a> Projection<'a> {
     }
 
     fn diagnostic(&self, d: p::DiagnosticFact, emit: &mut Emit<'_>) -> Result<()> {
-        let budget = self.input.budget;
         let (world, lang, module, scope, r) = if d.file.is_empty() {
             ensure!(d.span.is_none(), "TYPESCRIPT_FACT_GLOBAL_RANGE");
             (
@@ -662,10 +615,9 @@ impl<'a> Projection<'a> {
                 source.language,
                 optional(&f.module),
                 optional(&f.scope),
-                source.range(d.span.as_ref(), budget)?,
+                source.range(d.span.as_ref())?,
             )
         };
-        budget.charge(1, 1, 1024 + 2 * d.message.len() as u64)?;
         let details = json!({"compiler_code": d.code, "byte_start": r.byte_start, "byte_end": r.byte_end,
             "begin_line": r.begin_line, "begin_column": r.begin_column, "end_line": r.end_line, "end_column": r.end_column}).to_string();
         emit(
@@ -693,12 +645,10 @@ impl<'a> Projection<'a> {
         if self.phase == 0 {
             self.emit_declarations(emit)?;
         }
-        let budget = self.input.budget;
         for (path, q) in self.quality {
             let source = &self.sources[path];
             let f = source.file;
             for cap in CAPABILITIES {
-                budget.charge(1, 1, 1024)?;
                 let (status, counts) = q.coverage(cap);
                 emit(
                     CoverageRow {
@@ -719,7 +669,6 @@ impl<'a> Projection<'a> {
                 )?;
             }
             if !q.analyzed {
-                budget.charge(1, 1, 1024)?;
                 emit(
                     DiagnosticRow {
                         severity: value("warning"),

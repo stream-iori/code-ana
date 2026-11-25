@@ -117,33 +117,7 @@ pub fn compact(config: &mut w::JavaConfig) -> Result<()> {
     validate(config)
 }
 
-use crate::graph_delivery::OutputLimits;
-pub fn output_limits(config: &w::JavaConfig) -> Result<OutputLimits> {
-    let defaults = OutputLimits::default();
-    let limits = OutputLimits {
-        bytes: if config.result_bytes == 0 {
-            defaults.bytes
-        } else {
-            config.result_bytes
-        },
-        facts: if config.fact_limit == 0 {
-            defaults.facts
-        } else {
-            u64::from(config.fact_limit)
-        },
-    };
-    ensure!(
-        (64 * 1024..=codeana_model::MAX_JAVA_RESULT_BYTES).contains(&limits.bytes),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::JavaResultBytesRange, "")
-    );
-    ensure!(
-        (1..=5000000).contains(&limits.facts),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::JavaFactLimitRange, "")
-    );
-    Ok(limits)
-}
 pub fn validate(config: &w::JavaConfig) -> Result<()> {
-    output_limits(config)?;
     ensure!(
         codeana_model::java_compiler_bridge(config.target_java).is_some(),
         "JAVA_TARGET_REQUIRED: expected 8, 17 or 25"
@@ -190,29 +164,6 @@ pub fn validate(config: &w::JavaConfig) -> Result<()> {
             codeana_model::DomainError::new(codeana_model::ErrorCode::JavaAuxiliaryPublication, "")
         );
     }
-    ensure!(
-        config
-            .contexts
-            .iter()
-            .all(|context| context.model_record_limit <= 5000000),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::JavaModelRecordLimitRange, "")
-    );
-    ensure!(
-        config
-            .contexts
-            .iter()
-            .all(|context| context.model_archive_bytes == 0
-                || (64 * 1024..=1024 * 1024 * 1024).contains(&context.model_archive_bytes)),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::JavaModelArchiveBytesRange, "")
-    );
-    ensure!(
-        config
-            .contexts
-            .iter()
-            .all(|context| context.model_decode_bytes == 0
-                || (64 * 1024..=2 * 1024 * 1024 * 1024).contains(&context.model_decode_bytes)),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::JavaModelDecodeBytesRange, "")
-    );
     ensure!(
         config.native_heap_bytes == 0
             || ((8 * 1024 * 1024..=2 * 1024 * 1024 * 1024).contains(&config.native_heap_bytes)
@@ -401,24 +352,6 @@ mod tests {
         }
     }
     #[test]
-    fn model_decode_budget_is_validated_at_worker_boundary() {
-        for limit in [0, 65536, 536870912, 2147483648] {
-            let mut config = fixture();
-            config.contexts[0].model_decode_bytes = limit;
-            validate(&config).unwrap();
-        }
-        for limit in [1, 65535, 2147483649] {
-            let mut config = fixture();
-            config.contexts[0].model_decode_bytes = limit;
-            assert!(
-                validate(&config)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("JAVA_MODEL_DECODE_BYTES_RANGE")
-            );
-        }
-    }
-    #[test]
     fn auxiliary_sources_roundtrip_and_cannot_be_published() {
         let mut source = source();
         source.unit.as_mut().unwrap().auxiliary = true;
@@ -465,21 +398,7 @@ mod tests {
         invalid.contexts[0].resources.push(source());
         assert!(validate(&invalid).is_err());
         invalid = config.clone();
-        invalid.contexts[0].model_record_limit = 5000001;
-        assert!(validate(&invalid).is_err());
-        for limit in [1, 65535, 1024 * 1024 * 1024 + 1] {
-            invalid = config.clone();
-            invalid.contexts[0].model_archive_bytes = limit;
-            assert!(validate(&invalid).is_err());
-        }
-        invalid = config.clone();
         invalid.compiler_timeout_seconds = 3601;
-        assert!(validate(&invalid).is_err());
-        invalid = config.clone();
-        invalid.result_bytes = codeana_model::MAX_JAVA_RESULT_BYTES + 1;
-        assert!(validate(&invalid).is_err());
-        invalid = config.clone();
-        invalid.fact_limit = 5000001;
         assert!(validate(&invalid).is_err());
         invalid = config.clone();
         invalid.native_heap_bytes = 8388609;
@@ -525,7 +444,6 @@ mod tests {
                 unit: "java".into(),
                 source_languages: vec!["java".into()],
                 deadline_ms: Some(0),
-                analysis_grant: None,
 
                 config: Some(w::discover::Config::Java(Box::new(config))),
                 manifest: None,

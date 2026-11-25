@@ -185,7 +185,6 @@ mod tests {
             checksum: codeana_model::hash([
                 71, 82, 65, 49, 0, 0, 0, 12, 8, 14, 18, 3, 10, 1, b'k', 18, 3, 10, 1, b'v',
             ]),
-            analysis_usage: None,
         }
     }
     #[test]
@@ -221,7 +220,6 @@ mod tests {
                 chunks: 1,
                 count: 1,
                 checksum: original.checksum.clone(),
-                analysis_usage: None,
             };
             let mut receiver = Receiver::new(binding(&manifest), OutputLimits::default(), None);
             receiver.begin(begin(&manifest)).unwrap();

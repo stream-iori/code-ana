@@ -4,18 +4,6 @@ pub struct SpooledAnalysis {
     pub header: AnalysisHeader,
     pub records: GraphArchive,
 }
-impl Worker {
-    pub(super) fn delivery_limits(&self) -> codeana_contracts::graph_delivery::OutputLimits {
-        self.output_limits
-    }
-    pub(super) fn candidate_disk(&self) -> Option<super::resources::DiskBudget> {
-        self.scratch
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|s| s.budget.clone())
-    }
-}
 #[derive(Clone, Copy)]
 pub enum Language<'a> {
     Java(Option<&'a super::java::PreparedJava>),
@@ -36,33 +24,9 @@ pub(super) struct Publication<'a> {
     pub previous: &'a [SourceUnit],
     pub modules: Vec<String>,
 }
-impl Publication<'_> {
-    fn admit(&self, budget: Option<&AnalysisContext>) -> Result<()> {
-        if let Some(budget) = budget {
-            budget
-                .charge(
-                    1,
-                    0,
-                    2 * retained_size(&self.previous)?
-                        + self
-                            .modules
-                            .iter()
-                            .map(|m| m.len() as u64 + 128)
-                            .sum::<u64>(),
-                )
-                .map_err(DomainError::analysis)?;
-        }
-        Ok(())
-    }
-}
-#[derive(Clone)]
-struct ScratchLease {
-    budget: super::resources::DiskBudget,
-    _inputs: std::sync::Arc<crate::supervisor::InputLease>,
-}
 use codeana_contracts::{envelope, map, worker as w, worker::envelope::Body};
 use codeana_model::*;
-use codeana_worker_runtime::write_frame_with_budget;
+use codeana_worker_runtime::write_frame;
 use std::{
     os::fd::{AsRawFd, FromRawFd, OwnedFd},
     path::Path,
@@ -76,21 +40,12 @@ use tokio_util::sync::CancellationToken;
 const JAVA_ACK_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, serde::Serialize)]
-pub(super) struct MemoryUsage {
-    limit_bytes: u64,
-    rss_bytes: u64,
-    peak_rss_bytes: u64,
+pub(super) struct WorkerProgress {
     stage: String,
-    process_group: u32,
     phase_ms: std::collections::BTreeMap<String, u64>,
     stream: Option<codeana_graph_io::stream::StreamSummary>,
 }
-impl MemoryUsage {
-    fn sample(&mut self, rss: u64) -> bool {
-        self.rss_bytes = rss;
-        self.peak_rss_bytes = self.peak_rss_bytes.max(rss);
-        rss > self.limit_bytes
-    }
+impl WorkerProgress {
     fn observe_phase(&mut self, log: &[u8]) {
         for line in String::from_utf8_lossy(log).lines() {
             if let Some(timing) = line
@@ -158,16 +113,10 @@ async fn receive_ack(
     }
     Ok(())
 }
-pub struct AnalysisBinding {
-    pub coordinator: std::sync::Arc<std::sync::Mutex<AnalysisCoordinator>>,
-    pub language: AnalysisBackend,
-    pub instance: String,
-}
-
 struct AttemptLog {
     trace: codeana_contracts::diagnostics::Trace,
     clock: codeana_contracts::diagnostics::Clock,
-    memory: std::sync::Arc<std::sync::Mutex<MemoryUsage>>,
+    process_group: u32,
     backend: AnalysisBackend,
     unit: Option<String>,
     attempt: String,
@@ -176,23 +125,13 @@ struct AttemptLog {
 
 impl Drop for AttemptLog {
     fn drop(&mut self) {
-        let (group, rss, peak) = {
-            let memory = self.memory.lock().unwrap_or_else(|e| e.into_inner());
-            (
-                memory.process_group,
-                memory.rss_bytes,
-                memory.peak_rss_bytes,
-            )
-        };
         self.trace.event(
             "worker_attempt",
             Some("analyze"),
             self.clock,
             serde_json::json!({
                 "backend": self.backend.as_str(), "unit": self.unit, "attempt": self.attempt,
-                "process_group": group, "outcome": self.outcome,
-                "rss_scope": "process_group", "rss_bytes": (rss > 0).then_some(rss),
-                "peak_rss_bytes": (peak > 0).then_some(peak),
+                "process_group": self.process_group, "outcome": self.outcome,
                 "physical_io_bytes": null, "os_schedule_wait_ns": null,
             }),
         );
@@ -203,10 +142,7 @@ pub struct Worker {
     previous_sources: Vec<SourceUnit>,
     publication_modules: Vec<String>,
     fixture: bool,
-    analysis: Option<(
-        AnalysisGrant,
-        std::sync::Arc<std::sync::Mutex<AnalysisCoordinator>>,
-    )>,
+    deadline: Option<std::time::Instant>,
     child: crate::supervisor::Process,
     stopped: bool,
     process_group: u32,
@@ -216,15 +152,8 @@ pub struct Worker {
     frame_reader: codeana_worker_runtime::FrameReader,
     logs: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
     log_task: tokio::task::JoinHandle<()>,
-    monitor: Option<tokio::task::JoinHandle<()>>,
-    group_signals: std::sync::Arc<std::sync::Mutex<bool>>,
-    memory_exceeded: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    memory: std::sync::Arc<std::sync::Mutex<MemoryUsage>>,
     pub attempt: String,
     pub context: BuildContext,
-    output_limits: codeana_contracts::graph_delivery::OutputLimits,
-    scratch: std::sync::Arc<std::sync::Mutex<Option<ScratchLease>>>,
-    scratch_exceeded: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 #[cfg(test)]
 async fn terminate_group(
@@ -273,30 +202,13 @@ pub(super) fn exited_without_reaping(pid: u32) -> std::io::Result<bool> {
     }
 }
 
-fn signal_monitored_group(pid: u32, enabled: &std::sync::Mutex<bool>) {
-    // Serialize the final signal with cleanup's decision to retire this numeric group ID.
-    // This also covers synchronous Drop, where joining an async monitor is unavailable.
-    let enabled = enabled.lock().unwrap();
-    if *enabled {
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
-    }
-}
-
 impl Drop for Worker {
     fn drop(&mut self) {
         if let Some(peer) = &self.diagnostic_peer {
             peer.closed.cancel();
         }
-        *self.group_signals.lock().unwrap() = false;
-        if let Some((grant, coordinator)) = &self.analysis {
-            let _ = coordinator.lock().unwrap().lost_grant(grant);
-        }
+
         self.log_task.abort();
-        if let Some(monitor) = &self.monitor {
-            monitor.abort();
-        }
     }
 }
 impl Worker {
@@ -304,14 +216,6 @@ impl Worker {
         if self.fixture {
             Ok(codeana_graph_io::records::Origin::Fixture)
         } else {
-            if let Some((grant, coordinator)) = &self.analysis {
-                coordinator
-                    .lock()
-                    .unwrap()
-                    .host(grant.language)?
-                    .charge(1, 0, 512 + self.context.unit.len() as u64)
-                    .map_err(DomainError::analysis)?;
-            }
             Ok(codeana_graph_io::records::Origin::Unit(
                 std::sync::Arc::new(self.context.unit.clone()),
             ))
@@ -320,28 +224,14 @@ impl Worker {
     fn observed_exit(&mut self) {
         // Once reaped, the old PID/PGID can be reused. Never signal or monitor it again.
         self.stopped = true;
-        self.scratch.lock().unwrap().take();
-        self.child.release_inputs();
-        *self.group_signals.lock().unwrap() = false;
-        self.log_task.abort();
-        if let Some(monitor) = &self.monitor {
-            monitor.abort();
-        }
-    }
 
-    async fn stop_monitor(&mut self) {
-        *self.group_signals.lock().unwrap() = false;
-        if let Some(monitor) = self.monitor.take() {
-            monitor.abort();
-            // Join the monitor before reaping: an already running sample can still signal
-            // the group until its async task has actually finished on another runtime thread.
-            let _ = monitor.await;
-        }
+        self.child.release_inputs();
+
+        self.log_task.abort();
     }
 
     /// Hold task input guards until the owned process has actually been reaped.
     pub(super) async fn shutdown(&mut self) -> Result<()> {
-        self.stop_monitor().await;
         if self.stopped {
             return Ok(());
         }
@@ -351,54 +241,11 @@ impl Worker {
         Ok(())
     }
 
-    fn attach_analysis(&mut self, binding: AnalysisBinding) -> Result<()> {
-        ensure!(self.analysis.is_none(), "ANALYSIS_GRANT_ALREADY_ATTACHED");
-        let grant = binding
-            .coordinator
-            .lock()
-            .unwrap()
-            .issue_instance(binding.language, &binding.instance)?;
-        self.analysis = Some((grant, binding.coordinator));
-        Ok(())
-    }
-    fn analysis_deadline_ms(&self) -> Result<u64> {
-        self.analysis
-            .as_ref()
-            .map(|(grant, coordinator)| {
-                coordinator
-                    .lock()
-                    .unwrap()
-                    .host(grant.language)?
-                    .remaining_millis()
-                    .map(|n| n.unwrap_or(0))
-                    .map_err(DomainError::analysis)
-                    .map_err(Into::into)
-            })
-            .unwrap_or(Ok(0))
-    }
-    fn accept_analysis_receipt(
-        &self,
-        receipt: Option<&w::AnalysisBudgetReceipt>,
-        terminal: bool,
-        failed: bool,
-    ) -> Result<()> {
-        if let Some((grant, coordinator)) = &self.analysis {
-            codeana_worker_runtime::analysis::reconcile_receipt(
-                &mut coordinator.lock().unwrap(),
-                grant,
-                receipt,
-                terminal,
-                failed,
-            )?;
-        }
-        Ok(())
-    }
-
     pub(super) async fn start_language(
         spec: LaunchSpec<'_>,
         cancel: &CancellationToken,
-        memory_limit: u64,
-        analysis: Option<AnalysisBinding>,
+        unit: &AnalysisUnitId,
+        deadline: Option<std::time::Instant>,
     ) -> Result<Self> {
         let LaunchSpec {
             fixtures,
@@ -410,16 +257,6 @@ impl Worker {
             diagnostics,
         } = spec;
         crate::supervisor::admit_launch()?;
-        let host = analysis
-            .as_ref()
-            .map(|b| b.coordinator.lock().unwrap().host(b.language))
-            .transpose()
-            .map_err(DomainError::analysis)?;
-        publication.admit(host.as_ref())?;
-        ensure!(
-            fixtures.is_some() || analysis.is_some(),
-            "ANALYSIS_GRANT_REQUIRED"
-        );
         let java = match language {
             Language::Java(j) => j,
             _ => None,
@@ -440,11 +277,6 @@ impl Worker {
                 AnalysisBackend::TypeScript => codeana_model::typescript::PRODUCER,
             }
         };
-        let unit = analysis
-            .as_ref()
-            .filter(|b| !b.instance.is_empty())
-            .map(|b| b.instance.clone())
-            .unwrap_or_else(|| backend.as_str().into());
         let source_languages = match language {
             Language::TypeScript(input) => input.languages.clone(),
             _ => vec![SourceLanguage::lookup(backend.as_str()).expect("registered source")],
@@ -528,16 +360,6 @@ impl Worker {
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
         )?;
-        let mut output_limits = java
-            .map(|j| codeana_contracts::java::output_limits(&j.config))
-            .transpose()?
-            .unwrap_or_default();
-        if let Language::TypeScript(input) = language {
-            output_limits = codeana_contracts::graph_delivery::OutputLimits {
-                bytes: input.descriptor.result_bytes,
-                facts: input.descriptor.fact_limit,
-            };
-        }
         let ipc = UnixStream::from_std(a)?;
         let mut child = cmd.spawn().context(codeana_model::DomainError::new(
             codeana_model::ErrorCode::WorkerNotInstalled,
@@ -548,7 +370,7 @@ impl Worker {
             let peer = std::sync::Arc::new(crate::worker_diagnostics::Peer::new(
                 pid,
                 backend.as_str(),
-                codeana_contracts::diagnostics::safe_id(&unit),
+                codeana_contracts::diagnostics::safe_id(unit),
             ));
             let offered = diagnostics.expect("configured endpoint").try_send(
                 crate::worker_diagnostics::Connection {
@@ -570,12 +392,8 @@ impl Worker {
         let inputs = std::sync::Arc::new(inputs);
         let stderr = child.stderr.take();
         let child = crate::supervisor::Process::new(child, pid, inputs.clone());
-        let memory = std::sync::Arc::new(std::sync::Mutex::new(MemoryUsage {
-            limit_bytes: memory_limit,
-            rss_bytes: 0,
-            peak_rss_bytes: 0,
+        let memory = std::sync::Arc::new(std::sync::Mutex::new(WorkerProgress {
             stage: "starting".into(),
-            process_group: pid,
             phase_ms: Default::default(),
             stream: None,
         }));
@@ -612,99 +430,13 @@ impl Worker {
                 }
             }
         });
-        let memory_exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let exceeded = memory_exceeded.clone();
-        let disk_budget = match language {
-            Language::Java(Some(j)) => Some(j.disk_budget.clone()),
-            Language::TypeScript(t) => Some(super::resources::DiskBudget::new(
-                Path::new(&t.descriptor.input)
-                    .parent()
-                    .context("TYPESCRIPT_INPUT_PARENT")?
-                    .into(),
-                t.descriptor.scratch_bytes,
-                0,
-                0,
-                "TYPESCRIPT_SCRATCH_BUDGET",
-            )),
-            _ => None,
-        };
-        let scratch = std::sync::Arc::new(std::sync::Mutex::new(disk_budget.map(|budget| {
-            ScratchLease {
-                budget,
-                _inputs: inputs.clone(),
-            }
-        })));
-        let monitored_scratch = scratch.clone();
-        let scratch_exceeded = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-        let disk_exceeded = scratch_exceeded.clone();
-        let sampled_memory = memory.clone();
-        let group_signals = std::sync::Arc::new(std::sync::Mutex::new(true));
-        let monitor_signals = group_signals.clone();
-        let monitor = tokio::spawn(async move {
-            let mut interval = tokio::time::interval(Duration::from_millis(100));
-            interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            loop {
-                interval.tick().await;
-                let budget = monitored_scratch.lock().unwrap().clone();
-                if let Some(budget) = budget {
-                    let checked_root = budget.budget.root.clone();
-                    let check = tokio::task::spawn_blocking(move || {
-                        let result = budget.budget.check();
-                        drop(budget);
-                        result
-                    })
-                    .await;
-                    if !matches!(check, Ok(Ok(()))) {
-                        let active = monitored_scratch.lock().unwrap();
-                        if active
-                            .as_ref()
-                            .is_some_and(|b| b.budget.root == checked_root)
-                        {
-                            disk_exceeded.store(true, std::sync::atomic::Ordering::SeqCst);
-                            signal_monitored_group(pid, &monitor_signals);
-                            break;
-                        }
-                    }
-                }
-                let sample = tokio::time::timeout(
-                    Duration::from_secs(1),
-                    Command::new("/bin/ps")
-                        .args(["-axo", "pgid=,rss="])
-                        .kill_on_drop(true)
-                        .output(),
-                )
-                .await;
-                if let Ok(Ok(output)) = sample {
-                    let rss: u64 = String::from_utf8_lossy(&output.stdout)
-                        .lines()
-                        .filter_map(|line| {
-                            let mut columns = line.split_whitespace();
-                            let group = columns.next()?.parse::<u32>().ok()?;
-                            let rss = columns.next()?.parse::<u64>().ok()?;
-                            (group == pid).then_some(rss.saturating_mul(1024))
-                        })
-                        .sum();
-                    if sampled_memory.lock().unwrap().sample(rss) {
-                        exceeded.store(true, std::sync::atomic::Ordering::SeqCst);
-                        signal_monitored_group(pid, &monitor_signals);
-                        break;
-                    }
-                }
-            }
-        });
         drop(b);
         let mut worker = Self {
             previous_sources: publication.previous.to_vec(),
             publication_modules: publication.modules,
             fixture: fixtures.is_some(),
-            analysis: None,
-            output_limits,
-            scratch,
-            scratch_exceeded,
-            monitor: Some(monitor),
-            group_signals,
-            memory_exceeded,
-            memory,
+            deadline,
+
             child,
             stopped: false,
             process_group: pid,
@@ -716,7 +448,7 @@ impl Worker {
             frame_reader: codeana_worker_runtime::FrameReader::default(),
             attempt: new_id("attempt"),
             context: BuildContext::new(
-                &unit,
+                unit,
                 BackendContext::Java {
                     source_version: String::new(),
                     classpath: vec![],
@@ -725,48 +457,17 @@ impl Worker {
             ),
         };
         let initialized: Result<()> = async {
-            if let Language::Rust(config) = language {
-                ensure!(
-                    (65536..=1073741824).contains(&config.result_bytes)
-                        && (1..=2000000).contains(&config.fact_limit),
-                    "RUST_OUTPUT_LIMIT_RANGE"
-                );
-                worker.output_limits = codeana_contracts::graph_delivery::OutputLimits {
-                    bytes: config.result_bytes,
-                    facts: config.fact_limit,
-                };
-            }
-            if let Language::Python(config) = language {
-                ensure!(
-                    (65536..=1073741824).contains(&config.result_bytes)
-                        && (1..=2000000).contains(&config.fact_limit),
-                    "PYTHON_OUTPUT_LIMIT_RANGE"
-                );
-                worker.output_limits = codeana_contracts::graph_delivery::OutputLimits {
-                    bytes: config.result_bytes,
-                    facts: config.fact_limit,
-                };
-            }
-            if let Some(binding) = analysis {
-                worker.attach_analysis(binding)?;
-            }
-            let hello_deadline = worker.analysis_deadline_ms()?;
             worker
                 .send(Body::Hello(w::Hello {
                     protocol: WORKER_PROTOCOL_VERSION,
                     fact_ir: VERSION,
                     producer: "daemon".into(),
-                    analysis_grant: worker
-                        .analysis
-                        .as_ref()
-                        .map(|(g, _)| codeana_contracts::analysis_budget::encode_grant(g)),
-                    deadline_ms: Some(hello_deadline),
-                    analysis_usage: None,
+
+                    deadline_ms: worker.remaining_ms(),
                 }))
                 .await?;
             match worker.receive(cancel).await? {
                 Body::Hello(h) => {
-                    worker.accept_analysis_receipt(h.analysis_usage.as_ref(), false, false)?;
                     ensure!(
                         h.protocol == WORKER_PROTOCOL_VERSION
                             && h.fact_ir == VERSION
@@ -782,18 +483,14 @@ impl Worker {
                     ""
                 )),
             };
-            let deadline_ms = worker.analysis_deadline_ms()?;
             worker
                 .send(Body::Discover(w::Discover {
-                    unit: unit.clone(),
+                    unit: unit.to_string(),
                     source_languages: source_languages
                         .iter()
                         .map(|l| l.as_str().to_owned())
                         .collect(),
-                    deadline_ms: Some(deadline_ms),
-                    analysis_grant: worker.analysis.as_ref().map(|(grant, _)| {
-                        Box::new(codeana_contracts::analysis_budget::encode_grant(grant))
-                    }),
+                    deadline_ms: worker.remaining_ms(),
 
                     config: Some(match language {
                         Language::Java(Some(j)) => {
@@ -813,10 +510,7 @@ impl Worker {
                 }))
                 .await?;
             worker.context = match worker.receive(cancel).await? {
-                Body::Context(c) => {
-                    worker.accept_analysis_receipt(c.analysis_usage.as_ref(), false, false)?;
-                    map(&c)?
-                }
+                Body::Context(c) => map(&c)?,
                 Body::Advice(a) => {
                     let mut advice: BuildAdvice = map(&a)?;
                     ensure!(
@@ -869,7 +563,7 @@ impl Worker {
             };
             codeana_contracts::build_context::accept(
                 &worker.context,
-                &unit,
+                unit,
                 backend,
                 &source_languages,
                 expected_producer,
@@ -881,15 +575,6 @@ impl Worker {
                     codeana_model::ErrorCode::MockProvenanceRequired,
                     ""
                 )
-            );
-            ensure!(
-                worker.analysis.is_none()
-                    || worker
-                        .context
-                        .capabilities
-                        .iter()
-                        .any(|c| c == "analysis-resources-v1"),
-                "ANALYSIS_CAPABILITY_REQUIRED"
             );
             if matches!(language, Language::Python(_)) {
                 validate_python_context(&worker.context)?;
@@ -921,50 +606,26 @@ impl Worker {
         {
             peer.bind(&self.attempt, codeana_contracts::diagnostics::current());
         }
-        let budget = self
-            .analysis
-            .as_ref()
-            .map(|(g, c)| c.lock().unwrap().host(g.language))
-            .transpose()?;
         tokio::time::timeout(
             Duration::from_secs(5),
-            write_frame_with_budget(
-                &mut self.ipc,
-                &envelope(&self.attempt, body),
-                budget.as_ref(),
-            ),
+            write_frame(&mut self.ipc, &envelope(&self.attempt, body)),
         )
-        .await?
-        .map_err(|error| {
-            if let Some(failure) = error.downcast_ref::<AnalysisFailure>() {
-                anyhow::Error::from(DomainError::analysis(failure.clone()))
-            } else {
-                error
-            }
-        })?;
+        .await??;
         Ok(())
     }
     async fn receive(&mut self, cancel: &CancellationToken) -> Result<Body> {
-        let budget = self
-            .analysis
-            .as_ref()
-            .map(|(g, c)| c.lock().unwrap().host(g.language))
-            .transpose()?;
         let frame = tokio::select! {
-            result=async {if let Some(budget)=budget.as_ref(){self.frame_reader.next_with_budget(&mut self.ipc,budget).await}else{self.frame_reader.next(&mut self.ipc).await}}=>match result {
+            result=self.frame_reader.next(&mut self.ipc)=>match result {
                 Ok(frame)=>frame,
                 Err(error)=>{
-                    if let Some(failure)=error.downcast_ref::<AnalysisFailure>() {return Err(DomainError::analysis(failure.clone()).into());}
                     // Give the crashed process the existing diagnostic grace period, without
                     // reaping its leader before the descendant group can be terminated.
                     tokio::time::sleep(Duration::from_millis(100)).await;
                     tokio::task::yield_now().await;
                     let logs=String::from_utf8_lossy(&self.logs.lock().unwrap()).into_owned();
-                    self.stop_monitor().await;
+
                     let status=tokio::time::timeout(Duration::from_millis(100),self.child.shutdown()).await;
                     if matches!(&status,Ok(Ok(_))) { self.observed_exit(); }
-                    if self.scratch_exceeded.load(std::sync::atomic::Ordering::SeqCst){bail!(DomainError::new(ErrorCode::from(format!("{}_SCRATCH_BUDGET",self.context.backend().as_str().to_ascii_uppercase())), "task scratch quota exceeded"));}
-                    if self.memory_exceeded.load(std::sync::atomic::Ordering::SeqCst){bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::WorkerMemoryBudget, serde_json::to_string(&self.memory_usage())?));}
                     let status=match status {Ok(Ok(s))=>s.to_string(),Ok(Err(e))=>e.to_string(),Err(_)=>"still running".into()};
                     bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::WorkerProtocol, format!("{error}; pid={}; command={}; exit={status}; stderr={logs}", self.process_group,self.command)));
                 }
@@ -976,10 +637,7 @@ impl Worker {
                     if frame.body.is_none() {continue;}
                     if frame.attempt!=self.attempt {break;}
                     match frame.body {
-                        Some(Body::Failure(failure))=> {let _=self.accept_analysis_receipt(failure.analysis_usage.as_ref(),true,true);break;},
-                        Some(Body::End(end))=> {let _=self.accept_analysis_receipt(end.analysis_usage.as_ref(),true,false);break;},
-                        Some(Body::Replan(replan))=> {let _=self.accept_analysis_receipt(replan.analysis_usage.as_ref(),false,false);},
-                        Some(Body::Begin(_) | Body::Chunk(_))=>{},
+                        Some(Body::Begin(_) | Body::Chunk(_) | Body::Replan(_))=>{},
                         _=>break,
                     }
                 }
@@ -996,16 +654,12 @@ impl Worker {
             "",
         ))? {
             Body::Failure(f) => {
-                self.accept_analysis_receipt(f.analysis_usage.as_ref(), true, true)?;
                 bail!(DomainError::adapter(f.code, f.message))
             }
             b => Ok(b),
         }
     }
 
-    pub(super) fn memory_usage(&self) -> MemoryUsage {
-        self.memory.lock().unwrap().clone()
-    }
     pub async fn analyze(
         &mut self,
         manifest: &Manifest,
@@ -1015,21 +669,13 @@ impl Worker {
         full: bool,
         cancel: &CancellationToken,
     ) -> Result<SpooledAnalysis> {
-        let root = self
-            .scratch
-            .lock()
-            .unwrap()
-            .as_ref()
-            .map(|b| b.budget.root.clone());
-        let limits = self.output_limits;
+        let limits = codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED;
         let mut archive_task = None;
         let header = self
             .analyze_into(manifest, profile, baseline, old, full, cancel, |_| {
                 let (sender, records) = codeana_graph_io::stream::GraphStream::channel();
-                let root = root.clone();
                 archive_task = Some(tokio::task::spawn_blocking(move || -> Result<_> {
-                    let mut archive =
-                        GraphArchiveBuilder::new(root.as_deref(), limits.bytes, limits.facts)?;
+                    let mut archive = GraphArchiveBuilder::new(None, limits.bytes, limits.facts)?;
                     for row in records {
                         archive.push(&row?)?;
                     }
@@ -1069,16 +715,15 @@ impl Worker {
                     let mut attempt_log = codeana_contracts::diagnostics::detailed().then(|| AttemptLog {
                         trace: codeana_contracts::diagnostics::current(),
                         clock: codeana_contracts::diagnostics::Clock::start(),
-                        memory: self.memory.clone(),
+                        process_group: self.process_group,
                         backend: self.context.backend(),
                         unit: codeana_contracts::diagnostics::safe_id(&self.context.unit),
                         attempt: self.attempt.clone(),
                         outcome: "interrupted",
                     });
                     let baseline_summary_json=if full { Vec::new() } else { old.map(serde_json::to_vec).transpose()?.unwrap_or_default() };
-                    let deadline_ms=if let Some((grant,coordinator))=&self.analysis { coordinator.lock().unwrap().host(grant.language)?.remaining_millis().map_err(DomainError::analysis)?.unwrap_or(0) } else { 0 };
                     self.send(Body::Analyze(w::Analyze {
-analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analysis_budget::encode_grant(grant)), deadline_ms:Some(deadline_ms),
+                        deadline_ms: self.remaining_ms(),
 
                         baseline_summary_json,
                         manifest: Some(map(manifest)?),
@@ -1089,8 +734,7 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
                     .await?;
                     let begin = match self.receive(cancel).await? {
                         Body::Begin(b) => b,
-                        Body::Replan(replan) if retry == 0 && !full => {
-                            self.accept_analysis_receipt(replan.analysis_usage.as_ref(),false,false)?;
+                        Body::Replan(_) if retry == 0 && !full => {
                             full = true;
                             if let Some(attempt) = &mut attempt_log {
                                 attempt.outcome = "replan";
@@ -1099,9 +743,8 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
                         }
                         _ => bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::ExpectedResultBegin, "")),
                     };
-                    let host_budget=self.analysis.as_ref().map(|(grant,coordinator)|coordinator.lock().unwrap().host(grant.language)).transpose().map_err(DomainError::analysis)?;
-                    let scope=codeana_graph_io::scope::Scope::new(&self.context.unit,manifest,&self.previous_sources,&self.publication_modules,&self.context.source_languages,if self.fixture {codeana_graph_io::scope::Mode::Fixture} else {codeana_graph_io::scope::Mode::Compiler},host_budget.as_ref())?;
-                    let mut delivery=codeana_worker_runtime::delivery::Receiver::new(codeana_worker_runtime::delivery::RequestBinding {manifest,profile,baseline,producer:self.context.producer.clone(),full,scope},self.output_limits,host_budget);
+                    let scope=codeana_graph_io::scope::Scope::new(&self.context.unit,manifest,&self.previous_sources,&self.publication_modules,&self.context.source_languages,if self.fixture {codeana_graph_io::scope::Mode::Fixture} else {codeana_graph_io::scope::Mode::Compiler},None)?;
+                    let mut delivery=codeana_worker_runtime::delivery::Receiver::new(codeana_worker_runtime::delivery::RequestBinding {manifest,profile,baseline,producer:self.context.producer.clone(),full,scope},codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED,None);
                     let r=delivery.begin(begin)?;
                     let sink=begin_sink(&r)?;
                     loop {
@@ -1117,7 +760,6 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
                             }
                             Body::End(end) => {
                                 let verified=delivery.end(&end)?;
-                                self.accept_analysis_receipt(end.analysis_usage.as_ref(),true,false)?;
                                 tokio::select! {
                                     biased;
                                     _=cancel.cancelled()=>bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled,"")),
@@ -1138,57 +780,42 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
             })
             .await
     }
-    /// Seal the unused analysis account; the certified worker is then idle.
-    async fn seal_unused(&mut self) -> Result<()> {
-        if self.analysis.is_some() {
-            self.send(Body::Reuse(w::Reuse {})).await?;
-            let frame = tokio::time::timeout(
-                Duration::from_secs(2),
-                self.frame_reader.next_terminal(&mut self.ipc),
-            )
-            .await??;
-            ensure!(frame.attempt == self.attempt, "ANALYSIS_REUSE_ATTEMPT");
-            match frame.body {
-                Some(Body::Reused(reused)) => {
-                    self.accept_analysis_receipt(reused.analysis_usage.as_ref(), true, false)?
-                }
-                Some(Body::Failure(failure)) => {
-                    self.accept_analysis_receipt(failure.analysis_usage.as_ref(), true, true)?;
-                    bail!(DomainError::adapter(failure.code, failure.message));
-                }
-                _ => bail!("ANALYSIS_REUSE_RECEIPT_REQUIRED"),
+    fn remaining_ms(&self) -> Option<u64> {
+        self.deadline.map(|deadline| {
+            deadline
+                .saturating_duration_since(std::time::Instant::now())
+                .as_millis()
+                .max(1) as u64
+        })
+    }
+
+    /// An explicit Reused receipt allows Java to return to its healthy process pool.
+    pub async fn reuse_java(&mut self) -> Result<()> {
+        self.send(Body::Reuse(w::Reuse {})).await?;
+        let frame = tokio::time::timeout(
+            Duration::from_secs(2),
+            self.frame_reader.next_terminal(&mut self.ipc),
+        )
+        .await??;
+        ensure!(frame.attempt == self.attempt, "ANALYSIS_REUSE_ATTEMPT");
+        match frame.body {
+            Some(Body::Reused(_)) => self.child.release_inputs(),
+            Some(Body::Failure(failure)) => {
+                bail!(DomainError::adapter(failure.code, failure.message))
             }
-            self.analysis = None;
+            _ => bail!("ANALYSIS_REUSE_RECEIPT_REQUIRED"),
         }
         Ok(())
     }
 
-    /// Java can return to its healthy process pool after an explicit Reused receipt.
-    pub async fn reuse_java(&mut self) -> Result<()> {
-        ensure!(
-            self.context.backend() == AnalysisBackend::Java && self.analysis.is_some(),
-            "JAVA_REUSE_ACCOUNT_REQUIRED"
-        );
-        self.seal_unused().await?;
-        self.scratch.lock().unwrap().take();
-        self.child.release_inputs();
-        Ok(())
-    }
-
-    /// Other backends retire their process after sealing the unused account.
     pub async fn retire_unused(&mut self) -> Result<()> {
-        self.seal_unused().await?;
         self.send(Body::Cancel(w::Cancel {})).await?;
-        self.stop_monitor().await;
         let status =
             tokio::time::timeout(Duration::from_secs(2), self.child.wait_closed()).await??;
         self.observed_exit();
         ensure!(
             status.success(),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::WorkerExitAfterUnusedCancel,
-                ""
-            )
+            DomainError::new(ErrorCode::WorkerExitAfterUnusedCancel, "")
         );
         Ok(())
     }
@@ -1199,7 +826,6 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
         }))
         .await?;
         if self.context.producer.starts_with("mock-") {
-            self.stop_monitor().await;
             let status =
                 tokio::time::timeout(Duration::from_secs(2), self.child.wait_closed()).await??;
             self.observed_exit();
@@ -1209,16 +835,15 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
             );
         } else {
             receive_ack(&mut self.ipc, &self.attempt, revision, JAVA_ACK_TIMEOUT).await?;
-            self.analysis = None;
-            self.scratch.lock().unwrap().take();
+
             self.child.release_inputs();
         }
         Ok(())
     }
 
-    /// An idle receipt must have ended the analysis account and released task inputs.
+    /// Only an idle worker with released task inputs can return to the pool.
     pub(super) fn reusable(&self) -> bool {
-        self.analysis.is_none() && self.scratch.lock().unwrap().is_none() && !self.stopped
+        !self.child.has_inputs() && !self.stopped
     }
 
     pub fn alive(&mut self) -> Result<bool> {
@@ -1229,66 +854,43 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
             self.observed_exit();
             return Ok(false);
         };
-        Ok(!exited_without_reaping(pid)?
-            && !self
-                .memory_exceeded
-                .load(std::sync::atomic::Ordering::SeqCst)
-            && !self
-                .scratch_exceeded
-                .load(std::sync::atomic::Ordering::SeqCst))
+        Ok(!exited_without_reaping(pid)?)
     }
 
     pub async fn rediscover(
         &mut self,
-        java: &super::java::PreparedJava,
-        manifest: &Manifest,
+        spec: LaunchSpec<'_>,
         cancel: &CancellationToken,
-        analysis: Option<AnalysisBinding>,
-        inputs: crate::supervisor::InputLease,
-        publication: Publication<'_>,
+        unit: &AnalysisUnitId,
+        deadline: Option<std::time::Instant>,
     ) -> Result<()> {
+        let LaunchSpec {
+            language: Language::Java(Some(java)),
+            manifest,
+            inputs,
+            publication,
+            ..
+        } = spec
+        else {
+            bail!("WARM_WORKER_REQUIRES_JAVA");
+        };
         ensure!(
             self.alive()?,
             codeana_model::DomainError::new(codeana_model::ErrorCode::WarmWorkerExited, "")
         );
-        ensure!(analysis.is_some(), "ANALYSIS_GRANT_REQUIRED");
-        let unit = analysis
-            .as_ref()
-            .filter(|b| !b.instance.is_empty())
-            .map(|b| b.instance.clone())
-            .unwrap_or_else(|| "java".into());
         let source_languages = vec![SourceLanguage::Java];
         let inputs = std::sync::Arc::new(inputs);
-        self.child.replace_inputs(inputs.clone())?;
-        *self.scratch.lock().unwrap() = Some(ScratchLease {
-            budget: java.disk_budget.clone(),
-            _inputs: inputs,
-        });
-        self.output_limits = codeana_contracts::java::output_limits(&java.config)?;
+        self.child.replace_inputs(inputs)?;
         self.attempt = new_id("attempt");
-        if let Some(binding) = analysis {
-            self.attach_analysis(binding)?;
-        }
-        let host = self
-            .analysis
-            .as_ref()
-            .map(|(g, c)| c.lock().unwrap().host(g.language))
-            .transpose()
-            .map_err(DomainError::analysis)?;
-        publication.admit(host.as_ref())?;
         self.previous_sources = publication.previous.to_vec();
         self.publication_modules = publication.modules;
-        let deadline_ms = self.analysis_deadline_ms()?;
+        self.deadline = deadline;
         self.send(Body::Hello(w::Hello {
             protocol: WORKER_PROTOCOL_VERSION,
             fact_ir: VERSION,
             producer: "daemon".into(),
-            analysis_grant: self
-                .analysis
-                .as_ref()
-                .map(|(g, _)| codeana_contracts::analysis_budget::encode_grant(g)),
-            deadline_ms: Some(deadline_ms),
-            analysis_usage: None,
+
+            deadline_ms: self.remaining_ms(),
         }))
         .await?;
         match self.receive(cancel).await? {
@@ -1299,27 +901,20 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
                         && h.producer == "javac-v3",
                     "WORKER_VERSION_MISMATCH"
                 );
-                self.accept_analysis_receipt(h.analysis_usage.as_ref(), false, false)?;
             }
             _ => bail!("EXPECTED_HELLO"),
         }
         self.send(Body::Discover(w::Discover {
-            unit: unit.clone(),
+            unit: unit.to_string(),
             source_languages: vec!["java".into()],
-            deadline_ms: Some(deadline_ms),
-            analysis_grant: self.analysis.as_ref().map(|(grant, _)| {
-                Box::new(codeana_contracts::analysis_budget::encode_grant(grant))
-            }),
+            deadline_ms: self.remaining_ms(),
 
             manifest: Some(map(manifest)?),
             config: Some(w::discover::Config::Java(Box::new(java.config.clone()))),
         }))
         .await?;
         self.context = match self.receive(cancel).await? {
-            Body::Context(context) => {
-                self.accept_analysis_receipt(context.analysis_usage.as_ref(), false, false)?;
-                map(&context)?
-            }
+            Body::Context(context) => map(&context)?,
             _ => bail!(codeana_model::DomainError::new(
                 codeana_model::ErrorCode::ExpectedBuildContext,
                 ""
@@ -1327,7 +922,7 @@ analysis_grant: self.analysis.as_ref().map(|(grant,_)| codeana_contracts::analys
         };
         codeana_contracts::build_context::accept(
             &self.context,
-            &unit,
+            unit,
             AnalysisBackend::Java,
             &source_languages,
             "javac-v3",
@@ -1357,7 +952,7 @@ mod tests {
     use super::*;
     use codeana_worker_runtime::write_frame;
     #[tokio::test]
-    async fn only_a_valid_ack_releases_live_worker_inputs_and_scratch_watch() -> Result<()> {
+    async fn only_a_valid_ack_releases_live_worker_inputs() -> Result<()> {
         for valid in [false, true] {
             let directory = std::sync::Arc::new(tempfile::tempdir()?);
             let path = directory.path().to_owned();
@@ -1370,10 +965,6 @@ mod tests {
                 .spawn()?;
             let group = child.id().unwrap();
             let (mut worker, mut peer) = test_worker(child, group, inputs.clone());
-            *worker.scratch.lock().unwrap() = Some(ScratchLease {
-                budget: crate::resources::DiskBudget::new(path.clone(), 1 << 20, 0, 0, "test"),
-                _inputs: inputs.clone(),
-            });
             drop(inputs);
             drop(directory);
             let server = tokio::spawn(async move {
@@ -1395,7 +986,7 @@ mod tests {
             server.await??;
             assert_eq!(result.is_ok(), valid);
             assert_eq!(path.exists(), !valid);
-            assert_eq!(worker.scratch.lock().unwrap().is_none(), valid);
+
             assert_eq!(worker.reusable(), valid);
             assert!(worker.alive()?);
             worker.shutdown().await?;
@@ -1405,7 +996,7 @@ mod tests {
     }
     #[tokio::test]
     async fn only_a_verified_reuse_releases_inputs_and_keeps_java_alive() -> Result<()> {
-        for fault in ["none", "attempt", "grant", "unknown"] {
+        for fault in ["none", "attempt"] {
             let directory = std::sync::Arc::new(tempfile::tempdir()?);
             let path = directory.path().to_owned();
             let inputs =
@@ -1417,48 +1008,17 @@ mod tests {
                 .spawn()?;
             let group = child.id().unwrap();
             let (mut worker, mut peer) = test_worker(child, group, inputs.clone());
-            *worker.scratch.lock().unwrap() = Some(ScratchLease {
-                budget: crate::resources::DiskBudget::new(path.clone(), 1 << 20, 0, 0, "test"),
-                _inputs: inputs.clone(),
-            });
             drop(inputs);
             drop(directory);
-            let mut coordinator = AnalysisCoordinator::new(
-                "task",
-                AnalysisLimits::default(),
-                AnalysisUsage::default(),
-                &[AnalysisBackend::Java],
-                None,
-            )?;
-            coordinator.configure_instances(AnalysisBackend::Java, &["java".into()])?;
-            worker.attach_analysis(AnalysisBinding {
-                coordinator: std::sync::Arc::new(std::sync::Mutex::new(coordinator)),
-                language: AnalysisBackend::Java,
-                instance: "java".into(),
-            })?;
-            let grant = worker.analysis.as_ref().unwrap().0.clone();
             let server = tokio::spawn(async move {
                 let mut reader = codeana_worker_runtime::FrameReader::default();
                 let frame = reader.next_control(&mut peer).await?;
                 ensure!(matches!(frame.body, Some(Body::Reuse(_))), "expected reuse");
-                let mut receipt = codeana_contracts::analysis_budget::receipt(
-                    &grant,
-                    &AnalysisUsage::default(),
-                    "reused",
-                );
-                if fault == "grant" {
-                    receipt.grant_id = "wrong".into();
-                }
-                if fault == "unknown" {
-                    receipt.usage_known = Some(false);
-                }
                 write_frame(
                     &mut peer,
                     &envelope(
                         if fault == "attempt" { "wrong" } else { "test" },
-                        Body::Reused(w::Reused {
-                            analysis_usage: Some(receipt),
-                        }),
+                        Body::Reused(w::Reused {}),
                     ),
                 )
                 .await
@@ -1468,8 +1028,7 @@ mod tests {
             let valid = fault == "none";
             assert_eq!(result.is_ok(), valid, "{fault}: {result:?}");
             assert_eq!(path.exists(), !valid, "{fault}");
-            assert_eq!(worker.scratch.lock().unwrap().is_none(), valid);
-            assert_eq!(worker.analysis.is_none(), valid);
+
             assert_eq!(worker.reusable(), valid);
             assert!(worker.alive()?);
             worker.shutdown().await?;
@@ -1488,7 +1047,7 @@ mod tests {
             previous_sources: vec![],
             publication_modules: vec![],
             fixture: true,
-            analysis: None,
+            deadline: None,
             child: crate::supervisor::Process::new(child, group, inputs),
             stopped: false,
             process_group: group,
@@ -1498,19 +1057,6 @@ mod tests {
             frame_reader: Default::default(),
             logs: Default::default(),
             log_task: tokio::spawn(std::future::pending::<()>()),
-            monitor: Some(tokio::spawn(std::future::pending::<()>())),
-            group_signals: std::sync::Arc::new(std::sync::Mutex::new(true)),
-            memory_exceeded: Default::default(),
-            scratch_exceeded: Default::default(),
-            memory: std::sync::Arc::new(std::sync::Mutex::new(MemoryUsage {
-                limit_bytes: 1,
-                rss_bytes: 0,
-                peak_rss_bytes: 0,
-                stage: "test".into(),
-                process_group: group,
-                phase_ms: Default::default(),
-                stream: None,
-            })),
             attempt: "test".into(),
             context: BuildContext {
                 unit: "java".into(),
@@ -1526,8 +1072,6 @@ mod tests {
                 },
                 capabilities: vec![],
             },
-            output_limits: Default::default(),
-            scratch: Default::default(),
         };
         (worker, peer)
     }
@@ -1586,12 +1130,10 @@ mod tests {
             .unwrap();
         let group = sentinel.id().unwrap();
         let (mut worker, _peer) = test_worker(child, group, std::sync::Arc::default());
-        let monitor_signals = worker.group_signals.clone();
         assert!(!worker.alive().unwrap());
         worker.shutdown().await.unwrap();
         worker.shutdown().await.unwrap();
         drop(worker);
-        signal_monitored_group(group, &monitor_signals);
         assert!(
             sentinel.try_wait().unwrap().is_none(),
             "a reaped worker must never signal a reused ID"
@@ -1628,26 +1170,16 @@ mod tests {
     }
 
     #[test]
-    fn memory_samples_keep_peak_and_last_complete_phase() {
-        let mut usage = MemoryUsage {
-            limit_bytes: 256,
-            rss_bytes: 0,
-            peak_rss_bytes: 0,
+    fn tracks_last_complete_phase() {
+        let mut usage = WorkerProgress {
             stage: "starting".into(),
-            process_group: 7,
             phase_ms: Default::default(),
             stream: None,
         };
-        assert!(!usage.sample(100));
-        assert!(!usage.sample(256));
         usage.observe_phase(b"codeana-rust-phase=database_load\ncodeana-rust-phase=decla");
         assert_eq!(usage.stage, "database_load");
-        assert!(usage.sample(300));
-        assert!(!usage.sample(200));
-        assert_eq!((usage.rss_bytes, usage.peak_rss_bytes), (200, 300));
         usage.observe_phase(b"codeana-rust-phase=bindings\n");
         assert_eq!(usage.stage, "bindings");
-        assert_eq!(serde_json::to_value(&usage).unwrap()["limit_bytes"], 256);
     }
 
     #[tokio::test]

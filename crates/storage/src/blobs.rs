@@ -1,6 +1,7 @@
 //! File I/O is bounded independently of the short GC/catalog coordination lock.
 use super::*;
 use std::sync::Condvar;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 #[derive(Default)]
 pub(super) struct IoLimit {
     active: Mutex<usize>,
@@ -27,6 +28,20 @@ pub struct BlobPins {
     hashes: Vec<String>,
     coord: Arc<Mutex<Coordination>>,
 }
+/// Proof that every listed blob is installed, verified and pinned in this store.
+pub struct InstalledBlobs(BlobPins);
+
+impl InstalledBlobs {
+    pub(super) fn contains(&self, store: &Store, hash: &str) -> bool {
+        Arc::ptr_eq(&self.0.coord, &store.coord)
+            && self
+                .0
+                .hashes
+                .binary_search_by(|entry| entry.as_str().cmp(hash))
+                .is_ok()
+    }
+}
+
 impl Drop for BlobPins {
     fn drop(&mut self) {
         let mut lock = self.coord.lock().unwrap();
@@ -93,28 +108,60 @@ impl Store {
         Ok(())
     }
     pub fn put_blob_files<T: AsRef<Path> + Sync>(&self, blobs: &BTreeMap<String, T>) -> Result<()> {
-        let _pins = self.pin_blobs(blobs.keys());
+        self.install_blob_files(blobs, false, &|| Ok(())).map(drop)
+    }
+
+    /// Paths must be task-owned, read-only capture files named by their verified SHA-256.
+    pub fn install_captured_blobs<T: AsRef<Path> + Sync>(
+        &self,
+        blobs: &BTreeMap<String, T>,
+        check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<InstalledBlobs> {
+        self.install_blob_files(blobs, true, check)
+    }
+
+    fn install_blob_files<T: AsRef<Path> + Sync>(
+        &self,
+        blobs: &BTreeMap<String, T>,
+        captured: bool,
+        check: &(dyn Fn() -> Result<()> + Sync),
+    ) -> Result<InstalledBlobs> {
+        check()?;
+        let pins = self.pin_blobs(blobs.keys());
         self.coord
             .lock()
             .unwrap()
             .staged_blobs
             .extend(blobs.keys().cloned().map(|h| (h, now())));
         let entries = blobs.iter().collect::<Vec<_>>();
-        let next = std::sync::atomic::AtomicUsize::new(0);
+        let next = AtomicUsize::new(0);
+        let failed = AtomicBool::new(false);
         let diagnostics = codeana_contracts::performance::Capture::current();
         std::thread::scope(|scope| -> Result<()> {
             let handles = (0..2.min(entries.len()))
                 .map(|_| {
                     scope.spawn(|| {
-                        diagnostics.sync(|| -> Result<()> {
-                            while let Some((hash, source)) =
-                                entries.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
-                            {
+                        let result = diagnostics.sync(|| -> Result<()> {
+                            while !failed.load(Ordering::Relaxed) {
+                                check()?;
+                                let Some((hash, source)) =
+                                    entries.get(next.fetch_add(1, Ordering::Relaxed))
+                                else {
+                                    break;
+                                };
                                 let _io = self.blob_io.acquire();
-                                self.put_blob_file(hash, source.as_ref())?;
+                                if failed.load(Ordering::Relaxed) {
+                                    break;
+                                }
+                                check()?;
+                                self.put_blob_file(hash, source.as_ref(), captured)?;
                             }
                             Ok(())
-                        })
+                        });
+                        if result.is_err() {
+                            failed.store(true, Ordering::Relaxed);
+                        }
+                        result
                     })
                 })
                 .collect::<Vec<_>>();
@@ -135,19 +182,32 @@ impl Store {
             }
             Ok(())
         })?;
+        check()?;
         if !blobs.is_empty() {
             sync_dir(&self.home.join("blobs"))?;
         }
-        Ok(())
+        Ok(InstalledBlobs(pins))
     }
-    fn put_blob_file(&self, expected: &str, source: &Path) -> Result<()> {
+    fn put_blob_file(&self, expected: &str, source: &Path, captured: bool) -> Result<()> {
         use codeana_contracts::performance::{Metric, measure};
         ensure!(
             expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
             DomainError::new(ErrorCode::InvalidBlobId, "")
         );
         let destination = self.home.join("blobs").join(expected);
-        if destination.exists() {
+        if captured {
+            let metadata = std::fs::symlink_metadata(source)?;
+            ensure!(
+                metadata.is_file()
+                    && metadata.permissions().readonly()
+                    && source.file_name().is_some_and(|name| name == expected),
+                DomainError::new(
+                    ErrorCode::BlobHashMismatch,
+                    "expected immutable captured input"
+                )
+            );
+        }
+        let verify_existing = || -> Result<()> {
             ensure!(
                 measure(
                     Metric::BlobHash,
@@ -157,16 +217,32 @@ impl Store {
                 )? == expected,
                 DomainError::new(ErrorCode::CorruptBlob, "")
             );
-            ensure!(
-                measure(
-                    Metric::BlobHash,
-                    std::fs::metadata(source)?.len(),
-                    false,
-                    || hash_file(source)
-                )? == expected,
-                DomainError::new(ErrorCode::BlobHashMismatch, "")
-            );
+            Ok(())
+        };
+        if destination.try_exists()? {
+            verify_existing()?;
+            if !captured {
+                ensure!(
+                    hash_file(source)? == expected,
+                    DomainError::new(ErrorCode::BlobHashMismatch, "")
+                );
+            }
             return Ok(());
+        }
+        if captured {
+            measure(
+                Metric::BlobFileSync,
+                std::fs::metadata(source)?.len(),
+                false,
+                || std::fs::File::open(source)?.sync_all(),
+            )?;
+            match std::fs::hard_link(source, &destination) {
+                Ok(()) => return Ok(()),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                    return verify_existing();
+                }
+                Err(_) => {} // Same-filesystem links are preferred; copy on unsupported filesystems.
+            }
         }
         let temporary = destination.with_file_name(new_id("write"));
         let result = (|| -> Result<()> {
@@ -205,13 +281,11 @@ impl Store {
                 false,
                 || output.sync_all(),
             )?;
-            // The source was hashed while copying. Publication independently rechecks durable bytes.
+            // A racing installer for the same hash has verified identical content.
             std::fs::rename(&temporary, &destination)?;
             Ok(())
         })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
+        let _ = std::fs::remove_file(&temporary);
         result
     }
     pub fn blob(&self, h: &str) -> Result<Vec<u8>> {

@@ -210,7 +210,7 @@ def storage_rust_violations(path, source):
     # admission. Every other production SQL opener must use the task scope.
     path = pathlib.Path(path).as_posix()
     allowed = {'crates/storage/src/'+name for name in
-               ('lib.rs', 'pages.rs', 'text_search.rs', 'sql_budget.rs')}
+               ('lib.rs', 'pages.rs', 'text_search.rs', 'index_db.rs')}
     if path in allowed or path.endswith('_tests.rs'):
         return []
     code = scrub(production(source))
@@ -218,7 +218,7 @@ def storage_rust_violations(path, source):
     aliases += re.findall(r'use\s+rusqlite\s*::[^;]*?\bConnection\s+as\s+(\w+)', code)
     aliases += re.findall(r'type\s+(\w+)\s*=\s*(?:rusqlite\s*::\s*)?Connection\b', code)
     if any(re.search(r'\b'+re.escape(alias)+r'\s*::\s*open(?:_\w+)?\b', code) for alias in aliases):
-        return ['candidate SQL files must use the task-owned scope, including cache/work and anonymous-file admission']
+        return ['candidate SQL files must use the task-owned cancellation scope']
     return []
 
 

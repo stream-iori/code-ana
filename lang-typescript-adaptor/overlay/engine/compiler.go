@@ -25,14 +25,14 @@ type Program struct {
 	program         *compiler.Program
 	config          *tsoptions.ParsedCommandLine
 	frozen          *FrozenFS
-	meter           *Meter
+	execution       *Execution
 	files           map[string]*pb.FileIdentity
 	context         *pb.ProjectContext
 	publicationRoot string
 }
 
-func OpenProgram(project *pb.FrozenProject, meter *Meter) (*Program, error) {
-	frozen, err := NewFrozenFS(project, meter)
+func OpenProgram(project *pb.FrozenProject, execution *Execution) (*Program, error) {
+	frozen, err := NewFrozenFS(project, execution)
 	if err != nil {
 		return nil, err
 	}
@@ -44,15 +44,15 @@ func OpenProgram(project *pb.FrozenProject, meter *Meter) (*Program, error) {
 	if !absolute(context.ConfigPath) {
 		return nil, invalid("explicit captured compiler configuration required")
 	}
-	// Reserve configuration decoding before asking the kernel to parse JSON.
-	text, ok := frozen.ReadFile(context.ConfigPath)
+	// Verify that the frozen view contains the compiler configuration.
+	_, ok := frozen.ReadFile(context.ConfigPath)
 	if !ok {
 		if err := frozen.Check(); err != nil {
 			return nil, err
 		}
 		return nil, invalid("missing captured compiler configuration")
 	}
-	if err := meter.Charge(uint64(len(text))/64+1, uint64(len(text))/2+1, uint64(len(text))*32+4096); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
 	config, diagnostics := tsoptions.GetParsedCommandLineOfConfigFile(context.ConfigPath, nil, nil, configHost{filesystem: filesystem, root: context.Root}, nil)
@@ -79,21 +79,18 @@ func OpenProgram(project *pb.FrozenProject, meter *Meter) (*Program, error) {
 			return nil, invalid("captured root file order changed")
 		}
 	}
-	// Reserve a fixed compiler baseline, then fund only files actually requested
-	// by the kernel. An immutable embedded library string is cheap to inspect;
-	// parser/checker workspace must be admitted before returning it to the host.
-	if err := meter.Charge(1, 1, 4*1024*1024); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
-	filesystem = &compilerBudgetFS{FS: filesystem, meter: meter, seen: make(map[string]bool)}
+	filesystem = &compilerReadFS{FS: filesystem, execution: execution}
 	program := compiler.NewProgram(compiler.ProgramOptions{Config: config, Host: compiler.NewCompilerHost(context.Root, filesystem, bundled.LibPath(), nil, nil, nil), SingleThreaded: core.TSTrue})
 	if err := frozen.Check(); err != nil {
 		return nil, err
 	}
-	if err := meter.Check(); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
-	dependencies, err := referenceInputs(program, meter, frozen.key)
+	dependencies, err := referenceInputs(program, execution, frozen.key)
 	if err != nil {
 		return nil, err
 	}
@@ -104,17 +101,17 @@ func OpenProgram(project *pb.FrozenProject, meter *Meter) (*Program, error) {
 		}
 		files[frozen.resolve(file.File.Path)] = file.File
 	}
-	return &Program{program: program, config: config, frozen: frozen, meter: meter, files: files, context: context}, nil
+	return &Program{program: program, config: config, frozen: frozen, execution: execution, files: files, context: context}, nil
 }
 
 // Compiler-owned reference mapping distinguishes consumer sources from another
 // project's source/declaration output. Missing outputs remain negative lookups;
 // no source redirect, target build or synthetic declaration is enabled.
-func referenceInputs(program *compiler.Program, meter *Meter, canonical func(string) string) (map[string]bool, error) {
+func referenceInputs(program *compiler.Program, execution *Execution, canonical func(string) string) (map[string]bool, error) {
 	result := make(map[string]bool)
 	var failure error
 	program.RangeResolvedProjectReference(func(_ tspath.Path, config *tsoptions.ParsedCommandLine, _ *tsoptions.ParsedCommandLine, _ int) bool {
-		if failure = meter.Charge(1, 1, 512); failure != nil {
+		if failure = execution.Check(); failure != nil {
 			return false
 		}
 		if config == nil {
@@ -129,7 +126,7 @@ func referenceInputs(program *compiler.Program, meter *Meter, canonical func(str
 			return false
 		}
 		for _, mapping := range config.SourceToProjectReference() {
-			if failure = meter.Charge(1, 1, uint64(len(mapping.Source)+len(mapping.OutputDts))*4+256); failure != nil {
+			if failure = execution.Check(); failure != nil {
 				return false
 			}
 			result[canonical(mapping.Source)] = true
@@ -143,29 +140,16 @@ func referenceInputs(program *compiler.Program, meter *Meter, canonical func(str
 }
 
 // Embedding preserves the frozen/bundled filesystem's exact lookup semantics.
-// A refusal latches in Meter; NewProgram may recover with a missing-file
-// diagnostic, but OpenProgram then returns that resource failure, never facts.
-type compilerBudgetFS struct {
+// The embedded standard-library wrapper can satisfy reads without consulting the
+// frozen filesystem, so check cancellation also at the compiler boundary.
+type compilerReadFS struct {
 	vfs.FS
-	meter *Meter
-	seen  map[string]bool
+	execution *Execution
 }
 
-func (f *compilerBudgetFS) ReadFile(name string) (string, bool) {
-	if f.meter.Check() != nil {
+func (f *compilerReadFS) ReadFile(name string) (string, bool) {
+	if f.execution.Check() != nil {
 		return "", false
 	}
-	text, ok := f.FS.ReadFile(name)
-	if !ok || f.seen[name] {
-		return text, ok
-	}
-	n := uint64(len(text))
-	if n > (^uint64(0)-4096)/32 {
-		return "", false
-	}
-	if f.meter.Charge(n/4096+1, 1, n*32+4096) != nil {
-		return "", false
-	}
-	f.seen[name] = true
-	return text, true
+	return f.FS.ReadFile(name)
 }

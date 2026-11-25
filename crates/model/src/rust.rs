@@ -74,8 +74,6 @@ pub struct AnalysisConfig {
     pub files: Vec<FrozenFile>,
     pub mode: RustAnalysisMode,
     pub scratch: std::path::PathBuf,
-    pub result_bytes: u64,
-    pub fact_limit: u64,
 }
 
 impl Inputs {

@@ -12,20 +12,21 @@ dogfood=importlib.util.module_from_spec(spec)
 spec.loader.exec_module(dogfood)
 
 class EvidenceGuards(unittest.TestCase):
-    def test_existing_marker_or_receipt_prevents_preparation_and_budget_changes(self):
+    def test_existing_marker_or_receipt_prevents_preparation(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'target') as temporary:
             root=pathlib.Path(temporary)
             project=root/'project'
             config=project/'.code-ana/config.toml'
             config.parent.mkdir(parents=True)
-            config.write_text('[resources.index]\nworker_memory_bytes=268435456\n')
+            original = 'schema_version=1\nkind="project"\n'
+            config.write_text(original)
             for name in ('measurement-started.json','receipt.json'):
                 evidence=root/name.replace('.json','')
                 evidence.mkdir()
                 (evidence/name).write_text('{}')
                 with self.assertRaisesRegex(ValueError,'ALREADY_MEASURED'):
-                    dogfood.measure(project,evidence,reuse_inputs=True,worker_memory_bytes=536870912)
-                self.assertIn('268435456',config.read_text())
+                    dogfood.measure(project,evidence,reuse_inputs=True)
+                self.assertEqual(config.read_text(), original)
 
     def test_same_timestamp_memory_total_does_not_sum_independent_peaks(self):
         with tempfile.TemporaryDirectory(dir=ROOT/'target') as temporary:

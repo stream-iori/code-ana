@@ -2504,10 +2504,10 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaContractBudgetTest.java",
       "sha256": "58d3a9cdb6198c7b6ab7c78efecb7beea4f891e7507afa283d49805d6867ca79",
       "disposition": "copied",
-      "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavaContractBudgetTest.java",
+      "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavaContractTest.java",
       "test_cases": [
-        "com.anatomist.core.javac.JavaContractBudgetTest#sharedTypeDagCannotExpandWithoutATotalWorkBudget",
-        "com.anatomist.core.javac.JavaContractBudgetTest#packageAndModuleContractsExcludeCoordinatesAndSurviveCompaction"
+        "com.anatomist.core.javac.JavaContractTest#sharedTypeDagProducesACompactFingerprint",
+        "com.anatomist.core.javac.JavaContractTest#packageAndModuleContractsExcludeCoordinatesAndSurviveCompaction"
       ],
       "other_test_annotations": []
     },

@@ -2,11 +2,7 @@
 use super::*;
 use std::collections::BTreeSet;
 
-pub(super) fn freeze(
-    capture: &Capture,
-    contexts: &[&BuildContext],
-    mut admit: impl FnMut(AnalysisBackend, u64) -> Result<()>,
-) -> Result<UnitOwnershipLedger> {
+pub(super) fn freeze(capture: &Capture, contexts: &[&BuildContext]) -> Result<UnitOwnershipLedger> {
     let mut ledger = UnitOwnershipLedger::default();
     for context in contexts {
         let backend = context.details.backend();
@@ -15,28 +11,10 @@ pub(super) fn freeze(
             .get(&context.unit)
             .context("UNIT_OWNERSHIP_VIEW_REQUIRED")?;
         ensure!(view.backend == backend, "UNIT_OWNERSHIP_BACKEND");
-        admit(
-            backend,
-            (context.unit.len()
-                + context.producer.len()
-                + 1024
-                + view.manifest.files.len() * std::mem::size_of::<&SourceUnit>())
-                as u64
-                + 4 * codeana_model::retained_size(&view.manifest)?,
-        )?;
+
         let mut sources = Vec::new();
         for source in &view.manifest.files {
             if publication_language(source).is_some_and(|l| context.source_languages.contains(&l)) {
-                admit(
-                    backend,
-                    (2 * (std::mem::size_of::<SourceUnit>()
-                        + source.path.len()
-                        + source.hash.len()
-                        + source.world.len()
-                        + source.module.len()
-                        + source.scope.len()
-                        + source.language.len())) as u64,
-                )?;
                 sources.push(source.clone());
             }
         }
@@ -46,31 +24,6 @@ pub(super) fn freeze(
             .input_units
             .iter()
             .find(|u| u.prepared.id == context.unit.as_str());
-        let module_bytes = match prepared {
-            Some(unit) => unit
-                .prepared
-                .modules
-                .iter()
-                .map(|m| 2 * m.len() + 256)
-                .sum::<usize>(),
-            None => capture
-                .effective
-                .config
-                .modules
-                .iter()
-                .filter(|m| crate::index_plan::language(&m.language) == Some(backend))
-                .map(|m| 2 * m.id.len() + 256)
-                .sum(),
-        };
-        admit(
-            backend,
-            module_bytes as u64
-                + context
-                    .modules
-                    .iter()
-                    .map(|m| m.len() as u64 + 256)
-                    .sum::<u64>(),
-        )?;
         let declared_modules = match prepared {
             Some(unit) => unit
                 .prepared
@@ -155,7 +108,7 @@ pub(super) fn freeze(
         "UNIT_OWNERSHIP_CONTEXT_REQUIRED"
     );
     if capture.effective.input_units.is_empty() {
-        let plan = crate::index_plan::IndexPlan::with_baseline(capture, None, None)?;
+        let plan = crate::index_plan::IndexPlan::with_baseline(capture, None)?;
         for unit in plan
             .units
             .iter()
@@ -171,7 +124,7 @@ pub(super) fn freeze(
                 .collect::<BTreeSet<_>>()
                 .into_iter()
                 .collect();
-            admit(unit.language, (unit.id.len() + 1024) as u64)?;
+
             ledger.units.push(UnitOwnership {
                 inputs: vec![],
                 scopes: capture
@@ -206,10 +159,7 @@ pub(super) fn freeze(
         .filter(|u| u.context.is_none())
     {
         let backend = unit.prepared.backend;
-        admit(
-            backend,
-            (unit.prepared.id.len() + 1024) as u64 + 2 * retained_size(&unit.prepared.modules)?,
-        )?;
+
         let mut modules = if unit.prepared.modules.is_empty() {
             unit.prepared.entries.clone()
         } else {
@@ -259,17 +209,6 @@ impl crate::indexing::IndexTask {
         if self.workers.is_mock() {
             return Ok(None);
         }
-        let coordinator = self.task.analysis.coordinator.lock().unwrap().clone();
-        Ok(Some(freeze(capture, contexts, |backend, bytes| {
-            if let Some(coordinator) = &coordinator {
-                coordinator
-                    .lock()
-                    .unwrap()
-                    .host(backend)?
-                    .charge(1, 1, bytes)
-                    .map_err(DomainError::analysis)?;
-            }
-            Ok(())
-        })?))
+        Ok(Some(freeze(capture, contexts)?))
     }
 }

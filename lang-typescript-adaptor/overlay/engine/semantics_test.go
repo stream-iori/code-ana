@@ -2,6 +2,7 @@ package engine
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -9,13 +10,11 @@ import (
 	"testing"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
-	w "github.com/microsoft/typescript-go/codeana/workerpb"
-	"google.golang.org/protobuf/proto"
 )
 
-func semanticFixture(t *testing.T, sources map[string]string, auxiliary map[string]bool) (*Program, *Meter) {
+func semanticFixture(t *testing.T, sources map[string]string, auxiliary map[string]bool) (*Program, *Execution) {
 	t.Helper()
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	request.AllowedRoots = []string{request.ProjectRoot}
 	for _, name := range []string{"a.ts", "b.ts", "unused.ts"} {
 		if err := os.Remove(filepath.Join(request.ProjectRoot, name)); err != nil {
@@ -34,7 +33,7 @@ func semanticFixture(t *testing.T, sources map[string]string, auxiliary map[stri
 		t.Fatal(err)
 	}
 	request.PublishLanguages = []pb.SourceLanguage{pb.SourceLanguage_TYPESCRIPT, pb.SourceLanguage_JAVASCRIPT}
-	project, err := DiscoverProject(context.Background(), request, meter)
+	project, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,11 +51,11 @@ func semanticFixture(t *testing.T, sources map[string]string, auxiliary map[stri
 			t.Fatal(err)
 		}
 	}
-	program, err := OpenProgram(project, meter)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return program, meter
+	return program, execution
 }
 func declarationsNamed(facts *SemanticFacts, name string) []SemanticDeclaration {
 	var result []SemanticDeclaration
@@ -225,52 +224,22 @@ func TestSemanticIdentitiesAndCoordinatesIgnoreCaptureRootAndScratch(t *testing.
 	}
 }
 
-func TestSemanticExtractionKeepsSeedAndReturnsNoPartialFactsOnRefusal(t *testing.T) {
-	for _, resource := range []string{"work", "payload_bytes", "depth", "cancel"} {
-		t.Run(resource, func(t *testing.T) {
-			program, old := semanticFixture(t, map[string]string{"entry.ts": "export function greet(value: number) { return value; } greet(1);"}, nil)
-			seed := old.Receipt("backend", true).Usage
-			grant := proto.Clone(old.grant).(*w.AnalysisBudgetGrant)
-			ctx, cancel := context.WithCancel(context.Background())
-			defer cancel()
-			switch resource {
-			case "work":
-				grant.Limits.MaxWork = seed.Work + 1
-			case "payload_bytes":
-				grant.Limits.MaxPayloadBytes = seed.PayloadBytes + 1
-			case "depth":
-				grant.Limits.MaxDepth = seed.MaxDepth + 1
-			case "cancel":
-				cancel()
-			}
-			meter, err := NewMeter(ctx, grant, seed)
-			if err != nil {
-				t.Fatal(err)
-			}
-			program.meter = meter
-			program.frozen.meter = meter
-			facts, err := program.Semantics(ctx)
-			if err == nil || facts != nil || meter.Check() != err {
-				t.Fatal("partial semantic result escaped", facts, err)
-			}
-			receipt := meter.Receipt("extract", true)
-			if receipt.Usage.Work < seed.Work || receipt.Usage.PayloadBytes < seed.PayloadBytes || receipt.Usage.Nodes < seed.Nodes || receipt.Usage.Failure == nil {
-				t.Fatal("seed or failure disappeared", receipt)
-			}
-			if resource != "cancel" && receipt.Usage.Failure.Resource != resource {
-				t.Fatal(receipt)
-			}
-			if meter.Charge(1, 1, 1) != err {
-				t.Fatal("failure was not sticky")
-			}
-		})
+func TestCancelledExtractionDoesNotReturnPartialFacts(t *testing.T) {
+	program, _ := semanticFixture(t, map[string]string{"entry.ts": "export function greet(value: number) { return value; } greet(1);"}, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	execution := &Execution{ctx: ctx}
+	program.execution, program.frozen.execution = execution, execution
+	facts, err := program.Semantics(ctx)
+	var failure *Fault
+	if facts != nil || !errors.As(err, &failure) || failure.Code != pb.FailureCode_CANCELLED {
+		t.Fatal("partial semantic result escaped", facts, err)
 	}
 }
 
-func TestSemanticBindingKeepsTaggedTemplateEvidenceAndRejectsPartialOutput(t *testing.T) {
+func TestSemanticBindingKeepsTaggedTemplateEvidence(t *testing.T) {
 	const source = "function id(value: number) { return value; }\nid(1);\nid\x60tag\x60;\n"
-	program, old := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
-	seed := old.Receipt("backend", true).Usage
+	program, _ := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
 	ctx := context.Background()
 	facts, err := program.Semantics(ctx)
 	if err != nil {
@@ -286,23 +255,7 @@ func TestSemanticBindingKeepsTaggedTemplateEvidenceAndRejectsPartialOutput(t *te
 	if !found || len(facts.Calls) != 1 || facts.Calls[0].Target == "" {
 		t.Fatal("binding lost the call or tagged template evidence", facts)
 	}
-	// Every smaller node budget must reject the complete result, even after
-	// the binder has accumulated declarations, diagnostics, or call facts.
-	totalNodes := old.Receipt("extract", true).Usage.Nodes
-	for limit := seed.Nodes; limit < totalNodes; limit++ {
-		grant := proto.Clone(old.grant).(*w.AnalysisBudgetGrant)
-		grant.Limits.MaxNodes = limit
-		meter, err := NewMeter(ctx, grant, seed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		program.meter, program.frozen.meter = meter, meter
-		facts, err := program.Semantics(ctx)
-		failure := meter.Receipt("extract", true).Usage.Failure
-		if facts != nil || err == nil || failure.GetResource() != "nodes" {
-			t.Fatalf("node limit %d published partial facts or lost the failure: %v, %v", limit, facts, err)
-		}
-	}
+
 }
 
 func TestSemanticGlobalMergesShadowingVisibilityAndEscapedNames(t *testing.T) {
@@ -410,7 +363,7 @@ func TestFilteredEmptySemanticsNeverHidesAFailedFrozenView(t *testing.T) {
 }
 
 func TestSemanticStandardLibraryTargetsRemainExternalAndVersioned(t *testing.T) {
-	request, meter := preparationFixture(t)
+	request, execution := preparationFixture(t)
 	request.AllowedRoots = []string{request.ProjectRoot}
 	source := "export function greet(value: number) { return Math.max(value, 1); }"
 	if err := os.WriteFile(filepath.Join(request.ProjectRoot, "a.ts"), []byte(source), 0600); err != nil {
@@ -419,7 +372,7 @@ func TestSemanticStandardLibraryTargetsRemainExternalAndVersioned(t *testing.T) 
 	if err := os.WriteFile(request.ConfigPath, []byte(`{"compilerOptions":{"types":[],"module":"ESNext","moduleResolution":"bundler"},"files":["a.ts","b.ts"]}`), 0600); err != nil {
 		t.Fatal(err)
 	}
-	project, err := DiscoverProject(context.Background(), request, meter)
+	project, err := DiscoverProject(context.Background(), request, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -431,7 +384,7 @@ func TestSemanticStandardLibraryTargetsRemainExternalAndVersioned(t *testing.T) 
 			t.Fatal(err)
 		}
 	}
-	program, err := OpenProgram(project, meter)
+	program, err := OpenProgram(project, execution)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -37,17 +37,13 @@ pub struct UnitMergePlan {
 
 impl UnitMergePlan {
     /// Host intent before execution. A Delta's actual replacement closure must
-    /// still come from the verified worker receipt and pass `new_with_budget`.
+    /// still come from the verified worker receipt and pass `new`.
     pub fn select_updates(
         before: &Revision,
         after: &Revision,
         force_full: bool,
         incremental: &[AnalysisBackend],
-        context: Option<&GraphStagingContext>,
     ) -> Result<Vec<UnitUpdate>, DomainError> {
-        if let Some(context) = context {
-            Self::reserve_validation(before, after, context)?;
-        }
         let select = || -> Result<Vec<UnitUpdate>, String> {
             if before.project != after.project
                 || before.checkout != after.checkout
@@ -127,119 +123,6 @@ impl UnitMergePlan {
         select().map_err(|e| DomainError::new(ErrorCode::ResultIdentityMismatch, e))
     }
 
-    /// Production reuse prepays validation maps and the owned plan from the
-    /// existing host accounts. A rejected reservation preserves its failure code.
-    pub fn all_reused_with_budget(
-        before: &Revision,
-        after: &Revision,
-        context: &GraphStagingContext,
-    ) -> Result<Self, DomainError> {
-        Self::reserve_validation(before, after, context)?;
-        Self::all_reused(before, after)
-            .map_err(|e| DomainError::new(ErrorCode::ResultIdentityMismatch, e))
-    }
-
-    pub fn new_with_budget(
-        before: &Revision,
-        after: &Revision,
-        updates: Vec<UnitUpdate>,
-        context: &GraphStagingContext,
-    ) -> Result<Self, DomainError> {
-        Self::reserve_validation(before, after, context)?;
-        // Each side permits 10,000 units; disjoint removal/addition uses their union.
-        if updates.len() > 20_000 {
-            return Err(DomainError::new(
-                ErrorCode::ResultIdentityMismatch,
-                "UNIT_MERGE_MEMBERSHIP",
-            ));
-        }
-        let owners: BTreeMap<_, _> = before
-            .unit_ownership
-            .iter()
-            .chain(after.unit_ownership.iter())
-            .flat_map(|l| &l.units)
-            .map(|u| (&u.unit, u.backend))
-            .collect();
-        for update in &updates {
-            let backend = owners.get(&update.unit).ok_or_else(|| {
-                DomainError::new(ErrorCode::ResultIdentityMismatch, "UNIT_MERGE_MEMBERSHIP")
-            })?;
-            let host = context
-                .hosts
-                .get(backend)
-                .ok_or_else(|| DomainError::analysis(AnalysisFailure::InvalidUsage))?;
-            let bytes =
-                update
-                    .replacements
-                    .iter()
-                    .fold(512u64 + update.unit.len() as u64, |n, o| {
-                        n.saturating_add(256).saturating_add(
-                            (o.id.len() + o.world.len() + o.producer.len() + o.kind.len()) as u64
-                                * 4,
-                        )
-                    });
-            host.charge(
-                (update.replacements.len() as u64)
-                    .saturating_add(1)
-                    .saturating_mul(32)
-                    .saturating_add(bytes.div_ceil(64)),
-                0,
-                bytes,
-            )
-            .map_err(DomainError::analysis)?;
-        }
-        Self::new(before, after, updates)
-            .map_err(|e| DomainError::new(ErrorCode::ResultIdentityMismatch, e))
-    }
-
-    fn reserve_validation(
-        before: &Revision,
-        after: &Revision,
-        context: &GraphStagingContext,
-    ) -> Result<(), DomainError> {
-        for revision in [before, after] {
-            let ledger = revision.unit_ownership.as_ref().ok_or_else(|| {
-                DomainError::new(
-                    ErrorCode::ResultIdentityMismatch,
-                    "UNIT_MERGE_LEDGER_REQUIRED",
-                )
-            })?;
-            if ledger.version != UNIT_OWNERSHIP_VERSION || ledger.units.len() > 10_000 {
-                return Err(DomainError::new(
-                    ErrorCode::ResultIdentityMismatch,
-                    "UNIT_MERGE_LEDGER_VERSION_OR_BUDGET",
-                ));
-            }
-            let host = context
-                .common_host()
-                .ok_or_else(|| DomainError::analysis(AnalysisFailure::InvalidUsage))?;
-            host.charge(
-                (revision.manifest.files.len() as u64).saturating_mul(32),
-                0,
-                (revision.manifest.files.len() as u64).saturating_mul(256),
-            )
-            .map_err(DomainError::analysis)?;
-            for unit in &ledger.units {
-                let host = context
-                    .hosts
-                    .get(&unit.backend)
-                    .ok_or_else(|| DomainError::analysis(AnalysisFailure::InvalidUsage))?;
-                let bytes = retained_size(unit).map_err(|e| {
-                    DomainError::new(ErrorCode::ResultIdentityMismatch, e.to_string())
-                })?;
-                host.charge(
-                    (unit.inputs.len() as u64)
-                        .saturating_add(unit.sources.len() as u64)
-                        .saturating_add(1)
-                        .saturating_mul(32),
-                    0,
-                    bytes.saturating_mul(4).saturating_add(1024),
-                )
-                .map_err(DomainError::analysis)?;
-            }
-        }
-        Ok(())
-    }
     /// Validate every old/new unit, including units that emit no graph rows.
     pub fn new(
         before: &Revision,
@@ -605,7 +488,7 @@ mod tests {
         let mut after = revision(vec![full, delta, unit("reuse"), files_only(unit("files"))]);
         after.profile = hash("new aggregate profile");
         let updates =
-            UnitMergePlan::select_updates(&before, &after, false, &[AnalysisBackend::Java], None)
+            UnitMergePlan::select_updates(&before, &after, false, &[AnalysisBackend::Java])
                 .unwrap();
         assert_eq!(
             updates
@@ -625,8 +508,7 @@ mod tests {
             "a pending Delta must obtain its closure from its own receipt"
         );
         let forced =
-            UnitMergePlan::select_updates(&before, &after, true, &[AnalysisBackend::Java], None)
-                .unwrap();
+            UnitMergePlan::select_updates(&before, &after, true, &[AnalysisBackend::Java]).unwrap();
         assert!(
             forced
                 .iter()
@@ -647,12 +529,12 @@ mod tests {
         changed.semantic_profile = hash("different producer rules");
         let after = revision(vec![changed, consumer]);
         let updates =
-            UnitMergePlan::select_updates(&before, &after, false, &[AnalysisBackend::Java], None)
+            UnitMergePlan::select_updates(&before, &after, false, &[AnalysisBackend::Java])
                 .unwrap();
         assert!(updates.iter().all(|u| u.kind == UnitUpdateKind::Full));
         let mut other = after.clone();
         other.project = "foreign".into();
-        assert!(UnitMergePlan::select_updates(&before, &other, false, &[], None).is_err());
+        assert!(UnitMergePlan::select_updates(&before, &other, false, &[]).is_err());
     }
 
     #[test]
@@ -848,38 +730,5 @@ mod tests {
             )
             .is_err()
         );
-    }
-    #[test]
-    fn reuse_uses_existing_host_accounts_and_keeps_budget_failure_identity() {
-        let revision = revision(vec![unit("a")]);
-        let host = AnalysisContext::new(AnalysisLimits::default(), None).unwrap();
-        let mut context = GraphStagingContext {
-            hosts: BTreeMap::from([(AnalysisBackend::Java, host.clone())]),
-            shared_host: None,
-            source: std::sync::Arc::new(|_, _| unreachable!()),
-        };
-        UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).unwrap();
-        let first = host.usage();
-        assert!(first.work > 0 && first.payload_bytes > 0);
-        UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).unwrap();
-        assert_eq!(host.usage().work, first.work * 2);
-        assert_eq!(host.usage().payload_bytes, first.payload_bytes * 2);
-        let limited = AnalysisContext::new(
-            AnalysisLimits {
-                max_work: 1,
-                ..AnalysisLimits::default()
-            },
-            None,
-        )
-        .unwrap();
-        context.hosts.insert(AnalysisBackend::Java, limited.clone());
-        let error =
-            UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).unwrap_err();
-        assert_eq!(
-            error.code,
-            DomainError::analysis(limited.usage().failure.unwrap()).code
-        );
-        assert_ne!(error.code, ErrorCode::ResultIdentityMismatch);
-        assert!(UnitMergePlan::all_reused_with_budget(&revision, &revision, &context).is_err());
     }
 }

@@ -91,7 +91,6 @@ class AnalysisRequestTest {
         var context = AnalysisRequest.parse(raw).contexts().getFirst();
         assertEquals("src/A.java", context.sources().getFirst().path());
         assertTrue(context.sources().getFirst().publish());
-        assertEquals(64L << 20, context.options().modelArchiveBytes());
         assertThrows(UnsupportedOperationException.class, () -> context.sources().clear());
     }
 

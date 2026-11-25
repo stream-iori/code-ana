@@ -55,7 +55,7 @@ def main():
     for name in ('project','evidence','reference'):p.add_argument('--'+name,type=pathlib.Path,required=True)
     a=p.parse_args();a.evidence.mkdir(parents=True,exist_ok=True);home=a.evidence/'home';home.mkdir(exist_ok=True)
     jdk='/Users/stream/.sdkman/candidates/java/8.0.492-zulu'
-    (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_worker_memory_bytes=4294967296\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(jdk)+'\n')
+    (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(jdk)+'\n')
     cmd=[str(ROOT/'target/debug/codeana-cli'),'--home',str(home.resolve()),'--project',str(a.project.resolve())]
     daemon=None;receipt={'status':'running','backend':a.backend,'native_accepted':False}
     try:

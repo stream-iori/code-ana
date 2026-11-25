@@ -169,14 +169,14 @@ impl Capture {
 /// Metadata-backed contexts use their native roots and inventories instead.
 pub(super) fn plain_sources(
     policy: &CaptureSelection<'_>,
-    workspace: &Manifest,
-    local: &mut Manifest,
+    workspace: &CaptureManifest,
+    local: &mut CaptureManifest,
 ) -> Result<()> {
     if !policy
         .effective
         .inputs
         .iter()
-        .any(|i| matches!(i, UnitInput::Java { metadata: None }))
+        .any(|i| matches!(i, UnitInput::Java { metadata: None, .. }))
     {
         return Ok(());
     }
@@ -193,7 +193,7 @@ pub(super) fn plain_sources(
         .map(|p| p.map(|p| policy.root.join(p)))
         .collect::<Result<Vec<_>>>()?;
     policy.reader.borrow_mut().share_directories(&roots)?;
-    for source in &workspace.files {
+    for source in workspace.files() {
         if let Some((module, scope, language, physical)) =
             source_ownership(&policy.effective.config.modules, &source.path)?
         {
@@ -201,23 +201,20 @@ pub(super) fn plain_sources(
                 .reader
                 .borrow_mut()
                 .file(&policy.root.join(&source.path), MAX_FRAME)?;
-            registry::register(
-                local,
-                SourceUnit {
-                    module,
-                    world: key("world", &[&physical, &scope]),
-                    scope,
-                    language,
-                    ..source.clone()
-                },
-            )?;
+            local.register(SourceUnit {
+                module,
+                world: key("world", &[&physical, &scope]),
+                scope,
+                language,
+                ..source.clone()
+            })?;
         }
     }
     Ok(())
 }
 
-pub(super) fn java_roles(context: &ResolvedContext, manifest: &mut Manifest) {
-    for source in manifest.files.iter_mut().filter(|s| s.language == "java") {
+pub(super) fn java_roles(context: &ResolvedContext, manifest: &mut CaptureManifest) {
+    for source in manifest.files_mut().filter(|s| s.language == "java") {
         let physical = context
             .config
             .modules
@@ -241,8 +238,8 @@ pub(super) fn java_roles(context: &ResolvedContext, manifest: &mut Manifest) {
 /// their explicit owner; Lombok controls are captured independently below.
 fn java_workspace_resources(
     policy: &CaptureSelection<'_>,
-    workspace: &Manifest,
-    local: &mut Manifest,
+    workspace: &CaptureManifest,
+    local: &mut CaptureManifest,
 ) -> Result<()> {
     if !policy
         .effective
@@ -262,7 +259,7 @@ fn java_workspace_resources(
         .reader
         .borrow_mut()
         .share_directories(&[policy.root.to_owned()])?;
-    for source in &workspace.files {
+    for source in workspace.files() {
         if source.language.is_empty()
             && source.module.is_empty()
             && source.scope == "RESOURCE"
@@ -270,13 +267,13 @@ fn java_workspace_resources(
             && Path::new(&source.path)
                 .file_name()
                 .is_some_and(|n| n != "pom.xml")
-            && !local.files.iter().any(|s| s.path == source.path)
+            && !local.contains_path(&source.path)
         {
             policy
                 .reader
                 .borrow_mut()
                 .file(&policy.root.join(&source.path), MAX_FRAME)?;
-            registry::register(local, source.clone())?;
+            local.register(source.clone())?;
         }
     }
     Ok(())
@@ -347,11 +344,10 @@ pub(super) fn unit_plans<'a>(
 }
 pub(super) fn capture_units(
     policy: &CaptureSelection<'_>,
-    accumulator: &mut CaptureAccumulator,
+    manifest: &mut CaptureManifest,
     units: &[CapturePlan<'_>],
 ) -> Result<BTreeMap<AnalysisUnitId, Manifest>> {
     let mut manifests = BTreeMap::new();
-    let mut references = 0usize;
     for unit in units {
         let context = unit.context.as_ref();
         let id = unit.unit.clone();
@@ -364,44 +360,14 @@ pub(super) fn capture_units(
             text_include: policy.text_include.clone(),
             ..*policy
         };
-        let mut local = CaptureAccumulator {
-            manifest: Manifest::default(),
-            blobs: BTreeMap::new(),
-            total: 0,
-            scanned: 0,
-            spool: accumulator.spool.clone(),
-        };
-        plain_sources(&child_policy, &accumulator.manifest, &mut local.manifest)?;
+        let mut local = CaptureManifest::default();
+        plain_sources(&child_policy, manifest, &mut local)?;
         capture_java_metadata(&child_policy, &mut local)?;
-        java_workspace_resources(&child_policy, &accumulator.manifest, &mut local.manifest)?;
-        java_roles(context, &mut local.manifest);
-        rust_inputs::capture(
-            policy.root,
-            context,
-            &mut local.manifest,
-            &mut local.blobs,
-            &mut local.total,
-            &local.spool,
-            policy.reader,
-        )?;
-        python_inputs::capture(
-            policy.root,
-            context,
-            &mut local.manifest,
-            &mut local.blobs,
-            &mut local.total,
-            &local.spool,
-            policy.reader,
-        )?;
-        typescript_inputs::capture(
-            policy.root,
-            context,
-            &mut local.manifest,
-            &mut local.blobs,
-            &mut local.total,
-            &local.spool,
-            policy.reader,
-        )?;
+        java_workspace_resources(&child_policy, manifest, &mut local)?;
+        java_roles(context, &mut local);
+        rust_inputs::capture(policy.root, context, &mut local, policy.reader)?;
+        python_inputs::capture(policy.root, context, &mut local, policy.reader)?;
+        typescript_inputs::capture(policy.root, context, &mut local, policy.reader)?;
         if context
             .config
             .modules
@@ -410,10 +376,7 @@ pub(super) fn capture_units(
         {
             lombok::capture(
                 policy.reader,
-                &mut local.manifest,
-                &mut local.blobs,
-                &mut local.total,
-                &local.spool,
+                &mut local,
                 &policy.excludes,
                 (policy.started, policy.deadline),
             )?;
@@ -441,17 +404,14 @@ pub(super) fn capture_units(
             if policy.reader.borrow().private_artifact(path)? {
                 continue;
             }
-            let bytes = policy
+            let identity = policy
                 .reader
                 .borrow_mut()
-                .read_preparation(policy.root, path, 32 << 20)?;
-            add_captured(
-                &mut local.manifest,
-                &mut local.blobs,
-                &mut local.total,
-                &local.spool,
+                .file_identity(&inputs::checked_path(policy.root, path)?, 32 << 20)?;
+            register_captured(
+                &mut local,
                 path.into(),
-                bytes,
+                identity,
                 (
                     String::new(),
                     if path == ".code-ana/config.toml" {
@@ -479,7 +439,7 @@ pub(super) fn capture_units(
                     .map(|p| p.manifest.as_str()),
             )
             .collect::<BTreeSet<_>>();
-        for source in &mut local.manifest.files {
+        for source in local.files_mut() {
             if source.module.is_empty()
                 && source.language.is_empty()
                 && preparation_paths.contains(source.path.as_str())
@@ -487,35 +447,10 @@ pub(super) fn capture_units(
                 source.scope = "PREPARATION".into();
             }
         }
-        references = references
-            .checked_add(local.manifest.files.len())
-            .context("CAPTURE_REFERENCE_BUDGET")?;
-        ensure!(
-            references <= 10_000,
-            DomainError::new(ErrorCode::CaptureReferenceBudget, "unit views")
-        );
-        for source in &local.manifest.files {
-            registry::merge_view(&mut accumulator.manifest, source)?;
+        for source in local.files() {
+            manifest.merge_view(source)?;
         }
-        for (digest, blob) in local.blobs {
-            let size = usize::try_from(blob.as_ref().metadata()?.len())?;
-            registry::retain_blob(
-                &mut accumulator.blobs,
-                &mut accumulator.total,
-                digest,
-                blob,
-                size,
-            )?;
-        }
-        accumulator.scanned = accumulator
-            .scanned
-            .checked_add(local.scanned)
-            .context("SCAN_ENTRY_BUDGET")?;
-        ensure!(
-            accumulator.scanned <= 100_000,
-            DomainError::new(ErrorCode::ScanEntryBudget, "")
-        );
-        manifests.insert(id, local.manifest);
+        manifests.insert(id, local.finish());
         policy.reader.borrow_mut().leave_unit();
     }
     Ok(manifests)

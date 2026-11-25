@@ -10,6 +10,11 @@ pub(crate) trait InputReader {
     }
     fn leave_unit(&self) {}
     fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>>;
+    fn read_with_digest(&self, path: &Path, limit: usize) -> Result<(Vec<u8>, String)> {
+        let bytes = self.read(path, limit)?;
+        let digest = hash(&bytes);
+        Ok((bytes, digest))
+    }
     fn preparation(&self, root: &Path, logical: &str, limit: usize) -> Result<Vec<u8>> {
         self.read(&inputs::checked_path(root, logical)?, limit)
     }
@@ -37,6 +42,10 @@ impl InputReader for std::cell::RefCell<capture::CaptureReader> {
     }
     fn read(&self, path: &Path, limit: usize) -> Result<Vec<u8>> {
         self.borrow_mut().read(path, limit)
+    }
+    fn read_with_digest(&self, path: &Path, limit: usize) -> Result<(Vec<u8>, String)> {
+        let (blob, digest, _) = self.borrow_mut().file(path, limit)?;
+        Ok((blob.read(limit)?, digest))
     }
     fn preparation(&self, root: &Path, logical: &str, limit: usize) -> Result<Vec<u8>> {
         self.borrow_mut().read_preparation(root, logical, limit)

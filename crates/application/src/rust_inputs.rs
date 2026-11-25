@@ -1,12 +1,10 @@
 //! Rust-only frozen input preparation; host execution owns language fan-out.
 use crate::indexing::IndexTask;
-use anyhow::{Context, Result, ensure};
+use anyhow::{Context, Result};
 use codeana_config::Capture;
 use codeana_contracts::worker::RustConfig;
 use codeana_model::rust::{AnalysisConfig, FrozenFile};
-use codeana_model::{
-    AnalysisBackend, DomainError, ErrorCode, MAX_FACTS, MAX_RESULT, Manifest, hash,
-};
+use codeana_model::{AnalysisBackend, Manifest, hash};
 use std::{collections::BTreeMap, sync::Arc};
 #[derive(serde::Serialize)]
 struct InputSummary {
@@ -66,13 +64,6 @@ impl IndexTask {
             .filter(|s| s.language == "rust" && s.auxiliary)
             .map(|s| (s.path.clone(), s.world.clone()))
             .collect();
-        let limits = &capture.effective.config.resources.index;
-        let result_bytes = limits.rust_result_bytes.unwrap_or(MAX_RESULT as u64);
-        let fact_limit = limits.rust_fact_limit.unwrap_or(MAX_FACTS as u64);
-        ensure!(
-            (65536..=1073741824).contains(&result_bytes) && (1..=2000000).contains(&fact_limit),
-            "RUST_OUTPUT_LIMIT_RANGE"
-        );
         let config = AnalysisConfig {
             baseline: None,
             excluded,
@@ -88,8 +79,6 @@ impl IndexTask {
                 .mode
                 .parse()?,
             scratch: scratch.path().into(),
-            result_bytes,
-            fact_limit,
         };
         let config_io = config;
         let input = scratch.path().join("inputs.json");
@@ -114,8 +103,6 @@ impl IndexTask {
             std::fs::write(&input, &bytes)?;
             Ok((
                 RustConfig {
-                    result_bytes,
-                    fact_limit,
                     input: input.to_string_lossy().into_owned(),
                     sha256: hash(&bytes),
                     bytes: bytes.len() as u64,
@@ -126,17 +113,6 @@ impl IndexTask {
         .await??;
         self.task
             .diagnostic("rust_input_summary", serde_json::json!(summary));
-        let memory = capture
-            .effective
-            .config
-            .resources
-            .index
-            .worker_memory_bytes
-            .unwrap_or(codeana_model::rust::DEFAULT_WORKER_MEMORY);
-        ensure!(
-            memory > 0 && memory <= self.workers.memory_cap(),
-            DomainError::new(ErrorCode::ProjectWorkerMemoryLimit, "")
-        );
         let manifest = Manifest {
             files: capture
                 .manifest

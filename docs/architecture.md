@@ -1,6 +1,6 @@
 # 总体架构
 
-> 当前 worker 25：Discover 使用互斥配置并在解码前拒绝重复变体。此前 worker 24 的产品、Native 与分发回执不代表本次协议验收；当前进度见 [当前实现](current-state.md)。
+> 当前 worker 26 使用带期限的任务协议。Java analysis 15 和 TypeScript analysis 5 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
 
 版本见 [公共契约](contracts.md#现行版本)，本机能力与验收见 [当前实现](current-state.md)。
 
@@ -44,7 +44,7 @@ explicit Git ref --> named snapshot B --+
 | crates/contracts、proto/codeana/v1 | gRPC、worker、GRA1 与 Java 控制契约 | .proto、ABI、compiler 协议分别版本化 |
 | crates/graph-io | GRA1 文件读写、原字节校验、有界行队列、公共 Encoder/Verifier 与 VerifiedEnd；主机 Record 来源和逐份原归档读取 | 依赖 model/contracts；不解释语言 envelope、SDK 或进程，storage 可依赖；主机来源不进入 worker wire |
 | crates/input-io | 只读、FD 锚定、有界的文件系统大小写探测 | 不依赖 model/config/worker、SDK 或编译器 |
-| crates/worker-runtime | IPC 帧进度、会话状态、终态回执、FFI owner/通知和累计账本交接 | 依赖 model/contracts/graph-io；不依赖 application/storage、SDK 或编译器 |
+| crates/worker-runtime | IPC 帧、会话状态、终态和 FFI owner/通知 | 依赖 model/contracts/graph-io |
 | crates/config | resolution 解析校验、discovery 输入发现、capture 源码捕获、execution 执行预算 | TaskConfig 共享公共策略；UnitInput 保存类型化后端输入，worker 不重新读配置 |
 | crates/application | 调度、监督、索引、版本和运维编排 | 不解析 AST；不自动执行目标构建 |
 | crates/storage | catalog、blob、候选/发布、紧凑图与只读投影 | SQL/整数引用封装在存储层 |
@@ -90,7 +90,11 @@ Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使�
 
 `Fact.id`、所属 world和 expected revision 使用各自身份 newtype。封闭选项通过 `TryFrom` / `FromStr` 拒绝非法值；producer 状态使用 `FactStatus::Other(String)` 保留未来扩展。Rust 声明种类、可见性、关系、解析状态和分析模式使用封闭枚举。Rust/fixture 通过具名行结构构造 GRA1，Java 原始 protobuf 行继续按原契约验证和交付。
 
-配置解析校验、语言输入发现、源码捕获和执行预算分别由 config 内部模块负责，公开 TOML 与入口保持。一次捕获先创建 CaptureReader，再通过 InputReader 解析根配置/prepared/原生清单，后续内容捕获共用其缓存和封存检查；独立诊断使用 LiveInputs，公共端口不解释语言语义。Java bundle/工具链/上下文准备、Maven 发现与输出、Rust HIR 采集分别按阶段拆分。IndexPlan 从冻结输入规划资源参与后端及稳定分析单元；indexing/execution 负责跨语言调度，语言输入模块不启动其他语言。未变基线复用，单个 Full/Delta 单元走记录流，其余走归档合并；各策略通过同一质量门禁、PublicationFence 和发布入口提交。普通/prepared 捕获在 config 内逐实例登记 FrozenUnitView；语言准备只接收该实例的 manifest/blob/观察索引。不同上下文可共享物理根和只读内容，但不共享未声明的控制或依赖；PlannedUnit 保留 Ready/FilesOnly/Removed 和静态预算；revision 持久化 unit_ownership v2，按稳定实例记录完整输入、声明 scope、发布范围、零输出来源及语义身份。旧元数据缺清单或仅有 v1 时增量要求 index --full；清单随同一次 CAS 发布，已有公开 ID/图 schema 不变。启动经过公共 LaunchSpec/supervisor；普通/prepared 已共用逐单元 Full/Delta/Reuse/Removed/FilesOnly 执行及候选合并；Java/Rust 的失效策略保留在自身基线准备，Python 保守全量只影响自身单元。候选/基线 SQL 预算已接入原账本；既有三语言 R5 本机组合及实际包门禁已通过；TS 已接入同一执行器。
+`config` 用同一个 CaptureReader 解析配置、准备清单和原生输入。后续捕获共享目录观察和只读内容，并为各单元生成独立的 FrozenUnitView。单元视图限定控制文件、依赖和发布范围。独立诊断使用 LiveInputs。
+
+IndexPlan 从冻结输入规划 Ready、FilesOnly 和 Removed 单元。普通和 prepared 索引用同一个执行器调度 Full、Delta、Reuse、Removed 和 FilesOnly。单个 Full/Delta 单元走记录流，多个单元走归档合并。Java 和 Rust 各自决定失效范围；Python 的保守全量只影响本单元。LaunchSpec 和 supervisor 管理 worker 及其输入目录。
+
+所有策略经同一候选校验、PublicationFence 和 catalog CAS。revision 的 `unit_ownership` v2 保存各单元的输入、scope、发布范围和语义身份，覆盖零输出来源。缺少 v2 清单的基线须用 `index --full` 重建。
 
 语言模型原始 wire arena 继续有界验证；类型图通过节点句柄及 `SingleEdge` / `ManyEdge` 遍历，不展开循环。
 
@@ -172,23 +176,15 @@ adapter v2 可在导出阶段显式读取 pyproject 静态元数据；没有该�
 
 查询执行策略由应用层在根操作开始读取，`ResourceBudget` 随读上下文显式传递，存储在字段复制前计费。预算与语义指纹分离；pipeline、diff、文本派生缓存不另领额度。Jackson Core 负责 JSON 编解码，JDK SAX 负责 XML 解析，业务层只维护显式 codec、XML 语义、预算和硬失败传播。
 
-### 分析计费与截止时间的执行边界
+### 索引执行边界
 
-Java/Rust/Python worker 共用 model::AnalysisTaskMeter 管理进程内任务账本，worker 仅适配协议。父任务将一个截止时间贯穿排队、host、worker 和发布准入；worker 重试不能重置账本或续期。Python 的 frozen/context、AST/type/QName 提取和输出预留复用 AnalysisContext；默认建库按任务和实例记录用量，共用的合并和写库计入任务宿主用量。显式累计硬限额模式下，prepared 多实例沿语言池静态拆分。
+```text
+工作区 → 单次目录枚举与冻结内容 → 语言 worker → 有界图行流
+                     ↓                            ↓
+                 内容存储 ← 发布门禁 ← 标准 SQLite 私有候选
+```
 
-Java主要入口已接入共享任务上下文、局部作用域和累计FFI回执；三语言在Discover前签发grant，BuildContext回传核实水位，未变复用通过Reuse/Reused结束账户。当前严格 worker 25 / Java analysis 14，必填回执及已知/未知水位共用host策略；帧/codec与内部DTO继续实行分配前准入，worker 25 混合/分发门禁按本轮产物验收；正式跨平台和容量/性能范围另列。实际验证范围见当前实现文档，不以单语言回执替代全计划验收。
-
-Java 在 Rust worker 的同一账户上顺序执行：请求携带已经消耗的水位，Java显式上下文穿过捕获、javac模型解码、模型/语法索引、扩展事实集合、语义JSON入口、XML及归档，返回累计回执后由Rust继续处理输出。失败前已接受的消耗保留，崩溃或无可信回执时标Unknown。javac内核自身运算仍由进程树内存、原编译器超时和supervisor截止时间约束，不把自有模型遍历计费冒充其内部每一步的精确计数。
-
-### 分析 IPC 准入
-
-公共 contracts 层统一接管三种 worker 与 host 的业务帧分配/解码准入；adaptor 只传任务账本。小型 Hello 初始化显式 grant 与截止时间，健康 Java worker 每个新任务重新握手；后续 Discover/Analyze 接续同一累计账户。独立有界控制通道保证超限后的取消和失败回执可达，缓冲使用堆内存避免放大异步调用栈。取消排空保留半帧进度并直接丢弃业务字节。Java FFI 转交累计 seed 前预留请求与控制通道开销，FFI 期间 Rust 不并发扣同一个根账户。
-
-Java的两个JSON facade共用Jackson流边界，传输与领域各自保留数值/格式契约。Rust通过serde结构访问为Java将解码的JSON值节点预留，Java在封账前为结果编码预留；不先分配中间JSON树，也不在最终回执生成后继续扣账。签名投影/ASM/声明压缩与JSON/SOFA都接续同一个任务账本；第三方内部存储使用保守预留及进程资源约束，不声称精确计量CPU/RSS。
-
-Lombok与扩展不可变元数据复制前沿用同一账户；内部DTO通过contracts的serde结构准入后再复制/解码。根池按语言及稳定实例ID静态拆分，host保留1/4；失败、取消、超时都不能切换head。Java合并JAR先逐类核对reactor产物，避免重复shade引入旧依赖。本机fixture验收及正式边界见当前实现。
-
-公共 scratch 预算位于 application::resources，缓存目录清单、按账户复用遍历栈，并逐次检查实际文件大小；Java 调用方保留 JAVA_SCRATCH_BUDGET 错误身份。普通/prepared Python 输入共用 python_inputs，保留各入口原有预算错误。三语言注释领域模型、归一化、CommentReader、GRA1 交付、持久化、配置及公开查询已接通；Java 主 javac token 和 v51 脱离模型提供语言侧关联。编译器内部类型只出现在 Java 8 worker 源集，不进入 Java 25 核心模型或 Native ABI。
+宿主冻结输入并控制期限、进程回收与发布。worker 负责语言分析和归档校验；daemon 负责验证图交付与索引事务。正常索引过程无需在 IPC、SQLite 或 supervisor 上记录累计额度。
 
 ## 架构依赖门禁
 
@@ -196,11 +192,11 @@ Lombok与扩展不可变元数据复制前沿用同一账户；内部DTO通过co
 
 CLI 交互边界：命令输入契约由应用层组合查询能力字段；OperationRouter 组合查询、历史、维护、就绪与报告服务。类型化 Record/TaskResult 先持久化，再由 presentation/output 编码和计量，CLI 使用有界观察编码及原子不覆盖导出。投影/编码与原发布事务分离；交付失败或 strict 拒绝不能重判分析门禁与提交事实。
 
-公共上下文由 unit、source_languages、modules/worlds、semantic_digest、producer/图能力及类型化后端详情组成；Discover 同时携带稳定实例和显式源码语言，启动和 Java 池重绑定均校验。报告 schema 5 逐实例保存 contexts，JSON/Markdown 共同展示后端与发布语言，删除伪 multi 上下文。普通和 prepared 索引均走公共单元执行器。
+公共上下文包含单元、源码语言、模块/world、语义摘要、producer、图能力和类型化后端详情。Discover 在启动和 Java 池重绑定时校验实例及源码语言。报告 schema 6 逐实例保存 contexts，JSON 和 Markdown 展示后端及发布语言。普通和 prepared 索引共用单元执行器。
 
-公共图交付已迁入 graph-io：各分析后端共用按解码占用计量的队列和同一个行编码器，daemon 共用接收 verifier；contracts 只保留图 DTO 和 wire 准入。归档输入以任务根 FD 为锚逐级 openat，拒绝中间/末端 symlink、父级逃逸和非普通文件，校验失败不删除原文件。worker-runtime 承担 IPC 进度、公共请求状态与 daemon 结果状态、公共终态及 FFI owner/通知/账本交接；Java EngineRequest/EngineAnalysisReceipt 已迁入 Java worker，无旧路径兼容导出。运行设施的实际验证范围见当前实现。
+各分析后端共用 graph-io 的解码有界队列、行编码器和接收校验器。contracts 定义图 DTO 和 wire 准入。归档输入以任务根 FD 为锚逐级 openat，校验路径、文件类型和摘要。worker-runtime 负责 IPC、请求和结果状态机、失败以及 FFI owner 和完成通知。Java worker 定义 EngineRequest 及原生结果描述符。
 
-候选及单元基线 SQL 连接由 storage 内任务 scope 管理，使用私有 VFS 和原 host 账户；共享合并使用固定顺序首个 host。应用只提供取消检查及带额外字节的磁盘准入回调。架构门禁递归拒绝候选通过新文件或连接别名绕过 scope；catalog、不可变读者、查询 spool 和文本搜索保留各自边界。详细计量及限制见 [存储](modules/storage.md#任务内-sql-与基线准入)。
+storage 的任务作用域管理候选库和单元基线连接，使用 SQLite 标准 VFS。SQL progress handler 和分步备份检查取消及期限。架构门禁校验候选连接只能经该作用域打开。见 [存储](modules/storage.md#索引连接与批量写入)。
 
 
 TypeScript 后端在 `crates/typescript-worker` 装载独立 Go SDK，Go runtime 只存在于该 worker 进程。共享 Owner 约束 Rust 控制入口，Go 自行管理 goroutine/取消/句柄，library 固定到进程退出；Java 通知保持单 token，Go 的关闭式通知额外要求 EOF。普通 Cargo 构建不调用 Go。CLI 准备入口、公共 capture 和普通/prepared 索引共享同一个 TypeScript worker。

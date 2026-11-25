@@ -10,7 +10,6 @@ import (
 	"testing"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
-	w "github.com/microsoft/typescript-go/codeana/workerpb"
 )
 
 func boolPointer(value bool) *bool { return &value }
@@ -24,13 +23,10 @@ func frozenFixture(root string) *pb.FrozenProject {
 	return &pb.FrozenProject{Context: &pb.ProjectContext{Unit: "fixture", Root: root, CaseSensitive: boolPointer(true), PublishLanguages: []pb.SourceLanguage{pb.SourceLanguage_TYPESCRIPT}, Directories: []*pb.Directory{{ListingComplete: true, Path: root, Files: []string{"a.ts"}}}}, Files: []*pb.FrozenFile{frozenFile(root+"/a.ts", "export const captured = 1;", pb.FileRole_PUBLISH)}}
 }
 
-func frozenMeter(t *testing.T) *Meter {
+func frozenMeter(t *testing.T) *Execution {
 	t.Helper()
-	meter, err := NewMeter(context.Background(), &w.AnalysisBudgetGrant{Id: "frozen", Language: "typescript", Limits: &w.AnalysisBudgetLimits{MaxWork: 100000, MaxNodes: 100000, MaxPayloadBytes: 8 << 20, MaxDepth: 64}}, &w.AnalysisBudgetUsage{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return meter
+	execution := &Execution{ctx: context.Background()}
+	return execution
 }
 
 func TestFrozenBytesAndListingsNeverReadTheChangedOrDeletedLiveFiles(t *testing.T) {

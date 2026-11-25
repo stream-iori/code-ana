@@ -10,18 +10,14 @@ import (
 	"testing"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
-	w "github.com/microsoft/typescript-go/codeana/workerpb"
 	"google.golang.org/protobuf/proto"
 )
 
-func archiveFixture(t *testing.T, rows uint64) (*ArchiveWriter, string) {
+func archiveFixture(t *testing.T) (*ArchiveWriter, string) {
 	t.Helper()
-	meter, err := NewMeter(context.Background(), &w.AnalysisBudgetGrant{Id: "graph", Language: "typescript", Limits: &w.AnalysisBudgetLimits{MaxWork: 1000, MaxNodes: 1000, MaxPayloadBytes: 1 << 20, MaxDepth: 64}}, &w.AnalysisBudgetUsage{})
-	if err != nil {
-		t.Fatal(err)
-	}
+	execution := &Execution{ctx: context.Background()}
 	root := t.TempDir()
-	writer, err := NewArchive(root, &pb.OutputLimits{Rows: rows, ArchiveBytes: 1 << 20, ScratchBytes: 1 << 20}, meter)
+	writer, err := NewArchive(root, execution)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -34,7 +30,7 @@ func archiveFixture(t *testing.T, rows uint64) (*ArchiveWriter, string) {
 }
 
 func TestSealedArchiveMatchesOriginalFramedProtobufBytes(t *testing.T) {
-	writer, root := archiveFixture(t, 10)
+	writer, root := archiveFixture(t)
 	row := &pb.Fact{Record: &pb.Fact_Call{Call: &pb.CallFact{File: "entry.ts", Caller: "main"}}}
 	if err := writer.Write(row); err != nil {
 		t.Fatal(err)
@@ -61,15 +57,15 @@ func TestSealedArchiveMatchesOriginalFramedProtobufBytes(t *testing.T) {
 	}
 }
 
-func TestOutputRefusalCannotBeTurnedIntoASealedPartialFacts(t *testing.T) {
-	writer, _ := archiveFixture(t, 1)
+func TestInvalidRecordPreventsSealingPartialFacts(t *testing.T) {
+	writer, _ := archiveFixture(t)
 	row := &pb.Fact{Record: &pb.Fact_Diagnostic{Diagnostic: &pb.DiagnosticFact{Code: "TS0000"}}}
 	if err := writer.Write(row); err != nil {
 		t.Fatal(err)
 	}
-	first := writer.Write(row)
+	first := writer.Write(nil)
 	if first == nil {
-		t.Fatal("row output limit ignored")
+		t.Fatal("invalid row accepted")
 	}
 	if writer.Write(row) != first {
 		t.Fatal("first output error replaced")

@@ -174,7 +174,7 @@ impl CaptureReader {
                 declaration.target.as_os_str().len() <= 16 * 1024,
                 "CAPTURE_PATH_BUDGET"
             );
-            self.admit_metadata(
+            self.charge_query(
                 1,
                 key.as_os_str().len() + declaration.target.as_os_str().len() + 256,
             )?;
@@ -316,7 +316,7 @@ impl CaptureReader {
             };
             let (key, expected) = (key.clone(), expected.clone());
             if retained != 0 {
-                self.admit_metadata(1, retained)?;
+                self.charge_query(1, retained)?;
             }
             let (identity, target) = link_at(&self.roots[root], &physical, self.budget.as_ref())?;
             ensure!(target == expected, "CAPTURE_DECLARED_LINK_MISMATCH");
@@ -341,7 +341,7 @@ impl CaptureReader {
                     let missing = self.roots[next_root].real.join(&next_relative);
                     self.observe_for_unit(&missing)?;
                     if !self.missing.contains_key(&missing) {
-                        self.admit_metadata(1, missing.as_os_str().len() * 2 + 256)?;
+                        self.charge_query(1, missing.as_os_str().len() * 2 + 256)?;
                     }
                     self.missing
                         .entry(missing)

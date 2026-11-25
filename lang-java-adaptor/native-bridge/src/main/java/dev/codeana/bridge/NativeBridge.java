@@ -2,7 +2,6 @@ package dev.codeana.bridge;
 
 import dev.codeana.adapter.AnalysisSession;
 import dev.codeana.adapter.AnalysisTelemetry;
-import dev.codeana.common.AnalysisLimits;
 import dev.codeana.common.GraphArchive;
 import dev.codeana.common.Json;
 import java.io.ByteArrayOutputStream;
@@ -23,14 +22,14 @@ public final class NativeBridge {
     private static final AtomicLong NEXT = new AtomicLong(1);
     // Reserve terminal responses before analysis. An exhausted heap must not allocate
     // a diagnostic or leave the Rust host polling an already terminated thread.
-    private static final String UNKNOWN_USAGE =
-            "{\"version\":" + AnalysisSession.REQUEST_VERSION + ",\"usage_known\":false,\"error\":";
+    private static final String FAILURE_PREFIX =
+            "{\"version\":" + AnalysisSession.REQUEST_VERSION + ",\"error\":";
     private static final byte[] HEAP_FAILURE =
-            (UNKNOWN_USAGE + "\"NATIVE_HEAP_EXHAUSTED\"}").getBytes(StandardCharsets.UTF_8);
+            (FAILURE_PREFIX + "\"NATIVE_HEAP_EXHAUSTED\"}").getBytes(StandardCharsets.UTF_8);
     private static final byte[] STACK_FAILURE =
-            (UNKNOWN_USAGE + "\"NATIVE_STACK_EXHAUSTED\"}").getBytes(StandardCharsets.UTF_8);
+            (FAILURE_PREFIX + "\"NATIVE_STACK_EXHAUSTED\"}").getBytes(StandardCharsets.UTF_8);
     private static final byte[] FATAL_FAILURE =
-            (UNKNOWN_USAGE + "\"NATIVE_ANALYSIS_FATAL\"}").getBytes(StandardCharsets.UTF_8);
+            (FAILURE_PREFIX + "\"NATIVE_ANALYSIS_FATAL\"}").getBytes(StandardCharsets.UTF_8);
 
     static String errorDetails(Throwable failure) {
         StringBuilder text = new StringBuilder();
@@ -74,7 +73,6 @@ public final class NativeBridge {
             AnalysisTelemetry telemetry = null;
             Path telemetryPath = null;
             int terminalState = -1;
-            com.anatomist.core.AnalysisContext resources = null;
             try {
                 telemetry = new AnalysisTelemetry();
                 Map<String, Object> request = Json.map(Json.parse(input.toByteArray()));
@@ -83,11 +81,9 @@ public final class NativeBridge {
                 if (version != AnalysisSession.REQUEST_VERSION)
                     throw new IllegalArgumentException("ABI_REQUEST_VERSION");
                 request.put("defer_fact_dedup", true);
-                AnalysisLimits limits = new AnalysisLimits(request);
-                resources = com.anatomist.core.AnalysisContext.fromRequest(request);
                 telemetryPath =
                         Path.of(Json.string(request, "scratch")).resolve("native-timings.json");
-                try (AnalysisSession session = new AnalysisSession(request, telemetry, resources)) {
+                try (AnalysisSession session = new AnalysisSession(request, telemetry)) {
                     compiler = session;
                     if (cancelled) session.cancel();
                     Map<String, Object> result = session.analyze();
@@ -100,9 +96,7 @@ public final class NativeBridge {
                     archivePath = outputDirectory.resolve("graph.rows");
                     result.put("graph_archive", archive.export(archivePath));
                     telemetry.phase("archive_seal", "", false);
-                    Json.admit(result,resources);
-                    result.put("analysis_usage", resources.receipt());
-                    outputLength = Json.writeTo(outputPath, result, limits.bytes);
+                    outputLength = Json.writeTo(outputPath, result, Json.MAX_BYTES);
                     output = FileChannel.open(outputPath, StandardOpenOption.READ);
                 } finally {
                     compiler = null;
@@ -112,8 +106,7 @@ public final class NativeBridge {
                 String error = cancelled ? "CANCELLED" : errorDetails(e);
                 if (error.length() > 8192) error = error.substring(0, 8192);
                 var response = Json.object("version", AnalysisSession.REQUEST_VERSION,
-                        "usage_known", resources != null, "error", error);
-                if (resources != null) response.put("analysis_usage", resources.receipt());
+                        "error", error);
                 errorOutput = Json.write(response).getBytes(StandardCharsets.UTF_8);
                 outputLength = errorOutput.length;
             } catch (Error fatal) {

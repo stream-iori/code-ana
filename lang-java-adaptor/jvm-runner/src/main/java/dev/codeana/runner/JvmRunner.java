@@ -19,8 +19,7 @@ public final class JvmRunner {
         AnalysisTelemetry telemetry = new AnalysisTelemetry();
         int terminalState = -1;
         String failureDetail = null;
-        var resources = com.anatomist.core.AnalysisContext.fromRequest(request);
-        try (AnalysisSession session = new AnalysisSession(request, telemetry, resources)) {
+        try (AnalysisSession session = new AnalysisSession(request, telemetry)) {
             Thread cancellation = new Thread(() -> {
                 try {
                     while (!Thread.currentThread().isInterrupted()) {
@@ -44,8 +43,6 @@ public final class JvmRunner {
                 telemetry.phase("archive_seal", "", true);
                 result.put("graph_archive", facts.export(resultPath.resolveSibling("graph.rows")));
                 telemetry.phase("archive_seal", "", false);
-                Json.admit(result,resources);
-                    result.put("analysis_usage", resources.receipt());
                 Json.writeTo(resultPath, result, 64L << 20);
                 terminalState = 1;
             } finally {
@@ -57,8 +54,7 @@ public final class JvmRunner {
             failure.printStackTrace(new java.io.PrintWriter(detail));
             failureDetail = detail.toString();
             Json.writeTo(resultPath, Json.object("version", AnalysisSession.REQUEST_VERSION,
-                    "usage_known", true, "error", detail.toString(),
-                    "analysis_usage", resources.receipt()), 64L << 20);
+                    "error", detail.toString()), Json.MAX_BYTES);
             throw failure;
         } finally {
             telemetry.save(Path.of(Json.string(request, "scratch")).resolve("native-timings.json"), terminalState, failureDetail);

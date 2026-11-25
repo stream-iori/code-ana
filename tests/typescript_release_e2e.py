@@ -153,7 +153,7 @@ def main():
         with release_layout(rejections), tempfile.TemporaryDirectory(prefix='codeana-ts-release-') as temporary:
             workspace=Path(temporary);project=workspace/'project';home=workspace/'home'
             project.mkdir();home.mkdir(mode=0o700);(project/'.code-ana').mkdir()
-            (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_memory_bytes=1073741824\nmax_total_worker_memory_bytes=2147483648\n')
+            (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\n')
             a=project/'a.ts';b=project/'b.js'
             a.write_text('/** 发布库存文档 中文😀 */\nexport function sale(value: number) { return value + 1; }\n')
             b.write_text('/** 发布调用说明 */\nimport {sale} from "./a";\nexport function sell() { sale(1); sale(2); }\nsell();\n')

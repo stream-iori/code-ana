@@ -293,34 +293,40 @@ final class ModeledInference {
     boolean formal(Use use, List<Formal> formals) {
         for (Formal formal : formals) {
             if (++context.work > 100_000)
-                throw new IllegalArgumentException("formal identity lookup exceeds budget");
+                throw new EvidenceBudgetExceeded();
             if (formal.types() == use.types() && formal.reference() == use.reference()) return true;
         }
         return false;
     }
 
     boolean containsFormal(Use value, List<Formal> formals, int depth) {
-        if (++context.work > 100_000 || depth >= 64)
-            throw new IllegalArgumentException("formal type lookup exceeds budget");
+        return containsFormal(value, formals, depth, new IdentityHashMap<>());
+    }
+
+    private boolean containsFormal(Use value, List<Formal> formals, int depth,
+            Map<JavaTypes, IdentityHashMap<Map<String, Use>, Set<Integer>>> visited) {
+        if (++context.work > 100_000) throw new EvidenceBudgetExceeded();
         if (value.type().kind() == JavaType.Kind.TYPEVAR
                 && context.modeledInference.formal(value, formals)) return true;
         value = value.resolved();
         if (value.type().kind() == JavaType.Kind.TYPEVAR)
             return context.modeledInference.formal(value, formals);
+        // Detached compiler graphs can share or cycle through enclosing types and bounds.
+        if (!visited.computeIfAbsent(value.types(), key -> new IdentityHashMap<>())
+                .computeIfAbsent(value.variables(), key -> new HashSet<>())
+                .add(value.reference())) return false;
+        if (depth >= 64) throw new EvidenceBudgetExceeded();
         for (int argument : value.type().arguments())
-            if (context.modeledInference.containsFormal(value.child(argument), formals, depth + 1))
+            if (containsFormal(value.child(argument), formals, depth + 1, visited))
                 return true;
         if (value.type().enclosing() >= 0
-                && context.modeledInference.containsFormal(
-                        value.child(value.type().enclosing()), formals, depth + 1)) return true;
+                && containsFormal(value.child(value.type().enclosing()), formals, depth + 1, visited)) return true;
         if (value.type().component() >= 0
-                && context.modeledInference.containsFormal(
-                        value.child(value.type().component()), formals, depth + 1)) return true;
+                && containsFormal(value.child(value.type().component()), formals, depth + 1, visited)) return true;
         if (value.type().lowerBound() >= 0
-                && context.modeledInference.containsFormal(
-                        value.child(value.type().lowerBound()), formals, depth + 1)) return true;
+                && containsFormal(value.child(value.type().lowerBound()), formals, depth + 1, visited)) return true;
         for (int bound : value.type().upperBounds())
-            if (context.modeledInference.containsFormal(value.child(bound), formals, depth + 1))
+            if (containsFormal(value.child(bound), formals, depth + 1, visited))
                 return true;
         return false;
     }

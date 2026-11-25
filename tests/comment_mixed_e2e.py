@@ -38,31 +38,24 @@ class PythonMixedComments(PythonHarness):
         self.cli('index','--full',timeout=180)
         assert_languages(self,{'python','rust'})
 
-    def test_python_java_then_three_languages_and_failed_candidate(self):
+    def test_python_java_then_three_languages(self):
         self.prepare(); self.add_java(); java_comments(self.project)
         config=self.project/'.code-ana/config.toml'
-        config.write_text(config.read_text()+'\n[resources.index]\nworker_memory_bytes=1073741824\n')
+        config.write_text(config.read_text()+'\n[resources.index]\n')
         self.export(); self.cli('index','--full',timeout=180)
         assert_languages(self,{'python','java'})
         self.add_rust();rust_comments(self.project);self.export()
         first=self.cli('index','--full',timeout=180)[1]['revision']
         assert_languages(self,{'python','java','rust'})
         before=self.cli('search-comments','库存','--max-records','100','--max-output-bytes','1048576')[0]
-        config.write_text(config.read_text().replace('worker_memory_bytes=1073741824','worker_memory_bytes=1073741824\nrust_fact_limit=1'))
-        self.cli('index','--full',code=1,timeout=180)
-        self.assertEqual(self.cli('overview')[1]['revision'],first)
-        self.assertEqual(before,self.cli('search-comments','库存','--max-records','100','--max-output-bytes','1048576')[0])
-
-
-class JavaRustComments(rust.RustHarness):
     def test_java_rust_comments(self):
         user=self.home/'config.toml'
         if not user.exists():
-            user.write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_memory_bytes=3221225472\nmax_total_worker_memory_bytes=6442450944\n')
+            user.write_text('schema_version=1\nkind="user"\n[limits]\n')
         subprocess.run(['git','init','--quiet'],cwd=self.project,check=True,capture_output=True)
         PythonHarness.add_java(self);java_comments(self.project);rust_comments(self.project)
         config=self.project/'.code-ana/config.toml'
-        config.write_text(config.read_text()+'\n[resources.index]\nworker_memory_bytes=1073741824\n')
+        config.write_text(config.read_text()+'\n[resources.index]\n')
         rust.exporter.export(self.project,self.project/'.code-ana/rust-inputs.json')
         self.cli('index','--full',timeout=180)
         assert_languages(self,{'java','rust'})

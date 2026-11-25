@@ -17,6 +17,12 @@ pub struct OutputLimits {
     pub bytes: u64,
     pub facts: u64,
 }
+impl OutputLimits {
+    pub const UNBOUNDED: Self = Self {
+        bytes: u64::MAX,
+        facts: u64::MAX,
+    };
+}
 impl Default for OutputLimits {
     fn default() -> Self {
         Self {

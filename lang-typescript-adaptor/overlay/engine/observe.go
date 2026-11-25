@@ -31,7 +31,7 @@ type spellingObservation struct {
 // FrozenFS and can never fall back to this live view.
 type ObservedFS struct {
 	roots                   []string
-	meter                   *Meter
+	execution               *Execution
 	context                 *pb.ProjectContext
 	files                   map[string]*pb.FrozenFile
 	directories             map[string]*pb.Directory
@@ -43,7 +43,7 @@ type ObservedFS struct {
 	failure                 error
 }
 
-func NewObservedFS(request *pb.Prepare, meter *Meter) (*ObservedFS, error) {
+func NewObservedFS(request *pb.Prepare, execution *Execution) (*ObservedFS, error) {
 	if request == nil || !absolute(request.ProjectRoot) || !absolute(request.ConfigPath) ||
 		request.Unit == "" || request.CaseSensitive == nil || request.Module == "" || request.World == "" ||
 		(request.Scope != "MAIN" && request.Scope != "TEST") || request.FileLimit == 0 || request.FileLimit > 100000 ||
@@ -66,10 +66,10 @@ func NewObservedFS(request *pb.Prepare, meter *Meter) (*ObservedFS, error) {
 			return nil, invalid("preparation root must be absolute")
 		}
 	}
-	if err := meter.Charge(uint64(len(roots))+1, 1, uint64(len(roots))*512+1024); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
-	result := &ObservedFS{roots: roots, meter: meter, limit: request.InventoryBytes, fileLimit: request.FileLimit,
+	result := &ObservedFS{roots: roots, execution: execution, limit: request.InventoryBytes, fileLimit: request.FileLimit,
 		context: &pb.ProjectContext{Unit: request.Unit, Root: request.ProjectRoot, ConfigPath: request.ConfigPath, PublishLanguages: slices.Clone(request.PublishLanguages), CaseSensitive: boolValue(*request.CaseSensitive)},
 		files:   make(map[string]*pb.FrozenFile), directories: make(map[string]*pb.Directory), links: make(map[string]*pb.SymbolicLink), absent: make(map[string]*pb.AbsentLookup), spellings: make(map[string]spellingObservation), physicalNames: make(map[string]string)}
 	if !result.allowed(request.ProjectRoot) || !result.allowed(request.ConfigPath) {
@@ -99,7 +99,7 @@ func (f *ObservedFS) Check() error {
 	if f.failure != nil {
 		return f.failure
 	}
-	return f.meter.Check()
+	return f.execution.Check()
 }
 func (f *ObservedFS) reserve(bytes uint64) bool {
 	if f.failure != nil {
@@ -109,7 +109,7 @@ func (f *ObservedFS) reserve(bytes uint64) bool {
 		f.fail(&Fault{Code: pb.FailureCode_INPUT_LIMIT, Message: "preparation observation byte limit"})
 		return false
 	}
-	if err := f.meter.Charge(1, 1, bytes); err != nil {
+	if err := f.execution.Check(); err != nil {
 		f.fail(err)
 		return false
 	}
@@ -167,7 +167,7 @@ func (f *ObservedFS) resolve(name string) string {
 		}
 		for _, part := range strings.Split(strings.TrimPrefix(name, "/"), "/") {
 			prefix = path.Join(prefix, part)
-			if err := f.meter.Charge(1, 0, 0); err != nil {
+			if err := f.execution.Check(); err != nil {
 				f.fail(err)
 				return ""
 			}
@@ -349,7 +349,7 @@ func (f *ObservedFS) ReadFile(name string) (string, bool) {
 	if !f.reserve(size + uint64(len(resolved))*4 + 1024) {
 		return "", false
 	}
-	if err := f.meter.Charge(size/64+1, size/2+1, size*35); err != nil {
+	if err := f.execution.Check(); err != nil {
 		f.fail(err)
 		return "", false
 	}

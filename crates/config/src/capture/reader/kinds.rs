@@ -117,7 +117,7 @@ impl CaptureReader {
             self.check_cached_location(previous.root, &previous.relative, root, &relative)?;
             return Ok(previous.entry);
         }
-        self.admit_metadata(1, path.as_os_str().len() * 2 + 256)?;
+        self.charge_query(1, path.as_os_str().len() * 2 + 256)?;
         let entry = anchored_kind(&self.roots[root], &relative)?;
         self.kinds.insert(
             path.into(),
@@ -143,7 +143,7 @@ impl CaptureReader {
             .context("CAPTURE_DIRECTORY_REQUIRED")?
             .entries
             .len();
-        self.admit_metadata(count.checked_ilog2().unwrap_or(0) as usize + 1, 0)?;
+        self.charge_query(count.checked_ilog2().unwrap_or(0) as usize + 1, 0)?;
         Ok(self
             .directories
             .get(parent)
@@ -168,7 +168,7 @@ impl CaptureReader {
                 .checked_add(name.len() * 4 + 256)
                 .context("CAPTURE_OBSERVATION_BUDGET")
         })?;
-        self.admit_metadata(count + 1, bytes)?;
+        self.charge_query(count + 1, bytes)?;
         Ok(self
             .directories
             .get(path)

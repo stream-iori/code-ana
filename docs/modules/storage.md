@@ -68,8 +68,9 @@ candidate 的快速导入设置不能推广到 catalog 或已发布图。最终�
 active r10 ──► reader Q 固定 r10，引用保护
      │
      └─► full 新 candidate / delta backup(r10)
-           → 完整交付 + 校验 + 门禁
-           → blobs / manifest / facts.db 同步
+           ├─ 分析、完整交付、候选校验与门禁 ──┐
+           └─ 冻结 blobs 安装与同步 ───────────┤
+           → 两条路径完成，manifest / facts.db 同步
            → 不可变 revision 路径 + 目录同步
            → catalog 事务检查 expected head == r10
            → ready revision + head + commit 记录
@@ -78,7 +79,7 @@ active r10 ──► reader Q 固定 r10，引用保护
 Q 继续读 r10；新读者取 r11；Q 释放前 GC 不删 r10。
 ```
 
-blob 批次使用共享上限 2 的文件 I/O，复制时计算 hash、同步和重命名，整批同步 blobs 目录；复用已有 blob 同样保持目录同步屏障。只在私有 candidate 写，已发布图永不修改。delta 使用 SQLite backup API，不能复制正在写入的数据库文件冒充一致快照。
+普通变更并行执行图候选和 blob 批次。strict 通过门禁后才安装 blob，整图复用跳过安装。blob 批次使用共享上限 2 的文件 I/O。同盘硬链接冻结内容，跨盘复制时计算 hash、同步和重命名。批次结束同步 blobs 目录，复用已有 blob 时也经过同一屏障。只在私有 candidate 写，已发布图保持不可变。delta 使用 SQLite backup API。
 
 ### 只读图库连接
 
@@ -108,7 +109,7 @@ GC 分别报告保留的图库字节和其中由命名快照持有的图库字�
 
 ## 注释物理布局（C1 已交付）
 
-紧凑图库保留 graph_comments、graph_comment_links 与 comment_terms FTS5；逻辑视图 comments/comment_links 只输出公开身份。暂存层使用任务原有语言 host 预算和冻结源码读取器，验证 hash、字节/UTF-16 范围、body_map、显式 world 及声明引用。所有语言使用同一个分词实现；tokenizer 身份写入保留元数据，查询不匹配时要求全量重建。关联只接受 documents/enclosing_callable，basis 只接受 language_rule。FTS 与候选同一事务完成后才允许 CAS。失败保留旧 head；C1 Native/JVM 公开查询和 ABI 验证已通过；三语言生命周期与实际分发已由 C2—C4 覆盖，A7 验证最终重构产物。
+紧凑图库保留 graph_comments、graph_comment_links 与 comment_terms FTS5；逻辑视图 comments/comment_links 只输出公开身份。暂存层使用冻结源码读取器，验证 hash、字节/UTF-16 范围、body_map、显式 world 及声明引用。所有语言使用同一个分词实现；tokenizer 身份写入保留元数据，查询不匹配时要求全量重建。关联只接受 documents/enclosing_callable，basis 只接受 language_rule。FTS 与候选同一事务完成后才允许 CAS。失败保留旧 head；C1 Native/JVM 公开查询和 ABI 验证已通过；三语言生命周期与实际分发已由 C2—C4 覆盖，A7 验证最终重构产物。
 
 ### 显式语言补全
 
@@ -118,30 +119,30 @@ CommentReader 将已有 `project_meta.inputs.unit.*` 和不可用输入 coverage
 
 物理 schema 17 将 source/world 联合用于替换和基线保留。边、注解、元注解来源、文件缓存及依赖保留 world；文件依赖同时保存目标 world，反查不再按路径挑第一个来源。声明匹配、重复事实 ordinal 和调用点来源/重建使用对应 world；注释/FTS 与 Rust 状态/依赖只删除指定来源实例。路径字典仍只代表字节路径，内部 file_pk 不充当语义来源身份。无 source 的汇总诊断沿用重新交付策略，NULL 不因复合 NOT IN 比较被额外保留。
 
-所有写入仍在私有候选和同一次 CAS 内。旧 schema 16 及更早不原地升级，查询/增量返回 GRAPH_SCHEMA_REBUILD_REQUIRED；显式 index --full 从冻结输入建立新库并切 head，旧文件按原保留策略处理。GRA1 逻辑列、worker 25、graph model 6、Java ABI 4 和上游逻辑 schema 36 不变；主机投影补足的 world 不改公开实体 ID 或 hash 算法。持久化单元归属与混合暂存已有组件；公共执行器已接通，真实五模式混合与 Full 对照通过；候选 SQL 与单元基线已接入原 host 账本及临时盘准入；完整 R5/TS 验收仍待完成。
+所有写入仍在私有候选和同一次 CAS 内。旧 schema 16 及更早不原地升级，查询/增量返回 GRAPH_SCHEMA_REBUILD_REQUIRED；显式 index --full 从冻结输入建立新库并切 head，旧文件按原保留策略处理。GRA1 逻辑列、worker 25、graph model 6、Java ABI 4 和上游逻辑 schema 36 不变；主机投影补足的 world 不改公开实体 ID 或 hash 算法。持久化单元归属与混合暂存已有组件；公共执行器已接通，真实五模式混合与 Full 对照通过；完整 R5/TS 验收仍待完成。
 
 公开节点 ID 不允许跨 world 覆盖，公开关系/注解的 hash+ordinal 与调用点 stable_hash 有物理唯一约束。producer 的身份不满足隔离要求时返回 GRAPH_WORLD_OWNERSHIP_CONFLICT，不能靠改名或静默合并生成假精确结果；失败保留旧 head。
 
 整项目复用使用显式入口并独立复核身份、归属与语义输入。Reused 与重新分析的空 delta 分开：复用须保留原全局诊断、CLASSPATH_UNAVAILABLE coverage 和无来源元数据；重新分析时旧汇总由新结果替换。准备 generation 和根配置展示字节的例外由 model 的 same_semantic_sources 共用，辅助绑定内容/角色变化不能借旧 input_digest 绕过检查。
 
-复用校验使用 model 的 `UnitMergePlan::all_reused`，同时核对 project/checkout/target、完整有效归属清单，以及 FilesOnly 单元没有增删或变更。生产入口通过 `all_reused_with_budget` 从原 host 账户预付校验映射和计划分配；共享 manifest 映射归固定顺序首个 host，单元成本归自身后端，额度失败保留资源错误身份。`UnitMergePlan::new` 已定义逐单元 Full/Delta/Reuse/Removed/FilesOnly 的合并意图：Full、Removed 和 FilesOnly 从新旧清单导出完整来源范围；Delta 必须覆盖变更、删除和新增来源，不能借其他单元或 world 的 owner；Reuse 不接受替换范围。辅助绑定输入的发布单元消失或身份变化时，其消费者必须重分析。这是来源范围与复用的前置校验，已由公共执行器驱动任意单元混合的 SQL 合并；每份实际执行交付仍须独立取得 VerifiedEnd。
+`UnitMergePlan::all_reused` 核对 project/checkout/target、完整归属清单及 FilesOnly 单元是否变更。`UnitMergePlan::new` 从新旧清单确定 Full、Removed 和 FilesOnly 的来源范围。Delta 必须覆盖本单元新增、变更和删除的来源，Reuse 的替换范围须为空。辅助输入的发布单元消失或身份变化时，消费者重新分析。每份实际分析结果独立取得 VerifiedEnd 后才可归并。
 
 生产候选入口接收带主机来源的 `graph_io::records::Record`，再按 Ready 单元的完整输入、语言和观察模块校验。未知、FilesOnly 或跨单元的来源拒绝；共享辅助输入不能授权节点发布。Host 仅可写准备说明及 coverage，保留原行大小/列数/world 准入。旧无来源行接口仅供显式 fixture，应用架构门禁禁止回到该入口。
 
 物理 schema 17 将 diagnostics、coverage、providers 与 project_meta 按主机来源持久化。unit_catalog 保存内部整数键与稳定单元 ID；0 仅为显式 Host/Fixture 桶。coverage 的物理唯一键含 unit_pk，公开视图列与业务 ID 保持；unit_providers、unit_project_meta 保存原始逐单元值，不存完整 Row/Fact 日志。活动集合来自执行计划的 Ready 单元，不能从输出推断；即使零输出也替换其全局观察，未活动单元保留。Delta 只继承活动单元未替换来源的文件观察；NULL、空串和 `*` 的全局观察均要求重新交付。显式整项目 Reused 不清除任何单元观察。当前活动集合仍由既有整项目执行路径提供，尚未开放任意单元混合。
 
-公开摘要由所有保留单元重新计算：任一 source_only／classpath unavailable／fallback 不会被其他正常单元覆盖。同一 provider 仍只有一条公开摘要；不同单元 profile 以稳定单元 ID 排序后生成聚合 hash，相同 profile 保持原值，运算能力取交集，不同限制按单元保留，版本或语言不同时明确显示 mixed／`*`。不相容的同 world 编译上下文拒绝发布。provider 读取/聚合在复制和 JSON 解码前从原 host 账户预付；SQL VM、临时文件及调用点/依赖/wiring/metadata 的宿主分配已接入同一任务账本。无来源节点、元注解、缓存及依赖的完整单元归属仍待后续实现。
+公开摘要由所有保留单元重新计算，保留 source_only、classpath unavailable 等覆盖缺口。同一 provider 只有一条公开摘要。不同 profile 按稳定单元 ID 排序后生成聚合 hash，相同 profile 保持原值。运算能力取交集，版本或语言不同时显示 mixed／`*`。同一 world 的编译上下文必须相容。
 
 
 物理 schema 17 保存 node_units 的逐单元最终定义摘要、声明摘要与 arity，不记录原始行日志。相同公开节点 ID 只有最终定义兼容时才能共享；无来源节点只能被实际交付该定义的单元引用。边、注解和调用点 owner 保存主机分配的 unit_pk，推导 wiring 使用独立 host_derived 标记，不从 producer 名猜归属。精确引用与 Java 名称／arity 补全均限制在本单元及显式声明的输入路径/world 内；辅助输入只授权目标绑定，不授权发布调用者或注解 owner。Delta 对活动单元的无来源定义和观察采用完整快照替换，显式 Reused 保留原归属。基线事实沿用原 hash，避免数据库默认值在复用重算时制造重复边。旧 schema 16 及更早要求显式全量重建。元注解与辅助缓存/依赖的单元归属见下节；公共执行器现经逐单元入口驱动该合并。
 
 
-R4 的混合暂存组件 `stage_mixed_graph_records_with_context` 接受逐单元更新意图，持有同一个旧 revision 读者复核 UnitMergePlan，再在同一候选中替换 Full/Delta、保留 Reuse、清理 Removed/FilesOnly 的已归属数据。允许项目汇总 profile 改变，复用资格仍逐单元严格检查；Full 单元交付完整快照，Delta 来源必须在自身替换闭包内，不能借用其他单元的范围。Reuse、Removed、FilesOnly 不接受新单元行，混合入口也不接受 Fixture 无签名语义行。Host 行独立代表本次任务观察的完整快照。模型的混合验证与更新范围预付使用任务原 host 账户，拒绝保留原预算错误码。公共产品执行器现通过 StageInput::Units 调用此入口；节点、边/注解/调用 owner、metadata、元注解及辅助缓存/依赖均保持逐单元归属。真实五模式 fixture 已完成混合与 Full/历史对照；完整 R5/TS 与资源审计仍待完成。
+R4 的混合暂存组件 `stage_mixed_graph_records_with_context` 接受逐单元更新意图，持有同一个旧 revision 读者复核 UnitMergePlan，再在同一候选中替换 Full/Delta、保留 Reuse、清理 Removed/FilesOnly 的已归属数据。允许项目汇总 profile 改变，复用资格仍逐单元严格检查；Full 单元交付完整快照，Delta 来源必须在自身替换闭包内，不能借用其他单元的范围。Reuse、Removed、FilesOnly 不接受新单元行，混合入口也不接受 Fixture 无签名语义行。Host 行独立代表本次任务观察的完整快照。公共产品执行器现通过 StageInput::Units 调用此入口；节点、边/注解/调用 owner、metadata、元注解及辅助缓存/依赖均保持逐单元归属。真实五模式 fixture 已完成混合与 Full/历史对照；完整 R5/TS 与资源审计仍待完成。
 
 
 物理 schema 17 将元注解来源、file_cache、显式 file/symbol dependencies 按主机 unit 保存。模式表区别 Full/Delta/Reuse/Removed/FilesOnly：Full、不可用与删除清理该单元所有原始观察，Delta 继承未替换来源，Reuse 保留原值；全局元注解每次活动单元重新交付。辅助输入的四类观察独立于语义发布范围，首次新交付只替换该单元、该输入、该表的继承快照，后续行累积并保持首个位置；诊断和语义行仍不能借辅助输入或其他单元的替换范围。共享元注解定义保留，来源/状态/位置分单元。
 
-依赖的 host_derived 标记与 unit_pk 均为私有列；重建只清理推导行，显式交付不丢失，公开依赖视图按原逻辑列去重。推导包含静态调用点，注解/元注解的名称依赖仅指向本单元声明输入内的节点；Java 增量反查也按单元过滤。输入 file dependency 只有路径时，在本单元声明的目标 world 集合内保守展开，不按全项目第一个路径猜 world，未声明目标拒绝；空来源的观察不作为可导航文件依赖。交付策略 6 纳入 profile，公开 ID / worker / ABI / GRA1 列不因此改变；旧图需显式全量重建。SQL VM、SQLite cache 与匿名临时盘已计费；R5 完整矩阵、分发及 TS 生产仍待完成。
+依赖的 `host_derived` 和 `unit_pk` 是私有列。重建只清理推导行，公开视图按逻辑列去重。推导包含静态调用点，注解和元注解的名称依赖限定在本单元输入。Java 增量依赖反查按单元过滤。只有路径的文件依赖在本单元声明的目标 world 内展开，未声明目标拒绝。可导航的文件依赖须有来源。
 
 元注解查询展开的全局 FQN 目录尚待按直接注解所属单元隔离；当前逐单元持久化及依赖补全通过，不代表该查询闭包已完成隔离。
 
@@ -151,19 +152,18 @@ R4 的混合暂存组件 `stage_mixed_graph_records_with_context` 接受逐单�
 
 新建图为至少 64 KiB 的可读取冻结文本生成稀疏 UTF-16 坐标检查点，按源码摘要和坐标规则版本键控，保存于候选目录中的独立 SQLite 派生文件。增量可复用校验过的基线检查点。文件随图库一并同步和发布，产物保留期随 revision。读源码仍验证完整字节哈希，缺失或校验失败时使用历史有界扫描。现行图库物理 schema 18 和公开源码坐标保持兼容。
 
-## 任务内 SQL 与基线准入
+## 索引连接与批量写入
 
 | 路径 | 规则 |
 |---|---|
-| 基线 | 回调借用固定 revision 读者，连接不离开任务 scope；单元基线只使用自身后端的原 host。Rust 状态/依赖、节点、类型关系及上下文在 SQL 内按声明的 path/world 筛选。manifest 副本、结果行及 JSON 处理先付额度。 |
-| 工作 | 每 128 个 SQLite VM 操作预付下一段 work，覆盖 prepare/step；每 4 KiB 文件 I/O 计 work，backup 每批最多 128 页在复制前预付。调用点分组、依赖哈希、wiring 集合及 metadata 压缩在复制/分配前计费。 |
-| 内存 | VFS 打开文件前预付 pager/schema/文件缓冲，连接预付 SQL 工作区及排序缓冲。主库、temp 和附加库的 cache_size 设置为 1 MiB，mmap 与辅助排序线程关闭；ATTACH 加载 schema 前按默认 2000 KiB 缓存向上预付 2 MiB。scope 按同时存活连接/文件保留已付容量；关闭解除占用，不返还 host 额度。 |
-| 临时盘 | xWrite/xTruncate/shmMap 在操作系统增长文件前检查目录现存字节、命名文件待增长字节及所有仍打开的匿名/已 unlink 文件。关闭清除归属；原始磁盘/预算/取消错误保持到 scope 结束，嵌套映射和清理不覆盖首次失败。 |
-| 巡检 | 缓存有限数量的完整路径，遍历共享这些路径；每次仍 stat 活文件，不能缓存旧文件大小。实际路径/集合分配先付额度；串行目录扫描复用已付缓冲，新账户重新准入。 |
+| 基线 | 同一个固定 revision 读者完成查询，按单元 path/world 筛选。增量 backup 每次推进 128 页，中间检查取消。 |
+| SQLite | 使用标准 VFS。公开发布前保持私有候选，主库与暂存库各建议 64 MiB 页缓存。SQL 长操作用 SQLite progress handler 检查任务状态。 |
+| Full | 批量建立路径和外部目标字典，直接归并节点、非调用边与注解；调用分组、FTS 与元数据仍由公共路径生成。 |
+| Delta | 从备份候选删除替换闭包，再归并输入变化。 |
+| 内容对象 | 捕获时计算 SHA-256。同盘从冻结 spool 建只读硬链接，跨盘执行校验复制。发布持有内容 pin 与该批摘要的已安装证明。 |
+| 发布 | 成功核验引用、摘要、完整性及 FK，落盘后执行 catalog CAS。失败丢弃私有候选。 |
 
-共享合并使用固定顺序首个原 host，不创建诊断账户、重置预算或借用其他 worker 份额。`host_scratch_bytes` 同样覆盖无 Ready 单元的任务；Java 原有任务 scratch 上限继续单独检查。任一步失败清理私有候选并保留旧 head。
-
-`cache_size` 是 SQLite 建议缓存设置；逻辑资源额度不是 daemon 的内核级 RSS 硬隔离。真实 SQLite 3.53.2 的匿名排序文件、写前拒绝、VM 取消/耗尽、连接容量复用、跨 world 大基线及候选回滚证据见 `target/typescript-c-abi/r4-sql-budget/receipt.json`。
+诊断分别记录 blob 安装、文件同步次数与字节、候选交付完成后等待 blob 的时间。详细 SQLite 诊断覆盖图写入、注释 FTS、调用、注入连线、二级索引恢复、文件依赖和压缩。并行阶段的时长可重叠。
 
 ## JS/TS 声明词汇与 schema 18
 

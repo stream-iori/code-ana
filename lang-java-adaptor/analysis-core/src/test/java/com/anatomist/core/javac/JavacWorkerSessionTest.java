@@ -195,7 +195,7 @@ class JavacWorkerSessionTest {
                     out.writeInt(arguments[0].equals("lane") ? 2 : lanes[i]);
                     out.writeLong(
                             arguments[0].equals("oversize")
-                                    ? JavacProtocol.MAX_RESPONSE_BYTES + 1
+                                    ? 1L << 40
                                     : payload.length);
                     byte[] hash =
                             java.security.MessageDigest.getInstance("SHA-256").digest(payload);

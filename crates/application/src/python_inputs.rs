@@ -2,18 +2,7 @@
 use super::*;
 use codeana_contracts::worker::PythonConfig;
 
-// Preserve the entry points' existing error identities during structural migration.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum InputMode {
-    Standard,
-    Prepared,
-}
-
-pub(super) fn prepare_inputs(
-    capture: &Capture,
-    scratch: &Path,
-    mode: InputMode,
-) -> Result<PythonConfig> {
+pub(super) fn prepare_inputs(capture: &Capture, scratch: &Path) -> Result<PythonConfig> {
     let selected = capture.backend_capture(AnalysisBackend::Python)?;
     let capture = &selected;
     let inputs = capture
@@ -39,28 +28,6 @@ pub(super) fn prepare_inputs(
             });
         }
     }
-    let resources = &capture.effective.config.resources.index;
-    let result_bytes = resources.python_result_bytes.unwrap_or(MAX_RESULT as u64);
-    let fact_limit = resources.python_fact_limit.unwrap_or(MAX_FACTS as u64);
-    let scratch_bytes = resources.python_scratch_bytes.unwrap_or(512 << 20);
-    ensure!(
-        (65536..=1073741824).contains(&result_bytes)
-            && (1..=2000000).contains(&fact_limit)
-            && (mode == InputMode::Prepared || scratch_bytes >= result_bytes)
-            && scratch_bytes <= 32u64 << 30,
-        "PYTHON_OUTPUT_LIMIT_RANGE"
-    );
-    let source_bytes = files.iter().try_fold(0u64, |n, file| {
-        n.checked_add(file.bytes).context("PYTHON_SCRATCH_BUDGET")
-    })?;
-    if mode == InputMode::Standard {
-        ensure!(
-            source_bytes
-                .checked_add(result_bytes)
-                .is_some_and(|n| n <= scratch_bytes),
-            "PYTHON_SCRATCH_BUDGET"
-        );
-    }
     let config = python::AnalysisConfig {
         inputs,
         files,
@@ -72,33 +39,14 @@ pub(super) fn prepare_inputs(
             .map(|s| (s.path.clone(), s.world.clone()))
             .collect(),
         scratch: scratch.into(),
-        result_bytes,
-        fact_limit,
-        scratch_bytes,
     };
     let input = scratch.join("inputs.json");
     let bytes = serde_json::to_vec(&config)?;
-    if mode == InputMode::Standard {
-        ensure!(bytes.len() <= 32 << 20, "PYTHON_INPUT_BUDGET");
-    }
-    ensure!(
-        bytes.len() <= 32 << 20
-            && source_bytes
-                .checked_add(result_bytes)
-                .and_then(|n| n.checked_add(bytes.len() as u64))
-                .is_some_and(|n| n <= scratch_bytes),
-        "PYTHON_SCRATCH_BUDGET"
-    );
+    ensure!(bytes.len() <= 32 << 20, "PYTHON_INPUT_BUDGET");
     let descriptor = PythonConfig {
-        input: match mode {
-            InputMode::Standard => input.to_string_lossy().into_owned(),
-            InputMode::Prepared => input.to_str().context("INPUT_PATH_UTF8")?.into(),
-        },
+        input: input.to_str().context("INPUT_PATH_UTF8")?.into(),
         sha256: hash(&bytes),
         bytes: bytes.len() as u64,
-        result_bytes,
-        fact_limit,
-        scratch_bytes,
     };
     std::fs::write(input, bytes)?;
     Ok(descriptor)
@@ -154,55 +102,26 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn entry_points_deliver_identical_frozen_inputs_and_descriptor() {
+    fn prepares_frozen_inputs() {
         let (_project, capture) = capture();
         let scratch = tempfile::tempdir().unwrap();
-        let ordinary = prepare_inputs(&capture, scratch.path(), InputMode::Standard).unwrap();
-        let bytes = std::fs::read(&ordinary.input).unwrap();
-        let prepared = prepare_inputs(&capture, scratch.path(), InputMode::Prepared).unwrap();
-        assert_eq!(bytes, std::fs::read(&prepared.input).unwrap());
-        assert_eq!(ordinary, prepared);
+        let descriptor = prepare_inputs(&capture, scratch.path()).unwrap();
+        let bytes = std::fs::read(&descriptor.input).unwrap();
+        assert_eq!(hash(&bytes), descriptor.sha256);
         let config: python::AnalysisConfig = serde_json::from_slice(&bytes).unwrap();
         for file in config.files {
             assert_eq!(hash_file(&file.input).unwrap(), file.sha256);
-            assert!(file.input.starts_with(std::env::temp_dir()));
         }
     }
 
     #[test]
-    fn both_entry_points_reject_missing_captured_sources() {
+    fn rejects_missing_captured_sources() {
         let (_project, mut capture) = capture();
         capture = capture.backend_capture(AnalysisBackend::Python).unwrap();
         capture.blobs.clear();
         let scratch = tempfile::tempdir().unwrap();
-        for mode in [InputMode::Standard, InputMode::Prepared] {
-            let error = prepare_inputs(&capture, scratch.path(), mode)
-                .err()
-                .unwrap();
-            assert!(error.to_string().contains("PYTHON_CAPTURE_MISSING"));
-            assert!(!scratch.path().join("inputs.json").exists());
-        }
-    }
-
-    #[test]
-    fn entry_specific_budget_errors_are_preserved_before_writing() {
-        let (_project, mut capture) = capture();
-        capture
-            .effective
-            .config
-            .resources
-            .index
-            .python_scratch_bytes = Some(1);
-        let scratch = tempfile::tempdir().unwrap();
-        for (mode, code) in [
-            (InputMode::Standard, "PYTHON_OUTPUT_LIMIT_RANGE"),
-            (InputMode::Prepared, "PYTHON_SCRATCH_BUDGET"),
-        ] {
-            let error = prepare_inputs(&capture, scratch.path(), mode)
-                .err()
-                .unwrap();
-            assert!(error.to_string().contains(code));
-            assert!(!scratch.path().join("inputs.json").exists());
-        }
+        let error = prepare_inputs(&capture, scratch.path()).err().unwrap();
+        assert!(error.to_string().contains("PYTHON_CAPTURE_MISSING"));
+        assert!(!scratch.path().join("inputs.json").exists());
     }
 }

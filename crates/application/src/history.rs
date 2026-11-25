@@ -194,10 +194,12 @@ impl HistoryService {
                 let root = root.to_path_buf();
                 let request = req.clone();
                 let cancellation = cancel.clone();
+                let home = self.store.home.clone();
                 tokio::task::spawn_blocking(move || {
-                    codeana_config::capture_controlled(
+                    codeana_config::capture_index(
                         &root,
                         &request,
+                        &home,
                         None,
                         crate::inputs::cancellation(&cancellation, deadline),
                     )
@@ -209,12 +211,18 @@ impl HistoryService {
             let request = req.clone();
             let project = project.clone();
             let cancellation = cancel.clone();
+            let home = self.store.home.clone();
             let (capture, commit) = tokio::task::spawn_blocking(move || {
                 let (temporary, commit) = git::stage(&root, &request, &cancellation, deadline)?;
                 let source = temporary.path().canonicalize()?;
-                let mut capture =
-                    crate::inputs::capture_history(&source, &request, &cancellation, deadline)
-                        .with_context(|| format!("Git commit {commit}"))?;
+                let mut capture = crate::inputs::capture_history(
+                    &source,
+                    &home,
+                    &request,
+                    &cancellation,
+                    deadline,
+                )
+                .with_context(|| format!("Git commit {commit}"))?;
                 capture.project = project;
                 capture.source_tree = Some(Arc::new(temporary));
                 Ok::<_, anyhow::Error>((capture, commit))

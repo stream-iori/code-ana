@@ -49,41 +49,14 @@ async fn session(socket: UnixStream) -> Result<()> {
     let (mut input, mut ipc) = socket.into_split();
     let mut frames = FrameReader::default();
     let mut selected: Option<(rust::AnalysisConfig, Manifest)> = None;
-    let mut task_meter = AnalysisTaskMeter::default();
     let mut control = codeana_worker_runtime::session::Session::new(
         codeana_worker_runtime::session::ReusePolicy::FreshProcess,
     );
     loop {
-        let read = if let Some((_, budget)) = task_meter.active() {
-            frames.next_with_budget(&mut input, &budget).await
+        let frame = if control.attempt().is_none() {
+            frames.next_bootstrap(&mut input).await?
         } else {
-            frames.next_bootstrap(&mut input).await
-        };
-        let frame = match read {
-            Ok(frame) => frame,
-            Err(error) => {
-                if let Some((grant, budget)) = task_meter.active() {
-                    let failure = codeana_worker_runtime::analysis::failure_receipt(
-                        &error,
-                        &grant,
-                        &budget,
-                        "input_decode",
-                    );
-                    let _ = write_frame(
-                        &mut ipc,
-                        &envelope(
-                            frames
-                                .pending_attempt()
-                                .as_deref()
-                                .or(control.attempt())
-                                .unwrap_or("invalid"),
-                            Body::Failure(failure),
-                        ),
-                    )
-                    .await;
-                }
-                return Err(error);
-            }
+            frames.next(&mut input).await?
         };
         control.admit(&frame)?;
         let attempt = frame.attempt;
@@ -93,31 +66,6 @@ async fn session(socket: UnixStream) -> Result<()> {
                     h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
                     "UNSUPPORTED_PROTOCOL"
                 );
-                let initialized = codeana_worker_runtime::analysis::begin_hello(
-                    &mut task_meter,
-                    &h,
-                    AnalysisBackend::Rust,
-                );
-                let (hello_grant, hello_budget) = match initialized {
-                    Ok(v) => v,
-                    Err(error) => {
-                        if let Some((g, b)) = task_meter.active() {
-                            let _ = write_frame(
-                                &mut ipc,
-                                &envelope(
-                                    &attempt,
-                                    Body::Failure(
-                                        codeana_worker_runtime::analysis::failure_receipt(
-                                            &error, &g, &b, "discover",
-                                        ),
-                                    ),
-                                ),
-                            )
-                            .await;
-                        }
-                        return Err(error);
-                    }
-                };
                 write_frame(
                     &mut ipc,
                     &envelope(
@@ -125,14 +73,7 @@ async fn session(socket: UnixStream) -> Result<()> {
                         Body::Hello(w::Hello {
                             protocol: WORKER_PROTOCOL_VERSION,
                             fact_ir: VERSION,
-                            producer: "rust-core".into(),
-                            analysis_usage: hello_grant.as_ref().map(|g| {
-                                codeana_contracts::analysis_budget::receipt(
-                                    g,
-                                    &hello_budget.usage(),
-                                    "discover",
-                                )
-                            }),
+                            producer: rust::PRODUCER.into(),
                             ..Default::default()
                         }),
                     ),
@@ -140,77 +81,30 @@ async fn session(socket: UnixStream) -> Result<()> {
                 .await?;
             }
             Some(Body::Discover(d)) => {
-                let initialized = codeana_worker_runtime::analysis::begin_discovery(
-                    &mut task_meter,
-                    &d,
-                    AnalysisBackend::Rust,
-                );
-                let (grant, budget) = match initialized {
-                    Ok(active) => active,
-                    Err(error) => {
-                        if let Some((grant, budget)) = task_meter.active() {
-                            write_frame(
-                                &mut ipc,
-                                &envelope(
-                                    &attempt,
-                                    Body::Failure(
-                                        codeana_worker_runtime::analysis::failure_receipt(
-                                            &error, &grant, &budget, "discover",
-                                        ),
-                                    ),
-                                ),
-                            )
-                            .await?;
-                            return Ok(());
-                        }
-                        return Err(error);
-                    }
-                };
-                let discovered: Result<()> = async {
+                let discovered: Result<_> = async {
                     let context_languages =
                         codeana_contracts::build_context::discovery(&d, AnalysisBackend::Rust)?;
-                    eprintln!("codeana-rust-phase=inputs");
                     let Some(w::discover::Config::Rust(descriptor)) = d.config else {
                         bail!("RUST_DISCOVERY_CONFIG");
                     };
-                    budget.charge(
-                        1,
-                        1,
-                        descriptor.bytes.saturating_mul(8).saturating_add(1024),
-                    )?;
-                    let decoding_budget = budget.clone();
                     let config =
                         tokio::task::spawn_blocking(move || -> Result<rust::AnalysisConfig> {
-                            ensure!(descriptor.bytes <= 32 << 20, "RUST_INPUT_BUDGET");
-                            ensure!(
-                                std::fs::metadata(&descriptor.input)?.len() == descriptor.bytes,
-                                "RUST_INPUT_CHANGED"
-                            );
-                            let mut bytes = Vec::new();
                             use std::io::Read;
+                            let mut bytes = Vec::new();
                             std::fs::File::open(&descriptor.input)?
-                                .take(descriptor.bytes + 1)
+                                .take(descriptor.bytes.saturating_add(1))
                                 .read_to_end(&mut bytes)?;
                             ensure!(
                                 bytes.len() as u64 == descriptor.bytes
                                     && hash(&bytes) == descriptor.sha256,
                                 "RUST_INPUT_CHANGED"
                             );
-                            let config: rust::AnalysisConfig =
-                                codeana_contracts::json_budget::decode_with_budget(
-                                    &bytes,
-                                    &decoding_budget,
-                                )?;
+                            let config: rust::AnalysisConfig = serde_json::from_slice(&bytes)?;
                             config.inputs.validate().map_err(anyhow::Error::msg)?;
                             Ok(config)
                         })
                         .await??;
                     let manifest: Manifest = map(&d.manifest.context("MANIFEST_REQUIRED")?)?;
-                    budget.charge(
-                        config.inputs.crates.len() as u64,
-                        config.inputs.crates.len() as u64,
-                        128 * config.inputs.crates.len() as u64,
-                    )?;
                     let mut context = BuildContext {
                         unit: d.unit.clone().into(),
                         source_languages: context_languages,
@@ -229,140 +123,68 @@ async fn session(socket: UnixStream) -> Result<()> {
                         },
                         producer: rust::PRODUCER.into(),
                         capabilities: vec![
-                            "analysis-resources-v1".into(),
                             "declarations".into(),
                             "references".into(),
                             "calls".into(),
                         ],
                     };
                     context.seal();
-                    codeana_worker_runtime::write_frame_with_budget(
-                        &mut ipc,
-                        &envelope(
-                            &attempt,
-                            Body::Context({
-                                let mut wire: w::BuildContext = map(&context)?;
-                                wire.analysis_usage = grant.as_ref().map(|g| {
-                                    codeana_contracts::analysis_budget::receipt(
-                                        g,
-                                        &budget.usage(),
-                                        "discover",
-                                    )
-                                });
-                                wire
-                            }),
-                        ),
-                        Some(&budget),
-                    )
-                    .await?;
-                    selected = Some((config, manifest));
-                    control.discovered()?;
-
-                    Ok(())
+                    write_frame(&mut ipc, &envelope(&attempt, Body::Context(map(&context)?)))
+                        .await?;
+                    Ok((config, manifest))
                 }
                 .await;
-                if let Err(error) = discovered {
-                    write_frame(
-                        &mut ipc,
-                        &envelope(
-                            &attempt,
-                            Body::Failure(codeana_worker_runtime::analysis::failure_receipt(
-                                &error, &grant, &budget, "discover",
-                            )),
-                        ),
-                    )
-                    .await?;
-                    return Ok(());
+                match discovered {
+                    Ok(input) => {
+                        selected = Some(input);
+                        control.discovered()?;
+                    }
+                    Err(error) => {
+                        let failure =
+                            codeana_worker_runtime::analysis::failure(&error, "DISCOVERY_FAILED");
+                        write_frame(&mut ipc, &envelope(&attempt, Body::Failure(failure))).await?;
+                        return Ok(());
+                    }
                 }
             }
             Some(Body::Analyze(a)) => {
                 let (config, captured) = selected.as_ref().context("DISCOVER_REQUIRED")?;
                 let manifest: Manifest = map(a.manifest.as_ref().context("MANIFEST_REQUIRED")?)?;
                 ensure!(manifest.id() == captured.id(), "INPUT_DRIFT");
-                let grant = Some(codeana_contracts::analysis_budget::required_grant(
-                    a.analysis_grant.as_ref(),
-                    AnalysisBackend::Rust,
-                )?);
-                let budget = task_meter
-                    .resume(&grant, a.deadline_ms.ok_or(AnalysisFailure::InvalidUsage)?)?;
-                let phase = Arc::new(std::sync::Mutex::new("input_decode"));
+                let deadline = codeana_worker_runtime::analysis::task_deadline(a.deadline_ms)?;
+                let execution = AnalysisContext::execution(deadline);
                 let result = tokio::select! {
                     biased;
-                    incoming=frames.next_cancel(&mut input)=>{
-                        codeana_worker_runtime::analysis::expect_cancel(incoming?,&attempt)?;
-                        let cancelled_phase=*phase.lock().unwrap();
-                        let _=tokio::time::timeout(std::time::Duration::from_millis(50),write_frame(&mut ipc,&envelope(&attempt,Body::Failure(codeana_worker_runtime::analysis::cancelled_receipt(&grant,&budget,cancelled_phase,false))))).await;
+                    incoming = frames.next_cancel(&mut input) => {
+                        codeana_worker_runtime::analysis::expect_cancel(incoming?, &attempt)?;
+                        let failure = w::Failure { code: "CANCELLED".into(), ..Default::default() };
+                        let _ = tokio::time::timeout(std::time::Duration::from_millis(50),
+                            write_frame(&mut ipc, &envelope(&attempt, Body::Failure(failure)))).await;
                         return Ok(());
                     }
-                    result=async {
-                        let config=codeana_contracts::json_budget::clone_with_budget(config,&budget)?;
-                        analyze_stream(config,a,manifest,attempt.clone(),&mut ipc,grant.clone(),budget.clone(),phase.clone()).await
-                    }=>result,
+                    result = analyze_stream(config.clone(), a, manifest, attempt.clone(), &mut ipc, execution) => result,
                 };
                 if let Err(error) = result {
-                    let failed_phase = *phase.lock().unwrap();
-                    write_frame(
-                        &mut ipc,
-                        &envelope(
-                            &attempt,
-                            Body::Failure(w::Failure {
-                                analysis_usage: grant.as_ref().map(|g| {
-                                    codeana_contracts::analysis_budget::receipt(
-                                        g,
-                                        &budget.usage(),
-                                        failed_phase,
-                                    )
-                                }),
-                                code: budget
-                                    .usage()
-                                    .failure
-                                    .map(|f| DomainError::analysis(f).code.to_string())
-                                    .unwrap_or_else(|| "RUST_ANALYSIS_FAILED".into()),
-                                message: format!("{error:#}"),
-                            }),
-                        ),
-                    )
-                    .await?;
+                    let failure =
+                        codeana_worker_runtime::analysis::failure(&error, "RUST_ANALYSIS_FAILED");
+                    write_frame(&mut ipc, &envelope(&attempt, Body::Failure(failure))).await?;
                     return Ok(());
                 }
                 control.completed()?;
             }
-
-            Some(Body::Ack(a)) => {
+            Some(Body::Ack(ack)) => {
                 write_frame(
                     &mut ipc,
                     &envelope(
                         &attempt,
                         Body::Acked(w::Acked {
-                            revision: a.revision,
+                            revision: ack.revision,
                         }),
                     ),
                 )
                 .await?;
                 control.acked()?;
                 return Ok(());
-            }
-            Some(Body::Reuse(_)) => {
-                let (grant, budget) = task_meter.active().context("DISCOVER_REQUIRED")?;
-                budget.checkpoint()?;
-                write_frame(
-                    &mut ipc,
-                    &envelope(
-                        &attempt,
-                        Body::Reused(w::Reused {
-                            analysis_usage: grant.as_ref().map(|g| {
-                                codeana_contracts::analysis_budget::receipt(
-                                    g,
-                                    &budget.usage(),
-                                    "reused",
-                                )
-                            }),
-                        }),
-                    ),
-                )
-                .await?;
-                control.reused()?;
-                selected = None;
             }
             Some(Body::Cancel(_)) => return Ok(()),
             _ => bail!("UNEXPECTED_WORKER_MESSAGE"),
@@ -382,9 +204,7 @@ async fn analyze_stream(
     manifest: Manifest,
     attempt: String,
     writer: &mut tokio::net::unix::OwnedWriteHalf,
-    grant: Option<AnalysisGrant>,
     budget: AnalysisContext,
-    phase: Arc<std::sync::Mutex<&'static str>>,
 ) -> Result<()> {
     use codeana_graph_io::stream::{GraphStream, GraphStreamEvent};
     let stopped = Arc::new(AtomicBool::new(false));
@@ -392,29 +212,20 @@ async fn analyze_stream(
     let (header_tx, header_rx) = tokio::sync::oneshot::channel();
     let (sender, mut records) = GraphStream::channel();
     let metrics = sender.metrics.clone();
-    let meter = budget.clone();
+    let meter = budget;
     let work = tokio::task::spawn_blocking(move || -> Result<(u64, String)> {
         let check = || {
             ensure!(!stopped.load(Ordering::Relaxed), "CANCELLED");
             meter.checkpoint()?;
             Ok(())
         };
-        meter.charge(
-            1,
-            0,
-            (a.baseline_summary_json.len() as u64).saturating_mul(2),
-        )?;
         let baseline: BaselineSummary = if a.full || a.baseline_summary_json.is_empty() {
             BaselineSummary::default()
         } else {
-            match codeana_contracts::json_budget::decode_with_budget::<BaselineInput>(
-                &a.baseline_summary_json,
-                &meter,
-            )? {
+            match serde_json::from_slice::<BaselineInput>(&a.baseline_summary_json)? {
                 BaselineInput::Inline(summary) => summary,
                 BaselineInput::File(file) => {
                     ensure!(file.bytes <= 64 << 20, "BASELINE_BUDGET");
-                    meter.charge(1, 0, file.bytes.saturating_mul(2))?;
                     let mut bytes = Vec::new();
                     use std::io::Read;
                     std::fs::File::open(file.path)?
@@ -424,16 +235,16 @@ async fn analyze_stream(
                         bytes.len() as u64 == file.bytes && hash(&bytes) == file.sha256,
                         "BASELINE_CHANGED"
                     );
-                    codeana_contracts::json_budget::decode_with_budget(&bytes, &meter)?
+                    serde_json::from_slice(&bytes)?
                 }
             }
         };
         config.baseline = (!a.full).then_some(baseline.rust_states);
-        *phase.lock().unwrap() = "backend";
+
         let analysis = codeana_rust_adaptor::analyze_with_context(&config, &check, &meter)?;
         let started = std::time::Instant::now();
         eprintln!("codeana-rust-phase=incremental");
-        *phase.lock().unwrap() = "incremental";
+
         let prepared = codeana_rust_adaptor::records::prepare_with_context(
             &config,
             &analysis,
@@ -468,14 +279,9 @@ async fn analyze_stream(
             .map_err(|_| anyhow::anyhow!("CANCELLED"))?;
         eprintln!("codeana-rust-phase=records");
         let started = std::time::Instant::now();
-        *phase.lock().unwrap() = "records";
-        let (count, checksum) = codeana_graph_io::producer::produce_with_budget(
-            &sender,
-            config.result_bytes,
-            config.fact_limit,
-            &check,
-            Some(&meter),
-            |push| {
+
+        let (count, checksum) =
+            codeana_graph_io::producer::produce(&sender, u64::MAX, u64::MAX, &check, |push| {
                 codeana_rust_adaptor::records::emit_with_context(
                     &config,
                     &analysis,
@@ -483,8 +289,7 @@ async fn analyze_stream(
                     Some(&meter),
                     push,
                 )
-            },
-        )?;
+            })?;
         eprintln!(
             "codeana-rust-timing records_and_backpressure_ms={}",
             started.elapsed().as_millis()
@@ -500,12 +305,7 @@ async fn analyze_stream(
             };
         }
     };
-    codeana_worker_runtime::write_frame_with_budget(
-        writer,
-        &envelope(&attempt, Body::Begin(header)),
-        Some(&budget),
-    )
-    .await?;
+    write_frame(writer, &envelope(&attempt, Body::Begin(header))).await?;
     let mut seq = 0;
     while let Some(item) = records.recv().await {
         match item.event {
@@ -513,8 +313,7 @@ async fn analyze_stream(
                 let frame = envelope(&attempt, Body::Chunk(w::Chunk { seq, rows }));
                 // IPC serialization creates another buffer after archive hashing.
 
-                codeana_worker_runtime::write_frame_with_budget(writer, &frame, Some(&budget))
-                    .await?;
+                write_frame(writer, &frame).await?;
                 seq += 1;
             }
             GraphStreamEvent::VerifiedEnd(_) => break,
@@ -522,20 +321,16 @@ async fn analyze_stream(
         }
     }
     let (count, checksum) = work.await??;
-    codeana_worker_runtime::write_frame_with_budget(
+    write_frame(
         writer,
         &envelope(
             &attempt,
             Body::End(w::End {
-                analysis_usage: grant.as_ref().map(|g| {
-                    codeana_contracts::analysis_budget::receipt(g, &budget.usage(), "records")
-                }),
                 chunks: seq,
                 count,
                 checksum,
             }),
         ),
-        Some(&budget),
     )
     .await?;
     eprintln!(
@@ -582,7 +377,7 @@ mod tests {
         worker_fixture(false).await
     }
     #[tokio::test]
-    async fn wire_deadline_returns_typed_failure_and_cumulative_usage() -> Result<()> {
+    async fn wire_deadline_returns_typed_failure() -> Result<()> {
         worker_fixture(true).await
     }
     async fn worker_fixture(expire: bool) -> Result<()> {
@@ -631,8 +426,6 @@ mod tests {
             }],
             mode: codeana_model::rust::RustAnalysisMode::Syntax,
             scratch: scratch.path().into(),
-            result_bytes: 64 << 20,
-            fact_limit: 100000,
         };
         let manifest = Manifest {
             files: vec![SourceUnit {
@@ -659,15 +452,7 @@ mod tests {
                     protocol: WORKER_PROTOCOL_VERSION,
                     fact_ir: VERSION,
                     producer: "test".into(),
-                    analysis_grant: Some(codeana_contracts::analysis_budget::encode_grant(
-                        &AnalysisGrant {
-                            id: "wire/rust/worker".into(),
-                            language: AnalysisBackend::Rust,
-                            limits: Default::default(),
-                        },
-                    )),
                     deadline_ms: Some(0),
-                    ..Default::default()
                 }),
             ),
         )
@@ -684,22 +469,12 @@ mod tests {
                     unit: "rust".into(),
                     source_languages: vec!["rust".into()],
                     deadline_ms: Some(0),
-                    analysis_grant: Some({
-                        Box::new(codeana_contracts::analysis_budget::encode_grant(
-                            &AnalysisGrant {
-                                id: "wire/rust/worker".into(),
-                                language: AnalysisBackend::Rust,
-                                limits: Default::default(),
-                            },
-                        ))
-                    }),
+
                     manifest: Some(map(&manifest)?),
                     config: Some(w::discover::Config::Rust(Box::new(w::RustConfig {
                         input: input.to_string_lossy().into_owned(),
                         sha256: hash(&bytes),
                         bytes: bytes.len() as u64,
-                        result_bytes: 64 << 20,
-                        fact_limit: 100000,
                     }))),
                 }),
             ),
@@ -719,13 +494,7 @@ mod tests {
                     full: true,
                     profile: "fixture".into(),
                     deadline_ms: Some(if expire { 1 } else { 0 }),
-                    analysis_grant: Some({
-                        codeana_contracts::analysis_budget::encode_grant(&AnalysisGrant {
-                            id: "wire/rust/worker".into(),
-                            language: AnalysisBackend::Rust,
-                            limits: Default::default(),
-                        })
-                    }),
+
                     ..Default::default()
                 }),
             ),
@@ -739,15 +508,6 @@ mod tests {
                 bail!("deadline must fail before a publishable stream");
             };
             assert_eq!(failure.code, "TIMEOUT");
-            let receipt = failure.analysis_usage.context("USAGE_REQUIRED")?;
-            assert_eq!(receipt.grant_id, "wire/rust/worker");
-            let grant = AnalysisGrant {
-                id: "wire/rust/worker".into(),
-                language: AnalysisBackend::Rust,
-                limits: Default::default(),
-            };
-            let usage = codeana_contracts::analysis_budget::decode_receipt(&receipt, &grant)?;
-            assert_eq!(usage.failure, Some(AnalysisFailure::Deadline));
             tokio::time::timeout(std::time::Duration::from_secs(2), task).await???;
             return Ok(());
         }
@@ -766,47 +526,5 @@ mod tests {
         client.write_all(&cancel).await?;
         tokio::time::timeout(std::time::Duration::from_secs(2), task).await???;
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod meter_lifecycle_tests {
-    use super::*;
-    #[test]
-    fn subsequent_attempts_keep_consumption_and_cannot_replace_grant() {
-        let grant = Some(AnalysisGrant {
-            id: "task/rust/worker".into(),
-            language: AnalysisBackend::Rust,
-            limits: AnalysisLimits {
-                max_work: 5,
-                ..Default::default()
-            },
-        });
-        let mut active = AnalysisTaskMeter::default();
-        active.resume(&grant, 0).unwrap().charge(3, 0, 0).unwrap();
-        let resumed = active.resume(&grant, 0).unwrap();
-        assert_eq!(resumed.usage().work, 3);
-        let mut replacement = grant.clone();
-        replacement.as_mut().unwrap().id = "other".into();
-        assert!(active.resume(&replacement, 0).is_err());
-        assert!(resumed.charge(3, 0, 0).is_err());
-        assert_eq!(resumed.usage().work, 3);
-    }
-    #[test]
-    fn subsequent_attempts_cannot_extend_the_initial_deadline() {
-        let grant = Some(AnalysisGrant {
-            id: "task/rust/worker".into(),
-            language: AnalysisBackend::Rust,
-            limits: Default::default(),
-        });
-        let mut active = AnalysisTaskMeter::default();
-        let first = active.resume(&grant, 1).unwrap();
-        std::thread::sleep(std::time::Duration::from_millis(5));
-        assert!(active.resume(&grant, 10000).is_err());
-        assert_eq!(first.checkpoint(), Err(AnalysisFailure::Deadline));
-        assert_eq!(
-            DomainError::analysis(AnalysisFailure::Deadline).code,
-            ErrorCode::Timeout
-        );
     }
 }

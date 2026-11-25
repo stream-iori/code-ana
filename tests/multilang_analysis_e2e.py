@@ -48,33 +48,6 @@ class MultilangAnalysis(PreparedHarness):
         self.assertEqual(canonical_graph(self, ordinary), expected)
         self.assert_reclaimed(first)
         self.assertEqual({u['unit'] for u in self.ownership(ordinary)['units']}, {'python'})
-
-    def test_host_sql_scratch_limit_keeps_ready_and_files_only_heads(self):
-        ready = self.config
-        unavailable = self.project/'unavailable'
-        unavailable.mkdir()
-        (unavailable/'README.md').write_text('files only\n')
-        files_only = 'schema_version=1\nkind="project"\n[resources.index]\nworker_memory_bytes=1073741824\n[languages.python]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="unavailable"\nlanguage="python"\nroot="unavailable"\n'
-        for available, config in [(True, ready), (False, files_only)]:
-            with self.subTest(ready=available):
-                self.config = config
-                self.write_config()
-                old = self.cli('index', '--prepare', '--full', timeout=180)[1]['revision']
-                historical = canonical_graph(self, old)
-                self.config = config.replace('[resources.index]', '[resources.index]\nhost_scratch_bytes=65536')
-                self.write_config()
-                _, failed = self.cli('index', '--prepare', '--full', code=1, timeout=180)
-                self.assertEqual(failed['code'], 'HOST_SCRATCH_BUDGET')
-                self.assertEqual(self.cli('overview')[1]['revision'], old)
-                self.assertEqual(canonical_graph(self, old), historical)
-                if not available:
-                    self.assertTrue(all(unit['mode']=='files_only' for unit in self.catalog()['units']))
-                    report = self.cli('report', failed['report'])[0][0]['analysis_resources']['coordinator']
-                    self.assertTrue(all(w['state']=='complete' and w['usage']['work']==0 for slot in report['languages'] for w in slot['workers']))
-                self.config = config
-                self.write_config()
-                self.assertEqual(self.cli('index', '--prepare', '--full', timeout=180)[1]['publication'], 'published')
-
     @requires_backends("rust", "python")
     def test_five_update_modes_share_one_candidate_and_match_full(self):
         self.add_python_comment_inputs()
@@ -119,15 +92,6 @@ class MultilangAnalysis(PreparedHarness):
                             (unit, mode, events))
             self.assertTrue(any(f'unit_result {unit} {mode}' in event for event in events),
                             ('verified outcome', unit, mode, events))
-        report = self.cli('report', result['report'])[0][0]
-        workers = {w['grant']['id'].rsplit('/', 1)[-1]: w
-                   for slot in report['analysis_resources']['coordinator']['languages']
-                   for w in slot['workers']}
-        for unit in ('rust-b', 'common'):
-            self.assertEqual(workers[unit]['phase'], 'reused')
-        for unit in ('app-b', 'unavailable'):
-            self.assertEqual(workers[unit]['state'], 'complete')
-            self.assertEqual(workers[unit]['usage']['work'], 0)
         self.assertEqual({unit['unit'] for unit in self.ownership(mixed)['units']},
                          {'app-a', 'common', 'rust-a', 'rust-b', 'unavailable'})
         with self.db(mixed) as db:
@@ -148,7 +112,7 @@ class OrdinaryMatrix(PythonHarness):
         self.include_python = 'python' in required_backends(self)
         super().setUp()
 
-    def run_backends(self, backends, enforce_shared_limit=False):
+    def run_backends(self, backends):
         if 'java' in backends:
             self.add_java()
         if 'rust' in backends:
@@ -158,9 +122,6 @@ class OrdinaryMatrix(PythonHarness):
         config = self.project/'.code-ana/config.toml'
         if 'python' not in backends:
             config.write_text(config.read_text().replace('[languages.python]\nenabled=true', '[languages.python]\nenabled=false'))
-        if enforce_shared_limit:
-            user_config = self.home/'config.toml'
-            user_config.write_text(user_config.read_text()+'\n[resources.index.analysis]\nmax_payload_bytes=536870912\n')
         if self.include_python:
             self.export()
         first_result = self.publish_once('index', '--full', timeout=180)[1]
@@ -175,19 +136,6 @@ class OrdinaryMatrix(PythonHarness):
         self.assertEqual(reused['publication'], 'unchanged')
         self.assertEqual(canonical_graph(self, reused['revision']), historical)
         self.assert_modes(reused, {backend:'reuse' for backend in backends})
-        resources = self.cli('report', first_result['report'])[0][0]['analysis_resources']
-        self.assertEqual(resources['mode'], 'enforced' if enforce_shared_limit else 'meter_only')
-        if not enforce_shared_limit:
-            coordinator = resources['coordinator']
-            shared = coordinator['shared_host_usage']
-            self.assertGreater(shared['payload_bytes'], 0)
-            self.assertTrue(coordinator['complete'])
-            for field in ('work', 'nodes', 'payload_bytes'):
-                actual = shared[field] + coordinator['admission'][field]
-                for slot in coordinator['languages']:
-                    actual += slot['host_usage'][field] + sum(w['usage'][field] for w in slot['workers'])
-                self.assertEqual(coordinator['known_usage'][field], actual)
-
         if 'python' in backends:
             source = self.project/'main.py'
             source.write_text(source.read_text()+'\n# matrix changed Python input\n')
@@ -207,21 +155,6 @@ class OrdinaryMatrix(PythonHarness):
             self.prepare_typescript()
         if self.include_python:
             self.export()
-        if enforce_shared_limit:
-            with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
-                before = {row[0] for row in db.execute('SELECT id FROM revisions')}
-            _, failed = self.cli('index', code=1, timeout=180)
-            self.assertEqual(failed['code'],'ANALYSIS_RESOURCE_LIMIT')
-            self.assertEqual(self.cli('overview')[1]['revision'],reused['revision'])
-            with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
-                self.assertEqual({row[0] for row in db.execute('SELECT id FROM revisions')},before)
-            account = self.cli('report',failed['report'])[0][0]['analysis_resources']['coordinator']
-            java = next(slot for slot in account['languages'] if slot['allocation']['language']=='java')
-            self.assertEqual(java['host_usage']['failure']['Limit']['resource'],'payload_bytes')
-            self.assertTrue(all(w['state']=='complete' and w['usage']['failure'] is None
-                                for slot in account['languages'] for w in slot['workers']))
-            self.assertEqual(canonical_graph(self,first),historical)
-            return
         changed = self.publish_once('index', timeout=180)[1]
         self.assert_modes(changed, {backend:('full' if backend in ('python','typescript') else 'delta') for backend in backends})
         expected = canonical_graph(self, changed['revision'])
@@ -246,9 +179,6 @@ class OrdinaryMatrix(PythonHarness):
         self.assertFalse(list(self.project.rglob('target')), 'index cannot build the target crate')
         self.assertFalse(list(self.project.rglob('*.class')), 'index cannot emit target Java bytecode')
 
-    @requires_backends('java','rust','python','typescript')
-    def test_four_backend_inherited_quota_retains_head(self):
-        self.run_backends(('java','rust','python','typescript'),enforce_shared_limit=True)
 
     def add_typescript(self):
         (self.project/'matrix.ts').write_text('/** 库存 TypeScript */\nexport function matrixTypescript(value: number) { return value + 1; }\nmatrixTypescript(1);\n')
@@ -306,7 +236,7 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         js = self.project/'script/b.js'
         js.write_text('import {stock} from "./a"; stock(1);\n')
         (self.project/'script/tsconfig.json').write_text(json.dumps({'compilerOptions':{'noLib':True,'allowJs':True,'module':'ESNext','moduleResolution':'bundler'},'include':['*.ts','*.js']}))
-        self.config = ('schema_version=1\nkind="project"\n[resources.index]\nworker_memory_bytes=3221225472\n'
+        self.config = ('schema_version=1\nkind="project"\n[resources.index]\n'
             '[languages.java]\nenabled=true\n[languages.java.analysis]\nsource_version="8"\ntoolchain="java8"\nclasspath="existing"\nvm_classpath=true\n'
             + ''.join('[languages.'+name+']\nenabled=true\n' for name in ('rust','python','javascript','typescript'))+'[inputs]\n')
         for name,language in [('java','java'),('rust','rust'),('python','python'),('script','typescript')]:
@@ -328,8 +258,6 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         # Start the isolated daemon and catalog before counting publications.
         self.cli('hello')
         first = publish('--prepare','--full')
-        account = self.cli('report', first['report'])[0][0]['analysis_resources']
-        self.assertEqual(account['mode'], 'meter_only')
         self.assertEqual({u['backend'] for u in self.catalog()['units']},{'java','rust','python','typescript'})
         self.assertEqual(len(self.catalog()['units']),4)
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())

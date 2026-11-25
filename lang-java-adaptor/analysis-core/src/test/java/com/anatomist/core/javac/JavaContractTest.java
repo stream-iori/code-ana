@@ -2,6 +2,7 @@ package com.anatomist.core.javac;
 
 import static org.junit.jupiter.api.Assertions.*;
 
+import com.anatomist.core.AnalysisContext;
 import com.anatomist.core.java.*;
 
 import org.junit.jupiter.api.Test;
@@ -9,9 +10,9 @@ import org.junit.jupiter.api.Test;
 import java.nio.file.Path;
 import java.util.*;
 
-class JavaContractBudgetTest {
+class JavaContractTest {
     @Test
-    void sharedTypeDagCannotExpandWithoutATotalWorkBudget() {
+    void sharedTypeDagProducesACompactFingerprint() {
         List<JavaType> types = new ArrayList<>();
         for (int index = 0; index < 25; index++) {
             types.add(
@@ -53,10 +54,15 @@ class JavaContractBudgetTest {
                         new JavaTypes(types),
                         false,
                         List.of(declaration));
-        assertTrue(
-                assertThrows(IllegalArgumentException.class, () -> JavaContract.fingerprint(unit))
-                        .getMessage()
-                        .contains("work budget"));
+        assertEquals(64, JavaContract.fingerprint(unit).length());
+    }
+
+    @Test
+    void declarationFingerprintAcceptsLargeLinearMetadata() {
+        var annotation = new JavaNode(1, "ANNOTATION", 0, 1, Map.of("value", "p"));
+        var unit = header(Map.of("getPackageAnnotations", Collections.nCopies(55_000, annotation)));
+        var analysis = new AnalysisContext(AnalysisContext.Limits.defaults());
+        assertEquals(64, JavaContract.fingerprint(unit, analysis).length());
     }
 
     @Test

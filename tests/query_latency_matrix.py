@@ -36,8 +36,7 @@ def digest(value):
 def fixture(project, backends, size):
     project.mkdir()
     subprocess.run(["git", "init", "--quiet"], cwd=project, check=True)
-    config = ['schema_version=1', 'kind="project"', '[scan]', 'scopes=["MAIN"]',
-              '[resources.index]', 'worker_memory_bytes=3221225472']
+    config = ['schema_version=1', 'kind="project"', '[scan]', 'scopes=["MAIN"]']
     entries = []
     modules = []
     for language in backends:
@@ -123,7 +122,7 @@ class MatrixTrial(Trial):
         self.home.mkdir(mode=0o700)
         (self.home / "config.toml").write_text(
             'schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_query_tasks=2\n'
-            'max_worker_memory_bytes=3221225472\nmax_total_worker_memory_bytes=6442450944\n'
+            ''
             '[toolchains.java17]\nlanguage="java"\nhome=' + json.dumps(str(jdk)) + '\n'
             '[resources.query]\nmax_work=100000\nmax_payload_bytes=67108864\n')
         self.targets = {}

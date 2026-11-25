@@ -6,9 +6,6 @@ import java.util.*;
 
 /** Known context policy, decoded once; source descriptions remain shared lazy views. */
 public record ContextOptions(
-        long modelArchiveBytes,
-        long modelRecordLimit,
-        long modelDecodeBytes,
         String lombok,
         boolean lombokStrict,
         boolean spring,
@@ -24,9 +21,6 @@ public record ContextOptions(
 
     static ContextOptions parse(Map<String, Object> row) {
         return new ContextOptions(
-                number(row, "model_archive_bytes", 64L << 20),
-                number(row, "model_record_limit", 100000),
-                number(row, "model_decode_bytes", 512L << 20),
                 Objects.toString(row.get("lombok"), "off"),
                 flag(row, "lombok_strict"),
                 flag(row, "spring"),

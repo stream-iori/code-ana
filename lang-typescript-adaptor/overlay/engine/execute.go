@@ -9,7 +9,6 @@ import (
 	"unicode/utf8"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
-	w "github.com/microsoft/typescript-go/codeana/workerpb"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -24,7 +23,7 @@ type Completion struct {
 }
 
 func UntrustedFailure(code pb.FailureCode, message string) Completion {
-	return failureResult(nil, nil, code, message, false)
+	return failureResult(nil, code, message)
 }
 
 func boundedMessage(message string) string {
@@ -38,15 +37,10 @@ func boundedMessage(message string) string {
 	return message
 }
 
-func failureResult(request *pb.Request, meter *Meter, code pb.FailureCode, message string, known bool) Completion {
+func failureResult(request *pb.Request, code pb.FailureCode, message string) Completion {
 	result := &pb.Result{Version: RequestVersion, Runtime: RuntimeIdentity(), Outcome: &pb.Result_Failure{Failure: &pb.Failure{Code: code, Message: boundedMessage(message)}}}
 	if request != nil {
 		result.RequestId = request.RequestId
-	}
-	if meter != nil {
-		result.Receipt = meter.Receipt(meter.phase, known)
-	} else {
-		result.Receipt = &w.AnalysisBudgetReceipt{Phase: "input_decode", UsageKnown: &known}
 	}
 	data, err := proto.Marshal(result)
 	if err != nil {
@@ -63,63 +57,53 @@ func failureResult(request *pb.Request, meter *Meter, code pb.FailureCode, messa
 // for feeding/decoding when constructing the Go monotonic task deadline.
 func Execute(parent context.Context, created time.Time, input []byte, resultLimit uint64) (completion Completion) {
 	var request *pb.Request
-	var meter *Meter
 	defer func() {
 		if recovered := recover(); recovered != nil {
-			completion = failureResult(request, meter, pb.FailureCode_INTERNAL_PANIC, "recoverable engine panic", false)
+			completion = failureResult(request, pb.FailureCode_INTERNAL_PANIC, "recoverable engine panic")
 		}
 	}()
 	if resultLimit < 4096 || resultLimit > MaxResultBytes {
-		return failureResult(nil, nil, pb.FailureCode_INVALID_REQUEST, "result byte limit", false)
+		return failureResult(nil, pb.FailureCode_INVALID_REQUEST, "result descriptor byte limit")
 	}
-	decoded, nodes, err := DecodeRequest(input)
+	decoded, err := DecodeRequest(input)
 	if err != nil {
-		return failureResult(nil, nil, pb.FailureCode_INVALID_REQUEST, err.Error(), false)
+		return failureResult(nil, pb.FailureCode_INVALID_REQUEST, err.Error())
 	}
 	request = decoded
 	ctx := parent
 	if *request.DeadlineMs > 0 {
 		if *request.DeadlineMs > uint64(math.MaxInt64/int64(time.Millisecond)) {
-			return failureResult(request, nil, pb.FailureCode_INVALID_REQUEST, "deadline overflow", false)
+			return failureResult(request, pb.FailureCode_INVALID_REQUEST, "deadline overflow")
 		}
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithDeadline(parent, created.Add(time.Duration(*request.DeadlineMs)*time.Millisecond))
 		defer cancel()
 	}
-	meter, err = NewMeter(ctx, request.Grant, request.Seed)
-	if err != nil {
-		return failureResult(request, nil, pb.FailureCode_INVALID_REQUEST, err.Error(), false)
+	execution := &Execution{ctx: ctx}
+	result := &pb.Result{
+		Version:   RequestVersion,
+		RequestId: request.RequestId,
+		Runtime:   RuntimeIdentity(),
 	}
-	// Fund request admission and terminal encoding before taking the final
-	// receipt. The bounded control failure lane remains available after refusal.
-	if err = meter.Charge(nodes+1, 16, resultLimit*4+8192); err == nil {
-		if analyze := request.GetAnalyze(); analyze != nil {
-			var archive *pb.Archive
-			archive, err = writeSemanticFacts(ctx, analyze, meter)
+	if err = execution.Check(); err == nil {
+		switch operation := request.Operation.(type) {
+		case *pb.Request_Analyze:
+			var facts *pb.Archive
+			facts, err = writeSemanticFacts(ctx, operation.Analyze, execution)
+			result.Outcome = &pb.Result_Analysis{Analysis: &pb.AnalysisResult{Facts: facts}}
+		case *pb.Request_Prepare:
+			var inventory *pb.Archive
+			inventory, err = prepareInventory(ctx, operation.Prepare, execution)
+			result.Outcome = &pb.Result_Prepared{Prepared: &pb.PreparedResult{Inventory: inventory}}
+		}
+		if err == nil {
+			var data []byte
+			data, err = proto.Marshal(result)
 			if err == nil {
-				result := &pb.Result{Version: RequestVersion, RequestId: request.RequestId, Runtime: RuntimeIdentity(), Receipt: meter.Receipt("archive", true), Outcome: &pb.Result_Analysis{Analysis: &pb.AnalysisResult{Facts: archive}}}
-				data, encodeErr := proto.Marshal(result)
-				if encodeErr != nil {
-					err = encodeErr
-				} else if uint64(len(data)) > resultLimit {
-					err = &Fault{Code: pb.FailureCode_OUTPUT_LIMIT, Message: "result descriptor byte limit"}
-				} else {
+				if uint64(len(data)) <= resultLimit {
 					return Completion{Bytes: data, State: CompleteState}
 				}
-			}
-		} else if prepare := request.GetPrepare(); prepare != nil {
-			var archive *pb.Archive
-			archive, err = prepareInventory(ctx, prepare, meter)
-			if err == nil {
-				result := &pb.Result{Version: RequestVersion, RequestId: request.RequestId, Runtime: RuntimeIdentity(), Receipt: meter.Receipt("archive", true), Outcome: &pb.Result_Prepared{Prepared: &pb.PreparedResult{Inventory: archive}}}
-				data, encodeErr := proto.Marshal(result)
-				if encodeErr != nil {
-					err = encodeErr
-				} else if uint64(len(data)) > resultLimit {
-					err = &Fault{Code: pb.FailureCode_OUTPUT_LIMIT, Message: "preparation result descriptor byte limit"}
-				} else {
-					return Completion{Bytes: data, State: CompleteState}
-				}
+				err = &Fault{Code: pb.FailureCode_OUTPUT_LIMIT, Message: "result descriptor byte limit"}
 			}
 		}
 	}
@@ -128,5 +112,5 @@ func Execute(parent context.Context, created time.Time, input []byte, resultLimi
 	if errors.As(err, &fault) {
 		code = fault.Code
 	}
-	return failureResult(request, meter, code, err.Error(), true)
+	return failureResult(request, code, err.Error())
 }

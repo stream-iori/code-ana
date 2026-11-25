@@ -167,9 +167,13 @@ impl JavaInputs {
         digest(&normalized)
     }
     pub fn read(root: &Path, path: &str) -> Result<Self> {
-        Self::read_using(root, path, &LiveInputs)
+        Self::read_using(root, path, &LiveInputs).map(|(inputs, _)| inputs)
     }
-    pub(crate) fn read_using(root: &Path, path: &str, reader: &dyn InputReader) -> Result<Self> {
+    pub(crate) fn read_using(
+        root: &Path,
+        path: &str,
+        reader: &dyn InputReader,
+    ) -> Result<(Self, String)> {
         let canonical_root = root.canonicalize()?;
         let root = canonical_root.as_path();
         ensure!(
@@ -180,8 +184,8 @@ impl JavaInputs {
             root.join(path).canonicalize()?.starts_with(root),
             codeana_model::DomainError::new(codeana_model::ErrorCode::JavaMetadataPathEscape, "")
         );
-        let raw: serde_json::Value =
-            serde_json::from_slice(&reader.read(&root.join(path), 32 * 1024 * 1024)?)?;
+        let (bytes, digest) = reader.read_with_digest(&root.join(path), 32 * 1024 * 1024)?;
+        let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
         ensure!(
             raw.get("schema_version").and_then(|v| v.as_u64()) == Some(4),
             codeana_model::DomainError::new(
@@ -535,7 +539,7 @@ impl JavaInputs {
                 }
             }
         }
-        Ok(value)
+        Ok((value, digest))
     }
 }
 

@@ -77,7 +77,10 @@ root="other"
         self.assertEqual(result['code'], 'COMPUTATION_LIMIT')
         self.assertFalse(result['evidence']['enumeration'])
 
-        (self.home / 'blobs' / digest).write_bytes(bytes(len(recorded)))
+        blob = self.home / 'blobs' / digest
+        corrupted = blob.with_suffix('.test-corrupt')
+        corrupted.write_bytes(bytes(len(recorded)))
+        corrupted.replace(blob)
         plan = self.root / 'batch.json'
         plan.write_text(json.dumps(dict(revision=first, branches=[
             dict(name='source', operation='source', selector=ids['tail']),
@@ -182,15 +185,11 @@ root="other"
         self.assertTrue(self.cli('search-code','greet','--revision','snapshot:before')[0])
         self.assertTrue(all(not u['sources'] for u in self.ownership(empty)['units']))
 
-    def test_strict_failure_retains_head_and_reports_known_account(self):
+    def test_strict_failure_retains_head(self):
         old = self.index('--prepare','--full')[1]['revision']
         _, failed = self.index('--full','--strict',code=3)
         self.assertEqual(failed['publication'],'retained')
         self.assertEqual(self.cli('overview')[1]['revision'],old)
-        report = self.cli('report',failed['report'])[0][0]
-        coordinator = report['analysis_resources']['coordinator']
-        self.assertTrue(coordinator['complete'])
-        self.assertEqual([s['allocation']['language'] for s in coordinator['languages']],['typescript'])
         self.assertTrue(self.cli('doctor')[0][0]['typescript_worker']['binary_present'])
 
 

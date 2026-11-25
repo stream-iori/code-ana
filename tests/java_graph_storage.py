@@ -130,7 +130,7 @@ enabled=false
         source=self.project/'rustsrc/lib.rs'
         source.write_text('pub fn rust_answer() -> i32 { 1 }\n')
         config=self.project/'.code-ana/config.toml'
-        config.write_text(config.read_text().replace('[[modules]]', '[languages.rust]\nenabled=true\n[resources.index]\nworker_memory_bytes=1073741824\njava_native_heap_bytes=134217728\njava_compiler_heap_bytes=67108864\njava_parallelism=1\n[[modules]]', 1))
+        config.write_text(config.read_text().replace('[[modules]]', '[languages.rust]\nenabled=true\n[resources.index]\njava_native_heap_bytes=134217728\njava_compiler_heap_bytes=67108864\njava_parallelism=1\n[[modules]]', 1))
         subprocess.run(['cargo','generate-lockfile','--offline'],cwd=self.project,check=True,capture_output=True)
         subprocess.run([sys.executable,str(ROOT/'scripts/export-rust-inputs.py'),'--project',str(self.project),'--worker',str(BIN/'codeana-rust-worker')],check=True,capture_output=True,text=True)
         first=self.cli('index','--full',timeout=180)[1]['revision']
@@ -152,22 +152,7 @@ enabled=false
         _,failed=self.cli('index',code=1,timeout=180)
         self.assertEqual(failed['code'],'TARGET_JDK_REQUIRED')
         self.assertEqual(self.cli('overview')[1]['revision'],first)
-        report=self.cli('report',failed['report'])[0][0]
-        rust=next(slot for slot in report['analysis_resources']['coordinator']['languages'] if slot['allocation']['language']=='rust')
-        self.assertTrue(all(worker['state']=='reserved' for worker in rust['workers']), rust)
         self.assertEqual(worker_children(),previous_children)
-        # Now fail Rust preparation after a real Java Discover. Cleanup must
-        # reap that task-owned process before releasing its frozen input guard.
-        limited=original_config.replace('java_parallelism=1\n','java_parallelism=1\nrust_result_bytes=1\n')
-        self.assertNotEqual(limited,original_config)
-        config.write_text(limited)
-        _,failed=self.cli('index',code=1,timeout=180)
-        self.assertIn('RUST_OUTPUT_LIMIT_RANGE',failed['message'])
-        self.assertEqual(self.cli('overview')[1]['revision'],first)
-        report=self.cli('report',failed['report'])[0][0]
-        java=next(slot for slot in report['analysis_resources']['coordinator']['languages'] if slot['allocation']['language']=='java')
-        self.assertTrue(any(worker.get('phase')=='discover' and worker['usage']['work']>0 for worker in java['workers']), java)
-        self.assertFalse(worker_children())
         config.write_text(original_config)
         first_languages=languages(first)
         source.write_text('pub fn rust_answer() -> i32 { 2 }\npub fn added() -> i32 { rust_answer() }\n')

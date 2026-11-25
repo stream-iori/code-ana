@@ -49,9 +49,6 @@ fn config(temp: &tempfile::TempDir, entries: &[(&str, &str)]) -> AnalysisConfig 
         files,
         excluded: Default::default(),
         scratch: temp.path().into(),
-        result_bytes: 64 << 20,
-        fact_limit: 100_000,
-        scratch_bytes: 64 << 20,
     }
 }
 
@@ -85,18 +82,9 @@ fn sealed_tree_preserves_relative_and_namespace_imports_without_temporary_ids() 
 }
 
 #[test]
-fn tampered_capture_and_scratch_budget_are_rejected() {
+fn tampered_capture_is_rejected() {
     let temp = tempfile::tempdir().unwrap();
-    let mut config = config(&temp, &[("main.py", "x = 1\n")]);
-    config.scratch_bytes = 1;
-    assert!(
-        frozen::analyze(&config, &|| Ok(()))
-            .err()
-            .unwrap()
-            .to_string()
-            .contains("SCRATCH_BUDGET")
-    );
-    config.scratch_bytes = 64 << 20;
+    let config = config(&temp, &[("main.py", "x = 1\n")]);
     std::fs::write(&config.files[0].input, "changed").unwrap();
     assert!(
         frozen::analyze(&config, &|| Ok(()))
@@ -333,14 +321,8 @@ fn dependency_diagnostics_are_published_without_poisoning_unrelated_files() -> a
         rows.push(Ok(row));
         Ok(())
     })?;
-    let candidate = store.stage_graph_records(
-        revision,
-        &header,
-        rows.into_iter(),
-        "",
-        || Ok(()),
-        |_, _| Ok(()),
-    )?;
+    let candidate =
+        store.stage_graph_records(revision, &header, rows.into_iter(), "", || Ok(()))?;
     assert!(!candidate.summary.evidence.semantic);
     let revision = store.publish_staged(candidate, "fixture")?;
     let db = rusqlite::Connection::open(

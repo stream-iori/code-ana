@@ -50,7 +50,7 @@ def run(args):
     (control/'python-inputs.json').write_text(json.dumps(inputs, indent=2)+'\n')
     config = ('schema_version=1\nkind="project"\n[scan]\nscopes='+json.dumps([args.scope])+'\ninclude='+json.dumps(selected)+
               '\n[languages.python]\nenabled=true\n[languages.python.discovery]\ninputs_manifest=".code-ana/python-inputs.json"\n'
-              '[resources.index]\npython_result_bytes=536870912\npython_fact_limit=2000000\npython_scratch_bytes=2147483648\n'
+              '[resources.index]\n'
               '[observability]\nmode="full"\n')
     if args.prepare_inputs:
         legacy = '[languages.python.discovery]\ninputs_manifest=".code-ana/python-inputs.json"\n'
@@ -65,13 +65,12 @@ def run(args):
     (evidence/'config.toml').write_text(config)
     home = evidence/'home'
     home.mkdir(mode=0o700)
-    (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_worker_memory_bytes=4294967296\nmax_total_worker_memory_bytes=4294967296\n')
+    (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n')
     binary = args.bin.resolve()
     receipt = dict(status='running', commit=COMMIT, source_files=615, measured=args.measure,
                    input_sha256=sha(evidence/'python-inputs.json'), config_sha256=sha(evidence/'config.toml'),
                    binaries={name: sha(binary/name) for name in ('codeana-cli', 'codeana-daemon', 'codeana-python-worker')},
-                   os_cache='uncontrolled', monitor_interval_seconds=.2, memory_budget_bytes=4294967296,
-                   result_budget_bytes=536870912, fact_limit=2000000, scratch_budget_bytes=2147483648)
+                   os_cache='uncontrolled', monitor_interval_seconds=.2)
     (evidence/'started.json').write_text(json.dumps(receipt, indent=2)+'\n')
     daemon = None
     stopped = threading.Event()

@@ -6,7 +6,7 @@ pub(super) fn discover_java(
     c: &mut ProjectConfig,
     language_required: bool,
     reader: &dyn InputReader,
-) -> Result<Option<JavaInputs>> {
+) -> Result<Option<(JavaInputs, String)>> {
     Ok(if language_required {
         if let Some(java) = &c.languages.java {
             if java.discovery.build_system == "maven" || java.discovery.inputs_manifest.is_some() {
@@ -17,7 +17,7 @@ pub(super) fn discover_java(
                 if !root.join(path).is_file() {
                     return Err(java_inputs::missing_inputs(root, path, suggestions));
                 }
-                let inputs = JavaInputs::read_using(root, path, reader)?;
+                let (inputs, digest) = JavaInputs::read_using(root, path, reader)?;
                 if !c.modules.iter().any(|m| m.language == "java") {
                     c.modules.extend(
                         inputs
@@ -50,7 +50,7 @@ pub(super) fn discover_java(
                             .collect::<Vec<_>>(),
                     );
                 }
-                Some(inputs)
+                Some((inputs, digest))
             } else {
                 None
             }

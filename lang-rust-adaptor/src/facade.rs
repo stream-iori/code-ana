@@ -225,8 +225,6 @@ mod tests {
             files,
             mode: codeana_model::rust::RustAnalysisMode::Semantic,
             scratch: scratch.path().into(),
-            result_bytes: 1 << 20,
-            fact_limit: 1000,
         };
         let analyzer = AnalyzerFacade::new(&config)?;
         ra_ap_hir::attach_db(&analyzer.db, || {

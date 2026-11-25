@@ -21,7 +21,7 @@ type CallBinding struct {
 
 func (p *Program) WalkCallBindings(ctx context.Context, emit func(CallBinding) error) error {
 	for _, name := range p.config.ParsedConfig.FileNames {
-		if err := p.meter.Check(); err != nil {
+		if err := p.execution.Check(); err != nil {
 			return err
 		}
 		identity := p.files[p.frozen.resolve(name)]
@@ -44,10 +44,10 @@ func (p *Program) WalkCallBindings(ctx context.Context, emit func(CallBinding) e
 			walk = func(node *ast.Node) bool {
 				depth++
 				defer func() { depth-- }()
-				if failure = p.meter.Depth(depth); failure != nil {
+				if failure = p.execution.Depth(depth); failure != nil {
 					return true
 				}
-				if failure = p.meter.Charge(1, 1, 0); failure != nil {
+				if failure = p.execution.Check(); failure != nil {
 					return true
 				}
 				if node.Kind == ast.KindCallExpression {
@@ -94,7 +94,7 @@ func (p *Program) WalkCallBindings(ctx context.Context, emit func(CallBinding) e
 		if err := p.frozen.Check(); err != nil {
 			return err
 		}
-		if err := p.meter.Check(); err != nil {
+		if err := p.execution.Check(); err != nil {
 			return err
 		}
 	}

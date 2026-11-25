@@ -107,16 +107,9 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         assert case.daemon.poll() is None, case.daemon_log()
         assert case.cli('overview')[1]['revision'] == good
         terminal = decode_response(failed.stdout)[1]
-        resources = case.cli('report', terminal['report'])[0][0]['analysis_resources']['coordinator']
-        slot = next(s for s in resources['languages'] if s['allocation']['language'] == 'java')
-        assert slot['workers'][0]['state'] == 'unknown', slot
-        assert slot['workers'][0]['phase'] == 'discover', slot
-        watermark = slot['workers'][0]['usage']
-        assert watermark and watermark['work'] > 0 and watermark['payload_bytes'] > 0, slot
-        assert watermark['failure'] is None, slot
-        markdown = case.markdown(terminal['report'])
-        assert 'unknown' in markdown and 'incomplete' in markdown, markdown
-        assert not resources['complete']
+        report = case.cli('report', terminal['report'])[0][0]
+        assert report['result']['execution'] == 'failed', report
+        assert report['result']['code'] == terminal['code'], report
         until = time.monotonic() + 5
         while time.monotonic() < until:
             rows = subprocess.check_output(['ps', '-axo', 'pid=,ppid=,stat=,comm='], text=True)
@@ -146,9 +139,9 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         assert changed['revision_change'] == {'expected': good, 'current': recovered['revision']}
         case.assert_reclaimed(good)
         assert case.cli('resolve','App')[0]
-        resources=case.cli('report',recovered['report'])[0][0]['analysis_resources']['coordinator']
-        assert resources['complete'],resources
-        print('daemon native SIGSEGV: old head preserved, unknown usage explicit, worker reaped, restored SDK indexed successfully')
+        report = case.cli('report', recovered['report'])[0][0]
+        assert report['result']['execution'] == 'completed', report
+        print('daemon native SIGSEGV: old head preserved, worker reaped, restored SDK indexed successfully')
     except BaseException as failure:
         directory = product_support.ROOT/'target/java-alignment/evidence'/('native-crash-failure-'+time.strftime('%Y%m%d-%H%M%S'))
         directory.mkdir(parents=True, exist_ok=True)

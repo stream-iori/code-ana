@@ -87,21 +87,35 @@ struct Scope {
     limits: AnalysisLimits,
     usage: AnalysisUsage,
 }
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AccountingOwner {
-    HostOwned,
-    EngineOwned,
-    Unknown,
-}
 struct State {
-    owner: AccountingOwner,
     scopes: Vec<Scope>,
     usage: AnalysisUsage,
     cancelled: bool,
     deadline: Option<Instant>,
 }
+struct ExecutionControl {
+    deadline: Option<Instant>,
+    cancelled: std::sync::atomic::AtomicBool,
+}
+
+impl ExecutionControl {
+    fn checkpoint(&self) -> Result<(), AnalysisFailure> {
+        if self.cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(AnalysisFailure::Cancelled);
+        }
+        if self
+            .deadline
+            .is_some_and(|deadline| Instant::now() >= deadline)
+        {
+            return Err(AnalysisFailure::Deadline);
+        }
+        Ok(())
+    }
+}
+
 #[derive(Clone)]
 pub struct AnalysisContext {
+    execution: Option<Arc<ExecutionControl>>,
     limits: AnalysisLimits,
     state: Arc<Mutex<State>>,
     ancestors: Vec<usize>,
@@ -110,9 +124,9 @@ impl AnalysisContext {
     pub fn new(limits: AnalysisLimits, deadline: Option<Instant>) -> Result<Self, AnalysisFailure> {
         limits.validate()?;
         Ok(Self {
+            execution: None,
             limits,
             state: Arc::new(Mutex::new(State {
-                owner: AccountingOwner::HostOwned,
                 usage: AnalysisUsage::default(),
                 cancelled: false,
                 scopes: Vec::new(),
@@ -120,6 +134,15 @@ impl AnalysisContext {
             })),
             ancestors: Vec::new(),
         })
+    }
+    /// Construct a cancellation context for an index worker algorithm.
+    pub fn execution(deadline: Option<Instant>) -> Self {
+        let mut context = Self::new(AnalysisLimits::default(), deadline).expect("valid defaults");
+        context.execution = Some(Arc::new(ExecutionControl {
+            deadline,
+            cancelled: Default::default(),
+        }));
+        context
     }
     /// Tightening applies to all clones/scopes and can never renew a deadline.
     pub fn tighten_deadline(&self, deadline: Instant) -> Result<(), AnalysisFailure> {
@@ -146,12 +169,18 @@ impl AnalysisContext {
     /// Preserve the first coordinator or backend failure on the root task.
     pub fn fail(&self, failure: AnalysisFailure) {
         let mut state = self.state.lock().unwrap();
-        if state.owner == AccountingOwner::HostOwned && state.usage.failure.is_none() {
+        if state.usage.failure.is_none() {
             state.usage.failure = Some(failure);
         }
     }
     pub fn cancel(&self) {
-        self.state.lock().unwrap().cancelled = true;
+        if let Some(execution) = &self.execution {
+            execution
+                .cancelled
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+        } else {
+            self.state.lock().unwrap().cancelled = true;
+        }
     }
     fn check(&self, state: &mut State) -> Result<(), AnalysisFailure> {
         if let Some(failure) = &state.usage.failure {
@@ -165,21 +194,22 @@ impl AnalysisContext {
             None
         };
         if let Some(f) = failure {
-            if state.owner == AccountingOwner::HostOwned {
-                state.usage.failure = Some(f.clone());
-            }
+            state.usage.failure = Some(f.clone());
             return Err(f);
         }
         Ok(())
     }
     pub fn checkpoint(&self) -> Result<(), AnalysisFailure> {
+        if let Some(execution) = &self.execution {
+            return execution.checkpoint();
+        }
         self.check(&mut self.state.lock().unwrap())
     }
     pub fn charge(&self, work: u64, nodes: u64, payload_bytes: u64) -> Result<(), AnalysisFailure> {
-        let mut state = self.state.lock().unwrap();
-        if state.owner != AccountingOwner::HostOwned {
-            return Err(AnalysisFailure::InvalidUsage);
+        if self.execution.is_some() {
+            return self.checkpoint();
         }
+        let mut state = self.state.lock().unwrap();
         self.check(&mut state)?;
         let candidates = std::iter::once((self.limits, &state.usage)).chain(
             self.ancestors.iter().map(|&index| {
@@ -225,40 +255,11 @@ impl AnalysisContext {
         }
         Ok(())
     }
-    pub fn accounting_owner(&self) -> AccountingOwner {
-        self.state.lock().unwrap().owner
-    }
-    /// All clones share this ownership bit. A seed is captured only after prepaid host work.
-    pub fn transfer_to_engine(
-        &self,
-        expected: &AnalysisUsage,
-    ) -> Result<EngineAccountingLease, AnalysisFailure> {
-        if !self.ancestors.is_empty() {
-            return Err(AnalysisFailure::InvalidUsage);
-        }
-        let mut state = self.state.lock().unwrap();
-        if state.owner != AccountingOwner::HostOwned
-            || !state.scopes.is_empty()
-            || &state.usage != expected
-        {
-            return Err(AnalysisFailure::InvalidUsage);
-        }
-        self.check(&mut state)?;
-        state.owner = AccountingOwner::EngineOwned;
-        Ok(EngineAccountingLease {
-            context: self.clone(),
-            active: true,
-        })
-    }
-    /// No trustworthy receipt: retain the last verified seed and permanently deny new debits.
-    fn engine_usage_unknown(&self) {
-        let mut state = self.state.lock().unwrap();
-        if state.owner == AccountingOwner::EngineOwned {
-            state.owner = AccountingOwner::Unknown;
-        }
-    }
     /// Local caps are additional restrictions, never replacement task limits.
     pub fn child_scope(&self, mut limits: AnalysisLimits) -> Result<Self, AnalysisFailure> {
+        if self.execution.is_some() {
+            return Ok(self.clone());
+        }
         limits.validate()?;
         // Bound scope metadata and charge before cloning the ancestor path.
         self.charge(
@@ -268,9 +269,6 @@ impl AnalysisContext {
                 + (self.ancestors.len() + 1) * std::mem::size_of::<usize>()) as u64,
         )?;
         let mut state = self.state.lock().unwrap();
-        if state.owner != AccountingOwner::HostOwned {
-            return Err(AnalysisFailure::InvalidUsage);
-        }
         self.check(&mut state)?;
         let parent = self
             .ancestors
@@ -286,6 +284,7 @@ impl AnalysisContext {
         let mut ancestors = self.ancestors.clone();
         ancestors.push(index);
         Ok(Self {
+            execution: None,
             limits: self.limits,
             state: self.state.clone(),
             ancestors,
@@ -304,10 +303,10 @@ impl AnalysisContext {
     }
     /// Check an explicit-stack traversal's current depth without allocating a path key.
     pub fn observe_depth(&self, depth: u32) -> Result<(), AnalysisFailure> {
-        let mut state = self.state.lock().unwrap();
-        if state.owner != AccountingOwner::HostOwned {
-            return Err(AnalysisFailure::InvalidUsage);
+        if self.execution.is_some() {
+            return self.checkpoint();
         }
+        let mut state = self.state.lock().unwrap();
         self.check(&mut state)?;
         let limit = self
             .ancestors
@@ -337,44 +336,6 @@ impl AnalysisContext {
         }
     }
 }
-/// Unique authority to return a transferred account. Other AnalysisContext clones cannot return it.
-pub struct EngineAccountingLease {
-    context: AnalysisContext,
-    active: bool,
-}
-impl EngineAccountingLease {
-    pub fn complete_usage(&mut self, next: AnalysisUsage) -> Result<(), AnalysisFailure> {
-        if !self.active || !self.context.ancestors.is_empty() {
-            return Err(AnalysisFailure::InvalidUsage);
-        }
-        crate::analysis_grants::validate_usage(&next, self.context.limits)?;
-        let mut state = self.context.state.lock().unwrap();
-        if state.owner != AccountingOwner::EngineOwned || !state.scopes.is_empty() {
-            return Err(AnalysisFailure::InvalidUsage);
-        }
-        let old = &state.usage;
-        if next.work < old.work
-            || next.nodes < old.nodes
-            || next.payload_bytes < old.payload_bytes
-            || next.max_depth < old.max_depth
-            || old.failure.is_some() && old.failure != next.failure
-        {
-            return Err(AnalysisFailure::InvalidUsage);
-        }
-        state.usage = next;
-        state.owner = AccountingOwner::HostOwned;
-        self.active = false;
-        Ok(())
-    }
-}
-impl Drop for EngineAccountingLease {
-    fn drop(&mut self) {
-        if self.active {
-            self.context.engine_usage_unknown();
-        }
-    }
-}
-
 /// One guard per traversal, not per task: shared subtrees are legal after exit.
 pub struct TraversalGuard {
     context: AnalysisContext,
@@ -404,9 +365,6 @@ impl TraversalGuard {
         };
         if depth > depth_limit as u64 {
             let mut state = self.context.state.lock().unwrap();
-            if state.owner != AccountingOwner::HostOwned {
-                return Err(AnalysisFailure::InvalidUsage);
-            }
             self.context.check(&mut state)?;
             let failure = AnalysisFailure::Limit {
                 resource: "depth".into(),
@@ -426,9 +384,6 @@ impl TraversalGuard {
         )?;
         {
             let mut state = self.context.state.lock().unwrap();
-            if state.owner != AccountingOwner::HostOwned {
-                return Err(AnalysisFailure::InvalidUsage);
-            }
             state.usage.max_depth = state.usage.max_depth.max(depth as u32);
             for &index in &self.context.ancestors {
                 state.scopes[index].usage.max_depth =
@@ -674,41 +629,5 @@ mod cross_implementation_tests {
             }
             assert_eq!(context.usage(), vector.expected, "{}", vector.name);
         }
-    }
-    #[test]
-    fn cumulative_ffi_receipt_is_monotonic_and_cannot_refund_or_reset_failure() {
-        let context = AnalysisContext::new(Default::default(), None).unwrap();
-        context.charge(3, 2, 1).unwrap();
-        let mut lease = context.transfer_to_engine(&context.usage()).unwrap();
-        lease
-            .complete_usage(AnalysisUsage {
-                work: 7,
-                nodes: 3,
-                payload_bytes: 4,
-                max_depth: 2,
-                failure: None,
-            })
-            .unwrap();
-        let mut lease = context.transfer_to_engine(&context.usage()).unwrap();
-        assert!(
-            lease
-                .complete_usage(AnalysisUsage {
-                    work: 6,
-                    ..context.usage()
-                })
-                .is_err()
-        );
-        assert_eq!(context.usage().work, 7);
-        lease.complete_usage(context.usage()).unwrap();
-        context.fail(AnalysisFailure::Deadline);
-        assert!(
-            lease
-                .complete_usage(AnalysisUsage {
-                    failure: None,
-                    ..context.usage()
-                })
-                .is_err()
-        );
-        assert_eq!(context.usage().failure, Some(AnalysisFailure::Deadline));
     }
 }

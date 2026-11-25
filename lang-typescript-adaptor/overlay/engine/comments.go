@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"math/bits"
 	"sort"
 	"strings"
 
@@ -78,7 +77,7 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 	text := file.source.Text()
 	// Fund scanner traversal, protected lexical ranges, comment bodies/maps and
 	// lazy JSDoc parsing before allocation. Compiler internals remain RSS bounded.
-	if err := b.program.meter.Charge(uint64(len(text))+1, 1, uint64(len(text))*64+4096); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return err
 	}
 	protected := []lexicalRange{}
@@ -90,10 +89,10 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 	factory := ast.NewNodeFactory(ast.NodeFactoryHooks{})
 	var visit func(*ast.Node, uint32) error
 	visit = func(node *ast.Node, depth uint32) error {
-		if err := b.program.meter.Depth(depth); err != nil {
+		if err := b.program.execution.Depth(depth); err != nil {
 			return err
 		}
-		if err := b.program.meter.Charge(2, 1, 128); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			return err
 		}
 		switch node.Kind {
@@ -119,7 +118,7 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 				// leading trivia cannot rediscover that enclosing token; use the
 				// compiler's attached JSDoc object and match the exact token end.
 				for _, doc := range node.JSDoc(file.source) {
-					if err := b.program.meter.Charge(uint64(doc.End()-doc.Pos())+1, 1, 1024); err != nil {
+					if err := b.program.execution.Check(); err != nil {
 						return err
 					}
 					add := func(token ast.CommentRange) {
@@ -142,7 +141,7 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 				}
 			}
 			for _, doc := range ranges {
-				if err := b.program.meter.Charge(1, 1, 512); err != nil {
+				if err := b.program.execution.Check(); err != nil {
 					return err
 				}
 				if index, ok := b.byNode[node]; ok {
@@ -168,7 +167,7 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 	if err := visit(file.source.AsNode(), 1); err != nil {
 		return err
 	}
-	if err := b.program.meter.Charge(uint64(len(protected))*(uint64(bits.Len(uint(len(protected))))+1), 0, 0); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return err
 	}
 	sort.Slice(protected, func(i, j int) bool { return protected[i].start < protected[j].start })
@@ -178,7 +177,7 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 	s.SetSkipTrivia(false)
 	nextProtected := 0
 	for {
-		if err := b.program.meter.Check(); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			return err
 		}
 		kind := s.Scan()
@@ -197,7 +196,7 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 		if kind != ast.KindSingleLineCommentTrivia && kind != ast.KindMultiLineCommentTrivia {
 			continue
 		}
-		if err := b.program.meter.Charge(uint64(len(callables))+1, 1, uint64(end-start)*8+2048); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			return err
 		}
 		span, err := file.index.span(start, end)
@@ -222,5 +221,5 @@ func (b *semanticBuilder) comments(file *semanticFile) error {
 		}
 		b.facts.Comments = append(b.facts.Comments, comment)
 	}
-	return b.program.meter.Check()
+	return b.program.execution.Check()
 }

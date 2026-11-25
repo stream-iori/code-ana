@@ -24,7 +24,7 @@ func (b *semanticBuilder) parameterProperty(node *ast.Node, parameter int) error
 	}
 	parent := b.facts.Declarations[owner]
 	d := b.facts.Declarations[parameter]
-	if err := b.program.meter.Charge(1, 1, uint64(len(parent.QualifiedName)+len(d.Name))*8+8192); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return err
 	}
 	d.ID = semanticKey("ts-parameter-property", parent.ID, d.ID)

@@ -14,15 +14,15 @@ mod schema;
 mod semantic;
 pub mod typescript_inputs;
 use anyhow::{Context, Result, ensure};
-use capture::add_captured;
 #[cfg(test)]
 use capture::source_ownership;
 pub use capture::{
     CaptureCancellation, CapturedBlob, DeclaredLink, EntryKind, FileIdentity, FrozenUnitView,
-    ObservationSet, ResolutionObservation, capture, capture_controlled, capture_query,
-    capture_with_preparation, git_staging_policy, identity, inputs_changed,
-    python_inventory_changed, require_java,
+    ObservationSet, ResolutionObservation, capture, capture_controlled, capture_index,
+    capture_query, git_staging_policy, identity, inputs_changed, python_inventory_changed,
+    require_java,
 };
+use capture::{CaptureManifest, register_captured};
 pub use capture::{CaptureReader as InputCaptureReader, SealedCapture as SealedInputs};
 use codeana_model::*;
 #[derive(Debug)]
@@ -59,7 +59,7 @@ impl std::fmt::Display for PreparationRequired {
 }
 impl std::error::Error for PreparationRequired {}
 
-pub use execution::{analysis_limits, query_limits, user_query_limits};
+pub use execution::{query_limits, user_query_limits};
 use java_inputs::JavaInputs;
 pub use resolution::{load_user, resolve, resolve_files};
 pub use schema::*;
@@ -76,7 +76,6 @@ fn parse_project(text: &str) -> Result<ProjectConfig> {
         } else { error.into() }
     })
 }
-const MAX_CAPTURE_BYTES: usize = 2 * 1024 * 1024 * 1024;
 const MAX_ARTIFACT_BYTES: usize = 256 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Effective {
@@ -99,6 +98,8 @@ pub struct ResolvedContext {
 pub enum UnitInput {
     Java {
         metadata: Option<std::sync::Arc<JavaInputs>>,
+        #[serde(skip)]
+        manifest_sha256: Option<String>,
     },
     Rust {
         metadata: std::sync::Arc<codeana_model::rust::Inputs>,
@@ -172,7 +173,15 @@ impl ResolvedContext {
     }
     pub fn java_inputs(&self) -> Option<&JavaInputs> {
         self.inputs.iter().find_map(|i| match i {
-            UnitInput::Java { metadata } => metadata.as_deref(),
+            UnitInput::Java { metadata, .. } => metadata.as_deref(),
+            _ => None,
+        })
+    }
+    pub(crate) fn java_manifest_sha256(&self) -> Option<&str> {
+        self.inputs.iter().find_map(|input| match input {
+            UnitInput::Java {
+                manifest_sha256, ..
+            } => manifest_sha256.as_deref(),
             _ => None,
         })
     }
@@ -194,15 +203,6 @@ impl Effective {
         Self {
             context,
             input_units: vec![],
-        }
-    }
-    pub fn set_worker_memory_limit(&mut self, memory: u64) {
-        self.config.resources.index.worker_memory_bytes = Some(memory);
-        let task = self.config.task.clone();
-        for unit in &mut self.input_units {
-            if let Some(context) = &mut unit.context {
-                context.config.task = task.clone();
-            }
         }
     }
 }
@@ -527,6 +527,84 @@ inputs_manifest=".code-ana/inputs.json"
     }
 
     #[test]
+    fn dependency_capture_verifies_each_path_and_registers_shared_content_once() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        std::fs::create_dir_all(root.join(".code-ana/jars")).unwrap();
+        std::fs::create_dir(root.join("src")).unwrap();
+        std::fs::write(root.join("src/A.java"), "class A {}").unwrap();
+        std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
+        let first = root.join(".code-ana/jars/first.jar");
+        let alias = root.join(".code-ana/jars/alias.jar");
+        for path in [&first, &alias] {
+            std::fs::write(path, b"archive bytes").unwrap();
+        }
+        let expected = hash(b"archive bytes");
+        let mut metadata = serde_json::json!({
+            "schema_version":4,"resolved_classpath":true,"dependency_mode":"resolved",
+            "controls":{"pom.xml":hash(b"<project/>")},
+            "effective_model_sha256":hash(b"model"),"active_profiles_sha256":hash(b"profiles"),
+            "modules":[{"id":"app","root":".","source_version":"8",
+                "source_roots":[{"path":"src","scope":"MAIN"}],
+                "classpath":{
+                    "MAIN":[{"path":first,"sha256":expected},{"path":alias,"sha256":expected}],
+                    "TEST":[{"path":first,"sha256":expected}]
+                }}]
+        });
+        let manifest = root.join(".code-ana/java-inputs.json");
+        let write_inputs = |metadata: &serde_json::Value| {
+            std::fs::write(&manifest, serde_json::to_vec(metadata).unwrap()).unwrap();
+        };
+        write_inputs(&metadata);
+        std::fs::write(
+            root.join(".code-ana/config.toml"),
+            r#"schema_version=1
+kind="project"
+[discovery]
+mode="auto"
+[scan]
+scopes=["MAIN", "TEST"]
+[languages.java]
+enabled=true
+[languages.java.analysis]
+source_version="8"
+classpath="explicit"
+[languages.java.discovery]
+build_system="maven"
+inputs_manifest=".code-ana/java-inputs.json"
+"#,
+        )
+        .unwrap();
+        let captured = capture(root, &Request::default()).unwrap();
+        let artifacts: Vec<_> = captured
+            .manifest
+            .files
+            .iter()
+            .filter(|source| source.scope == "DEPENDENCY")
+            .map(|source| source.hash.as_str())
+            .collect();
+        assert_eq!(artifacts, [&expected]);
+        assert_eq!(
+            captured.effective.java_inputs().unwrap().modules[0].classpath["MAIN"][1].path,
+            alias.to_str().unwrap()
+        );
+
+        let assert_stale = || {
+            let error = capture(root, &Request::default()).unwrap_err();
+            assert!(
+                error.to_string().contains("JAVA_ARTIFACT_STALE"),
+                "{error:#}"
+            );
+        };
+        std::fs::write(&alias, b"changed archive").unwrap();
+        assert_stale();
+        std::fs::write(&alias, b"archive bytes").unwrap();
+        metadata["modules"][0]["classpath"]["TEST"][0]["sha256"] = hash(b"different").into();
+        write_inputs(&metadata);
+        assert_stale();
+    }
+
+    #[test]
     fn source_labels_keep_physical_worlds_and_reject_ambiguous_roots() {
         let mut module = Module {
             id: "physical".into(),
@@ -699,54 +777,7 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
             toml::from_str(include_str!("../../../docs/examples/user-config.toml")).unwrap();
     }
     #[test]
-    fn java_model_budget_is_explicit_and_bounded() {
-        let dir = tempfile::tempdir().unwrap();
-        let root = dir.path().canonicalize().unwrap();
-        std::fs::create_dir(root.join(".code-ana")).unwrap();
-        let text = include_str!("../../../tests/fixtures/java/base/.code-ana/config.toml");
-        let path = root.join(".code-ana/config.toml");
-        std::fs::write(&path, text).unwrap();
-        assert_eq!(
-            resolve(&root, &Request::default())
-                .unwrap()
-                .config
-                .resources
-                .index
-                .java_model_record_limit,
-            None
-        );
-        for limit in [1, 100000, 1000000, 5000000] {
-            std::fs::write(
-                &path,
-                format!("{text}\n[resources.index]\njava_model_record_limit={limit}\n"),
-            )
-            .unwrap();
-            assert_eq!(
-                resolve(&root, &Request::default())
-                    .unwrap()
-                    .config
-                    .resources
-                    .index
-                    .java_model_record_limit,
-                Some(limit)
-            );
-        }
-        for limit in [0, 5000001] {
-            std::fs::write(
-                &path,
-                format!("{text}\n[resources.index]\njava_model_record_limit={limit}\n"),
-            )
-            .unwrap();
-            assert!(
-                resolve(&root, &Request::default())
-                    .unwrap_err()
-                    .to_string()
-                    .contains("JAVA_MODEL_RECORD_LIMIT_RANGE")
-            );
-        }
-    }
-    #[test]
-    fn model_archive_and_context_timeout_are_explicit_and_bounded() {
+    fn java_heap_and_context_timeout_are_explicit_and_bounded() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().canonicalize().unwrap();
         std::fs::create_dir(root.join(".code-ana")).unwrap();
@@ -754,56 +785,10 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
         let path = root.join(".code-ana/config.toml");
         for (field, good, bad, reason) in [
             (
-                "java_model_decode_bytes",
-                vec![65536, 536870912, 2147483648],
-                vec![0, 65535, 2147483649],
-                "JAVA_MODEL_DECODE_BYTES_RANGE",
-            ),
-            (
-                "java_model_archive_bytes",
-                vec![65536, 67108864, 1073741824],
-                vec![0, 65535, 1073741825],
-                "JAVA_MODEL_ARCHIVE_BYTES_RANGE",
-            ),
-            (
                 "java_native_heap_bytes",
-                vec![8388608, 268435456, 1073741824, 2147483648],
-                vec![0, 8388609, 2147483649],
+                vec![8388608u64, 268435456, 1073741824, 2147483648],
+                vec![0u64, 8388609, 2147483649],
                 "JAVA_NATIVE_HEAP_RANGE",
-            ),
-            (
-                "java_result_bytes",
-                vec![
-                    65536u64,
-                    67108864,
-                    4294967296,
-                    codeana_model::MAX_JAVA_RESULT_BYTES,
-                ],
-                vec![0, 65535, codeana_model::MAX_JAVA_RESULT_BYTES + 1],
-                "JAVA_RESULT_BYTES_RANGE",
-            ),
-            (
-                "host_scratch_bytes",
-                vec![65536, 2147483648, 32u64 << 30],
-                vec![0, 65535, (32u64 << 30) + 1],
-                "HOST_SCRATCH_BYTES_RANGE",
-            ),
-            (
-                "java_scratch_bytes",
-                vec![
-                    65536,
-                    2147483648,
-                    17179869184,
-                    codeana_model::MAX_JAVA_SCRATCH_BYTES,
-                ],
-                vec![0, 65535, codeana_model::MAX_JAVA_SCRATCH_BYTES + 1],
-                "JAVA_SCRATCH_BYTES_RANGE",
-            ),
-            (
-                "java_fact_limit",
-                vec![1, 100000, 5000000],
-                vec![0, 5000001],
-                "JAVA_FACT_LIMIT_RANGE",
             ),
             (
                 "java_compiler_timeout_seconds",

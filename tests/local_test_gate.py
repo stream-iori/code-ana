@@ -40,12 +40,9 @@ FAST_MODULES = (
 )
 FULL_MODULES = (
     'java_native_lifecycle', 'java_graph_storage', 'comment_search_e2e', 'java17_e2e', 'java25_e2e',
-    'comment_lifecycle_e2e', 'comment_ownership_e2e', 'java_resource_limits',
-    'java_native_environment', 'java_maven_alignment',
+    'comment_lifecycle_e2e', 'comment_ownership_e2e', 'java_native_environment', 'java_maven_alignment',
     'python_language_e2e', 'python_comment_e2e', 'python_inputs_test', 'comment_mixed_e2e',
-    'prepared_inputs_e2e', 'multilang_analysis_e2e', 'analysis_resources_e2e',
-    'analysis_resources_history_e2e', 'analysis_resources_mixed_e2e',
-    'typescript_product_e2e', 'typescript_resources_e2e', 'typescript_faults_e2e',
+    'prepared_inputs_e2e', 'multilang_analysis_e2e', 'typescript_product_e2e', 'typescript_resources_e2e', 'typescript_faults_e2e',
 )
 CARGO = ['cargo', 'test', '--workspace', '--locked']
 TARGET = ROOT/'target'
@@ -82,10 +79,6 @@ PRODUCT_LANES = {
     'git_history_e2e.PythonHistory.test_pair': 'normal',
     'git_history_e2e.TypeScriptHistory.test_pair': 'normal',
     'git_history_e2e.MixedHistory.test_prepared_external_and_static_backends_share_each_snapshot': 'heavy',
-    'analysis_resources_mixed_e2e.MixedResources.test_java_rust_failure': 'paired-heavy',
-    'analysis_resources_mixed_e2e.MixedResources.test_java_python_failure': 'paired-heavy',
-    'analysis_resources_mixed_e2e.MixedResources.test_rust_python_failure': 'paired-heavy',
-    'analysis_resources_mixed_e2e.MixedResources.test_java_rust_python_failure': 'paired-heavy',
 }
 
 

@@ -51,7 +51,7 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
         shutil.copytree(package/'fixtures/base',project);home.mkdir(mode=0o700)
         jdk=pathlib.Path(os.environ.get('CODEANA_JAVA8_HOME', pathlib.Path.home()/'.sdkman/candidates/java/8.0.492-zulu'))
         (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n'
-            'max_worker_memory_bytes=536870912\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(jdk))+'\n')
+            '[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(jdk))+'\n')
         command=[str((binaries or package/'bin')/'codeana-cli'),'--home',str(home),'--project',str(project)]
         steps=[]
         primary_failure = None
@@ -145,7 +145,6 @@ def main():
         report['package_bytes_verified_at_execution_paths']=bool(args.bin_root)
         environment=dict(os.environ,CODEANA_TEST_BIN=str(binaries),CODEANA_TEST_FIXTURES=str(package/"fixtures"),CODEANA_JAVA_BACKEND="native")
         planned_gates=[('typed_graph', 'java_graph_storage.py', None),
-                                       ('resource_limits', 'java_resource_limits.py', None),
                                        ('comments', 'comment_search_e2e.py', None),
                                        ('java17', 'java17_e2e.py', None),
                                        ('java25', 'java25_e2e.py', None),

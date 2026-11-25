@@ -146,11 +146,6 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     let before_count = rows.len();
     let source_store = store.clone();
     let staging = GraphStagingContext {
-        shared_host: None,
-        hosts: BTreeMap::from([(
-            AnalysisBackend::TypeScript,
-            AnalysisContext::new(AnalysisLimits::default(), None)?,
-        )]),
         source: Arc::new(move |hash, _| {
             source_store
                 .blob(hash)
@@ -163,7 +158,6 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
         rows.into_iter().map(|row| Ok(origin.record(row))),
         "",
         || Ok(()),
-        |_, _| Ok(()),
         Some(&staging),
     )?;
     let published = store.publish_staged(candidate, "typescript-public-graph")?;

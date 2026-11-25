@@ -66,12 +66,6 @@ class PythonLanguage(PythonHarness):
         self.assertTrue(all(r.get('algorithm') == 'pyrefly-static' for r in candidates))
         self.cli('dispatch', direct['call_site'], '--algorithm', 'cha', code=1)
 
-    def test_output_budget_failure_retains_head(self):
-        first = self.cli('index', timeout=90)[1]['revision']
-        config = self.project/'.code-ana/config.toml'
-        config.write_text(config.read_text()+'\n[resources.index]\npython_fact_limit=1\n')
-        self.cli('index', '--full', code=1, timeout=90)
-        self.assertEqual(self.cli('overview')[1]['revision'], first)
 
     def test_optional_pyproject_controls_and_current_inventory(self):
         pyproject = self.project/'pyproject.toml'
@@ -102,17 +96,13 @@ class PythonLanguage(PythonHarness):
         unchanged = self.cli('index', timeout=90)[1]
         self.assertEqual(unchanged['publication'], 'unchanged')
 
-    def test_rust_python_publish_and_failure_are_atomic(self):
+    def test_rust_and_python_publish_together(self):
         self.add_rust()
-        config = self.project/'.code-ana/config.toml'
         self.export()
         first = self.cli('index', timeout=90)[1]['revision']
         with self.db(first) as db:
             languages = {row[0] for row in db.execute('SELECT DISTINCT language FROM nodes')}
             self.assertTrue({'rust', 'python'} <= languages)
-        config.write_text(config.read_text()+'\n[resources.index]\nrust_fact_limit=1\n')
-        self.cli('index', '--full', code=1, timeout=90)
-        self.assertEqual(self.cli('overview')[1]['revision'], first)
 
     def test_deleted_empty_and_missing_import_recovery(self):
         source = self.project/'main.py'
@@ -121,7 +111,7 @@ class PythonLanguage(PythonHarness):
         first = self.cli('index', timeout=90)[1]
         self.assertFalse(first['evidence']['semantic'])
         report = self.cli('report', first['report'])[0][0]
-        self.assertEqual(report['schema_version'], 5)
+        self.assertEqual(report['schema_version'], 6)
         self.assertEqual({c['details']['backend'] for c in report['contexts']}, {'python'})
         with self.db(first['revision']) as db:
             groups = dict(db.execute('SELECT code,sum(occurrence_count) FROM index_diagnostics GROUP BY code'))
@@ -212,10 +202,6 @@ class PythonJava(PythonLanguage):
             self.assertTrue({'java', 'rust', 'python'} <= {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')})
         reused = self.cli('index', timeout=180)[1]['revision']
         self.assertEqual(self.canonical(combined), self.canonical(reused))
-        config = self.project/'.code-ana/config.toml'
-        config.write_text(config.read_text()+'\n[resources.index]\npython_fact_limit=1\n')
-        self.cli('index', '--full', code=1, timeout=180)
-        self.assertEqual(self.cli('overview')[1]['revision'], reused)
 
 
 if __name__ == '__main__':

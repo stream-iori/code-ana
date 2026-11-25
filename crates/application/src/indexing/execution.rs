@@ -1,7 +1,7 @@
 //! One task executor: backend policy chooses each unit, then one candidate is published.
 use super::{
-    CandidateOutcome, CandidatePublication, IndexTask, PublishedIndex, StagedCandidate,
-    unit_plan::UnitStagingPlan,
+    CandidateOutcome, CandidatePublication, IndexTask, InstalledBlobs, PublishedIndex,
+    StagedCandidate, unit_plan::UnitStagingPlan,
 };
 use crate::{
     Event,
@@ -9,30 +9,29 @@ use crate::{
     index_plan::IndexPlan,
     java,
     ports::{BaselineRequest, IndexService, RustBaselineReader, storage::IndexAdapter},
-    rust_inputs::RustInput,
-    task_runner::TaskControl,
     timings::IndexTimings,
 };
 use anyhow::{Context, Result, bail, ensure};
 use codeana_config::Capture;
+use codeana_contracts::graph_delivery::OutputLimits;
 use codeana_contracts::graph_rows::{CoverageRow, GraphRow, ProjectMetaRow};
 use codeana_graph_io::records::{ArchiveInput, Archives, Origin};
 use codeana_model::{
-    AnalysisBackend, AnalysisContext, AnalysisHeader, AnalysisMode, AnalysisUnitId, BaselineFile,
-    BaselineInput, DomainError, ErrorCode, GraphStagingContext, IndexCommand, Manifest, Revision,
-    RevisionId, SourceContext, SourceLanguage, TaskResult, UnitAvailability, UnitUpdate,
-    UnitUpdateKind, digest, hash, key, publication_language, retained_size,
+    AnalysisBackend, AnalysisHeader, AnalysisMode, AnalysisUnitId, BaselineFile, BaselineInput,
+    DomainError, ErrorCode, GraphStagingContext, IndexCommand, Revision, RevisionId, SourceContext,
+    SourceLanguage, TaskResult, UnitAvailability, UnitUpdate, UnitUpdateKind, digest, hash, key,
+    publication_language,
 };
 use std::{
     collections::BTreeSet,
-    path::Path,
-    sync::Arc,
+    sync::{Arc, atomic::AtomicUsize},
     time::{Duration, Instant},
 };
 use tokio_util::sync::CancellationToken;
 
 struct StagedUnits {
     candidate: StagedCandidate,
+    installed_blobs: Option<InstalledBlobs>,
     mode: AnalysisMode,
     producer: String,
     executed: BTreeSet<AnalysisUnitId>,
@@ -61,24 +60,13 @@ impl IndexTask {
         request: crate::analysis_unit::Preparation<'_>,
     ) -> Result<crate::analysis_unit::PreparedInput> {
         use crate::analysis_unit::PreparedInput;
-        self.reserve_owned_input(request.language, request.instance)?;
         Ok(match request.language {
             AnalysisBackend::TypeScript => {
                 let captured = request.capture.clone();
                 let directory = request.directory.to_path_buf();
                 let guard = request.scratch_guard.clone();
-                let host = self
-                    .analysis_binding(request.language, request.instance)
-                    .map(|b| b.coordinator.lock().unwrap().host(b.language))
-                    .transpose()
-                    .map_err(DomainError::analysis)?;
                 let input = tokio::task::spawn_blocking(move || {
-                    crate::typescript_inputs::prepare_inputs(
-                        &captured,
-                        &directory,
-                        guard,
-                        host.as_ref(),
-                    )
+                    crate::typescript_inputs::prepare_inputs(&captured, &directory, guard)
                 })
                 .await??;
                 PreparedInput::TypeScript(Box::new(input))
@@ -92,55 +80,13 @@ impl IndexTask {
             AnalysisBackend::Python => {
                 let captured = request.capture.clone();
                 let directory = request.directory.to_path_buf();
-                let mode = request.python_mode;
                 let input = tokio::task::spawn_blocking(move || {
-                    crate::python_inputs::prepare_inputs(&captured, &directory, mode)
+                    crate::python_inputs::prepare_inputs(&captured, &directory)
                 })
                 .await??;
                 PreparedInput::Python(input, request.scratch_guard.clone())
             }
         })
-    }
-
-    fn own_unit_manifest(
-        &self,
-        backend: AnalysisBackend,
-        instance: &str,
-        manifest: &Manifest,
-    ) -> Result<Manifest> {
-        if let Some(binding) = self.analysis_binding(backend, instance) {
-            let host = binding
-                .coordinator
-                .lock()
-                .unwrap()
-                .host(backend)
-                .map_err(DomainError::analysis)?;
-            codeana_contracts::json_budget::clone_with_budget(manifest, &host)
-        } else {
-            Ok(manifest.clone())
-        }
-    }
-
-    fn reserve_owned_input(&self, language: AnalysisBackend, instance: &str) -> Result<()> {
-        if let Some(binding) = self.analysis_binding(language, instance) {
-            let host = binding
-                .coordinator
-                .lock()
-                .unwrap()
-                .host(language)
-                .map_err(DomainError::analysis)?;
-            let bytes = match language {
-                AnalysisBackend::Java => std::mem::size_of::<java::PreparedJava>(),
-                AnalysisBackend::Rust => std::mem::size_of::<RustInput>(),
-                AnalysisBackend::Python => 0,
-                AnalysisBackend::TypeScript => {
-                    std::mem::size_of::<crate::typescript_inputs::TypeScriptInput>()
-                }
-            };
-            host.charge(1, 0, bytes as u64)
-                .map_err(DomainError::analysis)?;
-        }
-        Ok(())
     }
 
     pub(super) async fn index_units(
@@ -170,7 +116,7 @@ impl IndexTask {
                 timings.phase("worker_context");
             }
             let Some(staged) = self
-                .stage_units(req, &capture, plan, baseline, &mut sessions, cancel)
+                .stage_units(req, &mut capture, plan, baseline, &mut sessions, cancel)
                 .await?
             else {
                 let old = baseline.context("unchanged index must have a published baseline")?;
@@ -223,70 +169,27 @@ impl IndexTask {
         sessions: &mut RunningUnits,
         cancel: &CancellationToken,
     ) -> Result<()> {
-        let count = plan
-            .units
-            .iter()
-            .filter(|u| u.availability == UnitAvailability::Ready)
-            .count()
-            .max(1) as u64;
-        let memory = capture
-            .effective
-            .config
-            .resources
-            .index
-            .worker_memory_bytes
-            .unwrap_or(self.workers.memory_cap());
-        ensure!(
-            memory > 0 && memory <= self.workers.memory_cap(),
-            DomainError::new(ErrorCode::ProjectWorkerMemoryLimit, "")
-        );
-        let memory = memory / count;
-        ensure!(memory > 0, "WORKER_MEMORY_BUDGET");
         for (index, unit) in plan
             .units
             .iter()
             .filter(|u| u.availability == UnitAvailability::Ready)
             .enumerate()
         {
-            let memory = if capture
-                .effective
-                .config
-                .resources
-                .index
-                .worker_memory_bytes
-                .is_none()
-                && unit.language == AnalysisBackend::Rust
-            {
-                memory.min(codeana_model::rust::DEFAULT_WORKER_MEMORY)
-            } else {
-                memory
-            };
-            let mut child = capture.unit_capture(&unit.id)?;
-            child.effective.set_worker_memory_limit(memory);
+            let child = capture.unit_capture(&unit.id)?;
             let directory = sessions.scratch.path().join(format!("u{index}"));
             std::fs::create_dir(&directory)?;
             let input = self
                 .prepare_analysis_unit(crate::analysis_unit::Preparation {
-                    instance: &unit.id,
                     language: unit.language,
                     capture: &child,
                     directory: &directory,
                     scratch_guard: sessions.scratch.clone(),
-                    python_mode: if unit.prepared_index.is_some() {
-                        crate::python_inputs::InputMode::Prepared
-                    } else {
-                        crate::python_inputs::InputMode::Standard
-                    },
                 })
                 .await?;
-            let manifest = self.own_unit_manifest(
-                unit.language,
-                &unit.id,
-                match &input {
-                    PreparedInput::Rust(input) => &input.manifest,
-                    _ => &child.manifest,
-                },
-            )?;
+            let manifest = match &input {
+                PreparedInput::Rust(input) => input.manifest.clone(),
+                _ => child.manifest.clone(),
+            };
             sessions
                 .units
                 .push(RunningUnit::prepared(input, child, manifest)?);
@@ -295,8 +198,7 @@ impl IndexTask {
                 .start(
                     &self.workers,
                     cancel,
-                    memory,
-                    self.analysis_binding(unit.language, &unit.id),
+                    self.task.control.deadline,
                     plan.previous_sources(&unit.id),
                     plan.baseline.as_str(),
                 )
@@ -309,7 +211,7 @@ impl IndexTask {
     async fn stage_units(
         &self,
         req: &IndexCommand,
-        capture: &Capture,
+        capture: &mut Capture,
         plan: &IndexPlan,
         baseline: Option<&Revision>,
         sessions: &mut RunningUnits,
@@ -327,24 +229,12 @@ impl IndexTask {
         {
             self.mark_stale(&revision.target, &old.id, "analysis_context")?;
         }
-        let staging_context = self.staging_context();
+        let staging_context = Self::staging_context(capture);
         let UnitStagingPlan {
             mut updates,
             unchanged,
-        } = UnitStagingPlan::select(
-            &revision,
-            baseline,
-            capture,
-            req.full,
-            staging_context.as_ref(),
-        )?;
-        let mut additional = availability_rows(
-            capture,
-            plan,
-            staging_context
-                .as_ref()
-                .and_then(GraphStagingContext::common_host),
-        )?;
+        } = UnitStagingPlan::select(&revision, baseline, capture, req.full)?;
+        let mut additional = availability_rows(capture, plan)?;
         for update in updates.values() {
             self.task.event(&Event::Progress(format!(
                 "unit_update {} {}",
@@ -354,40 +244,6 @@ impl IndexTask {
         }
         self.task.phase("analyzing");
         let analyzing = Instant::now();
-        let mut disks = vec![
-            crate::resources::DiskBudget::new(
-                sessions.scratch.path().to_path_buf(),
-                capture
-                    .effective
-                    .config
-                    .resources
-                    .index
-                    .host_scratch_bytes
-                    .unwrap_or(2 << 30),
-                0,
-                0,
-                "HOST_SCRATCH_BUDGET",
-            )
-            .with_analysis(
-                staging_context
-                    .as_ref()
-                    .and_then(GraphStagingContext::common_host)
-                    .cloned(),
-            ),
-        ];
-        disks.extend(sessions.units.iter().filter_map(|u| {
-            u.worker()
-                .ok()
-                .and_then(|w| w.candidate_disk())
-                .map(|disk| {
-                    disk.with_analysis(
-                        staging_context
-                            .as_ref()
-                            .and_then(|c| c.hosts.get(&u.backend()))
-                            .cloned(),
-                    )
-                })
-        }));
         for unit in &mut sessions.units {
             if updates[&unit.unit].kind == UnitUpdateKind::Reuse {
                 let (worker, _) = unit.stream()?;
@@ -405,81 +261,40 @@ impl IndexTask {
             }
             return Ok(None);
         }
-        let executed: BTreeSet<_> = sessions
-            .units
-            .iter()
-            .filter(|u| {
-                matches!(
-                    updates[&u.unit].kind,
-                    UnitUpdateKind::Full | UnitUpdateKind::Delta
-                )
-            })
-            .map(|u| u.unit.clone())
-            .collect();
-        let executing = executed.len();
-        let (result_mode, candidate) = if executing == 1 {
-            let unit = sessions
+        let blobs = (!req.strict).then(|| std::mem::take(&mut capture.blobs));
+        let staging = cancel.child_token();
+        let cancel = &staging;
+        let stage = async {
+            let executed: BTreeSet<_> = sessions
                 .units
-                .iter_mut()
-                .find(|u| {
+                .iter()
+                .filter(|u| {
                     matches!(
                         updates[&u.unit].kind,
                         UnitUpdateKind::Full | UnitUpdateKind::Delta
                     )
                 })
-                .context("ANALYSIS_UNIT_MISSING")?;
-            let update = &updates[&unit.unit];
-            let old = if update.kind == UnitUpdateKind::Delta {
-                self.unit_baseline(unit, &plan.baseline, cancel).await?
-            } else {
-                None
-            };
-            let unit_profile = revision
-                .unit_ownership
-                .as_ref()
-                .unwrap()
-                .units
-                .iter()
-                .find(|u| u.unit == unit.unit)
-                .context("UNIT_OWNERSHIP_REQUIRED")?
-                .semantic_profile
-                .clone();
-            self.stream_unit(
-                unit,
-                revision,
-                updates.into_values().collect(),
-                &unit_profile,
-                old.as_ref(),
-                &plan.baseline,
-                std::mem::take(&mut additional),
-                disks,
-                cancel,
-            )
-            .await?
-        } else {
-            let mut archives = vec![];
-            let mut limits = codeana_contracts::graph_delivery::OutputLimits {
-                bytes: 4,
-                facts: additional.len() as u64,
-            };
-            for row in &additional {
-                limits.bytes = limits
-                    .bytes
-                    .saturating_add(prost::Message::encoded_len(row) as u64 + 4);
-            }
-            for unit in &mut sessions.units {
-                let update = updates
-                    .get_mut(&unit.unit)
+                .map(|u| u.unit.clone())
+                .collect();
+            let executing = executed.len();
+            let (result_mode, candidate) = if executing == 1 {
+                let unit = sessions
+                    .units
+                    .iter_mut()
+                    .find(|u| {
+                        matches!(
+                            updates[&u.unit].kind,
+                            UnitUpdateKind::Full | UnitUpdateKind::Delta
+                        )
+                    })
                     .context("ANALYSIS_UNIT_MISSING")?;
-                if !matches!(update.kind, UnitUpdateKind::Full | UnitUpdateKind::Delta) {
-                    continue;
-                }
+                let update = &updates[&unit.unit];
                 let old = if update.kind == UnitUpdateKind::Delta {
                     self.unit_baseline(unit, &plan.baseline, cancel).await?
                 } else {
                     None
                 };
-                let unit_profile = &revision
+                let unit_profile = revision
                     .unit_ownership
                     .as_ref()
                     .unwrap()
@@ -487,75 +302,117 @@ impl IndexTask {
                     .iter()
                     .find(|u| u.unit == unit.unit)
                     .context("UNIT_OWNERSHIP_REQUIRED")?
-                    .semantic_profile;
-                let (worker, manifest) = unit.stream()?;
-                let bound = worker.delivery_limits();
-                limits.bytes = limits.bytes.saturating_add(bound.bytes);
-                limits.facts = limits.facts.saturating_add(bound.facts);
-                let result = worker
-                    .analyze(
-                        manifest,
-                        unit_profile,
-                        &plan.baseline,
-                        old.as_ref(),
-                        update.kind == UnitUpdateKind::Full,
-                        cancel,
-                    )
-                    .await?;
-                record_outcome(update, &result.header)?;
-                self.unit_result(&update.unit, update.kind)?;
-                archives.push(ArchiveInput {
-                    origin: worker.record_origin()?,
-                    archive: result.records,
-                    budget: staging_context
-                        .as_ref()
-                        .and_then(|c| c.hosts.get(&unit.backend()))
-                        .cloned(),
-                });
-                unit.input.verify()?;
-            }
-            let store = self.index.clone().with_context(staging_context);
-            let expected = plan.baseline.clone();
-            self.task.phase("candidate");
-            let control = self.task.control.clone();
-            tokio::task::spawn_blocking(move || {
-                stage_outcomes(
-                    store,
+                    .semantic_profile
+                    .clone();
+                self.stream_unit(
+                    unit,
                     revision,
                     updates.into_values().collect(),
-                    Archives::new(archives, additional, limits)?,
-                    &expected,
-                    &control,
-                    &disks,
+                    &unit_profile,
+                    old.as_ref(),
+                    &plan.baseline,
+                    std::mem::take(&mut additional),
+                    staging_context,
+                    cancel,
                 )
+                .await?
+            } else {
+                let mut archives = vec![];
+                for unit in &mut sessions.units {
+                    let update = updates
+                        .get_mut(&unit.unit)
+                        .context("ANALYSIS_UNIT_MISSING")?;
+                    if !matches!(update.kind, UnitUpdateKind::Full | UnitUpdateKind::Delta) {
+                        continue;
+                    }
+                    let old = if update.kind == UnitUpdateKind::Delta {
+                        self.unit_baseline(unit, &plan.baseline, cancel).await?
+                    } else {
+                        None
+                    };
+                    let unit_profile = &revision
+                        .unit_ownership
+                        .as_ref()
+                        .unwrap()
+                        .units
+                        .iter()
+                        .find(|u| u.unit == unit.unit)
+                        .context("UNIT_OWNERSHIP_REQUIRED")?
+                        .semantic_profile;
+                    let (worker, manifest) = unit.stream()?;
+                    let result = worker
+                        .analyze(
+                            manifest,
+                            unit_profile,
+                            &plan.baseline,
+                            old.as_ref(),
+                            update.kind == UnitUpdateKind::Full,
+                            cancel,
+                        )
+                        .await?;
+                    record_outcome(update, &result.header)?;
+                    self.unit_result(&update.unit, update.kind)?;
+                    archives.push(ArchiveInput {
+                        origin: worker.record_origin()?,
+                        archive: result.records,
+                        budget: None,
+                    });
+                    unit.input.verify()?;
+                }
+                let store = self.index.clone().with_context(Some(staging_context));
+                let expected = plan.baseline.clone();
+                self.task.phase("candidate");
+                let read_pressure = self.task.control.read_pressure.clone();
+                let cancel = cancel.clone();
+                tokio::task::spawn_blocking(move || {
+                    stage_outcomes(
+                        store,
+                        revision,
+                        updates.into_values().collect(),
+                        Archives::new(archives, additional, OutputLimits::UNBOUNDED)?,
+                        &expected,
+                        &cancel,
+                        &read_pressure,
+                    )
+                })
+                .await??
+            };
+            for unit in plan
+                .units
+                .iter()
+                .filter(|u| u.availability != UnitAvailability::Ready)
+            {
+                self.unit_result(
+                    &unit.id,
+                    match unit.availability {
+                        UnitAvailability::Removed => UnitUpdateKind::Removed,
+                        UnitAvailability::FilesOnly => UnitUpdateKind::FilesOnly,
+                        UnitAvailability::Ready => unreachable!(),
+                    },
+                )?;
+            }
+            for unit in &sessions.units {
+                unit.input.verify()?;
+            }
+            let analyze_ms = analyzing.elapsed().as_millis() as u64;
+            Ok::<_, anyhow::Error>(StagedUnits {
+                candidate,
+                installed_blobs: None,
+                mode: result_mode,
+                producer,
+                executed,
+                analyze_ms,
             })
-            .await??
         };
-        for unit in plan
-            .units
-            .iter()
-            .filter(|u| u.availability != UnitAvailability::Ready)
-        {
-            self.unit_result(
-                &unit.id,
-                match unit.availability {
-                    UnitAvailability::Removed => UnitUpdateKind::Removed,
-                    UnitAvailability::FilesOnly => UnitUpdateKind::FilesOnly,
-                    UnitAvailability::Ready => unreachable!(),
-                },
-            )?;
-        }
-        for unit in &sessions.units {
-            unit.input.verify()?;
-        }
-        let analyze_ms = analyzing.elapsed().as_millis() as u64;
-        Ok(Some(StagedUnits {
-            candidate,
-            mode: result_mode,
-            producer,
-            executed,
-            analyze_ms,
-        }))
+        let Some(blobs) = blobs else {
+            return Ok(Some(stage.await?));
+        };
+        let (mut staged, installed_blobs) = self
+            .index
+            .stage_with_blobs(stage, blobs, cancel, self.task.control.publication.clone())
+            .await?;
+        staged.installed_blobs = Some(installed_blobs);
+        Ok(Some(staged))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -571,6 +428,7 @@ impl IndexTask {
     ) -> Result<TaskResult> {
         let StagedUnits {
             candidate,
+            installed_blobs,
             mode,
             producer,
             executed,
@@ -590,6 +448,7 @@ impl IndexTask {
                 capture,
                 CandidatePublication {
                     candidate,
+                    installed_blobs,
                     producer: &producer,
                     progress: None,
                 },
@@ -634,7 +493,6 @@ impl IndexTask {
         for unit in &mut sessions.units {
             let was_executed = executed.contains(&unit.unit);
             let (worker, _) = unit.stream()?;
-            // Reused receipts release their account; acknowledged workers do too.
             // A non-Java reused worker has already exited and needs no Ack.
             if was_executed && let Err(error) = worker.ack(revision).await {
                 ack = Some(error.to_string());
@@ -666,21 +524,9 @@ impl IndexTask {
         );
         let mut unit = RunningUnit::prepared(input, selected, manifest)?;
         let result: Result<TaskResult> = async {
-            let memory = capture
-                .effective
-                .config
-                .resources
-                .index
-                .worker_memory_bytes
-                .unwrap_or(self.workers.memory_cap());
-            ensure!(
-                memory > 0 && memory <= self.workers.memory_cap(),
-                DomainError::new(ErrorCode::ProjectWorkerMemoryLimit, "")
-            );
             unit.start(
                 &self.workers,
                 cancel,
-                memory,
                 None,
                 plan.previous_sources("java"),
                 &plan.baseline,
@@ -747,7 +593,6 @@ impl IndexTask {
                         );
                         Ok(())
                     },
-                    |_, _| Ok(()),
                 )
             })
             .await??;
@@ -760,6 +605,7 @@ impl IndexTask {
                     &mut capture,
                     CandidatePublication {
                         candidate,
+                        installed_blobs: None,
                         producer: &context.producer,
                         progress: None,
                     },
@@ -812,25 +658,6 @@ impl IndexTask {
         cancel: &CancellationToken,
     ) -> Result<Option<BaselineInput>> {
         let backend = unit.backend();
-        let mut context = self.staging_context();
-        if let Some(context) = &mut context {
-            context.hosts.retain(|language, _| *language == backend);
-            context.shared_host = None;
-        }
-        let budget = context
-            .as_ref()
-            .and_then(|c| c.hosts.get(&backend).cloned());
-        if let Some(budget) = &budget {
-            budget
-                .charge(
-                    1,
-                    0,
-                    retained_size(&unit.manifest)?
-                        .saturating_mul(3)
-                        .saturating_add(4096),
-                )
-                .map_err(DomainError::analysis)?;
-        }
         let store = self.index.clone();
         let expected = expected.clone();
         let owner = unit.unit.clone();
@@ -841,24 +668,6 @@ impl IndexTask {
             .into_iter()
             .next()
             .context("UNIT_BASELINE_DIRECTORY_REQUIRED")?;
-        let disk = unit
-            .worker()?
-            .candidate_disk()
-            .map(|disk| disk.with_analysis(budget.clone()));
-        let host_disk = crate::resources::DiskBudget::new(
-            directory.path().to_path_buf(),
-            unit.capture()
-                .effective
-                .config
-                .resources
-                .index
-                .host_scratch_bytes
-                .unwrap_or(2 << 30),
-            0,
-            0,
-            "HOST_SCRATCH_BUDGET",
-        )
-        .with_analysis(budget.clone());
         let cancel = cancel.clone();
         tokio::task::spawn_blocking(move || {
             let cancellation = || {
@@ -868,20 +677,11 @@ impl IndexTask {
                 );
                 Ok(())
             };
-            let check_directory = |_: &Path, extra| {
-                host_disk.check_candidate_with_extra(None, extra)?;
-                if let Some(disk) = &disk {
-                    disk.check_candidate_with_extra(None, extra)?;
-                }
-                Ok(())
-            };
             let summary = store.with_baseline(
                 BaselineRequest {
                     id: &expected,
-                    root: directory.path(),
-                    context: context.as_ref(),
+
                     cancellation: &cancellation,
-                    check_directory: &check_directory,
                 },
                 |reader| match backend {
                     AnalysisBackend::Java => {
@@ -900,21 +700,12 @@ impl IndexTask {
                     _ => bail!("UNIT_INCREMENTAL_BASELINE_UNSUPPORTED"),
                 },
             )?;
-            if let Some(budget) = budget {
-                budget
-                    .charge(1, 0, retained_size(&summary)?.saturating_mul(3))
-                    .map_err(DomainError::analysis)?;
-            }
             let bytes = serde_json::to_vec(&summary)?;
             ensure!(
                 bytes.len() <= 64 << 20,
                 DomainError::new(ErrorCode::GraphBaselineBudget, "")
             );
             let path = directory.path().join("baseline-summary.json");
-            host_disk.check_candidate_with_extra(None, bytes.len() as u64)?;
-            if let Some(disk) = &disk {
-                disk.check_candidate_with_extra(None, bytes.len() as u64)?;
-            }
             store.write_baseline(&path, &bytes)?;
             Ok(Some(BaselineInput::File(BaselineFile {
                 path,
@@ -935,7 +726,8 @@ impl IndexTask {
         old: Option<&BaselineInput>,
         expected: &RevisionId,
         additional: Vec<codeana_contracts::graph::Row>,
-        disks: Vec<crate::resources::DiskBudget>,
+        staging_context: GraphStagingContext,
+
         cancel: &CancellationToken,
     ) -> Result<(AnalysisMode, StagedCandidate)> {
         let owner = unit.unit.clone();
@@ -949,10 +741,10 @@ impl IndexTask {
         let origin = worker.record_origin()?;
         let mut staging = None;
         let mut metrics = None;
-        let mut payload = Some((revision, updates, origin, additional, disks));
+        let mut payload = Some((revision, updates, origin, additional, staging_context));
         let receipt = worker
             .analyze_into(manifest, profile, expected, old, full, cancel, |header| {
-                let (revision, mut updates, origin, additional, disks) =
+                let (revision, mut updates, origin, additional, staging_context) =
                     payload.take().context("DUPLICATE_CANDIDATE_STREAM_BEGIN")?;
                 record_outcome(
                     updates
@@ -963,10 +755,11 @@ impl IndexTask {
                 )?;
                 let (sender, records) = codeana_graph_io::stream::GraphStream::channel();
                 metrics = Some(sender.metrics.clone());
-                let store = self.index.clone().with_context(self.staging_context());
+                let store = self.index.clone().with_context(Some(staging_context));
                 let expected = expected.clone();
                 self.task.phase("candidate");
-                let control = self.task.control.clone();
+                let read_pressure = self.task.control.read_pressure.clone();
+                let cancel = cancel.clone();
                 staging = Some(tokio::task::spawn_blocking(move || {
                     stage_outcomes(
                         store,
@@ -978,8 +771,8 @@ impl IndexTask {
                                 .map(|row| Ok(Origin::Host.record(row))),
                         ),
                         &expected,
-                        &control,
-                        &disks,
+                        &cancel,
+                        &read_pressure,
                     )
                 }));
                 Ok(sender)
@@ -1050,31 +843,22 @@ fn stage_outcomes(
     updates: Vec<UnitUpdate>,
     records: impl Iterator<Item = Result<codeana_graph_io::records::Record>>,
     expected: &str,
-    control: &TaskControl,
-    disks: &[crate::resources::DiskBudget],
+    cancel: &CancellationToken,
+    read_pressure: &AtomicUsize,
 ) -> Result<(AnalysisMode, StagedCandidate)> {
     // These checkpoints belong to a private candidate. Never sleep in the
     // catalog transaction or while holding the publication lock.
     let last_yield = std::cell::Cell::new(Instant::now());
     let cancellation = || {
         ensure!(
-            !control.token.is_cancelled(),
+            !cancel.is_cancelled(),
             DomainError::new(ErrorCode::Cancelled, "")
         );
-        if control
-            .read_pressure
-            .load(std::sync::atomic::Ordering::Relaxed)
-            != 0
+        if read_pressure.load(std::sync::atomic::Ordering::Relaxed) != 0
             && last_yield.get().elapsed() >= Duration::from_millis(16)
         {
             std::thread::sleep(Duration::from_millis(1));
             last_yield.set(Instant::now());
-        }
-        Ok(())
-    };
-    let check = |path: &Path, extra: u64| {
-        for disk in disks {
-            disk.check_candidate_with_extra(Some(path), extra)?;
         }
         Ok(())
     };
@@ -1094,12 +878,12 @@ fn stage_outcomes(
         };
         Ok((
             AnalysisMode::Full,
-            store.stage_graph_records(revision, &header, records, expected, cancellation, check)?,
+            store.stage_graph_records(revision, &header, records, expected, cancellation)?,
         ))
     } else {
         Ok((
             AnalysisMode::Delta,
-            store.stage_unit_records(revision, updates, records, expected, cancellation, check)?,
+            store.stage_unit_records(revision, updates, records, expected, cancellation)?,
         ))
     }
 }
@@ -1136,20 +920,9 @@ fn validate_java_context(unit: &RunningUnit, fixture: bool) -> Result<()> {
 fn availability_rows(
     capture: &Capture,
     plan: &IndexPlan,
-    host: Option<&AnalysisContext>,
 ) -> Result<Vec<codeana_contracts::graph::Row>> {
     let mut rows = vec![];
     for unit in &capture.effective.input_units {
-        if let Some(host) = host {
-            host.charge(
-                1,
-                0,
-                retained_size(&unit.prepared)?
-                    .saturating_mul(3)
-                    .saturating_add(512),
-            )
-            .map_err(DomainError::analysis)?;
-        }
         rows.push(
             ProjectMetaRow {
                 key: Some(format!("inputs.unit.{}", unit.prepared.id)),
@@ -1163,16 +936,6 @@ fn availability_rows(
         .iter()
         .filter(|u| u.availability == UnitAvailability::FilesOnly)
     {
-        if let Some(host) = host {
-            host.charge(
-                1,
-                0,
-                retained_size(&capture.effective.config.modules)?
-                    .saturating_mul(3)
-                    .saturating_add(1024),
-            )
-            .map_err(DomainError::analysis)?;
-        }
         let modules = match unit.prepared_index {
             Some(index) => {
                 let p = &capture.effective.input_units[index].prepared;
@@ -1223,10 +986,6 @@ fn availability_rows(
         } {
             for scope in &capture.effective.config.scan.scopes {
                 for language in &source_languages {
-                    if let Some(host) = host {
-                        host.charge(1, 0, 4096 + 4 * (module.len() + scope.len()) as u64)
-                            .map_err(DomainError::analysis)?;
-                    }
                     rows.push(
                         CoverageRow {
                             source_file: Some("*".into()),

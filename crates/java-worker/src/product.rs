@@ -6,8 +6,8 @@ use codeana_derived_cache::{DerivedCacheLimits, DerivedCacheSession};
 use codeana_model::*;
 use codeana_worker_runtime::{
     FrameReader,
-    session::{ReusePolicy, Session},
-    write_frame, write_frame_with_budget,
+    session::{Phase, ReusePolicy, Session},
+    write_frame,
 };
 
 use std::{
@@ -42,10 +42,6 @@ pub async fn serve(library: &Path, fd: i32, backend: Backend) -> Result<()> {
         config: None,
         native: None,
         derived_cache: None,
-        task_meter: AnalysisTaskMeter::default(),
-        active_phase: "input_decode".into(),
-        ffi_usage_known: true,
-        active_analysis: None,
         control_state: Session::new(ReusePolicy::HealthyReuse),
         frame_reader: FrameReader::default(),
     }
@@ -61,10 +57,6 @@ enum FrameAction {
 struct WorkerSession<'a> {
     frame_reader: FrameReader,
     control_state: Session,
-    active_analysis: Option<(Option<AnalysisGrant>, AnalysisContext)>,
-    ffi_usage_known: bool,
-    active_phase: String,
-    task_meter: AnalysisTaskMeter,
     // Drop the task cache and engine before releasing the IPC connection.
     derived_cache: Option<DerivedCacheSession>,
     native: Option<ProductEngine>,
@@ -78,38 +70,10 @@ struct WorkerSession<'a> {
 impl WorkerSession<'_> {
     async fn run(mut self) -> Result<()> {
         loop {
-            let read = if let Some((_, budget)) = self.task_meter.active() {
-                self.frame_reader
-                    .next_with_budget(&mut self.ipc, &budget)
-                    .await
+            let frame = if self.control_state.phase() == Phase::Idle {
+                self.frame_reader.next_bootstrap(&mut self.ipc).await?
             } else {
-                self.frame_reader.next_bootstrap(&mut self.ipc).await
-            };
-            let frame = match read {
-                Ok(frame) => frame,
-                Err(error) => {
-                    if let Some((grant, budget)) = self.task_meter.active() {
-                        let failure = codeana_worker_runtime::analysis::failure_receipt(
-                            &error,
-                            &grant,
-                            &budget,
-                            "input_decode",
-                        );
-                        let _ = write_frame(
-                            &mut self.ipc,
-                            &envelope(
-                                self.frame_reader
-                                    .pending_attempt()
-                                    .as_deref()
-                                    .or(self.control_state.attempt())
-                                    .unwrap_or("invalid"),
-                                Body::Failure(failure),
-                            ),
-                        )
-                        .await;
-                    }
-                    return Err(error);
-                }
+                self.frame_reader.next(&mut self.ipc).await?
             };
             let was_awaiting_ack = self.control_state.awaiting_ack();
             self.control_state.admit(&frame)?;
@@ -158,21 +122,9 @@ impl WorkerSession<'_> {
 
     async fn hello(&mut self, attempt: &str, h: w::Hello) -> Result<()> {
         ensure!(
-            self.task_meter.active().is_none()
-                && self.config.is_none()
-                && h.protocol == WORKER_PROTOCOL_VERSION
-                && h.fact_ir == VERSION,
+            self.config.is_none() && h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
             DomainError::new(ErrorCode::WorkerVersionMismatch, "")
         );
-        let initialized = codeana_worker_runtime::analysis::begin_hello(
-            &mut self.task_meter,
-            &h,
-            AnalysisBackend::Java,
-        );
-        self.active_analysis = self.task_meter.active();
-        self.active_phase = "discover".into();
-        self.ffi_usage_known = true;
-        let (grant, budget) = initialized?;
         write_frame(
             &mut self.ipc,
             &envelope(
@@ -181,9 +133,6 @@ impl WorkerSession<'_> {
                     protocol: WORKER_PROTOCOL_VERSION,
                     fact_ir: VERSION,
                     producer: "javac-v3".into(),
-                    analysis_usage: grant.as_ref().map(|g| {
-                        codeana_contracts::analysis_budget::receipt(g, &budget.usage(), "discover")
-                    }),
                     ..Default::default()
                 }),
             ),
@@ -193,15 +142,7 @@ impl WorkerSession<'_> {
     }
 
     async fn discover(&mut self, attempt: &str, d: w::Discover) -> Result<()> {
-        let initialized = codeana_worker_runtime::analysis::begin_discovery(
-            &mut self.task_meter,
-            &d,
-            AnalysisBackend::Java,
-        );
-        self.active_analysis = self.task_meter.active();
-        self.active_phase = "discover".into();
-        let (grant, budget) = initialized?;
-
+        codeana_worker_runtime::analysis::task_deadline(d.deadline_ms)?;
         let context_languages =
             codeana_contracts::build_context::discovery(&d, AnalysisBackend::Java)?;
         let Some(w::discover::Config::Java(c)) = d.config else {
@@ -269,7 +210,6 @@ impl WorkerSession<'_> {
                 },
             },
             capabilities: vec![
-                "analysis-resources-v1".into(),
                 "declarations".into(),
                 "calls".into(),
                 "references".into(),
@@ -277,16 +217,10 @@ impl WorkerSession<'_> {
             ],
         };
         context.seal();
-        let mut context: w::BuildContext = map(&context)?;
-        context.analysis_usage = grant
-            .as_ref()
-            .map(|g| codeana_contracts::analysis_budget::receipt(g, &budget.usage(), "discover"));
-        codeana_contracts::java::output_limits(&c)?;
         self.config = Some(c);
-        write_frame_with_budget(
+        write_frame(
             &mut self.ipc,
-            &envelope(attempt, Body::Context(context)),
-            Some(&budget),
+            &envelope(attempt, Body::Context(map(&context)?)),
         )
         .await?;
         self.control_state.discovered()?;
@@ -309,24 +243,14 @@ impl WorkerSession<'_> {
                     codeana_model::ErrorCode::ManifestRequired,
                     "",
                 ))?)?;
-        let limits = codeana_contracts::java::output_limits(c)?;
-        let grant = Some(codeana_contracts::analysis_budget::required_grant(
-            a.analysis_grant.as_ref(),
-            AnalysisBackend::Java,
-        )?);
-        let budget = self
-            .task_meter
-            .resume(&grant, a.deadline_ms.ok_or(AnalysisFailure::InvalidUsage)?)
-            .map_err(DomainError::analysis)?;
-        self.active_analysis = Some((grant.clone(), budget.clone()));
-        self.ffi_usage_known = true;
-        self.active_phase = "backend".into();
+        let deadline = codeana_worker_runtime::analysis::task_deadline(a.deadline_ms)?;
+        let limits = codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED;
         self.derived_cache = if c.signature_cache {
             let root = Path::new(&c.cache_root).with_extension("managed-v1");
             match DerivedCacheSession::open(
                 &root,
                 Path::new(&c.scratch),
-                &["anatomist-signatures-v50-reloc2"],
+                &["anatomist-signatures-v50-reloc3"],
                 DerivedCacheLimits::default(),
             ) {
                 Ok(cache) => Some(cache),
@@ -341,16 +265,9 @@ impl WorkerSession<'_> {
         let cache_root = self
             .derived_cache
             .as_ref()
-            .map(|cache| cache.namespace_path("anatomist-signatures-v50-reloc2"))
+            .map(|cache| cache.namespace_path("anatomist-signatures-v50-reloc3"))
             .transpose()?;
-        // Admit DTO clones and JSON baseline projection before constructing them.
-        let dto_bytes =
-            prost::Message::encoded_len(c).saturating_add(prost::Message::encoded_len(&a)) as u64;
-        budget
-            .charge(1, 0, dto_bytes.saturating_mul(32).saturating_add(8192))
-            .map_err(DomainError::analysis)?;
-        codeana_contracts::json_budget::admit_owned_copy(c, &budget)?;
-        let mut request = crate::engine_request::EngineRequest::new(c, &a, cache_root, &budget)?;
+        let mut request = crate::engine_request::EngineRequest::new(c, &a, cache_root)?;
         let heap = if c.native_heap_bytes == 0 {
             256 * 1024 * 1024
         } else {
@@ -382,50 +299,18 @@ impl WorkerSession<'_> {
                 .as_mut()
                 .context(DomainError::new(ErrorCode::NativeRequired, ""))?;
             lib.set_capture(capture.clone());
-            let mut handoff = None;
-            let mut receipt_nodes = 0;
             let computation = async {
                 ensure!(
                     lib.heap_bytes().await? == heap,
                     DomainError::new(ErrorCode::WarmNativeHeapMismatch, "")
                 );
-                // Reserve serialization before allocating the request buffer. The seed
-                // resumes this same worker account inside the Java implementation.
-                let mut counter = ByteCounter(0);
-                serde_json::to_writer(&mut counter, &request)?;
-                // Prepay the Rust/FFI request copies, Java request tree and fixed
-                // cancellation/receipt-probe lane before forwarding the seed.
-                // No Rust task debit may race Java's cumulative account.
-                budget
-                    .charge(1, 0, counter.0.saturating_mul(32).saturating_add(64 * 1024))
-                    .map_err(DomainError::analysis)?;
-                let request_nodes = codeana_contracts::json_budget::admit_serialization(
-                    &request, &budget, 16, 1000000,
-                )?;
-                receipt_nodes = request_nodes.saturating_mul(16).saturating_add(1024);
-                budget
-                    .charge(receipt_nodes, 128, 256 * 1024)
-                    .map_err(DomainError::analysis)?;
-                request.analysis_usage = Some(budget.usage());
-                request.deadline_ms = budget
-                    .remaining_millis()
-                    .map_err(DomainError::analysis)?
-                    .unwrap_or(0);
+                request.deadline_ms = codeana_worker_runtime::analysis::remaining_ms(deadline)?;
                 evidence = crate::diagnostics::ReplayEvidence::start(
                     &request,
                     Path::new(&c.scratch),
                     self.library,
                 )?;
-                budget.checkpoint().map_err(DomainError::analysis)?;
                 let encoded_request = serde_json::to_vec(&request)?;
-                handoff = Some(codeana_worker_runtime::ffi::BudgetHandoff::begin(
-                    &budget,
-                    request
-                        .analysis_usage
-                        .as_ref()
-                        .context("ANALYSIS_SEED_REQUIRED")?,
-                )?);
-                self.ffi_usage_known = false;
                 lib.start(encoded_request)
                     .await
                     .context(DomainError::new(ErrorCode::JavaEngineStart, ""))?;
@@ -437,7 +322,7 @@ impl WorkerSession<'_> {
                 }
                 let state = lib.ready().await?;
                 let output = lib
-                    .result_file(limits.bytes.min(64 << 20), Path::new(&c.scratch))
+                    .result_file(crate::result::MAX_DESCRIPTOR_BYTES, Path::new(&c.scratch))
                     .await
                     .context(DomainError::new(ErrorCode::JavaDescriptorRead, ""))?;
                 Ok::<_, anyhow::Error>((state, output))
@@ -471,24 +356,6 @@ impl WorkerSession<'_> {
             if let Some(t) = timings.as_mut() {
                 t.phase(self.backend.finished_phase());
             }
-            if let Some(grant) = &grant {
-                if let Some(receipt) = crate::result::analysis_receipt(
-                    std::io::BufReader::new(output.reopen()?),
-                    receipt_nodes,
-                )? {
-                    self.active_phase = receipt.phase.clone();
-                    receipt.reconcile(grant, handoff.as_mut().context("FFI_HANDOFF_REQUIRED")?)?;
-                    self.ffi_usage_known = true;
-                    if let Some(failure) = budget.usage().failure {
-                        return Err(DomainError::analysis(failure).into());
-                    }
-                } else {
-                    ensure!(
-                        state != crate::state::RunState::Complete,
-                        "ANALYSIS_USAGE_REQUIRED"
-                    );
-                }
-            }
             if state != crate::state::RunState::Complete {
                 ensure!(
                     output.as_file().metadata()?.len() <= 64 * 1024,
@@ -500,7 +367,6 @@ impl WorkerSession<'_> {
                     format!("{}", String::from_utf8_lossy(&error))
                 ));
             }
-            self.active_phase = "archive".into();
             if let Some(e) = evidence.as_ref() {
                 e.sealed_descriptor(output.path())?;
             }
@@ -509,18 +375,11 @@ impl WorkerSession<'_> {
             let cancelled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             let reader_cancel = cancelled.clone();
             let capture_reader = capture.clone();
-            let reader_budget = budget.clone();
             let reader = tokio::task::spawn_blocking(move || {
                 capture_reader.sync(|| {
-                    let mut encoder = codeana_graph_io::delivery::Encoder::new(
-                        tx.clone(),
-                        limits,
-                        Some(reader_budget.clone()),
-                    );
-                    reader_budget
-                        .charge(1, 0, output.as_file().metadata()?.len().saturating_mul(2))
-                        .map_err(DomainError::analysis)?;
-                    crate::result::read_owned_stream_with_budget(
+                    let mut encoder =
+                        codeana_graph_io::delivery::Encoder::new(tx.clone(), limits, None);
+                    crate::result::read_owned_stream(
                         std::io::BufReader::new(
                             output
                                 .reopen()
@@ -528,7 +387,6 @@ impl WorkerSession<'_> {
                         ),
                         limits,
                         &root,
-                        &reader_budget,
                         |mode, replacements| {
                             tx.blocking_send(codeana_graph_io::stream::GraphStreamEvent::Begin {
                                 mode: mode.into(),
@@ -538,7 +396,7 @@ impl WorkerSession<'_> {
                         },
                         |fact| encoder.push(fact),
                         || {
-                            reader_budget.checkpoint().map_err(DomainError::analysis)?;
+                            codeana_worker_runtime::analysis::remaining_ms(deadline)?;
                             ensure!(
                                 !reader_cancel.load(std::sync::atomic::Ordering::Relaxed),
                                 DomainError::new(ErrorCode::Cancelled, "")
@@ -585,9 +443,6 @@ impl WorkerSession<'_> {
                             if let Some(e)=evidence.as_mut() {e.phase("archive_validated_and_deduplicated");}
                             if let Some(t)=timings.as_mut() {t.phase("archive_validated_and_deduplicated");}
                             Body::End(w::End {
-                            analysis_usage: grant.as_ref().map(|g| {
-                                codeana_contracts::analysis_budget::receipt(g, &budget.usage(), "archive")
-                            }),
                             chunks,
                             count,
                             checksum,
@@ -602,7 +457,7 @@ impl WorkerSession<'_> {
                             codeana_worker_runtime::analysis::expect_cancel(request?,attempt)?;
                             lib.cancel()?; anyhow::bail!(DomainError::new(ErrorCode::Cancelled, ""));
                         },
-                        written = write_frame_with_budget(&mut outgoing, &frame, Some(&budget)) => written?,
+                        written = write_frame(&mut outgoing, &frame) => written?,
                     }
                     if is_chunk { delivery_seq += 1; }
                     if verified { break; }
@@ -649,8 +504,6 @@ impl WorkerSession<'_> {
             }
         }
         self.config = None;
-        self.task_meter = AnalysisTaskMeter::default();
-        self.active_analysis = None;
         self.control_state.acked()?;
         write_frame(
             &mut self.ipc,
@@ -666,76 +519,28 @@ impl WorkerSession<'_> {
     }
 
     async fn reuse(&mut self, attempt: &str) -> Result<()> {
-        let (grant, budget) = self.active_analysis.as_ref().context("DISCOVER_REQUIRED")?;
-        budget.checkpoint()?;
-        let reused = w::Reused {
-            analysis_usage: grant
-                .as_ref()
-                .map(|g| codeana_contracts::analysis_budget::receipt(g, &budget.usage(), "reused")),
-        };
         self.config = None;
-        self.task_meter = AnalysisTaskMeter::default();
-        self.active_analysis = None;
         self.control_state.reused()?;
-        write_frame(&mut self.ipc, &envelope(attempt, Body::Reused(reused))).await?;
+        write_frame(
+            &mut self.ipc,
+            &envelope(attempt, Body::Reused(w::Reused {})),
+        )
+        .await?;
         Ok(())
     }
 
     async fn send_failure(&mut self, attempt: &str, error: &anyhow::Error) {
-        let _ = write_frame(
-            &mut self.ipc,
-            &envelope(
-                attempt,
-                Body::Failure(w::Failure {
-                    analysis_usage: self.active_analysis.as_ref().and_then(|(grant, budget)| {
-                        grant.as_ref().map(|g| {
-                            let mut receipt = codeana_contracts::analysis_budget::receipt(
-                                g,
-                                &budget.usage(),
-                                &self.active_phase,
-                            );
-                            receipt.usage_known = Some(self.ffi_usage_known);
-                            receipt
-                        })
-                    }),
-                    code: self
-                        .active_analysis
-                        .as_ref()
-                        .and_then(|(_, budget)| budget.usage().failure)
-                        .map(|f| DomainError::analysis(f).code.to_string())
-                        .unwrap_or_else(|| "JAVA_WORKER_FAILED".into()),
-                    message: codeana_contracts::analysis_budget::bounded_error(error),
-                }),
-            ),
-        )
-        .await;
+        let failure = codeana_worker_runtime::analysis::failure(error, "JAVA_WORKER_FAILED");
+        let _ = write_frame(&mut self.ipc, &envelope(attempt, Body::Failure(failure))).await;
     }
 
     async fn send_cancelled(&mut self, attempt: &str) {
-        if let Some((grant, budget)) = &self.active_analysis {
-            let failure = codeana_worker_runtime::analysis::cancelled_receipt(
-                grant,
-                budget,
-                &self.active_phase,
-                self.ffi_usage_known,
-            );
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_millis(50),
-                write_frame(&mut self.ipc, &envelope(attempt, Body::Failure(failure))),
-            )
-            .await;
-        }
-    }
-}
-
-struct ByteCounter(u64);
-impl std::io::Write for ByteCounter {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.0 = self.0.saturating_add(bytes.len() as u64);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        let error = anyhow::Error::new(DomainError::new(ErrorCode::Cancelled, ""));
+        let _ = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            self.send_failure(attempt, &error),
+        )
+        .await;
     }
 }
 
@@ -757,17 +562,8 @@ mod tests {
             config: None,
             native: None,
             derived_cache: None,
-            task_meter: AnalysisTaskMeter::default(),
-            active_phase: "discover".into(),
-            ffi_usage_known: true,
-            active_analysis: None,
             control_state: Session::new(ReusePolicy::HealthyReuse),
             frame_reader: FrameReader::default(),
-        };
-        let grant = AnalysisGrant {
-            id: "fixture/java/worker".into(),
-            language: AnalysisBackend::Java,
-            limits: Default::default(),
         };
         let request = w::Discover {
             unit: "java".into(),
@@ -778,9 +574,6 @@ mod tests {
                 ..Default::default()
             }))),
             deadline_ms: Some(0),
-            analysis_grant: Some(Box::new(codeana_contracts::analysis_budget::encode_grant(
-                &grant,
-            ))),
             ..Default::default()
         };
         let error = worker.discover("fixture", request).await.unwrap_err();

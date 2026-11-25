@@ -2,16 +2,15 @@
 use crate::{frozen, native::Native};
 use anyhow::{Context, Result, bail, ensure};
 use codeana_contracts::{
-    analysis_budget, envelope, map, protobuf::typescript::v1 as p, worker as w,
-    worker::envelope::Body,
+    envelope, map, protobuf::typescript::v1 as p, worker as w, worker::envelope::Body,
 };
 use codeana_graph_io::stream::{GraphStream, GraphStreamEvent};
 use codeana_model::*;
 use codeana_worker_runtime::{
     FrameReader, analysis,
-    ffi::{BudgetHandoff, Notification, Owner},
-    session::{ReusePolicy, Session},
-    write_frame, write_frame_with_budget,
+    ffi::{Notification, Owner},
+    session::{Phase, ReusePolicy, Session},
+    write_frame,
 };
 use prost::Message;
 use std::{
@@ -46,16 +45,11 @@ pub async fn run(fd: i32, owner: &Owner<Native>) -> Result<()> {
     session(UnixStream::from_std(socket)?, owner).await
 }
 
-async fn descriptor(
-    value: w::TypeScriptConfig,
-    budget: &AnalysisContext,
-) -> Result<typescript::AnalysisConfig> {
+async fn descriptor(value: w::TypeScriptConfig) -> Result<typescript::AnalysisConfig> {
     ensure!(
         value.bytes > 0 && value.bytes <= 32 << 20,
         "TYPESCRIPT_INPUT_BUDGET"
     );
-    budget.charge(1, 1, value.bytes.saturating_mul(8) + 4096)?;
-    let meter = budget.clone();
     tokio::task::spawn_blocking(move || -> Result<_> {
         let mut file = std::fs::OpenOptions::new()
             .read(true)
@@ -71,22 +65,8 @@ async fn descriptor(
             bytes.len() as u64 == value.bytes && hash(&bytes) == value.sha256,
             "TYPESCRIPT_INPUT_CHANGED"
         );
-        let config: typescript::AnalysisConfig =
-            codeana_contracts::json_budget::decode_with_budget(&bytes, &meter)?;
+        let config: typescript::AnalysisConfig = serde_json::from_slice(&bytes)?;
         config.snapshot.validate().map_err(anyhow::Error::msg)?;
-        ensure!(
-            config.result_bytes == value.result_bytes
-                && config.fact_limit == value.fact_limit
-                && config.scratch_bytes == value.scratch_bytes,
-            "TYPESCRIPT_OUTPUT_IDENTITY"
-        );
-        ensure!(
-            (65536..=MAX_RESULT as u64).contains(&config.result_bytes)
-                && (1..=MAX_FACTS as u64).contains(&config.fact_limit)
-                && config.scratch_bytes >= config.result_bytes
-                && config.scratch_bytes <= 32u64 << 30,
-            "TYPESCRIPT_OUTPUT_LIMIT"
-        );
         ensure!(
             config.scratch.is_absolute()
                 && config.scratch.parent() == Path::new(&value.input).parent(),
@@ -145,38 +125,12 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
     let (mut input, mut output) = socket.into_split();
     let mut frames = FrameReader::default();
     let mut state = Session::new(ReusePolicy::FreshProcess);
-    let mut meter = AnalysisTaskMeter::default();
     let mut selected = None;
     loop {
-        let frame = if let Some((_, budget)) = meter.active() {
-            frames.next_with_budget(&mut input, &budget).await
+        let frame = if state.phase() == Phase::Idle {
+            frames.next_bootstrap(&mut input).await?
         } else {
-            frames.next_bootstrap(&mut input).await
-        };
-        let frame = match frame {
-            Ok(frame) => frame,
-            Err(error) => {
-                if let Some((grant, budget)) = meter.active() {
-                    let _ = write_frame(
-                        &mut output,
-                        &envelope(
-                            frames
-                                .pending_attempt()
-                                .as_deref()
-                                .or(state.attempt())
-                                .unwrap_or("invalid"),
-                            Body::Failure(analysis::failure_receipt(
-                                &error,
-                                &grant,
-                                &budget,
-                                "input_decode",
-                            )),
-                        ),
-                    )
-                    .await;
-                }
-                return Err(error);
-            }
+            frames.next(&mut input).await?
         };
         state.admit(&frame)?;
         let attempt = frame.attempt;
@@ -187,8 +141,6 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                         h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
                         "UNSUPPORTED_PROTOCOL"
                     );
-                    let (grant, budget) =
-                        analysis::begin_hello(&mut meter, &h, AnalysisBackend::TypeScript)?;
                     write_frame(
                         &mut output,
                         &envelope(
@@ -197,9 +149,6 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                                 protocol: WORKER_PROTOCOL_VERSION,
                                 fact_ir: VERSION,
                                 producer: typescript::PRODUCER.into(),
-                                analysis_usage: grant.as_ref().map(|g| {
-                                    analysis_budget::receipt(g, &budget.usage(), "discover")
-                                }),
                                 ..Default::default()
                             }),
                         ),
@@ -207,8 +156,7 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                     .await?;
                 }
                 Some(Body::Discover(d)) => {
-                    let (grant, budget) =
-                        analysis::begin_discovery(&mut meter, &d, AnalysisBackend::TypeScript)?;
+                    analysis::task_deadline(d.deadline_ms)?;
                     let languages = codeana_contracts::build_context::discovery(
                         &d,
                         AnalysisBackend::TypeScript,
@@ -217,7 +165,7 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                         bail!("TYPESCRIPT_DISCOVERY_CONFIG")
                     };
                     eprintln!("codeana-typescript-phase=inputs");
-                    let config = descriptor(*value, &budget).await?;
+                    let config = descriptor(*value).await?;
                     let unit: AnalysisUnitId = d.unit.into();
                     let context = &config.snapshot.inputs.contexts[0];
                     ensure!(
@@ -247,7 +195,6 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                         semantic_digest: String::new(),
                         producer: typescript::PRODUCER.into(),
                         capabilities: vec![
-                            "analysis-resources-v1".into(),
                             "declarations".into(),
                             "references".into(),
                             "calls".into(),
@@ -260,14 +207,9 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                         },
                     };
                     context.seal();
-                    let mut wire: w::BuildContext = map(&context)?;
-                    wire.analysis_usage = grant
-                        .as_ref()
-                        .map(|g| analysis_budget::receipt(g, &budget.usage(), "discover"));
-                    write_frame_with_budget(
+                    write_frame(
                         &mut output,
-                        &envelope(&attempt, Body::Context(wire)),
-                        Some(&budget),
+                        &envelope(&attempt, Body::Context(map(&context)?)),
                     )
                     .await?;
                     selected = Some(Selected {
@@ -285,21 +227,13 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                         manifest.id() == selected.manifest.id() && !a.profile.is_empty(),
                         "INPUT_DRIFT"
                     );
-                    let grant = analysis_budget::required_grant(
-                        a.analysis_grant.as_ref(),
-                        AnalysisBackend::TypeScript,
-                    )?;
-                    let budget = meter.resume(
-                        &Some(grant.clone()),
-                        a.deadline_ms.ok_or(AnalysisFailure::InvalidUsage)?,
-                    )?;
+                    let deadline = analysis::task_deadline(a.deadline_ms)?;
                     analyze(
                         selected,
                         a,
                         &attempt,
                         owner,
-                        &grant,
-                        &budget,
+                        deadline,
                         &mut input,
                         &mut output,
                         &mut frames,
@@ -324,20 +258,8 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                     return Ok(true);
                 }
                 Some(Body::Reuse(_)) => {
-                    let (grant, budget) = meter.active().context("DISCOVER_REQUIRED")?;
-                    budget.checkpoint()?;
-                    write_frame(
-                        &mut output,
-                        &envelope(
-                            &attempt,
-                            Body::Reused(w::Reused {
-                                analysis_usage: grant.as_ref().map(|g| {
-                                    analysis_budget::receipt(g, &budget.usage(), "reused")
-                                }),
-                            }),
-                        ),
-                    )
-                    .await?;
+                    write_frame(&mut output, &envelope(&attempt, Body::Reused(w::Reused {})))
+                        .await?;
                     state.reused()?;
                     selected = None;
                 }
@@ -351,19 +273,8 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
             Ok(true) => return Ok(()),
             Ok(false) => {}
             Err(error) => {
-                if let Some((grant, budget)) = meter.active() {
-                    let mut failure = analysis::failure_receipt(&error, &grant, &budget, "backend");
-                    if budget.accounting_owner() != AccountingOwner::HostOwned
-                        && let Some(receipt) = &mut failure.analysis_usage
-                    {
-                        receipt.usage_known = Some(false)
-                    }
-                    if failure.code == "DISCOVERY_FAILED" {
-                        failure.code = "TYPESCRIPT_ANALYSIS_FAILED".into()
-                    }
-                    let _ =
-                        write_frame(&mut output, &envelope(&attempt, Body::Failure(failure))).await;
-                }
+                let failure = analysis::failure(&error, "TYPESCRIPT_ANALYSIS_FAILED");
+                let _ = write_frame(&mut output, &envelope(&attempt, Body::Failure(failure))).await;
                 let _ = owner.call(Native::cancel).await;
                 let _ = owner.call(Native::close).await;
                 return Err(error);
@@ -378,22 +289,20 @@ async fn analyze(
     a: w::Analyze,
     attempt: &str,
     owner: &Owner<Native>,
-    grant: &AnalysisGrant,
-    budget: &AnalysisContext,
+    deadline: Option<std::time::Instant>,
     input: &mut OwnedReadHalf,
     output: &mut OwnedWriteHalf,
     frames: &mut FrameReader,
 ) -> Result<()> {
     let compiler = owner.call(|n| Ok(n.compiler.clone())).await?;
-    let project = frozen::load(&selected.config.snapshot, &selected.unit, &compiler, budget)?;
+    let check = move || analysis::remaining_ms(deadline).map(|_| ());
+    let project = frozen::load(&selected.config.snapshot, &selected.unit, &compiler, check)?;
     let runtime = owner.call(|n| Ok(n.runtime.clone())).await?;
     let mut request = p::Request {
         version: typescript::ANALYSIS_VERSION,
         request_id: attempt.into(),
         expected_runtime: Some(runtime.clone()),
-        grant: Some(analysis_budget::encode_grant(grant)),
-        seed: Some(Default::default()),
-        deadline_ms: Some(budget.remaining_millis()?.unwrap_or(0)),
+        deadline_ms: Some(analysis::remaining_ms(deadline)?),
         operation: Some(p::request::Operation::Analyze(p::Analyze {
             project: Some(project),
             publication_root: selected
@@ -410,19 +319,10 @@ async fn analyze(
                 .to_str()
                 .context("SCRATCH_UTF8")?
                 .into(),
-            output: Some(p::OutputLimits {
-                archive_bytes: selected.config.result_bytes,
-                rows: selected.config.fact_limit,
-                scratch_bytes: selected.config.scratch_bytes,
-            }),
         })),
     };
-    budget.charge(1, 32, (request.encoded_len() as u64 + 128) * 16 + (4 << 20))?;
-    let seed = budget.usage();
-    request.seed = Some(analysis_budget::encode_usage(&seed));
     let bytes = request.encode_to_vec();
     let (notification, fd) = Notification::pair()?;
-    let mut handoff = BudgetHandoff::begin(budget, &seed)?;
     eprintln!("codeana-typescript-phase=backend_run");
     owner
         .call(move |n| {
@@ -448,22 +348,8 @@ async fn analyze(
         result.request_id == attempt && result.runtime.as_ref() == Some(&runtime),
         "TYPESCRIPT_RESULT_IDENTITY"
     );
-    let receipt = result
-        .receipt
-        .as_ref()
-        .context("TYPESCRIPT_RESULT_RECEIPT")?;
-    ensure!(
-        receipt.usage_known == Some(true),
-        "TYPESCRIPT_USAGE_UNKNOWN"
-    );
-    handoff.complete(analysis_budget::decode_receipt(receipt, grant)?)?;
-    drop(handoff);
-    if cancelled {
-        budget.cancel();
-        budget.checkpoint()?;
-        bail!("CANCELLED")
-    }
-    budget.checkpoint()?;
+    ensure!(!cancelled, DomainError::new(ErrorCode::Cancelled, ""));
+    check()?;
     let value = match result.outcome {
         Some(p::result::Outcome::Analysis(value)) => value,
         Some(p::result::Outcome::Failure(failure)) => {
@@ -486,27 +372,24 @@ async fn analyze(
         bail!("TYPESCRIPT_FROZEN_PROJECT_REQUIRED");
     };
     let root = selected.config.scratch.clone();
-    let scratch_bytes = selected.config.scratch_bytes;
-    let limits = codeana_contracts::graph_delivery::OutputLimits {
-        bytes: selected.config.result_bytes,
-        facts: selected.config.fact_limit,
-    };
+    let limits = codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED;
     let (sender, mut records) = GraphStream::channel();
-    let meter = budget.clone();
     let stopped = Arc::new(AtomicBool::new(false));
     let check_stopped = stopped.clone();
     let work = tokio::task::spawn_blocking(move || {
         let check = || {
-            ensure!(!check_stopped.load(Ordering::Relaxed), "CANCELLED");
-            meter.checkpoint()?;
-            Ok(())
+            ensure!(
+                !check_stopped.load(Ordering::Relaxed),
+                DomainError::new(ErrorCode::Cancelled, "")
+            );
+            check()
         };
         codeana_graph_io::producer::produce_with_budget(
             &sender,
             limits.bytes,
             limits.facts,
             &check,
-            Some(&meter),
+            None,
             |push| {
                 crate::facts::Input {
                     root: &root,
@@ -515,9 +398,6 @@ async fn analyze(
                     publication_root: &publication_root,
                     profile: &semantic_profile,
                     compiler_version: &runtime.compiler_version,
-                    limits,
-                    scratch_bytes,
-                    budget: &meter,
                 }
                 .emit(&check, push)
             },
@@ -525,7 +405,7 @@ async fn analyze(
     });
     eprintln!("codeana-typescript-phase=transport");
     let delivered = async {
-        write_frame_with_budget(
+        write_frame(
             output,
             &envelope(
                 attempt,
@@ -538,17 +418,15 @@ async fn analyze(
                     replacements: vec![],
                 }),
             ),
-            Some(budget),
         )
         .await?;
         let mut seq = 0;
         while let Some(item) = records.recv().await {
             match item.event {
                 GraphStreamEvent::Batch(rows) => {
-                    write_frame_with_budget(
+                    write_frame(
                         output,
                         &envelope(attempt, Body::Chunk(w::Chunk { seq, rows })),
-                        Some(budget),
                     )
                     .await?;
                     seq += 1
@@ -558,7 +436,7 @@ async fn analyze(
             }
         }
         let (count, checksum) = work.await??;
-        write_frame_with_budget(
+        write_frame(
             output,
             &envelope(
                 attempt,
@@ -566,18 +444,12 @@ async fn analyze(
                     chunks: seq,
                     count,
                     checksum,
-                    analysis_usage: Some(analysis_budget::receipt(
-                        grant,
-                        &budget.usage(),
-                        "records",
-                    )),
                 }),
             ),
-            Some(budget),
         )
         .await
     };
-    let result = tokio::select! {result=delivered=>result,incoming=frames.next_cancel(input)=>{analysis::expect_cancel(incoming?,attempt)?;budget.cancel();budget.checkpoint()?;Err(anyhow::anyhow!("CANCELLED"))}};
+    let result = tokio::select! {result=delivered=>result,incoming=frames.next_cancel(input)=>{analysis::expect_cancel(incoming?,attempt)?;Err(DomainError::new(ErrorCode::Cancelled, "").into())}};
     stopped.store(true, Ordering::Relaxed);
     result
 }

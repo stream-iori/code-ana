@@ -21,8 +21,6 @@ class TypeScriptHarness(PreparedHarness):
             'include':['*.ts','*.js']}))
         self.config = '''schema_version=1
 kind="project"
-[resources.index]
-worker_memory_bytes=3221225472
 [languages.javascript]
 enabled=true
 [languages.typescript]

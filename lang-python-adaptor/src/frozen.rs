@@ -70,7 +70,6 @@ pub fn analyze_with_context(
     );
     let mut remap = BTreeMap::new();
     let mut sources = BTreeMap::new();
-    let mut bytes = 0u64;
     for root in &config.inputs.roots {
         for file in &root.files {
             check()?;
@@ -98,13 +97,15 @@ pub fn analyze_with_context(
                 contents.len() as u64 == file.bytes && hash(&contents) == file.sha256,
                 "PYTHON_FROZEN_INPUT_CHANGED"
             );
-            bytes = bytes
-                .checked_add(file.bytes)
-                .context("PYTHON_SCRATCH_BUDGET")?;
-            ensure!(bytes <= config.scratch_bytes, "PYTHON_SCRATCH_BUDGET");
             let target = scratch.path().join(&root.id).join(&file.path);
-            std::fs::create_dir_all(target.parent().unwrap())?;
-            std::fs::write(&target, &contents)?;
+            std::fs::create_dir_all(target.parent().context("PYTHON_INPUT_PARENT")?)?;
+            // A daemon-owned capture is already immutable; component fixtures may supply writable sources.
+            let immutable = std::fs::symlink_metadata(&input.input)?
+                .permissions()
+                .readonly();
+            if !immutable || std::fs::hard_link(&input.input, &target).is_err() {
+                std::fs::write(&target, &contents)?;
+            }
             remap.insert(target.to_string_lossy().into_owned(), input.source.clone());
             if file.path.ends_with(".py") || file.path.ends_with(".pyi") {
                 let text = decode_source(contents)?;

@@ -130,7 +130,7 @@ def main():
         if not runtime.is_symlink():runtime.symlink_to(ROOT/'target/runtime',target_is_directory=True)
         home=base/'home';home.mkdir(mode=0o700,exist_ok=args.retry_preflight)
         jdk=pathlib.Path.home()/'.sdkman/candidates/java/8.0.492-zulu'
-        (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_worker_memory_bytes=4294967296\nmax_total_worker_memory_bytes=4294967296\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(jdk))+'\n')
+        (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(jdk))+'\n')
         command=[sys.executable,str(ROOT/'scripts/java-performance-phase-single-v2.py'),'--backend','native',
             '--runtime',str(runtime),'--build-receipt',str(build),'--project',str(project),'--home',str(home),
             '--evidence',str(base/'phase'),'--deadline-seconds',str(args.deadline_seconds),'--expected-graph',str(expected),'--query-plan',str(args.query_plan.resolve())]

@@ -12,7 +12,6 @@ final class WorkerBatch {
     static final int VERSION = 2;
     static final int TASK_END = 0x414A5445;
     static final int BATCH_END = 0x414A4245;
-    static final long RESULT_LIMIT = 128L * 1024 * 1024;
 
     private WorkerBatch() {}
 
@@ -91,8 +90,6 @@ final class WorkerBatch {
                     out.writeInt(request.attempt);
                     out.writeInt(request.lane);
                     long size = Files.size(result.file);
-                    if (size > RESULT_LIMIT - 1024)
-                        throw new IOException("result exceeds task budget");
                     out.writeLong(size);
                     out.write(result.digest);
                     out.writeLong(

@@ -271,16 +271,7 @@ fn stage_tree(
         configuration,
         std::fs::File::create(temp.path().join(&configuration.path))?,
     )?;
-    let (limit, select) =
-        codeana_config::git_staging_policy(&temp.path().join(&configuration.path))?;
-    let mut used = configuration.bytes;
-    ensure!(
-        used <= limit,
-        DomainError::new(
-            ErrorCode::GitCaptureBudget,
-            "Git project configuration exceeds host scratch limit"
-        )
-    );
+    let select = codeana_config::git_staging_policy(&temp.path().join(&configuration.path))?;
     let mut links = Vec::new();
     for entry in entries {
         if entry.path == ".code-ana/config.toml" {
@@ -300,16 +291,6 @@ fn stage_tree(
             }
             continue;
         }
-        used = used
-            .checked_add(entry.bytes)
-            .context("Git staging size overflow")?;
-        ensure!(
-            used <= limit,
-            DomainError::new(
-                ErrorCode::GitCaptureBudget,
-                "Git staging exceeds host scratch limit"
-            )
-        );
         if entry.mode == "120000" {
             ensure!(
                 entry.bytes <= 16 * 1024,
@@ -358,13 +339,13 @@ mod tests {
     }
 
     #[test]
-    fn staging_keeps_the_original_tree_budget_and_cancellation() -> Result<()> {
+    fn staging_keeps_the_original_tree_and_cancellation() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let root = directory.path().canonicalize()?;
         std::fs::create_dir(root.join(".code-ana"))?;
         std::fs::write(
             root.join(".code-ana/config.toml"),
-            "schema_version=1\nkind='project'\n[resources.index]\nhost_scratch_bytes=65536\n",
+            "schema_version=1\nkind='project'\n",
         )?;
         std::fs::File::create(root.join("source.txt"))?.set_len(70 * 1024)?;
         let run = |args: &[&str]| -> Result<String> {
@@ -397,11 +378,6 @@ mod tests {
         };
         let cancel = CancellationToken::new();
         let deadline = Instant::now() + Duration::from_secs(10);
-        let budget = stage(&root, &request, &cancel, deadline).unwrap_err();
-        assert_eq!(
-            budget.downcast_ref::<DomainError>().unwrap().code,
-            ErrorCode::GitCaptureBudget
-        );
         let original = run(&["rev-parse", "HEAD"])?;
         std::fs::write(root.join("source.txt"), "replacement file")?;
         run(&["commit", "-qam", "replacement"])?;
@@ -410,10 +386,10 @@ mod tests {
             target: original,
             ..request
         };
-        let pinned = stage(&root, &request, &cancel, deadline).unwrap_err();
+        let (pinned, _) = stage(&root, &request, &cancel, deadline)?;
         assert_eq!(
-            pinned.downcast_ref::<DomainError>().unwrap().code,
-            ErrorCode::GitCaptureBudget
+            std::fs::metadata(pinned.path().join("source.txt"))?.len(),
+            70 * 1024
         );
         cancel.cancel();
         let cancelled = stage(&root, &request, &cancel, deadline).unwrap_err();

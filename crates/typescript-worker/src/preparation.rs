@@ -2,9 +2,9 @@
 use crate::{inputs, native::Native};
 use anyhow::{Context, Result, ensure};
 use clap::Args;
-use codeana_contracts::{analysis_budget, protobuf::typescript::v1 as p};
-use codeana_model::{AnalysisBackend, AnalysisContext, AnalysisGrant, AnalysisLimits};
-use codeana_worker_runtime::ffi::{BudgetHandoff, Notification, Owner};
+use codeana_contracts::protobuf::typescript::v1 as p;
+use codeana_worker_runtime::analysis;
+use codeana_worker_runtime::ffi::{Notification, Owner};
 use prost::Message;
 use std::{
     os::fd::AsRawFd,
@@ -36,14 +36,6 @@ pub struct PreparationArgs {
     pub allowed_root: Vec<PathBuf>,
     #[arg(long, default_value_t = 120_000)]
     pub prepare_deadline_ms: u64,
-    #[arg(long)]
-    pub max_work: Option<u64>,
-    #[arg(long)]
-    pub max_nodes: Option<u64>,
-    #[arg(long)]
-    pub max_payload_bytes: Option<u64>,
-    #[arg(long)]
-    pub max_depth: Option<u32>,
 }
 
 pub async fn run(args: PreparationArgs, owner: &mut Owner<Native>) -> Result<()> {
@@ -98,41 +90,20 @@ pub async fn run(args: PreparationArgs, owner: &mut Owner<Native>) -> Result<()>
         })
         .collect::<Result<Vec<_>>>()?;
     ensure!(!languages.is_empty(), "--publish-language required");
-    let defaults = AnalysisLimits::default();
-    let limits = AnalysisLimits {
-        max_work: args.max_work.unwrap_or(defaults.max_work),
-        max_nodes: args.max_nodes.unwrap_or(defaults.max_nodes),
-        max_payload_bytes: args.max_payload_bytes.unwrap_or(defaults.max_payload_bytes),
-        max_depth: args.max_depth.unwrap_or(defaults.max_depth),
-    };
-    let budget = AnalysisContext::new(
-        limits,
-        Some(started + Duration::from_millis(args.prepare_deadline_ms)),
-    )?;
-    let grant = AnalysisGrant {
-        id: format!("prepare/{unit}"),
-        language: AnalysisBackend::TypeScript,
-        limits,
-    };
     let (runtime, compiler) = owner
         .call(|native| Ok((native.runtime.clone(), native.compiler.clone())))
         .await?;
-    let case_sensitive = codeana_input_io::case_sensitive_path(&config, |work, bytes| {
-        budget.charge(work, 0, bytes)?;
-        Ok(())
+    let deadline = Some(started + Duration::from_millis(args.prepare_deadline_ms));
+    let case_sensitive = codeana_input_io::case_sensitive_path(&config, |_, _| {
+        analysis::remaining_ms(deadline).map(|_| ())
     })?;
     std::fs::create_dir(&scratch)?;
     let scratch = scratch.canonicalize()?;
-    let mut request = p::Request {
+    let request = p::Request {
         version: codeana_model::typescript::ANALYSIS_VERSION,
         request_id: format!("prepare/{unit}"),
         expected_runtime: Some(runtime.clone()),
-        grant: Some(analysis_budget::encode_grant(&grant)),
-        seed: Some(Default::default()),
-        deadline_ms: Some(
-            args.prepare_deadline_ms
-                .saturating_sub(started.elapsed().as_millis() as u64),
-        ),
+        deadline_ms: Some(analysis::remaining_ms(deadline)?),
         operation: Some(p::request::Operation::Prepare(p::Prepare {
             unit: unit.clone(),
             project_root: project.to_string_lossy().into_owned(),
@@ -152,12 +123,8 @@ pub async fn run(args: PreparationArgs, owner: &mut Owner<Native>) -> Result<()>
             case_sensitive: Some(case_sensitive),
         })),
     };
-    budget.charge(1, 16, (request.encoded_len() as u64 + 128) * 16 + (4 << 20))?;
-    let seed = budget.usage();
-    request.seed = Some(analysis_budget::encode_usage(&seed));
     let data = request.encode_to_vec();
     let (notification, writer) = Notification::pair()?;
-    let mut handoff = BudgetHandoff::begin(&budget, &seed)?;
     owner
         .call(move |native| {
             native.prepare(data, writer.as_raw_fd())?;
@@ -184,16 +151,6 @@ pub async fn run(args: PreparationArgs, owner: &mut Owner<Native>) -> Result<()>
         result.runtime.as_ref() == Some(&runtime) && result.request_id == request.request_id,
         "TYPESCRIPT_PREPARATION_IDENTITY"
     );
-    let receipt = result
-        .receipt
-        .as_ref()
-        .context("TYPESCRIPT_PREPARATION_RECEIPT")?;
-    ensure!(
-        receipt.usage_known == Some(true),
-        "TYPESCRIPT_PREPARATION_USAGE_UNKNOWN"
-    );
-    handoff.complete(analysis_budget::decode_receipt(receipt, &grant)?)?;
-    drop(handoff);
     let archive = match result.outcome {
         Some(p::result::Outcome::Prepared(prepared)) => prepared
             .inventory
@@ -220,11 +177,6 @@ pub async fn run(args: PreparationArgs, owner: &mut Owner<Native>) -> Result<()>
             && path.canonicalize()?.starts_with(&scratch),
         "TYPESCRIPT_INVENTORY_FILE"
     );
-    budget.charge(
-        archive.count + 1,
-        archive.bytes + 1,
-        archive.bytes * 128 + 4096,
-    )?;
     let bytes = std::fs::read(&path)?;
     ensure!(
         bytes.len() as u64 == archive.bytes && codeana_model::hash(&bytes) == archive.sha256,
@@ -240,9 +192,9 @@ pub async fn run(args: PreparationArgs, owner: &mut Owner<Native>) -> Result<()>
         "TYPESCRIPT_INVENTORY_CONTEXT"
     );
     let inputs = inputs::from_inventory(inventory, compiler)?;
-    let mut encoded = MeteredJson {
+    let mut encoded = InventoryJson {
         bytes: Vec::new(),
-        budget: &budget,
+        deadline,
     };
     serde_json::to_writer_pretty(&mut encoded, &inputs)?;
     let bytes = encoded.bytes;
@@ -257,17 +209,18 @@ pub async fn run(args: PreparationArgs, owner: &mut Owner<Native>) -> Result<()>
     owner.shutdown().await?;
     println!(
         "{}",
-        serde_json::json!({"prepared":true,"output":output,"contexts":inputs.contexts.len(),"usage":budget.usage()})
+        serde_json::json!({"prepared":true,"output":output,"contexts":inputs.contexts.len()})
     );
     Ok(())
 }
 
-struct MeteredJson<'a> {
+struct InventoryJson {
     bytes: Vec<u8>,
-    budget: &'a AnalysisContext,
+    deadline: Option<Instant>,
 }
-impl std::io::Write for MeteredJson<'_> {
+impl std::io::Write for InventoryJson {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        analysis::remaining_ms(self.deadline).map_err(std::io::Error::other)?;
         let length = self
             .bytes
             .len()
@@ -276,9 +229,6 @@ impl std::io::Write for MeteredJson<'_> {
         if length > 32 << 20 {
             return Err(std::io::Error::other("TYPESCRIPT_INVENTORY_LIMIT"));
         }
-        self.budget
-            .charge(1, 0, bytes.len() as u64 * 2 + 128)
-            .map_err(std::io::Error::other)?;
         if self.bytes.capacity() < length {
             let capacity = self
                 .bytes
@@ -287,9 +237,6 @@ impl std::io::Write for MeteredJson<'_> {
                 .saturating_mul(2)
                 .max(length)
                 .min(32 << 20);
-            self.budget
-                .charge(1, 0, (capacity + self.bytes.capacity()) as u64)
-                .map_err(std::io::Error::other)?;
             self.bytes
                 .try_reserve_exact(capacity - self.bytes.len())
                 .map_err(std::io::Error::other)?;

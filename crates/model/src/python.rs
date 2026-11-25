@@ -241,7 +241,4 @@ pub struct AnalysisConfig {
     #[serde(default)]
     pub excluded: BTreeSet<(String, String)>,
     pub scratch: PathBuf,
-    pub result_bytes: u64,
-    pub fact_limit: u64,
-    pub scratch_bytes: u64,
 }

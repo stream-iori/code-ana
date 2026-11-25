@@ -1,17 +1,6 @@
 //! Resolve execution-only limits without requiring semantic input discovery.
 use super::*;
 
-/// Resolve once at the root index boundary, before worker discovery.
-pub fn analysis_limits(root: &Path, home: &Path) -> Result<codeana_model::AnalysisLimits> {
-    let user = load_user(home)?;
-    let project = execution_project(root)?;
-    Ok(project
-        .as_ref()
-        .map(|p| &p.resources.index.analysis)
-        .unwrap_or(&AnalysisResources::default())
-        .index_accounting(&user.resources.index.analysis)?
-        .1)
-}
 fn execution_project(root: &Path) -> Result<Option<ProjectConfig>> {
     let path = root.join(".code-ana/config.toml");
     let project = match std::fs::metadata(&path) {

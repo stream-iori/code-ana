@@ -109,22 +109,22 @@ func admitWire(data []byte, descriptor protoreflect.MessageDescriptor, depth uin
 	return nil
 }
 
-func DecodeRequest(data []byte) (*pb.Request, uint64, error) {
+func DecodeRequest(data []byte) (*pb.Request, error) {
 	if len(data) == 0 || len(data) > MaxRequestBytes {
-		return nil, 0, invalid("request byte limit")
+		return nil, invalid("request byte limit")
 	}
 	request := &pb.Request{}
 	remaining := uint64(MaxWireValues)
 	if err := admitWire(data, request.ProtoReflect().Descriptor(), 1, &remaining); err != nil {
-		return nil, 0, err
+		return nil, err
 	}
 	if err := (proto.UnmarshalOptions{RecursionLimit: 64}).Unmarshal(data, request); err != nil {
-		return nil, 0, invalid("invalid request protobuf")
+		return nil, invalid("invalid request protobuf")
 	}
 	if request.Version != RequestVersion || request.RequestId == "" || len(request.RequestId) > 256 ||
-		request.DeadlineMs == nil || request.Operation == nil || request.Grant == nil || request.Seed == nil ||
+		request.DeadlineMs == nil || request.Operation == nil ||
 		!proto.Equal(request.ExpectedRuntime, RuntimeIdentity()) {
-		return nil, 0, invalid("request version, identity, operation and budget must be explicit")
+		return nil, invalid("request version, identity, operation and deadline must be explicit")
 	}
-	return request, MaxWireValues - remaining, nil
+	return request, nil
 }

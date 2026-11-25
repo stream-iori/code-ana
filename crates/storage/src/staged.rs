@@ -107,7 +107,7 @@ impl Store {
         task: &str,
         fence: &PublicationFence,
     ) -> Result<Revision> {
-        self.publish_staged_named(candidate, task, fence, None, None)
+        self.publish_staged_named(candidate, task, fence, None, None, None)
     }
 
     pub fn publish_staged_named(
@@ -117,13 +117,14 @@ impl Store {
         fence: &PublicationFence,
         snapshot: Option<NamedSnapshot>,
         source: Option<IndexSource>,
+        installed: Option<&crate::blobs::InstalledBlobs>,
     ) -> Result<Revision> {
         let id = candidate.revision.id.clone();
         let worktree = snapshot
             .is_none()
             .then(|| candidate.revision.target.clone());
         let result = diagnostics::defer_phases(|| {
-            self.publish_measured(candidate, task, fence, snapshot, source)
+            self.publish_measured(candidate, task, fence, snapshot, source, installed)
         });
         if result.is_err()
             && self.home.join("revisions").join(&id).is_dir()
@@ -173,6 +174,7 @@ impl Store {
         fence: &PublicationFence,
         snapshot: Option<NamedSnapshot>,
         source: Option<IndexSource>,
+        installed: Option<&crate::blobs::InstalledBlobs>,
     ) -> Result<Revision> {
         fence.check()?;
         let revision = &candidate.revision;
@@ -186,12 +188,19 @@ impl Store {
         );
         use codeana_contracts::performance::{Metric, measure};
         measure(Metric::PublishBlobCheck, 0, false, || -> Result<()> {
-            for source in &revision.manifest.files {
+            let hashes = revision
+                .manifest
+                .files
+                .iter()
+                .map(|file| file.hash.as_str())
+                .collect::<BTreeSet<_>>();
+            for hash in hashes {
                 fence.check()?;
-                ensure!(
-                    hash_file(&self.home.join("blobs").join(&source.hash))? == source.hash,
-                    DomainError::new(ErrorCode::CorruptBlob, "")
-                );
+                let valid = match installed {
+                    Some(blobs) => blobs.contains(self, hash),
+                    None => hash_file(&self.home.join("blobs").join(hash))? == hash,
+                };
+                ensure!(valid, DomainError::new(ErrorCode::CorruptBlob, ""));
             }
             Ok(())
         })?;

@@ -44,13 +44,13 @@ func readFactRows(t *testing.T, root string, archive *pb.Archive) []*pb.Fact {
 	return rows
 }
 func TestFactArchiveContainsDeclarationsAndExactCrossTagCallEndpoints(t *testing.T) {
-	program, meter := semanticFixture(t, map[string]string{"a.ts": "export function greet(value: number) { return value + 1; }", "b.js": "import {greet} from './a'; greet(1); greet(2);"}, nil)
+	program, execution := semanticFixture(t, map[string]string{"a.ts": "export function greet(value: number) { return value + 1; }", "b.js": "import {greet} from './a'; greet(1); greet(2);"}, nil)
 	facts, err := program.Semantics(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
 	root := t.TempDir()
-	writer, err := NewArchive(root, &pb.OutputLimits{ArchiveBytes: 1 << 20, Rows: 1000, ScratchBytes: 1 << 20}, meter)
+	writer, err := NewArchive(root, execution)
 	if err != nil {
 		t.Fatal(err)
 	}

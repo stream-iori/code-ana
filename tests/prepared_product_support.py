@@ -30,11 +30,9 @@ class PreparedHarness(ProductHarness):
         subprocess.run(['git', 'init', '--quiet'], cwd=self.project, check=True)
         (self.project/'.code-ana').mkdir()
         self.home.mkdir(mode=0o700)
-        (self.home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_memory_bytes=3221225472\nmax_total_worker_memory_bytes=6442450944\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(JDK))+'\n')
+        (self.home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(JDK))+'\n')
         self.config = '''schema_version=1
 kind="project"
-[resources.index]
-worker_memory_bytes=3221225472
 [languages.python]
 enabled=true
 [inputs]

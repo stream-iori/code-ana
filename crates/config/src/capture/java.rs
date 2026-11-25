@@ -2,7 +2,7 @@
 use super::*;
 pub(super) fn capture_java_metadata(
     policy: &CaptureSelection<'_>,
-    accumulator: &mut CaptureAccumulator,
+    manifest: &mut CaptureManifest,
 ) -> Result<()> {
     let root = policy.root;
     let effective = policy.effective;
@@ -13,14 +13,6 @@ pub(super) fn capture_java_metadata(
     let files_only = policy.files_only;
     let started = policy.started;
     let deadline = policy.deadline;
-    let CaptureAccumulator {
-        manifest,
-        blobs,
-        total,
-        scanned,
-        spool,
-        ..
-    } = accumulator;
     if !files_only && let Some(inputs) = &effective.java_inputs() {
         let metadata_path = c
             .languages
@@ -31,25 +23,21 @@ pub(super) fn capture_java_metadata(
                 codeana_model::ErrorCode::JavaMetadataPath,
                 "",
             ))?;
-        let metadata = policy
+        let identity = policy
             .reader
             .borrow_mut()
-            .read(&root.join(metadata_path), 32 * 1024 * 1024)?;
-        let reparsed: JavaInputs = serde_json::from_slice(&metadata)?;
+            .file_identity(&root.join(metadata_path), 32 << 20)?;
         ensure!(
-            digest(&reparsed) == digest(inputs),
+            effective.java_manifest_sha256() == Some(identity.0.as_str()),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::JavaMetadataChangedDuringCapture,
                 ""
             )
         );
-        add_captured(
+        register_captured(
             manifest,
-            blobs,
-            total,
-            spool,
             metadata_path.into(),
-            metadata,
+            identity,
             (
                 String::new(),
                 "PREPARATION".into(),
@@ -62,21 +50,18 @@ pub(super) fn capture_java_metadata(
                 !excludes.is_match(path),
                 codeana_model::DomainError::new(codeana_model::ErrorCode::JavaControlExcluded, "")
             );
-            let bytes = policy
+            let identity = policy
                 .reader
                 .borrow_mut()
-                .read(&root.join(path), MAX_FRAME)?;
+                .file_identity(&root.join(path), MAX_FRAME)?;
             ensure!(
-                hash(&bytes) == *expected,
+                identity.0 == *expected,
                 codeana_model::DomainError::new(codeana_model::ErrorCode::JavaMetadataStale, "")
             );
-            add_captured(
+            register_captured(
                 manifest,
-                blobs,
-                total,
-                spool,
                 path.clone(),
-                bytes,
+                identity,
                 (
                     String::new(),
                     "CONTROL".into(),
@@ -98,6 +83,8 @@ pub(super) fn capture_java_metadata(
                 DomainError::new(ErrorCode::JavaMetadataStale, path)
             );
         }
+        let mut verified_paths = BTreeMap::<PathBuf, &str>::new();
+        let mut registered_artifacts = BTreeSet::new();
         for m in &inputs.modules {
             ensure!(
                 started.elapsed() < deadline,
@@ -140,24 +127,21 @@ pub(super) fn capture_java_metadata(
                             ""
                         )
                     );
-                    let bytes = policy
+                    let identity = policy
                         .reader
                         .borrow_mut()
-                        .read(&root.join(proof), MAX_FRAME)?;
+                        .file_identity(&root.join(proof), MAX_FRAME)?;
                     ensure!(
-                        hash(&bytes) == *expected,
+                        identity.0 == *expected,
                         codeana_model::DomainError::new(
                             codeana_model::ErrorCode::GeneratedInputStale,
                             ""
                         )
                     );
-                    add_captured(
+                    register_captured(
                         manifest,
-                        blobs,
-                        total,
-                        spool,
                         proof.clone(),
-                        bytes,
+                        identity,
                         (
                             String::new(),
                             "CONTROL".into(),
@@ -184,38 +168,15 @@ pub(super) fn capture_java_metadata(
                         ""
                     )
                 );
-                for entry in walkdir::WalkDir::new(&dir).follow_links(false) {
-                    let entry = entry?;
-                    if entry.file_type().is_dir() {
-                        policy.reader.borrow_mut().directory(entry.path())?;
-                    }
+                walk_captured(policy.reader, &dir, &|_| false, &mut |entry, kind| {
                     ensure!(
-                        started.elapsed() < deadline,
-                        codeana_model::DomainError::new(
-                            codeana_model::ErrorCode::CaptureTimeout,
-                            ""
-                        )
-                    );
-                    if entry.file_type().is_dir() {
-                        continue;
-                    }
-                    ensure!(
-                        entry.file_type().is_file(),
+                        kind == "file",
                         codeana_model::DomainError::new(
                             codeana_model::ErrorCode::JavaInputSymlink,
                             ""
                         )
                     );
-                    *scanned += 1;
-                    ensure!(
-                        *scanned <= 100000,
-                        codeana_model::DomainError::new(
-                            codeana_model::ErrorCode::ScanEntryBudget,
-                            ""
-                        )
-                    );
                     let path = entry
-                        .path()
                         .strip_prefix(root)?
                         .to_str()
                         .context(codeana_model::DomainError::new(
@@ -229,10 +190,10 @@ pub(super) fn capture_java_metadata(
                         || (!config.scan.include.is_empty() && !module_include.is_match(&path))
                         || module_exclude.is_match(&path)
                     {
-                        continue;
+                        return Ok(());
                     }
                     if is_source && !path.ends_with(".java") {
-                        continue;
+                        return Ok(());
                     }
                     let ownership = if is_source {
                         let owner = source_ownership(&c.modules, &path)?.unwrap_or((
@@ -252,16 +213,13 @@ pub(super) fn capture_java_metadata(
                     } else {
                         (m.id.clone(), r.scope.clone(), String::new(), m.id.clone())
                     };
-                    add_captured(
+                    register_captured(
                         manifest,
-                        blobs,
-                        total,
-                        spool,
                         path,
-                        policy.reader.borrow_mut().read(entry.path(), MAX_FRAME)?,
+                        policy.reader.borrow_mut().file_identity(entry, MAX_FRAME)?,
                         ownership,
-                    )?;
-                }
+                    )
+                })?;
             }
             if config.analysis.classpath.as_deref() == Some("none") {
                 continue;
@@ -276,36 +234,44 @@ pub(super) fn capture_java_metadata(
                 } else {
                     root.join(&artifact.path)
                 };
-                // Large dependency archives are captured through a bounded file spool;
-                // their size is independent of the IPC frame and semantic-result budgets.
-                let captured_path = format!(".code-ana/inputs/{}.jar", artifact.sha256);
-                policy.reader.borrow_mut().allow_file(&path)?;
-                let (blob, h, size) = policy
-                    .reader
-                    .borrow_mut()
-                    .file(&path, MAX_ARTIFACT_BYTES)
-                    .context("BUILD_INPUT_REQUIRED: dependency artifact")?;
+                let expected = artifact.sha256.as_str();
+                let path = match verified_paths.entry(path) {
+                    std::collections::btree_map::Entry::Occupied(previous) => {
+                        ensure!(
+                            *previous.get() == expected,
+                            DomainError::new(
+                                ErrorCode::JavaArtifactStale,
+                                "conflicting digests for dependency path"
+                            )
+                        );
+                        continue;
+                    }
+                    std::collections::btree_map::Entry::Vacant(path) => path,
+                };
+                let (hash, size) = {
+                    let mut reader = policy.reader.borrow_mut();
+                    reader.allow_file(path.key())?;
+                    reader
+                        .file_identity(path.key(), MAX_ARTIFACT_BYTES)
+                        .context("BUILD_INPUT_REQUIRED: dependency artifact")?
+                };
                 ensure!(
-                    h == artifact.sha256,
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::JavaArtifactStale,
-                        ""
-                    )
+                    hash == expected,
+                    DomainError::new(ErrorCode::JavaArtifactStale, "")
                 );
-                registry::retain_blob(blobs, total, h.clone(), blob, size)?;
-                registry::register(
-                    manifest,
-                    SourceUnit {
+                path.insert(expected);
+                if registered_artifacts.insert(expected) {
+                    manifest.register(SourceUnit {
                         auxiliary: false,
-                        path: captured_path,
-                        hash: h.clone(),
+                        path: format!(".code-ana/inputs/{hash}.jar"),
+                        hash,
                         size: size as u64,
                         module: String::new(),
                         world: "files".into(),
                         scope: "DEPENDENCY".into(),
                         language: String::new(),
-                    },
-                )?;
+                    })?;
+                }
             }
         }
     }

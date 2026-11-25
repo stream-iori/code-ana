@@ -61,8 +61,6 @@ class Java17(JavaProductHarness):
         self.assertEqual(unchanged['publication'], 'unchanged')
         self.assertEqual(unchanged['revision'], revision)
         self.assertEqual(self.cli('calls', method[0]['id'])[0], calls)
-        resources = self.cli('report', unchanged['report'])[0][0]['analysis_resources']
-        self.assertIn('reused', json.dumps(resources))
         self.cli('snapshot', 'before', '--kind', 'analysis', timeout=180)
         self.source.write_text(self.source.read_text().replace('方法内注释', '修改后注释'))
         _, delta = self.cli('index', timeout=180)

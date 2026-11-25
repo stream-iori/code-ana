@@ -2,7 +2,7 @@
 
 > CLI 对齐 2026-11-09。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
 
-FILES 快照现在允许无语言配置，并保存本次 EffectiveConfig/捕获策略；`search-text` 可独立搜索工作区 `text_only`，不改变已存历史。Git 树与 blob 流式读取，按项目子目录限定范围。暂存按 `resources.index.host_scratch_bytes` 计量，最终输入按捕获配额计量。files/declarations/relations/impact diff 已接入，冻结结果与双端引用保护保持；不做重命名推断，完整语义对应仍受 producer 证据限制。
+FILES 快照允许无语言配置，并保存本次 EffectiveConfig 和捕获策略。`search-text` 可独立搜索工作区 `text_only`。Git 树与 blob 流式读取，按项目子目录限定范围。files、declarations、relations 和 impact diff 使用冻结结果和双端引用。语义对应范围以 producer 证据为准。
 
 **历史由冻结输入和不可变结果决定，续页不能重新比较当前工作区。**
 

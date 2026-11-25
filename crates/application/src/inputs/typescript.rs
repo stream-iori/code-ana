@@ -179,11 +179,6 @@ pub(super) fn prepare(
     );
     let (discovery, languages) = codeana_config::typescript_inputs::configuration(config)?
         .context("TYPESCRIPT_CONFIGURATION_REQUIRED")?;
-    let limits = config
-        .resources
-        .index
-        .analysis
-        .resolve(&Default::default())?;
     let scratch = tempfile::Builder::new()
         .prefix("codeana-ts-prepare-")
         .tempdir()?;
@@ -210,15 +205,7 @@ pub(super) fn prepare(
         .arg("--allowed-root")
         .arg(project)
         .arg("--prepare-deadline-ms")
-        .arg((entry.typescript.timeout * 1000).to_string())
-        .arg("--max-work")
-        .arg(limits.max_work.to_string())
-        .arg("--max-nodes")
-        .arg(limits.max_nodes.to_string())
-        .arg("--max-payload-bytes")
-        .arg(limits.max_payload_bytes.to_string())
-        .arg("--max-depth")
-        .arg(limits.max_depth.to_string());
+        .arg((entry.typescript.timeout * 1000).to_string());
     for language in &languages {
         command.arg("--publish-language").arg(language.as_str());
     }

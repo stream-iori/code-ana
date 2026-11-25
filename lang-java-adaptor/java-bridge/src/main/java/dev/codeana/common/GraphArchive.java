@@ -27,6 +27,10 @@ public final class GraphArchive implements AutoCloseable {
     private long count, bytes = 4;
     private boolean sealed;
 
+    public GraphArchive(Path path, com.anatomist.core.AnalysisContext analysis) throws IOException {
+        this(path, Long.MAX_VALUE, Long.MAX_VALUE, analysis);
+    }
+
     public GraphArchive(Path path, long maxBytes, long maxRows) throws IOException { this(path, maxBytes, maxRows, null); }
     public GraphArchive(Path path, long maxBytes, long maxRows, com.anatomist.core.AnalysisContext analysis) throws IOException {
         this.analysis = analysis;

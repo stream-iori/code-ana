@@ -1,7 +1,6 @@
 //! Python indexing consumes an explicit, hashed inventory. No interpreter runs.
 use super::*;
 use codeana_model::python::{InputRoot, Inputs};
-use std::sync::Arc;
 
 pub fn source_path(root: &InputRoot, relative: &str) -> String {
     if root.publish {
@@ -49,10 +48,7 @@ pub(crate) fn discover_using(
 pub(super) fn capture(
     project: &Path,
     effective: &ResolvedContext,
-    manifest: &mut Manifest,
-    blobs: &mut BTreeMap<String, CapturedBlob>,
-    total: &mut usize,
-    spool: &Arc<tempfile::TempDir>,
+    manifest: &mut CaptureManifest,
     reader: &std::cell::RefCell<capture::CaptureReader>,
 ) -> Result<()> {
     let Some(inputs) = &effective.python_inputs() else {
@@ -96,13 +92,13 @@ pub(super) fn capture(
         "PYTHON_MANIFEST_CHANGED"
     );
     if !reader.borrow().private_preparation() {
-        add_captured(
+        let identity = reader
+            .borrow_mut()
+            .file_identity(&inputs::checked_path(project, inventory)?, 32 << 20)?;
+        register_captured(
             manifest,
-            blobs,
-            total,
-            spool,
             inventory.clone(),
-            bytes,
+            identity,
             (
                 String::new(),
                 "PREPARATION".into(),
@@ -127,18 +123,15 @@ pub(super) fn capture(
             path.canonicalize()?.starts_with(project),
             "PYTHON_CONTROL_ESCAPE"
         );
-        let bytes = reader.borrow_mut().read(&path, 8 << 20)?;
+        let identity = reader.borrow_mut().file_identity(&path, 8 << 20)?;
         ensure!(
-            bytes.len() as u64 == control.bytes && hash(&bytes) == control.sha256,
+            identity.1 as u64 == control.bytes && identity.0 == control.sha256,
             PreparationRequired::at("PYTHON_CONTROL_STALE", &path)
         );
-        add_captured(
+        register_captured(
             manifest,
-            blobs,
-            total,
-            spool,
             control.path.clone(),
-            bytes,
+            identity,
             (
                 String::new(),
                 "CONTROL".into(),
@@ -149,9 +142,8 @@ pub(super) fn capture(
         // A text/resource scan may have captured the same unowned file first.
         // Preserve its bytes and identity while recording its control role.
         for unit in manifest
-            .files
-            .iter_mut()
-            .filter(|u| u.path == control.path && u.module.is_empty() && u.language.is_empty())
+            .files_at_mut(&control.path)
+            .filter(|u| u.module.is_empty() && u.language.is_empty())
         {
             unit.scope = "CONTROL".into();
         }
@@ -177,9 +169,9 @@ pub(super) fn capture(
                 live.canonicalize()?.starts_with(&directory),
                 "PYTHON_SOURCE_ESCAPE"
             );
-            let bytes = reader.borrow_mut().read(&live, MAX_FRAME)?;
+            let (digest, size) = reader.borrow_mut().file_identity(&live, MAX_FRAME)?;
             ensure!(
-                bytes.len() as u64 == file.bytes && hash(&bytes) == file.sha256,
+                size as u64 == file.bytes && digest == file.sha256,
                 PreparationRequired::at("PYTHON_INPUTS_STALE", &live)
             );
             let source = source_path(input_root, &file.path);
@@ -198,7 +190,6 @@ pub(super) fn capture(
                             && !exclude.is_match(&source)
                             && !text_only.is_match(&source)
                     });
-            capture::registry::store(blobs, total, spool, &bytes)?;
             for context in inputs
                 .contexts
                 .iter()
@@ -227,7 +218,7 @@ pub(super) fn capture(
                             })
                         || file.path.ends_with("py.typed"),
                 };
-                capture::registry::register(manifest, unit)?;
+                manifest.register(unit)?;
             }
         }
     }

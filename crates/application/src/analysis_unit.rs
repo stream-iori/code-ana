@@ -159,8 +159,8 @@ impl RunningUnit {
         &mut self,
         service: &crate::worker_service::WorkerService,
         cancel: &CancellationToken,
-        memory: u64,
-        analysis: Option<crate::worker::AnalysisBinding>,
+
+        deadline: Option<std::time::Instant>,
         previous: &[codeana_model::SourceUnit],
         baseline: &str,
     ) -> Result<()> {
@@ -168,29 +168,15 @@ impl RunningUnit {
             matches!(self.session, Session::Prepared),
             "ANALYSIS_UNIT_ALREADY_STARTED"
         );
-        ensure!(
-            analysis
-                .as_ref()
-                .is_none_or(|binding| binding.language == self.backend()),
-            "ANALYSIS_UNIT_BACKEND_GRANT_MISMATCH"
-        );
-        let granted_unit = analysis
-            .as_ref()
-            .filter(|b| !b.instance.is_empty())
-            .map(|b| b.instance.as_str())
-            .unwrap_or(self.input.backend().as_str());
-        ensure!(
-            granted_unit == self.unit.as_str(),
-            "ANALYSIS_UNIT_GRANT_MISMATCH"
-        );
         let started = service
             .launch(crate::worker_service::UnitLaunch {
                 capture: &self.capture,
                 manifest: &self.manifest,
                 input: &self.input,
                 cancel,
-                memory,
-                analysis,
+
+                unit: &self.unit,
+                deadline,
                 previous,
                 baseline,
             })
@@ -282,12 +268,10 @@ impl RunningUnits {
 
 /// A frozen unit preparation request; each backend retains its scratch allocation policy.
 pub(super) struct Preparation<'a> {
-    pub instance: &'a str,
     pub language: codeana_model::AnalysisBackend,
     pub capture: &'a codeana_config::Capture,
     pub directory: &'a std::path::Path,
     pub scratch_guard: std::sync::Arc<tempfile::TempDir>,
-    pub python_mode: crate::python_inputs::InputMode,
 }
 
 #[cfg(test)]
@@ -300,9 +284,8 @@ mod tests {
         )
     }
 
-    #[tokio::test]
-    async fn an_unstarted_or_failed_unit_cannot_stream_and_retains_its_frozen_inputs() -> Result<()>
-    {
+    #[test]
+    fn an_unstarted_unit_cannot_stream_and_retains_its_frozen_inputs() -> Result<()> {
         let (project, task) = crate::python_inputs::tests::capture();
         let capture = task.backend_capture(AnalysisBackend::Python)?;
         let manifest = capture.manifest.clone();
@@ -311,18 +294,6 @@ mod tests {
         drop(project);
         assert!(unit.worker().is_err());
         assert!(unit.stream().is_err());
-        let service = crate::worker_service::WorkerService::new(
-            std::env::temp_dir(),
-            None,
-            Default::default(),
-            64 << 20,
-        );
-        let error = unit
-            .start(&service, &CancellationToken::new(), 64 << 20, None, &[], "")
-            .await
-            .unwrap_err();
-        assert!(error.to_string().contains("ANALYSIS_GRANT_REQUIRED"));
-        assert!(unit.worker().is_err());
         let source = unit
             .capture
             .manifest
@@ -336,59 +307,6 @@ mod tests {
         );
         Ok(())
     }
-    #[tokio::test]
-    async fn a_foreign_backend_binding_is_rejected_before_issuing_its_grant() -> Result<()> {
-        use codeana_model::{AnalysisCoordinator, AnalysisLimits, AnalysisUsage};
-        let (_project, task) = crate::python_inputs::tests::capture();
-        let capture = task.backend_capture(AnalysisBackend::Python)?;
-        let manifest = capture.manifest.clone();
-        let mut unit = RunningUnit::prepared(descriptor(), capture, manifest)?;
-        let mut coordinator = AnalysisCoordinator::new(
-            "task",
-            AnalysisLimits::default(),
-            AnalysisUsage::default(),
-            &[AnalysisBackend::Rust],
-            None,
-        )?;
-        coordinator.configure_instances(AnalysisBackend::Rust, &["python".into()])?;
-        let coordinator = std::sync::Arc::new(std::sync::Mutex::new(coordinator));
-        let service = crate::worker_service::WorkerService::new(
-            std::env::temp_dir(),
-            None,
-            Default::default(),
-            64 << 20,
-        );
-        let error = unit
-            .start(
-                &service,
-                &CancellationToken::new(),
-                64 << 20,
-                Some(crate::worker::AnalysisBinding {
-                    coordinator: coordinator.clone(),
-                    language: AnalysisBackend::Rust,
-                    instance: "python".into(),
-                }),
-                &[],
-                "",
-            )
-            .await
-            .unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("ANALYSIS_UNIT_BACKEND_GRANT_MISMATCH")
-        );
-        assert!(unit.worker().is_err());
-        assert!(
-            coordinator
-                .lock()
-                .unwrap()
-                .issue_instance(AnalysisBackend::Rust, "python")
-                .is_ok()
-        );
-        Ok(())
-    }
-
     #[test]
     fn runtime_ownership_rejects_a_task_capture_or_foreign_manifest() -> Result<()> {
         let (_project, task) = crate::python_inputs::tests::capture();

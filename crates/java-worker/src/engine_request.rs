@@ -16,10 +16,6 @@ pub enum EngineDependencyMode {
 #[serde(default)]
 pub struct EngineRequest {
     pub version: u32,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub analysis_grant: Option<codeana_model::AnalysisGrant>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub analysis_usage: Option<codeana_model::AnalysisUsage>,
     pub deadline_ms: u64,
     pub compact_inputs: bool,
     pub input_table: Vec<w::JavaSource>,
@@ -37,8 +33,6 @@ pub struct EngineRequest {
     pub cache_root: Option<PathBuf>,
     pub signature_cache: bool,
     pub signature_pin_bytes: u64,
-    pub result_bytes: u64,
-    pub fact_limit: u64,
     pub compiler_heap_bytes: u64,
     pub compiler_timeout_seconds: u32,
     pub dependency_mode: EngineDependencyMode,
@@ -66,9 +60,6 @@ pub struct EngineContext {
     pub spring: bool,
     pub spring_xml: bool,
     pub sofa: bool,
-    pub model_decode_bytes: u64,
-    pub model_archive_bytes: u64,
-    pub model_record_limit: u32,
     pub resources: Vec<EngineResource>,
     pub source_indices: Vec<u32>,
     pub publish_indices: Vec<u32>,
@@ -96,17 +87,9 @@ impl EngineRequest {
         config: &w::JavaConfig,
         analyze: &w::Analyze,
         cache_root: Option<PathBuf>,
-        budget: &codeana_model::AnalysisContext,
     ) -> Result<Self> {
-        anyhow::ensure!(analyze.analysis_grant.is_some(), "ANALYSIS_GRANT_REQUIRED");
-        let limits = codeana_contracts::java::output_limits(config)?;
         Ok(Self {
             version: codeana_model::JAVA_ANALYSIS_VERSION,
-            analysis_grant: Some(codeana_contracts::analysis_budget::required_grant(
-                analyze.analysis_grant.as_ref(),
-                codeana_model::AnalysisBackend::Java,
-            )?),
-            analysis_usage: None,
             deadline_ms: analyze.deadline_ms.context("ANALYSIS_DEADLINE_REQUIRED")?,
             compact_inputs: config.compact_inputs,
             input_table: config.input_table.clone(),
@@ -126,10 +109,7 @@ impl EngineRequest {
             baseline_summary: if analyze.baseline_summary_json.is_empty() {
                 BaselineInput::default()
             } else {
-                codeana_contracts::json_budget::decode_with_budget(
-                    &analyze.baseline_summary_json,
-                    budget,
-                )?
+                serde_json::from_slice(&analyze.baseline_summary_json)?
             },
             profile: analyze.profile.clone(),
             signature_cache: cache_root.is_some(),
@@ -139,8 +119,6 @@ impl EngineRequest {
                 256_u64 << 20
             },
             cache_root,
-            result_bytes: limits.bytes,
-            fact_limit: limits.facts,
             compiler_heap_bytes: config.compiler_heap_bytes,
             compiler_timeout_seconds: if config.compiler_timeout_seconds == 0 {
                 120
@@ -240,21 +218,6 @@ impl TryFrom<&w::JavaContext> for EngineContext {
             spring: c.spring,
             spring_xml: c.spring_xml,
             sofa: c.sofa,
-            model_decode_bytes: if c.model_decode_bytes == 0 {
-                512 * 1024 * 1024
-            } else {
-                c.model_decode_bytes
-            },
-            model_archive_bytes: if c.model_archive_bytes == 0 {
-                64 * 1024 * 1024
-            } else {
-                c.model_archive_bytes
-            },
-            model_record_limit: if c.model_record_limit == 0 {
-                100000
-            } else {
-                c.model_record_limit
-            },
             resources: c
                 .resources
                 .iter()
@@ -268,27 +231,5 @@ impl TryFrom<&w::JavaContext> for EngineContext {
             classpath_indices: c.classpath_indices.clone(),
             resource_indices: c.resource_indices.clone(),
         })
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct EngineAnalysisReceipt {
-    pub grant_id: String,
-    pub usage: codeana_model::AnalysisUsage,
-    pub phase: String,
-}
-impl EngineAnalysisReceipt {
-    pub fn reconcile(
-        &self,
-        grant: &codeana_model::AnalysisGrant,
-        handoff: &mut codeana_worker_runtime::ffi::BudgetHandoff,
-    ) -> Result<()> {
-        anyhow::ensure!(
-            self.grant_id == grant.id && codeana_model::valid_analysis_phase(&self.phase),
-            DomainError::analysis(codeana_model::AnalysisFailure::InvalidUsage)
-        );
-        handoff.complete(self.usage.clone())?;
-        Ok(())
     }
 }

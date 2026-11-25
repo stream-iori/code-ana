@@ -1,6 +1,6 @@
 //! Unit-owned compiler observations, separate from regenerable dependency indexes.
 use super::*;
-use codeana_model::{DomainError, ErrorCode, GraphStagingContext, Revision};
+use codeana_model::{DomainError, ErrorCode, Revision};
 
 pub(crate) fn initialize_stage(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE stage_unit_modes(unit_pk INTEGER PRIMARY KEY,mode TEXT NOT NULL);
@@ -9,20 +9,8 @@ pub(crate) fn initialize_stage(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn setup(
-    db: &Connection,
-    revision: &Revision,
-    context: Option<&GraphStagingContext>,
-) -> Result<()> {
+pub(crate) fn setup(db: &Connection, revision: &Revision) -> Result<()> {
     for source in &revision.manifest.files {
-        if let Some(host) = context.and_then(GraphStagingContext::common_host) {
-            host.charge(
-                1,
-                0,
-                256 + 2 * (source.path.len() + source.world.len()) as u64,
-            )
-            .map_err(DomainError::analysis)?;
-        }
         db.execute(
             "INSERT INTO stage_manifest VALUES(?,?)",
             params![source.path, source.world],
@@ -62,12 +50,7 @@ pub(crate) fn fresh_input(
     path: &str,
     world: &str,
     table: Table,
-    budget: Option<&codeana_model::AnalysisContext>,
 ) -> Result<()> {
-    if let Some(host) = budget {
-        host.charge(1, 0, 256 + 2 * (path.len() + world.len()) as u64)
-            .map_err(DomainError::analysis)?;
-    }
     if db.execute(
         "INSERT OR IGNORE INTO stage_aux_fresh VALUES(?,?,?,?)",
         params![unit, path, world, table as i32],

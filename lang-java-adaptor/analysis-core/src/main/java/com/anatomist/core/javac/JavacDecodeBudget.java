@@ -63,6 +63,11 @@ final class JavacDecodeBudget {
         remaining = maximum;
     }
 
+    private String failureMessage(long bytes) {
+        return "JAVAC_DECODE_BUDGET_EXCEEDED: file=" + path + " section=" + section
+                + " used=" + (maximum - remaining) + " requested=" + bytes + " limit=" + maximum;
+    }
+
     static final class Input extends DataInputStream {
         private final JavacDecodeBudget budget;
 
@@ -91,11 +96,19 @@ final class JavacDecodeBudget {
         if (bytes < 0) throw new IOException("invalid javac allocation size");
         if (input instanceof Input bounded) {
             var budget=bounded.budget;
-            String reason="JAVAC_DECODE_BUDGET_EXCEEDED: file="+budget.path+" section="+budget.section+" used="+(budget.maximum-budget.remaining)+" requested="+bytes+" limit="+budget.maximum;
-            if(budget.analysis!=null) {
-                try { budget.analysis.charge(work,nodes,bytes); }
-                catch(com.anatomist.core.HardResourceLimit denied) { throw new com.anatomist.core.HardResourceLimit(reason,denied); }
-            } else if(bytes>budget.remaining) throw new IOException(reason);
+            if (budget.analysis != null && !budget.analysis.isMetered()) {
+                budget.analysis.check();
+                return;
+            }
+            if (budget.analysis != null) {
+                try {
+                    budget.analysis.charge(work, nodes, bytes);
+                } catch (com.anatomist.core.HardResourceLimit denied) {
+                    throw new com.anatomist.core.HardResourceLimit(budget.failureMessage(bytes), denied);
+                }
+            } else if (bytes > budget.remaining) {
+                throw new IOException(budget.failureMessage(bytes));
+            }
             budget.remaining-=bytes;
             budget.used[budget.section.ordinal()]+=bytes;
         }

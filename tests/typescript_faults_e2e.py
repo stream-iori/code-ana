@@ -30,7 +30,7 @@ class TypeScriptFaults(TypeScriptHarness):
         self.stop()
 
     @contextlib.contextmanager
-    def inject(self,mode,memory=None,scratch=None):
+    def inject(self,mode):
         destination=self.root/('fault-'+mode)
         proof=fault_sdk(self.sdk,destination,self.home,mode)
         native=json.loads(json.dumps(self.native))
@@ -41,10 +41,6 @@ class TypeScriptFaults(TypeScriptHarness):
         for language in ('javascript','typescript'):
             self.config+=f'[languages.{language}]\nenabled=true\n[languages.{language}.discovery]\ninputs_manifest=".code-ana/fault-inputs.json"\n'
         self.config+='[[modules]]\nid="app"\nlanguage="typescript"\nroot="nested"\n'
-        if memory is not None:
-            self.config+='[resources.index]\nworker_memory_bytes='+str(memory)+'\n'
-        if scratch is not None:
-            self.config+='[resources.index]\ntypescript_result_bytes=65536\ntypescript_scratch_bytes='+str(scratch)+'\n'
         self.write_config()
         with patch.dict(os.environ,CODEANA_TYPESCRIPT_SDK=str(destination)):
             try:
@@ -58,15 +54,6 @@ class TypeScriptFaults(TypeScriptHarness):
         self.assertEqual(canonical_graph(self,self.old),self.old_graph)
         self.assertFalse(list(self.home.glob('analysis-index-*')),'task scratch leaked')
 
-    def unknown(self,result):
-        resources=self.cli('report',result['report'])[0][0]['analysis_resources']
-        self.assertEqual(resources['mode'],'meter_only')
-        account=resources['coordinator']
-        self.assertFalse(account['complete'])
-        workers=[w for slot in account['languages'] for w in slot['workers']]
-        self.assertEqual(len(workers),1)
-        self.assertEqual(workers[0]['state'],'unknown')
-        self.assertGreater(workers[0]['usage']['work'],0)
 
     def barrier(self,sdk):
         deadline=time.monotonic()+15
@@ -85,15 +72,14 @@ class TypeScriptFaults(TypeScriptHarness):
             time.sleep(.02)
         self.fail('owned native worker leaked: '+str(pid))
 
-    def test_native_sigsegv_and_fatal_exit_preserve_head_and_unknown_watermark(self):
+    def test_native_sigsegv_and_fatal_exit_preserve_head_(self):
         for mode in ('crash','fatal'):
             with self.subTest(mode=mode),self.inject(mode) as sdk:
                 _,failed=self.index('--full',code=1)
                 self.reaped(self.barrier(sdk))
-                self.unknown(failed)
                 self.retained()
 
-    def test_ack_failure_keeps_the_already_committed_revision_and_complete_usage(self):
+    def test_ack_failure_keeps_the_already_committed_revision_(self):
         with self.inject('ack') as sdk:
             records,published=self.index('--full')
             self.assertEqual(published['publication'],'published')
@@ -101,12 +87,10 @@ class TypeScriptFaults(TypeScriptHarness):
             self.assertTrue(any(record.get('ack_warning') for record in records),records)
             self.reaped(self.barrier(sdk))
             self.assertEqual(self.cli('overview')[1]['revision'],published['revision'])
-            account=self.cli('report',published['report'])[0][0]['analysis_resources']['coordinator']
-            self.assertTrue(all(w['state']=='complete' for s in account['languages'] for w in s['workers']))
             self.assert_reclaimed(self.old)
             self.assertTrue(self.cli('search-code','greet')[0])
 
-    def test_real_go_cancellation_reports_terminal_receipt_or_watermark(self):
+    def test_real_go_cancellation_keeps_the_published_head(self):
         self.a.write_text(self.a.read_text()+''.join(f'export function work_{i}() {{ return {i}; }}\n' for i in range(5000)))
         context=self.native['contexts'][0]
         world=next(f['world'] for f in context['files'] if f['role']=='publish')
@@ -125,34 +109,10 @@ class TypeScriptFaults(TypeScriptHarness):
             self.cli('task','cancel',task,raw=True)
             _,cancelled=self.cli('task','watch',task,code=130,timeout=15)
             self.reaped(pid)
-            account=self.cli('report',cancelled['report'])[0][0]['analysis_resources']['coordinator']
-            workers=[w for slot in account['languages'] for w in slot['workers']]
-            self.assertEqual(len(workers),1)
-            worker = workers[0]
             self.assertEqual(cancelled['code'], 'CANCELLED')
-            self.assertGreater(worker['usage']['work'], 0)
-            if worker['state'] == 'unknown':
-                self.assertFalse(account['complete'])
-                self.assertIsNone(worker['usage']['failure'])
-            else:
-                self.assertEqual((worker['state'], worker['usage']['failure']), ('failed', 'Cancelled'))
             self.retained()
 
-    def test_rss_supervisor_kills_native_overrun_with_unknown_consumption(self):
-        with self.inject('rss',memory=128 << 20) as sdk:
-            _,failed=self.index('--full','--deadline-seconds','10',code=1)
-            self.assertEqual(failed['code'],'WORKER_MEMORY_BUDGET',failed)
-            self.reaped(self.barrier(sdk))
-            self.unknown(failed)
-            self.retained()
 
-    def test_scratch_supervisor_kills_foreign_overrun_with_backend_identity(self):
-        with self.inject('scratch',scratch=128 << 10) as sdk:
-            _,failed=self.index('--full','--deadline-seconds','10',code=1)
-            self.assertEqual(failed['code'],'TYPESCRIPT_SCRATCH_BUDGET',failed)
-            self.reaped(self.barrier(sdk))
-            self.unknown(failed)
-            self.retained()
 
     def test_controller_disconnect_reaps_the_native_worker_and_recovers_old_head(self):
         with self.inject('hang') as sdk:
@@ -172,15 +132,13 @@ class TypeScriptFaults(TypeScriptHarness):
             self.cli('task','cancel',task,raw=True)
             _,cancelled=self.cli('task','watch',task,code=130,timeout=15)
             self.reaped(pid)
-            self.unknown(cancelled)
             self.retained()
 
-    def test_stalled_native_deadline_keeps_unknown_usage_and_head(self):
+    def test_stalled_native_deadline_keeps_the_published_head(self):
         with self.inject('hang') as sdk:
             _,failed=self.index('--full','--deadline-seconds','5',code=124)
             self.assertIn(failed['code'],{'DEADLINE_EXCEEDED','TIMEOUT'})
             self.reaped(self.barrier(sdk))
-            self.unknown(failed)
             self.retained()
 
     def test_real_fact_archive_truncation_append_and_checksum_corruption_never_commit(self):
@@ -188,9 +146,6 @@ class TypeScriptFaults(TypeScriptHarness):
             with self.subTest(mode=mode),self.inject(mode) as sdk:
                 _,failed=self.index('--full',code=1)
                 self.reaped(self.barrier(sdk))
-                account=self.cli('report',failed['report'])[0][0]['analysis_resources']['coordinator']
-                workers=[w for slot in account['languages'] for w in slot['workers']]
-                self.assertTrue(all(w['state']=='failed' and w['usage']['work']>0 for w in workers))
                 self.retained()
 
 

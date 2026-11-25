@@ -1,9 +1,9 @@
-//! Persistent frame IO; cancelled reads retain exactly their existing progress/admission.
+//! Persistent frame IO; cancelled reads retain exactly their existing progress.
 use anyhow::{Result, ensure};
 use codeana_contracts::frame_admission::*;
 use codeana_contracts::performance;
-use codeana_contracts::{validate_envelope_wire, wire_fields, worker as w};
-use codeana_model::{AnalysisContext, DomainError, ErrorCode};
+use codeana_contracts::{validate_envelope_wire, worker as w};
+use codeana_model::{DomainError, ErrorCode};
 use prost::Message;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 fn decode_frame(bytes: &[u8]) -> Result<w::Envelope> {
@@ -42,35 +42,26 @@ impl Default for FrameReader {
 }
 impl FrameReader {
     pub async fn next<R: AsyncRead + Unpin>(&mut self, input: &mut R) -> Result<w::Envelope> {
-        self.read(input, None, codeana_model::MAX_FRAME, None).await
-    }
-    pub async fn next_with_budget<R: AsyncRead + Unpin>(
-        &mut self,
-        input: &mut R,
-        budget: &AnalysisContext,
-    ) -> Result<w::Envelope> {
-        self.read(input, Some(budget), codeana_model::MAX_FRAME, None)
-            .await
+        self.read(input, codeana_model::MAX_FRAME, None).await
     }
     pub async fn next_bootstrap<R: AsyncRead + Unpin>(
         &mut self,
         input: &mut R,
     ) -> Result<w::Envelope> {
-        self.read(input, None, BOOTSTRAP_BYTES, Some(0)).await
+        self.read(input, BOOTSTRAP_BYTES, Some(0)).await
     }
     pub async fn next_cancel<R: AsyncRead + Unpin>(
         &mut self,
         input: &mut R,
     ) -> Result<w::Envelope> {
-        self.read(input, None, CANCEL_BYTES, Some(10)).await
+        self.read(input, CANCEL_BYTES, Some(10)).await
     }
     /// Acknowledgements/terminal control never admit a business model.
     pub async fn next_control<R: AsyncRead + Unpin>(
         &mut self,
         input: &mut R,
     ) -> Result<w::Envelope> {
-        self.read(input, None, CONTROL_BYTES, Some(u64::MAX - 1))
-            .await
+        self.read(input, CONTROL_BYTES, Some(u64::MAX - 1)).await
     }
     /// During cancellation, stream-discard provisional business frames without
     /// allocating/decoding them. A fixed-size terminal/control frame is returned.
@@ -79,30 +70,12 @@ impl FrameReader {
         &mut self,
         input: &mut R,
     ) -> Result<w::Envelope> {
-        self.read(input, None, codeana_model::MAX_FRAME, Some(u64::MAX))
+        self.read(input, codeana_model::MAX_FRAME, Some(u64::MAX))
             .await
-    }
-    /// Failure delivery may use only this bounded control identity, even when
-    /// model admission failed. Producers put attempt first in the envelope.
-    pub fn pending_attempt(&self) -> Option<String> {
-        let bytes = if self.body.is_empty() {
-            &self.fixed[..self.body_read.min(CONTROL_BYTES)]
-        } else {
-            &self.body[..self.body_read]
-        };
-        let mut attempt = None;
-        let _ = wire_fields(bytes, |tag, value| {
-            if tag == 1 && value.len() <= 256 {
-                attempt = std::str::from_utf8(value).ok().map(str::to_owned);
-            }
-            anyhow::bail!("IDENTITY_ONLY")
-        });
-        attempt
     }
     async fn read<R: AsyncRead + Unpin>(
         &mut self,
         input: &mut R,
-        budget: Option<&AnalysisContext>,
         maximum: usize,
         required: Option<u64>,
     ) -> Result<w::Envelope> {
@@ -120,27 +93,6 @@ impl FrameReader {
         let small = length <= CONTROL_BYTES;
         let drain = required == Some(u64::MAX);
         if !small && !drain && self.body.is_empty() {
-            if let Some(budget) = budget
-                && let Err(error) =
-                    budget.charge(2 + 3 * (length as u64).div_ceil(256), 0, length as u64 + 4)
-            {
-                // Read only a bounded control prefix, never the denied body.
-                // This keeps a typed rejection tied to the new Analyze attempt.
-                let end = length.min(512);
-                let _ = tokio::time::timeout(std::time::Duration::from_millis(50), async {
-                    while self.body_read < end {
-                        let n = input.read(&mut self.fixed[self.body_read..end]).await?;
-                        if n == 0 {
-                            break;
-                        }
-                        self.body_read += n;
-                    }
-                    Ok::<_, std::io::Error>(())
-                })
-                .await;
-                return Err(error.into());
-            }
-
             self.body.reserve_exact(length);
             self.body.resize(length, 0);
         }
@@ -170,13 +122,6 @@ impl FrameReader {
             self.reset();
             return Ok(w::Envelope::default());
         }
-        if small
-            && !control_tag(tag)
-            && let Some(budget) = budget
-        {
-            budget.charge(1 + 3 * (length as u64).div_ceil(256), 0, 0)?;
-        }
-        validate_envelope_wire(bytes)?;
         if let Some(required) = required.filter(|r| *r != u64::MAX) {
             ensure!(
                 if required == u64::MAX - 1 {
@@ -191,16 +136,6 @@ impl FrameReader {
         }
         let control = control_tag(tag);
         ensure!(!control || small, "CONTROL_FRAME_BUDGET");
-        if !control && let Some(budget) = budget {
-            let cost = allocation(bytes)?;
-            // Fixed input memory already exists. No business heap object is created
-            // until all remaining wire/decoded capacities are admitted atomically.
-            budget.charge(
-                cost.work,
-                cost.nodes,
-                cost.bytes + if small { length as u64 + 4 } else { 0 },
-            )?;
-        }
         drop(_wait);
         let result = decode_frame(bytes);
         if let Ok(frame) = &result {
@@ -219,85 +154,40 @@ impl FrameReader {
     }
 }
 
-pub async fn read_frame_with_budget<R: AsyncRead + Unpin>(
-    input: &mut R,
-    budget: Option<&AnalysisContext>,
-) -> Result<w::Envelope> {
-    let mut reader = FrameReader::default();
-    if let Some(budget) = budget {
-        reader.next_with_budget(input, budget).await
-    } else {
-        reader.next(input).await
-    }
-}
-
-pub async fn write_frame_with_budget<W: AsyncWrite + Unpin>(
-    output: &mut W,
-    frame: &w::Envelope,
-    budget: Option<&AnalysisContext>,
-) -> Result<()> {
+pub async fn write_frame<W: AsyncWrite + Unpin>(output: &mut W, frame: &w::Envelope) -> Result<()> {
     let length = frame.encoded_len();
     ensure!(
         length > 0 && length <= codeana_model::MAX_FRAME,
         DomainError::new(ErrorCode::FrameBudget, "")
     );
-    if is_control(frame) {
-        ensure!(length <= CONTROL_BYTES, "CONTROL_FRAME_BUDGET");
-        let mut fixed = vec![0u8; length].into_boxed_slice();
-        performance::measure(
-            performance::Metric::FrameEncode,
-            length as u64,
-            true,
-            || frame.encode(&mut &mut fixed[..length]),
-        )?;
-        let _write =
-            performance::Timer::start(performance::Metric::FrameWriteWait, length as u64, false);
-        output.write_u32(length as u32).await?;
-        output.write_all(&fixed[..length]).await?;
-    } else {
-        if let Some(budget) = budget {
-            budget.charge(1, 0, length as u64 + 4)?;
-        }
-        let bytes = performance::measure(
-            performance::Metric::FrameEncode,
-            length as u64,
-            true,
-            || frame.encode_to_vec(),
-        );
-        let _write =
-            performance::Timer::start(performance::Metric::FrameWriteWait, length as u64, false);
-        output.write_u32(length as u32).await?;
-        output.write_all(&bytes).await?;
-    }
+    ensure!(
+        !is_control(frame) || length <= CONTROL_BYTES,
+        "CONTROL_FRAME_BUDGET"
+    );
+    let bytes = performance::measure(
+        performance::Metric::FrameEncode,
+        length as u64,
+        true,
+        || frame.encode_to_vec(),
+    );
+    let _write =
+        performance::Timer::start(performance::Metric::FrameWriteWait, length as u64, false);
+    output.write_u32(length as u32).await?;
+    output.write_all(&bytes).await?;
     output.flush().await?;
     crate::diagnostics::sent(frame);
     Ok(())
 }
 
-pub async fn write_frame<W: AsyncWrite + Unpin>(output: &mut W, frame: &w::Envelope) -> Result<()> {
-    write_frame_with_budget(output, frame, None).await
-}
 pub async fn read_frame<R: AsyncRead + Unpin>(input: &mut R) -> Result<w::Envelope> {
-    read_frame_with_budget(input, None).await
+    FrameReader::default().next(input).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use codeana_model::AnalysisLimits;
     use tokio::io::AsyncWriteExt;
 
-    fn budget(bytes: u64, nodes: u64) -> AnalysisContext {
-        AnalysisContext::new(
-            AnalysisLimits {
-                max_payload_bytes: bytes,
-                max_nodes: nodes,
-                ..Default::default()
-            },
-            None,
-        )
-        .unwrap()
-    }
     fn discover(count: usize, path: &str) -> w::Envelope {
         codeana_contracts::envelope(
             "a",
@@ -324,48 +214,6 @@ mod tests {
         bytes
     }
     #[tokio::test]
-    async fn large_wire_denied_before_read_or_heap_allocation() {
-        let frame = discover(1, &"x".repeat(CONTROL_BYTES + 1));
-        let bytes = wire(&frame);
-        let mut cursor = std::io::Cursor::new(bytes);
-        let mut reader = FrameReader::default();
-        let budget = budget(32, 100);
-        let error = reader
-            .next_with_budget(&mut cursor, &budget)
-            .await
-            .unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<codeana_model::AnalysisFailure>()
-                .is_some()
-        );
-        assert!(cursor.position() <= 516);
-        assert_eq!(reader.pending_attempt().as_deref(), Some("a"));
-        assert_eq!(reader.body.capacity(), 0);
-        assert_eq!(budget.usage().payload_bytes, 0);
-    }
-    #[tokio::test]
-    async fn tiny_repeated_messages_denied_before_prost_creates_records() {
-        let frame = discover(100, "");
-        let bytes = wire(&frame);
-        assert!(bytes.len() < CONTROL_BYTES);
-        let budget = budget(1 << 20, 10);
-        let mut reader = FrameReader::default();
-        let error = reader
-            .next_with_budget(&mut bytes.as_slice(), &budget)
-            .await
-            .unwrap_err();
-        assert!(
-            error
-                .downcast_ref::<codeana_model::AnalysisFailure>()
-                .is_some()
-        );
-        assert_eq!(reader.pending_attempt().as_deref(), Some("a"));
-        assert_eq!(budget.usage().nodes, 0);
-        assert_eq!(budget.usage().payload_bytes, 0);
-        assert_eq!(reader.body.capacity(), 0);
-    }
-    #[tokio::test]
     async fn bootstrap_rejects_business_and_oversize_before_allocating() {
         let mut reader = FrameReader::default();
         assert!(
@@ -380,40 +228,6 @@ mod tests {
         assert!(reader.next_bootstrap(&mut cursor).await.is_err());
         assert_eq!(cursor.position(), 4);
         assert_eq!(reader.body.capacity(), 0);
-    }
-    #[tokio::test]
-    async fn failed_budget_can_still_send_and_receive_terminal_receipt() {
-        let budget = budget(1, 1);
-        assert!(budget.charge(0, 0, 2).is_err());
-        let grant = codeana_model::AnalysisGrant {
-            id: "g".into(),
-            language: codeana_model::AnalysisBackend::Rust,
-            limits: AnalysisLimits::default(),
-        };
-        let frame = codeana_contracts::envelope(
-            "a",
-            w::envelope::Body::Failure(w::Failure {
-                code: "ANALYSIS_RESOURCE_LIMIT".into(),
-                message: "limit".into(),
-                analysis_usage: Some(codeana_contracts::analysis_budget::receipt(
-                    &grant,
-                    &budget.usage(),
-                    "input_decode",
-                )),
-            }),
-        );
-        let mut bytes = Vec::new();
-        write_frame_with_budget(&mut bytes, &frame, Some(&budget))
-            .await
-            .unwrap();
-        assert_eq!(
-            FrameReader::default()
-                .next_with_budget(&mut bytes.as_slice(), &budget)
-                .await
-                .unwrap(),
-            frame
-        );
-        assert_eq!(budget.usage().payload_bytes, 0);
     }
     #[tokio::test]
     async fn ack_control_lane_rejects_business_before_decode_or_large_allocation() {
@@ -432,48 +246,27 @@ mod tests {
         assert_eq!(reader.body.capacity(), 0);
     }
     #[tokio::test]
-    async fn outgoing_rejection_writes_no_prefix() {
-        let mut output = Vec::new();
-        let budget = budget(1, 1000);
-        assert!(
-            write_frame_with_budget(&mut output, &discover(1, "abc"), Some(&budget))
-                .await
-                .is_err()
-        );
-        assert!(output.is_empty());
-    }
-    #[tokio::test]
-    async fn cancelled_partial_large_read_is_charged_once_and_can_drain_without_decode() {
+    async fn interrupted_large_read_can_resume_or_drain() {
         let bytes = wire(&discover(1, &"x".repeat(CONTROL_BYTES + 32)));
-        let baseline = budget(1 << 24, 1000);
-        FrameReader::default()
-            .next_with_budget(&mut bytes.as_slice(), &baseline)
-            .await
-            .unwrap();
-        let budget = budget(1 << 24, 1000);
         let (mut sender, mut receiver) = tokio::io::duplex(1 << 17);
         sender.write_all(&bytes[..13]).await.unwrap();
         let mut reader = FrameReader::default();
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(5),
-                reader.next_with_budget(&mut receiver, &budget)
+                reader.next(&mut receiver)
             )
             .await
             .is_err()
         );
         sender.write_all(&bytes[13..]).await.unwrap();
-        reader
-            .next_with_budget(&mut receiver, &budget)
-            .await
-            .unwrap();
-        assert_eq!(budget.usage(), baseline.usage());
+        reader.next(&mut receiver).await.unwrap();
         // A second interrupted read switches to cancellation's fixed discard lane.
         sender.write_all(&bytes[..13]).await.unwrap();
         assert!(
             tokio::time::timeout(
                 std::time::Duration::from_millis(5),
-                reader.next_with_budget(&mut receiver, &budget)
+                reader.next(&mut receiver)
             )
             .await
             .is_err()
@@ -508,11 +301,11 @@ mod tests {
     #[test]
     fn error_formatting_stops_at_utf8_boundary() {
         let error = anyhow::anyhow!("{}", "字".repeat(20000));
-        let text = codeana_contracts::analysis_budget::bounded_error(&error);
+        let text = crate::analysis::bounded_error(&error);
         assert_eq!(text.len(), 8190);
     }
     #[tokio::test]
-    async fn prepaid_cancel_lane_cannot_decode_business_payloads() {
+    async fn cancel_lane_cannot_decode_business_payloads() {
         let mut reader = FrameReader::default();
         assert!(
             reader

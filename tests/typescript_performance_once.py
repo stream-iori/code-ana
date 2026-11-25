@@ -34,11 +34,10 @@ def main():
     (project/'a.ts').write_text(''.join(f'/** 固定库存函数 {i} */\nexport function stock_{i}(value: number): number {{ return value + {i}; }}\n' for i in range(500)))
     (project/'b.js').write_text('import * as stock from "./a";\nexport function exercise() {\n'+''.join(f' stock.stock_{i}(1); stock.stock_{i}(2);\n' for i in range(500))+'}\nexercise();\n')
     (project/'tsconfig.json').write_text(json.dumps({'compilerOptions':{'allowJs':True,'checkJs':True,'module':'ESNext','moduleResolution':'bundler','types':[]},'include':['a.ts','b.js']}))
-    (project/'.code-ana/config.toml').write_text('schema_version=1\nkind="project"\n[resources.index]\nworker_memory_bytes=1073741824\n[resources.index.analysis]\nmax_work=10000000\nmax_nodes=1000000\nmax_payload_bytes=536870912\nmax_depth=256\n[languages.javascript]\nenabled=true\n[languages.typescript]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="fixture"\nlanguage="typescript"\nroot="."\n[[modules]]\nid="app"\nlanguage="typescript"\nroot="."\n')
-    (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_memory_bytes=1073741824\nmax_total_worker_memory_bytes=2147483648\n')
+    (project/'.code-ana/config.toml').write_text('schema_version=1\nkind="project"\n[languages.javascript]\nenabled=true\n[languages.typescript]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="fixture"\nlanguage="typescript"\nroot="."\n[[modules]]\nid="app"\nlanguage="typescript"\nroot="."\n')
+    (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\n')
     report={'status':'failed','rounds':1,'fixture':'500 typed functions, 1000 JS-to-TS calls plus exercise entry',
             'empty_application_state':True,'inputs':identities(p for p in project.rglob('*') if p.is_file() and '.git' not in p.parts),
-            'budget':{'worker_memory_bytes':1073741824,'max_work':10000000,'max_nodes':1000000,'max_payload_bytes':536870912,'max_depth':256},
             'package_files':identities(p for p in package.rglob('*') if p.is_file()),'rss_method':'20ms ps snapshots; sum of CLI/daemon descendant RSS at each same snapshot; shared mappings may be counted by multiple processes',
             'formal_native_acceptance':False,'stable_capacity_claim':False}
     environment={k:v for k,v in os.environ.items() if not k.startswith(('CODEANA_','NODE_'))};environment['PATH']=''

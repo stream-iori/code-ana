@@ -25,7 +25,7 @@ type FrozenFS struct {
 	directories   map[string]*pb.Directory
 	links         map[string]*pb.SymbolicLink
 	absent        map[string]uint8
-	meter         *Meter
+	execution     *Execution
 	failure       error
 	hidden        string
 	caseSensitive bool
@@ -41,7 +41,7 @@ func beneath(name, root string) bool {
 	return name == root || strings.HasPrefix(name, strings.TrimSuffix(root, "/")+"/")
 }
 
-func NewFrozenFS(project *pb.FrozenProject, meter *Meter) (*FrozenFS, error) {
+func NewFrozenFS(project *pb.FrozenProject, execution *Execution) (*FrozenFS, error) {
 	if project == nil || project.Context == nil || project.Context.Unit == "" || project.Context.CaseSensitive == nil || !absolute(project.Context.Root) {
 		return nil, invalid("frozen project context required")
 	}
@@ -56,11 +56,10 @@ func NewFrozenFS(project *pb.FrozenProject, meter *Meter) (*FrozenFS, error) {
 	if len(languages) == 0 {
 		return nil, invalid("explicit publication languages required")
 	}
-	count := uint64(len(project.Files)) + uint64(len(context.Directories)) + uint64(len(context.Links)) + uint64(len(context.Absent))
-	if err := meter.Charge(count+1, count, count*256+512); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
-	frozen := &FrozenFS{files: make(map[string]string), directories: make(map[string]*pb.Directory), links: make(map[string]*pb.SymbolicLink), absent: make(map[string]uint8), meter: meter, hidden: path.Join(context.Root, ".code-ana"), caseSensitive: *context.CaseSensitive, spellings: make(map[string]string), entries: make(map[string]map[string]uint8)}
+	frozen := &FrozenFS{files: make(map[string]string), directories: make(map[string]*pb.Directory), links: make(map[string]*pb.SymbolicLink), absent: make(map[string]uint8), execution: execution, hidden: path.Join(context.Root, ".code-ana"), caseSensitive: *context.CaseSensitive, spellings: make(map[string]string), entries: make(map[string]map[string]uint8)}
 	for _, file := range project.Files {
 		if file == nil || file.File == nil || !absolute(file.File.Path) || beneath(file.File.Path, bundled.LibPath()) || file.File.Size != uint64(len(file.Content)) || !utf8.Valid(file.Content) {
 			return nil, invalid("invalid frozen file identity or text")
@@ -77,7 +76,7 @@ func NewFrozenFS(project *pb.FrozenProject, meter *Meter) (*FrozenFS, error) {
 		if _, exists := frozen.files[frozen.key(file.File.Path)]; exists {
 			return nil, invalid("duplicate frozen file")
 		}
-		if err := meter.Charge(1+uint64(len(file.Content))/4096, 0, uint64(len(file.Content))); err != nil {
+		if err := execution.Check(); err != nil {
 			return nil, err
 		}
 		digest := sha256.Sum256(file.Content)
@@ -99,7 +98,7 @@ func NewFrozenFS(project *pb.FrozenProject, meter *Meter) (*FrozenFS, error) {
 		}
 		seen := make(map[string]bool)
 		for _, entries := range [][]string{directory.Files, directory.Directories} {
-			if err := meter.Charge(uint64(len(entries)), 0, uint64(len(entries))*64); err != nil {
+			if err := execution.Check(); err != nil {
 				return nil, err
 			}
 			for _, entry := range entries {
@@ -190,7 +189,7 @@ func (f *FrozenFS) key(name string) string {
 func (f *FrozenFS) validateAncestors(name string) error {
 	current := name
 	for current != "/" {
-		if err := f.meter.Charge(1, 0, 0); err != nil {
+		if err := f.execution.Check(); err != nil {
 			return err
 		}
 		parent := path.Dir(current)
@@ -226,11 +225,11 @@ func (f *FrozenFS) Check() error {
 	if f.failure != nil {
 		return f.failure
 	}
-	return f.meter.Check()
+	return f.execution.Check()
 }
 
 func (f *FrozenFS) resolve(name string) string {
-	if err := f.meter.Charge(1, 0, 0); err != nil {
+	if err := f.execution.Check(); err != nil {
 		f.fail(err)
 		return ""
 	}
@@ -244,8 +243,7 @@ func (f *FrozenFS) resolve(name string) string {
 		return ""
 	}
 	for hop := 0; hop < 32; hop++ {
-		parts := uint64(strings.Count(name, "/") + 1)
-		if err := f.meter.Charge(parts, 0, parts*(uint64(len(name))+64)); err != nil {
+		if err := f.execution.Check(); err != nil {
 			f.fail(err)
 			return ""
 		}
@@ -351,7 +349,7 @@ func (f *FrozenFS) ReadFile(name string) (string, bool) {
 func (f *FrozenFS) GetAccessibleEntries(name string) vfs.Entries {
 	name = f.resolve(name)
 	if directory := f.directories[name]; directory != nil && directory.ListingComplete {
-		if err := f.meter.Charge(1+uint64(len(directory.Files)+len(directory.Directories))*16, 0, uint64(len(directory.Files)+len(directory.Directories))*128); err != nil {
+		if err := f.execution.Check(); err != nil {
 			f.fail(err)
 			return vfs.Entries{}
 		}
@@ -410,7 +408,7 @@ func (f *FrozenFS) Stat(name string) vfs.FileInfo {
 func (f *FrozenFS) WalkDir(root string, callback vfs.WalkDirFunc) error {
 	var walk func(string, uint32) error
 	walk = func(name string, depth uint32) error {
-		if err := f.meter.Depth(depth); err != nil {
+		if err := f.execution.Depth(depth); err != nil {
 			return err
 		}
 		var info vfs.FileInfo

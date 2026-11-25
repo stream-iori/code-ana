@@ -27,63 +27,21 @@ pub(super) fn prepare_inputs(
     capture: &Capture,
     directory: &Path,
     guard: Arc<tempfile::TempDir>,
-    budget: Option<&AnalysisContext>,
 ) -> Result<TypeScriptInput> {
     let sdk = installed_sdk()?;
-    if let Some(budget) = budget {
-        budget
-            .charge(1, 0, retained_size(&capture.manifest)?.saturating_mul(4))
-            .map_err(DomainError::analysis)?;
-    }
     let snapshot = codeana_config::typescript_inputs::frozen_inputs(capture)?;
-    let resources = &capture.effective.config.resources.index;
-    let result_bytes = resources
-        .typescript_result_bytes
-        .unwrap_or(MAX_RESULT as u64);
-    let fact_limit = resources.typescript_fact_limit.unwrap_or(MAX_FACTS as u64);
-    let scratch_bytes = resources.typescript_scratch_bytes.unwrap_or(512 << 20);
-    ensure!(
-        (65536..=MAX_RESULT as u64).contains(&result_bytes)
-            && (1..=MAX_FACTS as u64).contains(&fact_limit)
-            && scratch_bytes >= result_bytes
-            && scratch_bytes <= 32u64 << 30,
-        DomainError::new(
-            ErrorCode::from("TYPESCRIPT_OUTPUT_LIMIT"),
-            "invalid TypeScript output limits"
-        )
-    );
     let directory = directory.canonicalize()?;
     let config = AnalysisConfig {
         snapshot,
         scratch: directory.join("engine"),
-        result_bytes,
-        fact_limit,
-        scratch_bytes,
     };
-    let bytes = if let Some(budget) = budget {
-        codeana_contracts::json_budget::admit_owned_copy(&config, budget)?;
-        serde_json::to_vec(&config)?
-    } else {
-        serde_json::to_vec(&config)?
-    };
+    let bytes = serde_json::to_vec(&config)?;
     ensure!(bytes.len() <= 32 << 20, "TYPESCRIPT_INPUT_BUDGET");
-    ensure!(
-        (bytes.len() as u64)
-            .checked_add(result_bytes)
-            .is_some_and(|n| n <= scratch_bytes),
-        DomainError::new(
-            ErrorCode::from("TYPESCRIPT_SCRATCH_BUDGET"),
-            "descriptor and result exceed task scratch"
-        )
-    );
     let input = directory.join("inputs.json");
     let descriptor = TypeScriptConfig {
         input: input.to_str().context("INPUT_PATH_UTF8")?.into(),
         sha256: hash(&bytes),
         bytes: bytes.len() as u64,
-        result_bytes,
-        fact_limit,
-        scratch_bytes,
     };
     std::fs::create_dir(&config.scratch)?;
     std::fs::write(&input, bytes)?;

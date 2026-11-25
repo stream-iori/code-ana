@@ -205,10 +205,7 @@ pub fn discover(config: &mut ProjectConfig, inputs: &Inputs) {
 pub(super) fn capture(
     root: &Path,
     effective: &ResolvedContext,
-    manifest: &mut Manifest,
-    blobs: &mut BTreeMap<String, CapturedBlob>,
-    total: &mut usize,
-    spool: &std::sync::Arc<tempfile::TempDir>,
+    manifest: &mut CaptureManifest,
     reader: &std::cell::RefCell<capture::CaptureReader>,
 ) -> Result<()> {
     let Some(inputs) = &effective.rust_inputs() else {
@@ -236,41 +233,31 @@ pub(super) fn capture(
                 directory.canonicalize()?.starts_with(root),
                 "RUST_INPUT_PATH"
             );
-            for entry in walkdir::WalkDir::new(&directory)
-                .follow_links(false)
-                .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0
-                        || !matches!(
-                            e.file_name().to_str(),
-                            Some("target" | ".git" | "node_modules" | ".code-ana")
-                        )
-                })
-            {
-                let entry = entry?;
-                if entry.file_type().is_dir() {
-                    reader.borrow_mut().directory(entry.path())?;
-                }
-                if entry.path().extension().is_none_or(|v| v != "rs") || entry.file_type().is_dir()
-                {
-                    continue;
-                }
-                let path = entry
-                    .path()
-                    .strip_prefix(root)?
-                    .to_str()
-                    .context("RUST_NON_UTF8_PATH")?
-                    .to_owned();
-                if filter.matches(&InputPath {
-                    path: path.clone(),
-                    scope: input.scope.clone(),
-                    module: Some(input.module.clone()),
-                    dependency: false,
-                }) {
-                    ensure!(entry.file_type().is_file(), "RUST_SOURCE_SYMLINK");
-                    candidates.insert(path);
-                }
-            }
+            capture::walk_captured(
+                reader,
+                &directory,
+                &|name| matches!(name, "target" | ".git" | "node_modules" | ".code-ana"),
+                &mut |entry, kind| {
+                    if entry.extension().is_none_or(|ext| ext != "rs") {
+                        return Ok(());
+                    }
+                    let path = entry
+                        .strip_prefix(root)?
+                        .to_str()
+                        .context("RUST_NON_UTF8_PATH")?
+                        .to_owned();
+                    if filter.matches(&InputPath {
+                        path: path.clone(),
+                        scope: input.scope.clone(),
+                        module: Some(input.module.clone()),
+                        dependency: false,
+                    }) {
+                        ensure!(kind == "file", "RUST_SOURCE_SYMLINK");
+                        candidates.insert(path);
+                    }
+                    Ok(())
+                },
+            )?;
             for path in inputs.generated.keys().filter(|p| {
                 input
                     .environment
@@ -296,7 +283,6 @@ pub(super) fn capture(
         );
         for path in candidates {
             selected.entry(path).or_default().insert(index);
-            ensure!(selected.len() <= 100_000, "RUST_SOURCE_BUDGET");
         }
     }
     for (path, owners) in selected {
@@ -305,43 +291,38 @@ pub(super) fn capture(
             !file.is_symlink() && file.canonicalize()?.starts_with(root),
             "RUST_INPUT_PATH"
         );
-        let bytes = reader.borrow_mut().read(&file, 8 << 20)?;
-        let digest = capture::registry::store(blobs, total, spool, &bytes)?;
+        let (digest, size) = reader.borrow_mut().file_identity(&file, 8 << 20)?;
         for index in owners {
             let owner = &inputs.crates[index];
-            capture::registry::register(
-                manifest,
-                SourceUnit {
-                    path: path.clone(),
-                    hash: digest.clone(),
-                    size: bytes.len() as u64,
-                    module: owner.module.clone(),
-                    world: owner.world.clone(),
-                    scope: owner.scope.clone(),
-                    language: "rust".into(),
-                    auxiliary: !owner.publish,
-                },
-            )?;
+            manifest.register(SourceUnit {
+                path: path.clone(),
+                hash: digest.clone(),
+                size: size as u64,
+                module: owner.module.clone(),
+                world: owner.world.clone(),
+                scope: owner.scope.clone(),
+                language: "rust".into(),
+                auxiliary: !owner.publish,
+            })?;
         }
     }
     for control in std::iter::once(path.to_owned()).chain(inputs.controls.keys().cloned()) {
-        let bytes = reader.borrow_mut().read(&root.join(&control), 32 << 20)?;
+        let identity = reader
+            .borrow_mut()
+            .file_identity(&root.join(&control), 32 << 20)?;
         if let Some(expected) = inputs.controls.get(&control) {
-            ensure!(hash(&bytes) == *expected, "RUST_INPUTS_STALE");
+            ensure!(identity.0 == *expected, "RUST_INPUTS_STALE");
         }
-        if !manifest.files.iter().any(|f| f.path == control) {
+        if !manifest.contains_path(&control) {
             let scope = if control == path {
                 "PREPARATION"
             } else {
                 "CONTROL"
             };
-            add_captured(
+            register_captured(
                 manifest,
-                blobs,
-                total,
-                spool,
                 control,
-                bytes,
+                identity,
                 (String::new(), scope.into(), String::new(), String::new()),
             )?;
         }
@@ -369,7 +350,6 @@ exclude=["**/excluded/**"]
 "#,
         )?;
         let policy_before = policy(&config)?;
-        config.resources.index.worker_memory_bytes = Some(512 << 20);
         assert_eq!(policy_before, policy(&config)?);
         let filter = InputFilter::new(&config)?;
         let path = |p: &str, dependency| InputPath {
@@ -460,30 +440,19 @@ exclude=["**/excluded/**"]
     }
 
     #[test]
-    fn project_memory_range_is_validated_without_loading_inputs() -> Result<()> {
+    fn legacy_worker_memory_limit_is_rejected() -> Result<()> {
         let directory = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
         let root = directory.path().canonicalize()?;
         std::fs::create_dir(root.join(".code-ana"))?;
-        for (bytes, valid) in [
-            (0, false),
-            (16 * 1024 * 1024 - 1, false),
-            (16 * 1024 * 1024, true),
-            (256 * 1024 * 1024, true),
-            (4u64 * 1024 * 1024 * 1024, true),
-            (4u64 * 1024 * 1024 * 1024 + 1, false),
-        ] {
-            std::fs::write(
-                root.join(".code-ana/config.toml"),
-                format!(
-                    "schema_version=1\nkind=\"project\"\n[resources.index]\nworker_memory_bytes={bytes}\n"
-                ),
-            )?;
-            assert_eq!(
-                resolve_files(&root, &Request::default()).is_ok(),
-                valid,
-                "{bytes}"
-            );
-        }
+        std::fs::write(
+            root.join(".code-ana/config.toml"),
+            "schema_version=1\nkind=\"project\"\n[resources.index]\nworker_memory_bytes=268435456\n",
+        )?;
+        let error = match resolve_files(&root, &Request::default()) {
+            Ok(_) => panic!("legacy worker memory limit was accepted"),
+            Err(error) => error,
+        };
+        assert!(format!("{error:#}").contains("unknown field `worker_memory_bytes`"));
         Ok(())
     }
 }

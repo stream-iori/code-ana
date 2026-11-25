@@ -7,12 +7,12 @@ type SourcePoint struct{ Byte uint64 }
 type SourceSpan struct{ Start, End SourcePoint }
 
 type sourceIndex struct {
-	text  string
-	meter *Meter
+	text      string
+	execution *Execution
 }
 
 func (s sourceIndex) span(start, end int) (SourceSpan, error) {
-	if err := s.meter.Charge(1, 0, 0); err != nil {
+	if err := s.execution.Check(); err != nil {
 		return SourceSpan{}, err
 	}
 	if start < 0 || end < start || end > len(s.text) ||

@@ -3,21 +3,23 @@ use super::*;
 
 pub(crate) fn capture_history(
     root: &Path,
+    home: &Path,
     request: &codeana_model::Request,
     cancel: &tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
 ) -> Result<codeana_config::Capture> {
     if request.name == "analysis"
-        && let Some(capture) = capture_static(root, request, cancel, deadline, true)?
+        && let Some(capture) = capture_static(root, home, request, cancel, deadline, true)?
     {
         return Ok(capture);
     }
-    codeana_config::capture_controlled(root, request, None, cancellation(cancel, deadline))
+    codeana_config::capture_index(root, request, home, None, cancellation(cancel, deadline))
         .map_err(preparation_error)
 }
 
 pub(crate) fn capture_static(
     root: &Path,
+    home: &Path,
     request: &codeana_model::Request,
     cancel: &tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
@@ -130,18 +132,11 @@ pub(crate) fn capture_static(
         }
     })?;
     write_json(&private.directory.join("catalog.json"), &catalog)?;
-    crate::resources::DiskBudget::new(
-        private.directory.clone(),
-        config.resources.index.host_scratch_bytes.unwrap_or(2 << 30),
-        0,
-        0,
-        "HOST_SCRATCH_BUDGET",
-    )
-    .check()?;
-    codeana_config::capture_with_preparation(
+    codeana_config::capture_index(
         root,
         request,
-        &private,
+        home,
+        Some(&private),
         cancellation(cancel, deadline),
     )
     .map(Some)

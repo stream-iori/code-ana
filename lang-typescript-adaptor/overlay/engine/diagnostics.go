@@ -17,18 +17,14 @@ type SemanticDiagnostic struct {
 }
 
 func (b *semanticBuilder) diagnostics(file *semanticFile, values []*ast.Diagnostic, phase string) error {
-	if err := b.program.meter.Charge(uint64(len(values))+1, uint64(len(values))+1, uint64(len(values))*512+512); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return err
 	}
 	for _, value := range values {
 		if file != nil && value.File() != nil && value.File() != file.source {
 			continue
 		}
-		bytes := len(value.MessageText())
-		for _, arg := range value.MessageArgs() {
-			bytes += len(arg)
-		}
-		if err := b.program.meter.Charge(uint64(bytes)+1, 1, uint64(bytes)*8+16384); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			return err
 		}
 		span := SourceSpan{}

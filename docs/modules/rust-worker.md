@@ -40,8 +40,6 @@ enabled = true
 mode = "semantic"
 [languages.rust.discovery]
 inputs_manifest = ".code-ana/rust-inputs.json"
-[resources.index]
-worker_memory_bytes = 268435456 # 256 MiB
 [scan]
 scopes = ["MAIN", "TEST"]
 include = ["**"]
@@ -96,42 +94,9 @@ coverage/diagnostics 按文件和 world 保存。任何 partial 使 `index --str
 
 物理 schema 17、graph model 6、worker 25。Java 公开 ID 算法不变；旧图库需 `index --full`，旧 bundle 必须按当前协议重建。开发回归和 dogfood 不等于 Java Native 正式验收、Linux 放行或完整 Rust 语义支持。
 
-## 输入与预算边界
+## 冻结输入与执行
 
-```text
-已选项目 target → Cargo 直接依赖（只辅助解析）
-                         ╳ 不加载其下游源码
-```
-
-导出器先选模块/scope/world，再计算一层依赖；未选 TEST/example/bench 不创建独立实例。保留集合内部已有的依赖边保留，不沿边递归扩张。截断上下文记录 `RUST_DEPENDENCY_DEPTH_LIMIT`，无法绑定的重导出和调用保留 unresolved；不把它们当完整语义。
-
-项目 `scan` 按项目相对路径匹配；`languages.rust.dependencies` 按依赖包内路径匹配，include 默认全部、exclude 默认空，exclude 优先。模块 scan 叠加约束。规则在读取/复制源码前执行；schema 2 保存辅助源码白名单，索引不扫描依赖复制目录，旧副本不进入 HIR。项目 `text_only` 也不加载到语义数据库。必要模块被过滤记录 `RUST_INPUT_FILTERED`；所有项目根被过滤返回明确错误。
-
-过滤共用 Rust globset：显式 Python 导出器调用安装在旁边的 worker `--prepare-inputs` 只做配置/路径选择。开发目录使用稳定的 `target/debug/codeana-rust-worker`；可用 `--worker` 指定路径，需先构建 workspace。该准备入口不创建 HIR 或执行目标构建。
-
-Rust 请求内存默认 256 MiB。项目 `resources.index.worker_memory_bytes` 可设置 16 MiB–4 GiB，必须不超过用户 home 的 `limits.max_worker_memory_bytes`（默认 256 MiB）；提高用户上限不会自动提高项目默认请求。混合任务仍按现有总预算分配，记录各 worker 实际限额。`doctor` 输出项目请求与服务上限；超限拒绝，不自动加预算。
-
-例如为较大项目申请 512 MiB，项目 `.code-ana/config.toml` 设置：
-
-```toml
-[resources.index]
-worker_memory_bytes = 536870912
-```
-
-独立用户 home 的 `config.toml` 同时允许该预算：
-
-```toml
-[limits]
-max_workers = 1
-max_worker_memory_bytes = 536870912
-max_total_worker_memory_bytes = 536870912
-```
-
-修改用户服务上限后重启对应 daemon；只修改项目预算无需重导 Rust 输入。单轮固定预算测量保留原回执，后续提高预算的功能验证单独保存结果。
-
-worker 内存错误包含 `limit_bytes/rss_bytes/peak_rss_bytes/stage/process_group`；峰值是 100 ms 采样结果，不能当绝对峰值。阶段包括输入、数据库加载、声明、绑定、归档和传输。任务进度同时记录 `rust_input_summary` 和成功后的 `rust_worker_memory`，失败前已有的进度也保留。
-
-`rust_result_bytes`（64 KiB–1 GiB）和 `rust_fact_limit`（1–2,000,000）控制输出预算，不进入符号身份。`RootDatabase` 的 LRU setter 在固定版本中为空实现，不作为内存限制。旧宏生成事实因 adapter/profile 变化首次全量重建后清除；当前物理 schema 17、worker 25 / graph model 6；旧图按版本门禁要求全量重建。
+准备阶段生成规范输入清单。捕获读取每个目录的输入快照，worker 读取封存内容并检查输入身份。保留任务取消、期限、有限帧和可验证 End。
 
 ## 流水线与诊断
 
@@ -151,18 +116,7 @@ blocking 行生成 → 有界队列 → async IPC → 有界 GraphStream → blo
 
 固定旧输入本轮：内部 index 54.453 s，facts.db 9,777,152 bytes（9.32 MiB），监督器 worker 峰值 339.67 MiB；公开图和 109,394 条增量依赖与旧参考逐项相等。单样本、partial，不作为稳定性能放行；原始回执及各阶段口径见当前实现文档。
 
-## 统一分析预算
 
-当前 Rust adaptor 身份为 `rust-analyzer-0.0.349-codeana-6-comments`。生产普通索引和 Java/Rust 混合入口通过 `analysis-resources-v1` 能力门禁附加任务 grant；worker 对输入副本、语法节点/深度和现有提取检查点累计计费，End/Failure 回传核实用量。普通流式入口的漏接已由真实 E2E 发现并修复。host接收、输入/增量投影/输出及prepared静态多实例已接入；当前严格worker25，完整故障矩阵与分发以各自回执为准，不能扩大为正式容量放行。当前支持与回执见 current-state。
-
-
-Discover现在先校验生产grant及剩余截止时间，为配置文件读取/解码预留累计额度；BuildContext携带核实水位，Analyze接续同一账户。普通/混合/prepared入口在启动时绑定对应语言与实例，未变复用通过Reuse/Reused记录Discover消耗并结束账户。该接入严格使用worker25；旧握手拒绝，控制取消核对attempt；混合/分发按当前实现中的实际产物回执判定，正式边界见当前实现。
-
-业务 IPC 共用 contracts 分配前准入：小型 Hello 初始化账本，随后 Discover/Analyze 在分配/解码前检查额度；有界堆控制通道支持超限后的失败回执，取消保留半帧进度并流式丢弃业务字节。实现与证据见 contracts.md 和当前 frame-admission 回执；语言内部投影/完整分发仍按各自未关闭项验收。
-
-内部JSON DTO复用contracts::json_budget：serde流式预检先累计值节点/深度，预留字符串、容器与解码容量，再由serde构造类型化对象；不分配临时JSON树，不自写JSON语法。Discover配置、Rust基线和重试配置副本都接续同一账本。源码文件使用已准入长度+1的有界读取，变化时拒绝。Python诊断路径自动机固定为稀疏NFA，构造前预留；替换文本按实际匹配计算扩展容量，再创建结果。
-
-本轮统一资源治理八项已完成本机自建fixture验收，状态与历史阶段区分见current-state.md最后一节。三种分发及所有实际release worker的42项资源/混合/历史矩阵已通过；原二进制与SDK恢复记录齐全。此为本机fixture验证，不签完整语义/来源、跨平台或容量/稳定性能放行。
 
 ## 源码注释
 
@@ -170,6 +124,6 @@ Discover现在先校验生产grant及剩余截止时间，为配置文件读取/
 
 声明引用只取同一语法节点已发布的 ID。最近函数、闭包、async/const 块和非 callable item 构成作用域边界；匿名 callable 只保留范围。前置/行尾语句关联限制在同一块并标为 heuristic。每个替换的源码/world 即使零注释也交付 COMMENTS 覆盖；未映射到 HIR 模块的冻结源码仍提取词法事实。绑定覆盖缺口不直接污染注释覆盖。
 
-注释与现有 Rust facts 共用替换集、累计预算、GRA1 流和单次 candidate 发布；同路径多 world 的替换边界保持。`tests/rust_comment_e2e.py` 验证真实公开查询、world 隔离、声明投影、增量清空和历史读取；各组合由 `tests/comment_mixed_e2e.py` 验证。当前阶段结果以 current-state 与 C3 回执为准，分发属于 C4。
+注释与现有 Rust facts 共用替换集、GRA1 流和单次 candidate 发布；同路径多 world 的替换边界保持。`tests/rust_comment_e2e.py` 验证真实公开查询、world 隔离、声明投影、增量清空和历史读取；各组合由 `tests/comment_mixed_e2e.py` 验证。当前阶段结果以 current-state 与 C3 回执为准，分发属于 C4。
 
 公共 BuildContext 已使用稳定 unit、显式 source_languages、modules/worlds、semantic_digest 与类型化 Rust 详情。工具链/目标及 adapter 身份不再伪装成公共 source_version/classpath 或图能力字符串；daemon 在创建和会话绑定时核对实例、后端、producer、world 与摘要。报告 schema 4 的 contexts 保留各实例；旧单一 context 不回填。

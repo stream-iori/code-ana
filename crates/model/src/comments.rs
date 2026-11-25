@@ -3,21 +3,11 @@ use crate::{CommentId, DomainError, FactId, WorldId};
 use serde::{Deserialize, Serialize};
 
 pub type CapturedSourceReader = dyn Fn(&str, u64) -> Result<Vec<u8>, DomainError> + Send + Sync;
-/// Task-owned accounts and captured bytes; staging never creates a replacement ledger.
+/// Task-owned source bytes used to validate comment rows and build coordinate indexes.
 #[derive(Clone)]
 pub struct GraphStagingContext {
-    pub hosts: std::collections::BTreeMap<crate::AnalysisBackend, crate::AnalysisContext>,
-    pub shared_host: Option<crate::AnalysisContext>,
     pub source: std::sync::Arc<CapturedSourceReader>,
 }
-impl GraphStagingContext {
-    pub fn common_host(&self) -> Option<&crate::AnalysisContext> {
-        self.shared_host
-            .as_ref()
-            .or_else(|| self.hosts.values().next())
-    }
-}
-
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CommentKind {

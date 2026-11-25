@@ -32,7 +32,7 @@ class PythonHarness(ProductHarness):
         (self.project/'.code-ana').mkdir()
         (self.project/'.code-ana/config.toml').write_text('schema_version=1\nkind="project"\n[languages.python]\nenabled=true\n[languages.python.discovery]\ninputs_manifest=".code-ana/python-inputs.json"\n')
         self.home.mkdir(mode=0o700)
-        (self.home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_memory_bytes=1073741824\nmax_total_worker_memory_bytes=2147483648\n')
+        (self.home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\n')
         if self.include_python:
             self.export()
         self.daemon, self.log = None, None
@@ -98,7 +98,7 @@ class PythonHarness(ProductHarness):
         config.write_text(config.read_text()+'\n'+java_config[java_config.index('[languages.java]'):])
         shutil.copytree(fixture/'src', self.project/'src', dirs_exist_ok=True)
         user = self.home/'config.toml'
-        user.write_text(user.read_text().replace('max_worker_memory_bytes=1073741824', 'max_worker_memory_bytes=3221225472').replace('max_total_worker_memory_bytes=2147483648', 'max_total_worker_memory_bytes=6442450944')+'\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(JDK))+'\n')
+        user.write_text(user.read_text()+'\n[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(JDK))+'\n')
         # User toolchains are read at daemon startup.
         self.stop()
         self.log = open(self.root/'daemon.log', 'a')

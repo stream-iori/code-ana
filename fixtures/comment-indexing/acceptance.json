@@ -3,13 +3,6 @@
   "java_classes": 128,
   "methods_per_class": 8,
   "expected_comments": 3328,
-  "worker_memory_bytes": 1073741824,
-  "analysis": {
-    "max_work": 50000000,
-    "max_nodes": 10000000,
-    "max_payload_bytes": 1073741824,
-    "max_depth": 256
-  },
   "path": "src/bench/Inventory000.java",
   "queries": [
     {

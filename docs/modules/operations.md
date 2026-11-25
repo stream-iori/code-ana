@@ -96,6 +96,7 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 | 图库与源码 | `connection_pool` 记录命中、打开、归还或关闭。`source_metrics` 记录应用读取字节、SHA-256 次数、位置表准备和缓存命中。 |
 | 后台工作 | 捕获、分析、候选、`publication` 及 `gc` 的时间区间。发布记录另含协调锁与提交点。`worker_attempt` 记录后端、尝试编号和采样进程组 RSS。 |
 | 索引与定时刷新 | `index_refresh_submitted` 关联任务，`index_refresh_skipped` 给出跳过原因，`index_refresh_prepare` 记录准备耗时。详情中的 `index_capture` 记录捕获清单和触发来源。任务终态的 `trigger` 区分 `periodic` 和 `manual`，已提交或验证未变时包含清单摘要。 |
+| 索引写入 | `index_capture_timing`、`index_blob_install` 和 `index_blob_wait` 分别记录冻结输入、内容安装和候选完成后等待安装的时间。详细模式的 `blob-install-detail` 有文件同步次数和字节数，候选库阶段记录 FTS、调用、装配和索引重建。 |
 | 新鲜度与版本守卫 | `index_input_changed` 关联已确认落后的 revision，`evidence` 给出捕获输入、分析上下文或已保存的输入观察证据。 `revision_changed` 记录期望和活动版本。 |
 | 查询容量 | `query_admission` 记录短查或重查的准入和占用，`query_execution` 记录执行槽中的短查、重查数量及本次排队耗时。详细模式记录成功准入和执行，默认也记录准入拒绝。 |
 | 截止时间和回执 | `task_deadline` 记录耗尽阶段，`post_publication_interrupted` 记录已提交的版本和中断原因，`task_replay_budget` 记录终态缩减。 |

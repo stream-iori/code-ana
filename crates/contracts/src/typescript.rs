@@ -56,7 +56,7 @@ pub fn decode_result(bytes: &[u8]) -> Result<p::Result> {
         !bytes.is_empty() && bytes.len() <= 1 << 20,
         "TYPESCRIPT_RESULT_BUDGET"
     );
-    let seen = fields(bytes, mask(&[1, 2, 3, 4, 10, 11, 12]), |tag, value| {
+    let seen = fields(bytes, mask(&[1, 2, 3, 10, 11, 12]), |tag, value| {
         match tag {
             3 => {
                 fields(value, ((1u64 << 14) - 1) & !1, |_, _| Ok(()))?;
@@ -70,22 +70,6 @@ pub fn decode_result(bytes: &[u8]) -> Result<p::Result> {
                         (5, u32::MAX as u64),
                     ],
                 )?;
-            }
-            4 => {
-                let receipt = fields(value, mask(&[1, 2, 3, 4]), |tag, value| {
-                    if tag == 2 {
-                        fields(value, mask(&[1, 2, 3, 4, 5]), |tag, value| {
-                            if tag == 5 {
-                                fields(value, mask(&[1, 2, 3, 4, 5]), |_, _| Ok(()))?;
-                            }
-                            Ok(())
-                        })?;
-                        scalars(value, &[(4, 4096)])?;
-                    }
-                    Ok(())
-                })?;
-                ensure!(receipt & (1 << 4) != 0, "TYPESCRIPT_USAGE_KNOWN_REQUIRED");
-                scalars(value, &[(4, 1)])?;
             }
             10 | 11 => {
                 let descriptor = if tag == 10 { 2 } else { 1 };
@@ -107,7 +91,7 @@ pub fn decode_result(bytes: &[u8]) -> Result<p::Result> {
         "TYPESCRIPT_RESULT_OUTCOME"
     );
     ensure!(
-        seen & mask(&[1, 3, 4]) == mask(&[1, 3, 4]),
+        seen & mask(&[1, 3]) == mask(&[1, 3]),
         "TYPESCRIPT_RESULT_REQUIRED"
     );
     scalars(

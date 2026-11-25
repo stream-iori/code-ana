@@ -18,7 +18,6 @@ mod publication;
 mod python_inputs;
 mod query_batch;
 mod reports;
-mod resources;
 mod typescript_inputs;
 pub use codeana_query::PipelineStageIndex;
 pub use codeana_query::input_contract::input_fields as query_input_fields;
@@ -158,7 +157,6 @@ impl Event {
 }
 struct Job {
     refresh_root: Option<PathBuf>,
-    analysis: Arc<task_runner::AnalysisTaskState>,
     query_budget: Option<ResourceBudget>,
     trace: codeana_contracts::diagnostics::Trace,
     started: codeana_contracts::diagnostics::Clock,
@@ -223,28 +221,10 @@ impl Engine {
         diagnostics: Option<worker_diagnostics::Incoming>,
     ) -> Result<Arc<Self>> {
         let user = codeana_config::load_user(home)?;
-        let workers = user.limits.max_workers.unwrap_or(1) as u64;
-        let memory = user
-            .limits
-            .max_worker_memory_bytes
-            .unwrap_or(256 * 1024 * 1024);
-        ensure!(
-            (16 * 1024 * 1024..=4 * 1024 * 1024 * 1024).contains(&memory),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::WorkerMemoryLimitRange, "")
-        );
-        ensure!(
-            memory * workers
-                <= user
-                    .limits
-                    .max_total_worker_memory_bytes
-                    .unwrap_or(4 * 1024 * 1024 * 1024),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::TotalWorkerMemoryLimit, "")
-        );
         let store = Store::open(home)?.with_query_readers(user.limits.max_query_tasks.unwrap_or(2));
         let index_refresh = user.daemon.index_refresh.clone();
         let runtime = task_runner::TaskService::new(store.clone(), &user)?;
-        let mut worker_service =
-            worker_service::WorkerService::new(home.to_path_buf(), mock, user, memory);
+        let mut worker_service = worker_service::WorkerService::new(home.to_path_buf(), mock, user);
         worker_service.diagnostics = diagnostics;
         let workers = Arc::new(worker_service);
         let history = history::HistoryService::new(store.clone(), runtime.history_limits);

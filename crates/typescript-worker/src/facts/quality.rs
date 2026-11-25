@@ -1,6 +1,4 @@
-use anyhow::Result;
 use codeana_contracts::protobuf::typescript::v1 as p;
-use codeana_model::AnalysisContext;
 use std::collections::BTreeMap;
 
 pub const CAPABILITIES: [&str; 5] = [
@@ -19,44 +17,35 @@ pub struct Quality {
 }
 
 impl Quality {
-    pub fn declaration(&mut self, d: &p::DeclarationFact, budget: &AnalysisContext) -> Result<()> {
+    pub fn declaration(&mut self, d: &p::DeclarationFact) {
         self.analyzed |= d.kind == "module";
         if d.parameter_property && !d.resolved {
             self.add(
                 "TYPESCRIPT_PARAMETER_PROPERTY_BINDING_GAP",
                 &["SOURCE_DEFS", "REFERENCES", "AGGREGATE"],
-                budget,
-            )?;
+            );
         }
-        Ok(())
     }
 
-    pub fn reference(&mut self, r: &p::ReferenceFact, budget: &AnalysisContext) -> Result<()> {
+    pub fn reference(&mut self, r: &p::ReferenceFact) {
         if r.resolution == "unknown" {
             self.add(
                 "TYPESCRIPT_UNRESOLVED_REFERENCE",
                 &["REFERENCES", "AGGREGATE"],
-                budget,
-            )?;
+            );
         }
-        Ok(())
     }
 
-    pub fn call(&mut self, c: &p::CallFact, budget: &AnalysisContext) -> Result<()> {
+    pub fn call(&mut self, c: &p::CallFact) {
         if matches!(
             c.reason.as_str(),
             "call_type_error" | "unresolved_signature"
         ) {
-            self.add(
-                "TYPESCRIPT_UNRESOLVED_CALL",
-                &["CALLS", "AGGREGATE"],
-                budget,
-            )?;
+            self.add("TYPESCRIPT_UNRESOLVED_CALL", &["CALLS", "AGGREGATE"]);
         }
-        Ok(())
     }
 
-    pub fn diagnostic(&mut self, d: &p::DiagnosticFact, budget: &AnalysisContext) -> Result<()> {
+    pub fn diagnostic(&mut self, d: &p::DiagnosticFact) {
         if d.severity == "error" || d.phase == "extract" {
             let capabilities: &[_] = match d.phase.as_str() {
                 "syntax" => &CAPABILITIES,
@@ -67,19 +56,11 @@ impl Quality {
                 _ if d.code == "TYPESCRIPT_TAGGED_TEMPLATE_UNSUPPORTED" => &["CALLS", "AGGREGATE"],
                 _ => &["AGGREGATE"],
             };
-            self.add(&d.reason, capabilities, budget)?;
+            self.add(&d.reason, capabilities);
         }
-        Ok(())
     }
 
-    fn add(
-        &mut self,
-        reason: &str,
-        capabilities: &[&'static str],
-        budget: &AnalysisContext,
-    ) -> Result<()> {
-        let n = capabilities.len() as u64;
-        budget.charge(n, n, n * (reason.len() as u64 + 96))?;
+    fn add(&mut self, reason: &str, capabilities: &[&'static str]) {
         for &capability in capabilities {
             *self
                 .reasons
@@ -88,7 +69,6 @@ impl Quality {
                 .entry(reason.into())
                 .or_default() += 1;
         }
-        Ok(())
     }
 
     pub fn coverage(&self, capability: &str) -> (&'static str, BTreeMap<&str, i64>) {
@@ -113,32 +93,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn coverage_requires_program_evidence_and_keeps_unaffected_capabilities_complete() -> Result<()>
-    {
-        let budget = AnalysisContext::new(Default::default(), None)?;
+    fn coverage_requires_program_evidence_and_keeps_unaffected_capabilities_complete() {
         let mut quality = Quality::default();
         for capability in CAPABILITIES {
             assert_eq!(quality.coverage(capability).0, "unavailable");
         }
-        quality.declaration(
-            &p::DeclarationFact {
-                kind: "module".into(),
-                ..Default::default()
-            },
-            &budget,
-        )?;
+        quality.declaration(&p::DeclarationFact {
+            kind: "module".into(),
+            ..Default::default()
+        });
         for capability in CAPABILITIES {
             assert_eq!(quality.coverage(capability).0, "complete");
         }
-        quality.diagnostic(
-            &p::DiagnosticFact {
-                severity: "error".into(),
-                phase: "context".into(),
-                reason: "TYPESCRIPT_CONTEXT_GAP".into(),
-                ..Default::default()
-            },
-            &budget,
-        )?;
+        quality.diagnostic(&p::DiagnosticFact {
+            severity: "error".into(),
+            phase: "context".into(),
+            reason: "TYPESCRIPT_CONTEXT_GAP".into(),
+            ..Default::default()
+        });
         assert_eq!(quality.coverage("SOURCE_DEFS").0, "complete");
         assert_eq!(quality.coverage("COMMENTS").0, "complete");
         for capability in ["CALLS", "REFERENCES", "AGGREGATE"] {
@@ -147,6 +119,5 @@ mod tests {
                 ("partial", BTreeMap::from([("TYPESCRIPT_CONTEXT_GAP", 1)]))
             );
         }
-        Ok(())
     }
 }

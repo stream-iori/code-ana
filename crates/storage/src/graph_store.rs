@@ -3,7 +3,7 @@ use anyhow::{Context, Result, ensure};
 use codeana_contracts::graph::{Row, Table, cell};
 use rusqlite::{
     Connection, params, params_from_iter,
-    types::{Value, ValueRef},
+    types::{ToSqlOutput, ValueRef},
 };
 use sha2::{Digest, Sha256};
 
@@ -89,7 +89,7 @@ pub fn restore_bulk(
 }
 
 pub fn initialize_stage(db: &Connection) -> Result<()> {
-    db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; PRAGMA foreign_keys=OFF; PRAGMA cache_size=-1024;")?;
+    db.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; PRAGMA foreign_keys=OFF; PRAGMA cache_size=-65536;")?;
     db.execute_batch(include_str!("anatomist-stage.sql"))?;
     db.execute_batch(include_str!("unit-catalog.sql"))?;
     unit_nodes::initialize_stage(db)?;
@@ -221,14 +221,15 @@ pub fn insert_owned_with_world(
         )
     );
     let values = row.cells.iter().map(|c| match &c.value {
-        None => Value::Null,
-        Some(cell::Value::Text(s)) => Value::Text(s.clone()),
-        Some(cell::Value::Integer(n)) => Value::Integer(*n),
-        Some(cell::Value::Blob(b)) => Value::Blob(b.clone()),
+        None => ValueRef::Null,
+        Some(cell::Value::Text(s)) => ValueRef::Text(s.as_bytes()),
+        Some(cell::Value::Integer(n)) => ValueRef::Integer(*n),
+        Some(cell::Value::Blob(b)) => ValueRef::Blob(b),
     });
     statement.execute(params_from_iter(
-        values.chain(owns_world.then(|| Value::Text(world.to_owned())))
-            .chain(owns_unit.then_some(Value::Integer(unit_pk))),
+        values.chain(owns_world.then_some(ValueRef::Text(world.as_bytes())))
+            .chain(owns_unit.then_some(ValueRef::Integer(unit_pk)))
+            .map(ToSqlOutput::Borrowed),
     )).map_err(|error| {
         if matches!(&error, rusqlite::Error::SqliteFailure(_, Some(message)) if message == "NODE_WORLD_OWNERSHIP_CONFLICT") {
             anyhow::anyhow!(codeana_model::DomainError::new(codeana_model::ErrorCode::GraphWorldOwnershipConflict, "node ID belongs to another world"))
@@ -364,21 +365,26 @@ pub(super) fn identity_error(error: rusqlite::Error) -> anyhow::Error {
     }
 }
 pub fn promote(db: &Connection) -> Result<()> {
-    promote_with_context(db, None)
+    promote_graph(db, false)
 }
-pub fn promote_with_context(
-    db: &Connection,
-    context: Option<&codeana_model::GraphStagingContext>,
-) -> Result<()> {
-    db.execute_batch(include_str!("anatomist-promote.sql"))
-        .map_err(identity_error)?;
-    unit_nodes::promote(db)?;
+pub fn promote_graph(db: &Connection, full: bool) -> Result<()> {
+    let sql = if full {
+        ensure!(!db.prepare("SELECT 1 FROM staged.stage_edges WHERE relation <> 'CALLS'
+              AND NOT ((coalesce(is_external,0)=0 AND resolved_target IS NOT NULL AND external_target_fqn IS NULL)
+                    OR (is_external=1 AND resolved_target IS NULL AND external_target_fqn IS NOT NULL))
+              LIMIT 1")?.exists([])?, "GRAPH_TARGET_SHAPE");
+        include_str!("full-graph-promotion.sql")
+    } else {
+        include_str!("anatomist-promote.sql")
+    };
+    db.execute_batch(sql).map_err(identity_error)?;
+    unit_nodes::promote(db, full)?;
     unit_aux::promote(db)?;
     db.execute_batch(
         "      INSERT INTO rust_source_states SELECT * FROM staged.stage_rust_source_states;
       INSERT INTO rust_analysis_dependencies SELECT * FROM staged.stage_rust_dependencies;",
     )?;
-    unit_metadata::promote(db, context)
+    unit_metadata::promote(db)
 }
 
 #[cfg(test)]

@@ -1,9 +1,9 @@
 //! Actual captured-byte handoff and public semantic rows; product IPC is separate.
 use anyhow::{Context, Result, ensure};
-use codeana_contracts::{analysis_budget, protobuf::typescript::v1 as p};
-use codeana_model::{AnalysisBackend, AnalysisContext, AnalysisGrant, AnalysisLimits, Request};
+use codeana_contracts::protobuf::typescript::v1 as p;
+use codeana_model::{AnalysisContext, Request};
 use codeana_typescript_worker::{frozen, native::Native};
-use codeana_worker_runtime::ffi::{BudgetHandoff, Notification, Owner};
+use codeana_worker_runtime::ffi::{Notification, Owner};
 use prost::Message;
 use std::{os::fd::AsRawFd, path::PathBuf, time::Duration};
 
@@ -43,22 +43,14 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
     let (runtime, compiler) = owner
         .call(|native| Ok((native.runtime.clone(), native.compiler.clone())))
         .await?;
-    let limits = AnalysisLimits::default();
-    let budget = AnalysisContext::new(limits, None)?;
-    let project = frozen::load(&snapshot, &unit, &compiler, &budget)?;
+    let budget = AnalysisContext::execution(None);
+    let project = frozen::load(&snapshot, &unit, &compiler, || Ok(()))?;
     let scratch = evidence.join("handoff-engine");
     std::fs::create_dir(&scratch)?;
-    let grant = AnalysisGrant {
-        id: format!("handoff/{unit}"),
-        language: AnalysisBackend::TypeScript,
-        limits,
-    };
-    let mut request = p::Request {
+    let request = p::Request {
         version: codeana_model::typescript::ANALYSIS_VERSION,
         request_id: "captured-handoff/1".into(),
         expected_runtime: Some(runtime.clone()),
-        grant: Some(analysis_budget::encode_grant(&grant)),
-        seed: Some(Default::default()),
         deadline_ms: Some(30_000),
         operation: Some(p::request::Operation::Analyze(p::Analyze {
             publication_root: snapshot
@@ -69,19 +61,10 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
             project: Some(project),
             semantic_profile: metadata.semantic_digest(),
             scratch: scratch.to_string_lossy().into_owned(),
-            output: Some(p::OutputLimits {
-                archive_bytes: 1 << 20,
-                rows: 1000,
-                scratch_bytes: 1 << 20,
-            }),
         })),
     };
-    budget.charge(1, 16, (request.encoded_len() as u64 + 128) * 16 + (4 << 20))?;
-    let seed = budget.usage();
-    request.seed = Some(analysis_budget::encode_usage(&seed));
     let data = request.encode_to_vec();
     let (notification, writer) = Notification::pair()?;
-    let mut handoff = BudgetHandoff::begin(&budget, &seed)?;
     owner
         .call(move |native| {
             native.prepare(data, writer.as_raw_fd())?;
@@ -95,10 +78,6 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
         result.runtime.as_ref() == Some(&runtime) && result.request_id == request.request_id,
         "HANDOFF_RESULT_IDENTITY"
     );
-    let receipt = result.receipt.as_ref().context("HANDOFF_RECEIPT")?;
-    ensure!(receipt.usage_known == Some(true), "HANDOFF_USAGE_UNKNOWN");
-    handoff.complete(analysis_budget::decode_receipt(receipt, &grant)?)?;
-    drop(handoff);
     let Some(p::result::Outcome::Analysis(analysis)) = result.outcome else {
         anyhow::bail!("HANDOFF_ANALYSIS_FAILED: {:?}", result.outcome)
     };
@@ -121,12 +100,6 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
         publication_root,
         profile: semantic_profile,
         compiler_version: &runtime.compiler_version,
-        limits: codeana_contracts::graph_delivery::OutputLimits {
-            bytes: 1 << 20,
-            facts: 1000,
-        },
-        scratch_bytes: 1 << 20,
-        budget: &budget,
     }
     .emit(&|| Ok(budget.checkpoint()?), |row| {
         semantics.record(&row, &budget)?;
@@ -139,7 +112,7 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
     std::fs::write(
         evidence.join("capture-proof.json"),
         serde_json::to_vec_pretty(
-            &serde_json::json!({"real_go_inventory":true,"public_capture":true,"live_inputs_deleted":true,"captured_bodies_verified":snapshot.files.len(),"published_sources":2,"units":1,"real_c_abi_handoff":true,"verified_rows":verified,"semantic_declarations":semantics.declarations,"semantic_calls":semantics.calls,"compiler":compiler,"component_only":true,"public_semantic_rows":true,"product_indexing":false,"analysis_usage":budget.usage()}),
+            &serde_json::json!({"real_go_inventory":true,"public_capture":true,"live_inputs_deleted":true,"captured_bodies_verified":snapshot.files.len(),"published_sources":2,"units":1,"real_c_abi_handoff":true,"verified_rows":verified,"semantic_declarations":semantics.declarations,"semantic_calls":semantics.calls,"compiler":compiler,"component_only":true,"public_semantic_rows":true,"product_indexing":false}),
         )?,
     )?;
     Ok(())

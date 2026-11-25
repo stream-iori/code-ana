@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"math/bits"
 	"slices"
 	"sort"
 	"strconv"
@@ -221,11 +220,7 @@ func (b *semanticBuilder) reference(c *checker.Checker, file *semanticFile, node
 	if symbol != nil {
 		symbol = c.GetMergedSymbol(symbol)
 	}
-	count := 0
-	if symbol != nil {
-		count = len(symbol.Declarations)
-	}
-	if err := b.program.meter.Charge(uint64(count)*2*(uint64(bits.Len(uint(count)))+1)+1, uint64(count)+1, uint64(count)*512+4096); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return nil, err
 	}
 	start, end := scanner.SkipTrivia(file.source.Text(), name.Pos()), name.End()

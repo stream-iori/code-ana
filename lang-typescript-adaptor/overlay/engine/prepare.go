@@ -31,8 +31,8 @@ func sourceLanguage(name string) pb.SourceLanguage {
 
 // DiscoverProject invokes the same pinned compiler as analysis, with no emit,
 // plugin, content mapper, package manager, target script or global type cache.
-func DiscoverProject(ctx context.Context, request *pb.Prepare, meter *Meter) (*pb.FrozenProject, error) {
-	observed, err := NewObservedFS(request, meter)
+func DiscoverProject(ctx context.Context, request *pb.Prepare, execution *Execution) (*pb.FrozenProject, error) {
+	observed, err := NewObservedFS(request, execution)
 	if err != nil {
 		return nil, err
 	}
@@ -53,33 +53,20 @@ func DiscoverProject(ctx context.Context, request *pb.Prepare, meter *Meter) (*p
 	if len(config.ParsedConfig.FileNames) == 0 && len(config.ProjectReferences()) == 0 {
 		return nil, invalid("preparation compiler context has no root files")
 	}
-	if err := meter.Charge(uint64(len(config.ParsedConfig.FileNames))+1, 1, uint64(len(config.ParsedConfig.FileNames))*256+4*1024*1024); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
-	}
-	if len(config.ParsedConfig.FileNames) != 0 && config.ParsedConfig.CompilerOptions.NoLib != core.TSTrue {
-		var bytes uint64
-		for _, name := range bundled.LibNames {
-			text, ok := filesystem.ReadFile(bundled.LibPath() + "/" + name)
-			if !ok {
-				return nil, invalid("missing embedded library")
-			}
-			bytes += uint64(len(text))
-		}
-		if err := meter.Charge(uint64(len(bundled.LibNames))+bytes/4096, 1, bytes*32); err != nil {
-			return nil, err
-		}
 	}
 	program := compiler.NewProgram(compiler.ProgramOptions{Config: config, Host: compiler.NewCompilerHost(request.ProjectRoot, filesystem, bundled.LibPath(), nil, nil, nil), SingleThreaded: core.TSTrue})
 	if err := observed.Check(); err != nil {
 		return nil, err
 	}
-	dependencies, err := referenceInputs(program, meter, observed.key)
+	dependencies, err := referenceInputs(program, execution, observed.key)
 	if err != nil {
 		return nil, err
 	}
 	// Bind/check now so lazy module/package reads are part of the inventory.
 	for _, source := range program.SourceFiles() {
-		if err := meter.Check(); err != nil {
+		if err := execution.Check(); err != nil {
 			return nil, err
 		}
 		if strings.HasPrefix(source.FileName(), bundled.LibPath()+"/") {
@@ -90,7 +77,7 @@ func DiscoverProject(ctx context.Context, request *pb.Prepare, meter *Meter) (*p
 			return nil, err
 		}
 	}
-	if err := meter.Charge(uint64(len(config.ProjectReferences()))+1, 1, uint64(len(config.ProjectReferences()))*512+128); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
 	observed.context.RootFiles = append([]string(nil), config.ParsedConfig.FileNames...)
@@ -125,7 +112,7 @@ func DiscoverProject(ctx context.Context, request *pb.Prepare, meter *Meter) (*p
 		}
 	}
 	// Fail before writing an inventory if observations contradict one another.
-	if _, err := NewFrozenFS(project, meter); err != nil {
+	if _, err := NewFrozenFS(project, execution); err != nil {
 		return nil, err
 	}
 	return project, nil
@@ -133,7 +120,7 @@ func DiscoverProject(ctx context.Context, request *pb.Prepare, meter *Meter) (*p
 
 // sealInventory is a private protobuf file, not a graph format or graph IO
 // implementation. The bounded result contains only its raw-byte descriptor.
-func sealInventory(request *pb.Prepare, project *pb.FrozenProject, meter *Meter) (_ *pb.Archive, failure error) {
+func sealInventory(request *pb.Prepare, project *pb.FrozenProject, execution *Execution) (_ *pb.Archive, failure error) {
 	inventory := &pb.PreparationInventory{Context: project.Context}
 	for _, file := range project.Files {
 		inventory.Files = append(inventory.Files, file.File)
@@ -142,7 +129,7 @@ func sealInventory(request *pb.Prepare, project *pb.FrozenProject, meter *Meter)
 	if !filepath.IsAbs(request.Scratch) || size == 0 || size > request.InventoryBytes || size > request.ScratchBytes {
 		return nil, &Fault{Code: pb.FailureCode_OUTPUT_LIMIT, Message: "preparation inventory/scratch limit"}
 	}
-	if err := meter.Charge(uint64(len(inventory.Files))+1, uint64(len(inventory.Files))+1, size*2+8192); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
 	data, err := proto.MarshalOptions{Deterministic: true}.Marshal(inventory)
@@ -187,12 +174,12 @@ func sealInventory(request *pb.Prepare, project *pb.FrozenProject, meter *Meter)
 	return &pb.Archive{Path: "inventory.pb", Bytes: uint64(len(data)), Count: uint64(len(inventory.Files)), Sha256: hex.EncodeToString(digest[:])}, nil
 }
 
-func prepareInventory(ctx context.Context, request *pb.Prepare, meter *Meter) (*pb.Archive, error) {
-	meter.phase = "discover"
-	project, err := DiscoverProject(ctx, request, meter)
+func prepareInventory(ctx context.Context, request *pb.Prepare, execution *Execution) (*pb.Archive, error) {
+
+	project, err := DiscoverProject(ctx, request, execution)
 	if err != nil {
 		return nil, err
 	}
-	meter.phase = "archive"
-	return sealInventory(request, project, meter)
+
+	return sealInventory(request, project, execution)
 }

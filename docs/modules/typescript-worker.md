@@ -28,7 +28,7 @@ BuildContext 的 adapter 字段封入完整 CompilerIdentity 摘要。主机独�
 
 | 输入 / 发布 | 行为 |
 |---|---|
-| 显式语言 | javascript、typescript 分别 enabled；同一配置上下文只建一个 Program 和预算实例；未启用来源保留辅助角色 |
+| 显式语言 | javascript、typescript 分别 enabled；同一配置上下文只建一个 Program；未启用来源保留辅助角色 |
 | 准备 | index --prepare 的 CLI provider 启动独立 worker，读取真实配置/解析观察；不安装依赖、不运行目标构建、处理器、业务代码或插件 |
 | 上下文 | 多 tsconfig、references、空根 solution、paths/extends、NodeNext、exports/imports、typesVersions、pnpm 文件型链接；根外依赖须显式声明 |
 | 封存 | 目录/缺失查找、大小写、链接、文件 SHA 先验证；分析只读捕获 spool，缺失内容不能回退活源码或全局缓存 |
@@ -44,9 +44,9 @@ BuildContext 的 adapter 字段封入完整 CompilerIdentity 摘要。主机独�
 | 注释 | AST/JSDoc 与内核 token 共同确定归属；正文映射保留原 UTF-8；BOM、CRLF、emoji、U+2028/U+2029 使用 JS/TS UTF-16 坐标规则 |
 | 质量 | SOURCE_DEFS / REFERENCES / CALLS / COMMENTS / AGGREGATE 分别按 Program、诊断和缺口判定；普通类型错误不使注释不可用；tagged template 等明确不支持项保持 partial |
 
-Go 封存 TSF1，文件由魔数和带四字节大端长度的类型化 protobuf 事实组成。C ABI 回传小描述符和预算回执。Rust 核实文件、EOF、条数、SHA 和发布来源，使用捕获源码将 UTF-8 字节范围转为 UTF-16 行列，并由已验证的来源与范围生成公开注释 ID，由类型化图行构造器组图，再通过公共 Encoder 交付。事实校验和图行交付分别认证，失败保留原 head。组件 GRA1 导出使用同一 Rust 转换器，旧 revision 的源码、注释和续页使用捕获内容。
+Go 封存 TSF1，文件由魔数和带四字节大端长度的类型化 protobuf 事实组成。C ABI 回传含条数、大小和摘要的小描述符。Rust 核实文件、EOF、条数、SHA 和发布来源，使用捕获源码将 UTF-8 字节范围转为 UTF-16 行列，并由已验证的来源与范围生成公开注释 ID，由类型化图行构造器组图，再通过公共 Encoder 交付。事实校验和图行交付分别认证，失败保留原 head。组件 GRA1 导出使用同一 Rust 转换器，旧 revision 的源码、注释和续页使用捕获内容。
 
-资源使用公共 grant/usage/receipt 与 BudgetHandoff：HostOwned → EngineOwned → HostOwned 或 Unknown。编译器工作空间按实际读取文件预付，不一次预收全部内嵌标准库；失败水位粘滞，拒绝后不继续读取。输出资源为 typescript_result_bytes（默认 64 MiB）、typescript_fact_limit（默认 100000）、typescript_scratch_bytes（默认 512 MiB）。scratch/RSS/硬截止时间继续由 supervisor 监督；逻辑额度不代表 RSS。
+Go 分析执行检查 context 取消与期限。TSF1 验证单条记录长度、文件大小、条数和摘要。Rust 通过公共 worker 协议通知停止，supervisor 在原生分析未退出时回收进程组。
 
 | 验证入口 | 范围 |
 |---|---|
@@ -62,12 +62,12 @@ Go 封存 TSF1，文件由魔数和带四字节大端长度的类型化 protobuf
 本机阶段证据见 [当前实现](../current-state.md)。任务故障/资源与控制断连已取得本机证据；实际包多语言、安装和分发已通过本机门禁；analysis 2 的固定 fixture 单轮测量因 payload 上限失败；analysis 4 的切换以当前实现回执为准；组件、build-only、历史回执不代表当前正式 Native、跨平台或性能放行。
 
 
-宿主预算错误、Go 结构化 OUTPUT_LIMIT 和 supervisor 磁盘限额保留各自错误身份。资源门禁还验证实际 AST 深度、8 MiB 源码/单行边界，以及编码输入超限在读取内容前拒绝。取消、RSS/scratch、控制断连与提交后 Ack 失败使用隔离原生 proxy；正常语义和协作取消仍运行真实 Go 内核。安装与包入口见 [JS/TS 分发](../typescript-package.md)。
+源文件和记录长度由协议校验。故障验证覆盖取消、控制断连、归档损坏及提交后 Ack 失败。安装与包入口见 [JS/TS 分发](../typescript-package.md)。
 
 
 | 后续门禁入口 | 覆盖 |
 |---|---|
-| `tests/typescript_resources_e2e.py` | 11 项：预算、AST 深度、捕获文件与 GRA1 单行边界 |
+| `tests/typescript_resources_e2e.py` | 捕获文件与 GRA1 单行边界 |
 | `tests/typescript_faults_e2e.py` | 9 项：原生故障、真实取消、归档损坏、RSS/scratch、超时/断连与提交后 Ack |
 | `tests/typescript_install_e2e.py` | 9 项：不可变安装、旧 inode、协议/平台/文件身份拒绝 |
 | `tests/typescript_release_e2e.py` | 实际包 35 条 CLI 命令，隐藏开发路径、空 PATH、恢复与 SHA 核对 |

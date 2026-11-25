@@ -21,7 +21,6 @@ pub fn load_user(home: &Path) -> Result<UserConfig> {
         }
     };
     validate_query_resources(&u.resources.query)?;
-    u.resources.index.analysis.validate()?;
     let workers = u.limits.max_workers.get_or_insert(1);
     ensure!(
         (1..=8).contains(workers),
@@ -215,8 +214,10 @@ pub(crate) fn resolve_config_using(
         .as_ref()
         .is_some_and(|l| l.enabled == Some(true))
     {
+        let (metadata, manifest_sha256) = java_inputs.unzip();
         inputs.push(UnitInput::Java {
-            metadata: java_inputs.map(std::sync::Arc::new),
+            metadata: metadata.map(std::sync::Arc::new),
+            manifest_sha256,
         });
     }
     if let Some(metadata) = rust_inputs {
@@ -285,13 +286,6 @@ pub(super) fn resolve_common(c: &mut ProjectConfig) -> Result<()> {
 }
 
 pub(super) fn validate_index_resources(limits: &IndexResources) -> Result<()> {
-    limits.analysis.validate()?;
-    if let Some(memory) = limits.worker_memory_bytes {
-        ensure!(
-            (16 * 1024 * 1024..=4 * 1024 * 1024 * 1024).contains(&memory),
-            "PROJECT_WORKER_MEMORY_LIMIT"
-        );
-    }
     if let Some(heap) = limits.java_compiler_heap_bytes {
         ensure!(
             (8 * 1024 * 1024..=512 * 1024 * 1024).contains(&heap) && heap % (1024 * 1024) == 0,
@@ -302,57 +296,6 @@ pub(super) fn validate_index_resources(limits: &IndexResources) -> Result<()> {
         ensure!(
             (1..=8).contains(&parallelism),
             codeana_model::DomainError::new(codeana_model::ErrorCode::JavaParallelismRange, "")
-        );
-    }
-    if let Some(limit) = limits.java_model_record_limit {
-        ensure!(
-            (1..=5000000).contains(&limit),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::JavaModelRecordLimitRange,
-                ""
-            )
-        );
-    }
-    if let Some(bytes) = limits.java_model_decode_bytes {
-        ensure!(
-            (64 * 1024..=2 * 1024 * 1024 * 1024).contains(&bytes),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::JavaModelDecodeBytesRange,
-                ""
-            )
-        );
-    }
-    if let Some(bytes) = limits.java_model_archive_bytes {
-        ensure!(
-            (64 * 1024..=1024 * 1024 * 1024).contains(&bytes),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::JavaModelArchiveBytesRange,
-                ""
-            )
-        );
-    }
-    if let Some(bytes) = limits.host_scratch_bytes {
-        ensure!(
-            (64 * 1024..=32u64 << 30).contains(&bytes),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::HostScratchBytesRange, "")
-        );
-    }
-    if let Some(bytes) = limits.java_scratch_bytes {
-        ensure!(
-            (64 * 1024..=codeana_model::MAX_JAVA_SCRATCH_BYTES).contains(&bytes),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::JavaScratchBytesRange, "")
-        );
-    }
-    if let Some(bytes) = limits.java_result_bytes {
-        ensure!(
-            (64 * 1024..=codeana_model::MAX_JAVA_RESULT_BYTES).contains(&bytes),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::JavaResultBytesRange, "")
-        );
-    }
-    if let Some(count) = limits.java_fact_limit {
-        ensure!(
-            (1..=5000000).contains(&count),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::JavaFactLimitRange, "")
         );
     }
     if let Some(heap) = limits.java_native_heap_bytes {

@@ -65,9 +65,8 @@ def main():
         case.assertEqual(records[0]['mode'], 'delta')
         case.assertEqual(profile(reused['revision']), identity)
         case.assertEqual(case.canonical(reused['revision']), graph)
-        report = case.cli('report', reused['report'])[0][0]
-        workers = [w for slot in report['analysis_resources']['coordinator']['languages'] for w in slot['workers']]
-        case.assertTrue(workers and all(w['phase'] == 'reused' for w in workers), workers)
+        case.assertEqual(reused['publication'], 'unchanged')
+        case.assertEqual(reused['revision'], first['revision'])
         _, rebuilt = case.cli('index', '--full', timeout=180)
         case.assertEqual(profile(rebuilt['revision']), identity)
         case.assertEqual(case.canonical(rebuilt['revision']), graph)

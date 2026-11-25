@@ -5,7 +5,6 @@ import (
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
-	"math/bits"
 	"path"
 	"slices"
 	"sort"
@@ -180,7 +179,7 @@ func (b *semanticBuilder) declaration(file *semanticFile, node *ast.Node, parent
 		return parent, nil
 	}
 	start, end := scanner.SkipTrivia(file.source.Text(), node.Pos()), node.End()
-	if err := b.program.meter.Charge(1, 1, uint64(end-start)*2+uint64(len(b.facts.Declarations[parent].QualifiedName))*4+4096); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return 0, err
 	}
 	span, err := file.index.span(start, end)
@@ -258,7 +257,7 @@ func (b *semanticBuilder) declaration(file *semanticFile, node *ast.Node, parent
 	return index, nil
 }
 func (b *semanticBuilder) collect(file *semanticFile) error {
-	if err := b.program.meter.Charge(1, 1, uint64(len(file.logical))*4+2048); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return err
 	}
 	span, err := file.index.span(0, len(file.source.Text()))
@@ -273,10 +272,10 @@ func (b *semanticBuilder) collect(file *semanticFile) error {
 	b.facts.Declarations = append(b.facts.Declarations, module)
 	var visit func(*ast.Node, int, uint32) error
 	visit = func(node *ast.Node, parent int, depth uint32) error {
-		if err := b.program.meter.Depth(depth); err != nil {
+		if err := b.program.execution.Depth(depth); err != nil {
 			return err
 		}
-		if err := b.program.meter.Charge(uint64(depth)*4+4, 1, 0); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			return err
 		}
 		owner, err := b.declaration(file, node, parent)
@@ -313,7 +312,7 @@ func (b *semanticBuilder) groupForSymbol(c *checker.Checker, symbol *ast.Symbol)
 	if symbol == nil {
 		return "", 0, nil
 	}
-	if err := b.program.meter.Charge(uint64(len(symbol.Declarations))*(uint64(bits.Len(uint(len(symbol.Declarations))))+1)+1, 1, uint64(len(symbol.Declarations))*128+512); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return "", 0, err
 	}
 	ids := make([]string, 0, len(symbol.Declarations))
@@ -461,7 +460,7 @@ func (b *semanticBuilder) call(c *checker.Checker, file *semanticFile, node *ast
 		return call, nil
 	}
 	implementationID := ""
-	if err := b.program.meter.Charge(uint64(len(symbol.Declarations))+1, 0, 0); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return SemanticCall{}, err
 	}
 	for _, decl := range symbol.Declarations {
@@ -505,10 +504,10 @@ func (b *semanticBuilder) collectFiles(sources []*ast.SourceFile) error {
 		if logical == identity.Path {
 			return invalid("published source outside context root")
 		}
-		index := sourceIndex{text: source.Text(), meter: p.meter}
+		index := sourceIndex{text: source.Text(), execution: p.execution}
 		b.files = append(b.files, &semanticFile{source, identity, logical, index})
 	}
-	if err := p.meter.Charge(uint64(len(b.files))*(uint64(bits.Len(uint(len(b.files))))+1), 0, 0); err != nil {
+	if err := p.execution.Check(); err != nil {
 		return err
 	}
 	sort.Slice(b.files, func(i, j int) bool { return b.files[i].logical < b.files[j].logical })
@@ -525,7 +524,7 @@ func (b *semanticBuilder) bindFile(ctx context.Context, file *semanticFile) erro
 	if err := b.diagnostics(file, errors, "check"); err != nil {
 		return err
 	}
-	if err := p.meter.Charge(uint64(len(syntax)+len(errors))+1, 1, uint64(len(syntax)+len(errors))*16+128); err != nil {
+	if err := p.execution.Check(); err != nil {
 		return err
 	}
 	callErrors := append(append(make([]*ast.Diagnostic, 0, len(syntax)+len(errors)), syntax...), errors...)
@@ -542,10 +541,10 @@ func (b *semanticBuilder) bindTree(c *checker.Checker, file *semanticFile, callE
 	var ordinal uint64
 	var visit func(*ast.Node, uint32) error
 	visit = func(node *ast.Node, depth uint32) error {
-		if err := p.meter.Depth(depth); err != nil {
+		if err := p.execution.Depth(depth); err != nil {
 			return err
 		}
-		if err := p.meter.Charge(uint64(depth)*8+8, 1, 0); err != nil {
+		if err := p.execution.Check(); err != nil {
 			return err
 		}
 		if index, ok := b.byNode[node]; ok && node.Kind != ast.KindSourceFile {
@@ -570,7 +569,7 @@ func (b *semanticBuilder) bindTree(c *checker.Checker, file *semanticFile, callE
 			gap = "TYPESCRIPT_TAGGED_TEMPLATE_UNSUPPORTED"
 		}
 		if gap != "" {
-			if err := p.meter.Charge(1, 1, 2048); err != nil {
+			if err := p.execution.Check(); err != nil {
 				return err
 			}
 			span, err := file.index.span(scanner.SkipTrivia(file.source.Text(), node.Pos()), node.End())
@@ -588,7 +587,7 @@ func (b *semanticBuilder) bindTree(c *checker.Checker, file *semanticFile, callE
 			b.facts.References = append(b.facts.References, *reference)
 		}
 		if node.Kind == ast.KindCallExpression || node.Kind == ast.KindNewExpression {
-			if err := p.meter.Charge(uint64(len(callErrors))+1, 1, 2048); err != nil {
+			if err := p.execution.Check(); err != nil {
 				return err
 			}
 			call, err := b.call(c, file, node, callErrors, ordinal)
@@ -607,7 +606,7 @@ func (b *semanticBuilder) bindTree(c *checker.Checker, file *semanticFile, callE
 
 func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
 	sources := p.program.SourceFiles()
-	if err := p.meter.Charge(uint64(len(sources)+len(p.files))+1, uint64(len(p.files))+1, uint64(len(p.files))*512+1024); err != nil {
+	if err := p.execution.Check(); err != nil {
 		return nil, err
 	}
 	b := &semanticBuilder{
@@ -649,7 +648,7 @@ func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
 	if err := p.frozen.Check(); err != nil {
 		return nil, err
 	}
-	if err := p.meter.Check(); err != nil {
+	if err := p.execution.Check(); err != nil {
 		return nil, err
 	}
 	return &b.facts, nil

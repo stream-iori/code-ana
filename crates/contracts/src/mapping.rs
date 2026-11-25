@@ -110,7 +110,6 @@ impl From<&m::BuildContext> for worker::BuildContext {
             producer: value.producer.clone(),
             capabilities: value.capabilities.clone(),
             details: Some(details),
-            analysis_usage: None,
         }
     }
 }

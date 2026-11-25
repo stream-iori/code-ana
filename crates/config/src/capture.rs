@@ -9,7 +9,8 @@ mod reader;
 pub use reader::{
     CaptureReader, DeclaredLink, EntryKind, FileIdentity, ResolutionObservation, SealedCapture,
 };
-pub(super) mod registry;
+mod registry;
+pub(super) use registry::CaptureManifest;
 mod views;
 use java::capture_java_metadata;
 pub use views::{FrozenUnitView, ObservationSet};
@@ -142,18 +143,13 @@ pub(super) fn source_ownership(
         .map(|(_, module, scope, language, physical)| (module, scope, language, physical)))
 }
 
-pub(super) fn add_captured(
-    manifest: &mut Manifest,
-    blobs: &mut BTreeMap<String, CapturedBlob>,
-    total: &mut usize,
-    spool: &std::sync::Arc<tempfile::TempDir>,
+pub(super) fn register_captured(
+    manifest: &mut CaptureManifest,
     path: String,
-    bytes: Vec<u8>,
+    (hash, size): (String, usize),
     ownership: (String, String, String, String),
 ) -> Result<()> {
     let (module, mut scope, language, physical_module) = ownership;
-    ensure!(bytes.len() <= 32 * 1024 * 1024, "CAPTURE_FILE_BUDGET");
-    let h = registry::store(blobs, total, spool, &bytes)?;
     let world = if module.is_empty() {
         "files".into()
     } else {
@@ -161,27 +157,23 @@ pub(super) fn add_captured(
     };
     if module.is_empty()
         && let Some(previous) = manifest
-            .files
-            .iter()
-            .find(|s| s.path == path && s.world == world && s.language.is_empty())
+            .get(&path, &world)
+            .filter(|s| s.language.is_empty())
     {
         // Dedicated control readers may promote the generic scan's role after
         // registration; do not silently replace an already established role here.
         scope = previous.scope.clone();
     }
-    registry::register(
-        manifest,
-        SourceUnit {
-            auxiliary: false,
-            path,
-            hash: h,
-            size: bytes.len() as u64,
-            module,
-            world,
-            scope,
-            language,
-        },
-    )
+    manifest.register(SourceUnit {
+        auxiliary: false,
+        path,
+        hash,
+        size: size as u64,
+        module,
+        world,
+        scope,
+        language,
+    })
 }
 
 struct CaptureSelection<'a> {
@@ -200,15 +192,8 @@ struct CaptureSelection<'a> {
     started: std::time::Instant,
     deadline: std::time::Duration,
 }
-struct CaptureAccumulator {
-    manifest: Manifest,
-    blobs: BTreeMap<String, CapturedBlob>,
-    total: usize,
-    scanned: usize,
-    spool: std::sync::Arc<tempfile::TempDir>,
-}
 /// Read only the policy needed before the rest of a Git tree exists.
-pub fn git_staging_policy(config: &Path) -> Result<(u64, impl Fn(&str) -> bool + use<>)> {
+pub fn git_staging_policy(config: &Path) -> Result<impl Fn(&str) -> bool + use<>> {
     let bytes = bounded_read(config, 1 << 20)?;
     let mut config = parse_project(std::str::from_utf8(&bytes)?)?;
     resolution::resolve_common(&mut config)?;
@@ -217,21 +202,39 @@ pub fn git_staging_policy(config: &Path) -> Result<(u64, impl Fn(&str) -> bool +
     let includes = glob(&scan.include)?;
     let excludes = glob(&scan.exclude)?;
     let text_only = glob(&scan.text_only)?;
-    let budget = config.resources.index.host_scratch_bytes.unwrap_or(2 << 30);
-    Ok((budget, move |path: &str| {
+    Ok(move |path: &str| {
         !path
             .split('/')
             .any(|part| PRUNED_DIRECTORIES.contains(&part))
             && includes.is_match(path)
             && !excludes.is_match(path)
             && !text_only.is_match(path)
-    }))
+    })
 }
 
-fn capture_workspace(
-    policy: &CaptureSelection<'_>,
-    accumulator: &mut CaptureAccumulator,
+/// Use one sealed directory listing for both traversal and input observations.
+pub(crate) fn walk_captured(
+    reader: &std::cell::RefCell<CaptureReader>,
+    directory: &Path,
+    prune: &impl Fn(&str) -> bool,
+    visit: &mut impl FnMut(&Path, &str) -> Result<()>,
 ) -> Result<()> {
+    let entries = reader.borrow_mut().directory_copy(directory)?;
+    for (name, kind) in entries {
+        if prune(&name) {
+            continue;
+        }
+        let path = directory.join(name);
+        if kind == "directory" {
+            walk_captured(reader, &path, prune, visit)?;
+        } else {
+            visit(&path, &kind)?;
+        }
+    }
+    Ok(())
+}
+
+fn capture_workspace(policy: &CaptureSelection<'_>, manifest: &mut CaptureManifest) -> Result<()> {
     let root = policy.root;
     let effective = policy.effective;
     let c = &policy.effective.config;
@@ -241,156 +244,111 @@ fn capture_workspace(
     let text_include = &policy.text_include;
     let text_search = policy.text_search;
     let files_only = policy.files_only;
-    let started = policy.started;
-    let deadline = policy.deadline;
-    let CaptureAccumulator {
-        manifest,
-        blobs,
-        total,
-        scanned,
-        spool,
-        ..
-    } = accumulator;
     let ignored: BTreeSet<String> = if policy.historical {
         BTreeSet::new()
     } else {
         ignored_workspace_paths(root)?
     };
     let include_ignored = glob(&c.versions.capture.include_ignored)?;
-    for entry in walkdir::WalkDir::new(root)
-        .follow_links(false)
-        .into_iter()
-        .filter_entry(|e| {
-            e.depth() == 0
-                || e.file_name()
-                    .to_str()
-                    .is_none_or(|name| !PRUNED_DIRECTORIES.contains(&name))
-        })
-    {
-        if let Some(b) = policy.budget {
-            b.charge(1, 0)?;
-        }
-        *scanned += 1;
-        ensure!(
-            *scanned <= 100_000,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::ScanEntryBudget, "")
-        );
-        ensure!(
-            started.elapsed() < deadline,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::CaptureTimeout, "")
-        );
-        let entry = entry?;
-        if entry.depth() == 0 || entry.file_type().is_dir() {
-            policy.reader.borrow_mut().directory(entry.path())?;
-            continue;
-        }
-        if let Some(b) = policy.budget {
-            b.charge(1, entry.path().as_os_str().as_encoded_bytes().len() as u64)?;
-        }
-        let p = entry
-            .path()
-            .strip_prefix(root)?
-            .to_str()
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::NonUtf8Path,
-                "",
-            ))?
-            .to_owned();
-        ensure!(
-            safe_path(&p),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::UnsafePath, "")
-        );
-        if excludes.is_match(&p)
-            || (text_search
-                && if c.search.text.include.is_empty() {
-                    text_only.is_match(&p) || !includes.is_match(&p)
-                } else {
-                    !text_include.is_match(&p)
-                })
-            || (!text_search && (text_only.is_match(&p) || !includes.is_match(&p)))
-            || (ignored.contains(&p) && !include_ignored.is_match(&p))
-        {
-            continue;
-        }
-        if !files_only && effective.rust_inputs().is_some() && p.ends_with(".rs") {
-            continue; // Rust capture applies its filters before reading any source bytes.
-        }
-        if !files_only
-            && effective.python_inputs().is_some()
-            && (p.ends_with(".py") || p.ends_with(".pyi") || p.ends_with("py.typed"))
-        {
-            continue;
-        }
-        if !files_only
-            && effective.typescript_inputs().is_some()
-            && matches!(
-                Path::new(&p).extension().and_then(|ext| ext.to_str()),
-                Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
-            )
-        {
-            continue;
-        }
-        ensure!(
-            !entry.file_type().is_symlink(),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::SymlinkSourceUnsupported,
-                p.to_string()
-            )
-        );
-        if !entry.file_type().is_file() {
-            continue;
-        }
-        // A prepared unit supplies Rust's actual world/roles later. Keep the
-        // workspace scan as an unowned FILES placeholder until then.
-        let ownership = if !files_only && (policy.defer_ownership || p.ends_with(".rs")) {
-            None
-        } else {
-            source_ownership(&c.modules, &p)?
-        };
-        let (module, scope, language, physical_module) = ownership.unwrap_or((
-            String::new(),
-            "RESOURCE".into(),
-            String::new(),
-            String::new(),
-        ));
-        ensure!(
-            entry.metadata()?.len() <= MAX_FRAME as u64,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::CaptureFileBudget, "")
-        );
-        let size = entry.metadata()?.len();
-        let bytes = policy.reader.borrow_mut().read(
-            entry.path(),
-            usize::try_from(size).unwrap_or(usize::MAX).min(MAX_FRAME),
-        )?;
-        let h = registry::store(blobs, total, spool, &bytes)?;
-        let world = if module.is_empty() {
-            "files".into()
-        } else {
-            key("world", &[&physical_module, &scope])
-        };
-        registry::register(
-            manifest,
-            SourceUnit {
+    walk_captured(
+        policy.reader,
+        root,
+        &|name| PRUNED_DIRECTORIES.contains(&name),
+        &mut |path, kind| {
+            if let Some(b) = policy.budget {
+                b.charge(1, path.as_os_str().as_encoded_bytes().len() as u64)?;
+            }
+            let p = path
+                .strip_prefix(root)?
+                .to_str()
+                .context(codeana_model::DomainError::new(
+                    codeana_model::ErrorCode::NonUtf8Path,
+                    "",
+                ))?
+                .to_owned();
+            ensure!(
+                safe_path(&p),
+                codeana_model::DomainError::new(codeana_model::ErrorCode::UnsafePath, "")
+            );
+            if excludes.is_match(&p)
+                || (text_search
+                    && if c.search.text.include.is_empty() {
+                        text_only.is_match(&p) || !includes.is_match(&p)
+                    } else {
+                        !text_include.is_match(&p)
+                    })
+                || (!text_search && (text_only.is_match(&p) || !includes.is_match(&p)))
+                || (ignored.contains(&p) && !include_ignored.is_match(&p))
+            {
+                return Ok(());
+            }
+            if !files_only && effective.rust_inputs().is_some() && p.ends_with(".rs") {
+                return Ok(()); // Rust capture applies its filters before reading any source bytes.
+            }
+            if !files_only
+                && effective.python_inputs().is_some()
+                && (p.ends_with(".py") || p.ends_with(".pyi") || p.ends_with("py.typed"))
+            {
+                return Ok(());
+            }
+            if !files_only
+                && effective.typescript_inputs().is_some()
+                && matches!(
+                    Path::new(&p).extension().and_then(|ext| ext.to_str()),
+                    Some("ts" | "tsx" | "mts" | "cts" | "js" | "jsx" | "mjs" | "cjs")
+                )
+            {
+                return Ok(());
+            }
+            ensure!(
+                kind != "link",
+                codeana_model::DomainError::new(
+                    codeana_model::ErrorCode::SymlinkSourceUnsupported,
+                    p.to_string()
+                )
+            );
+            if kind != "file" {
+                return Ok(());
+            }
+            // A prepared unit supplies Rust's actual world/roles later. Keep the
+            // workspace scan as an unowned FILES placeholder until then.
+            let ownership = if !files_only && (policy.defer_ownership || p.ends_with(".rs")) {
+                None
+            } else {
+                source_ownership(&c.modules, &p)?
+            };
+            let (module, scope, language, physical_module) = ownership.unwrap_or((
+                String::new(),
+                "RESOURCE".into(),
+                String::new(),
+                String::new(),
+            ));
+            let (hash, size) = policy.reader.borrow_mut().file_identity(path, MAX_FRAME)?;
+            let world = if module.is_empty() {
+                "files".into()
+            } else {
+                key("world", &[&physical_module, &scope])
+            };
+            manifest.register(SourceUnit {
                 auxiliary: false,
                 path: p,
-                hash: h,
-                size: bytes.len() as u64,
+                hash,
+                size: size as u64,
                 module,
                 world,
                 scope,
                 language,
-            },
-        )?;
-    }
-    Ok(())
+            })
+        },
+    )
 }
 pub type CaptureCancellation = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
 pub fn capture(root: &Path, request: &Request) -> Result<Capture> {
-    capture_metered(root, request, None, None, None)
+    capture_metered(root, request, None, None, None, None)
 }
 pub fn capture_query(root: &Path, request: &Request, budget: &ResourceBudget) -> Result<Capture> {
-    capture_metered(root, request, Some(budget), None, None)
+    capture_metered(root, request, Some(budget), None, None, None)
 }
 pub fn capture_controlled(
     root: &Path,
@@ -398,15 +356,16 @@ pub fn capture_controlled(
     budget: Option<&ResourceBudget>,
     cancelled: CaptureCancellation,
 ) -> Result<Capture> {
-    capture_metered(root, request, budget, Some(cancelled), None)
+    capture_metered(root, request, budget, Some(cancelled), None, None)
 }
-pub fn capture_with_preparation(
+pub fn capture_index(
     root: &Path,
     request: &Request,
-    private: &inputs::PrivateInputs,
+    home: &Path,
+    private: Option<&inputs::PrivateInputs>,
     cancelled: CaptureCancellation,
 ) -> Result<Capture> {
-    capture_metered(root, request, None, Some(cancelled), Some(private))
+    capture_metered(root, request, None, Some(cancelled), private, Some(home))
 }
 
 fn capture_metered(
@@ -415,6 +374,7 @@ fn capture_metered(
     budget: Option<&ResourceBudget>,
     cancelled: Option<CaptureCancellation>,
     private: Option<&inputs::PrivateInputs>,
+    home: Option<&Path>,
 ) -> Result<Capture> {
     if let Some(cancelled) = &cancelled {
         ensure!(!cancelled(), DomainError::new(ErrorCode::Cancelled, ""));
@@ -432,14 +392,15 @@ fn capture_metered(
         && request.target != "WORKTREE";
     let files_only = text_search
         || (request.operation == codeana_model::Operation::Snapshot && request.name != "analysis");
-    let spool = std::sync::Arc::new(
-        tempfile::Builder::new()
-            .prefix("codeana-capture-")
-            .tempdir()?,
-    );
+    let mut spool = tempfile::Builder::new();
+    spool.prefix("codeana-capture-");
+    let spool = std::sync::Arc::new(match home {
+        Some(home) => spool.tempdir_in(home)?,
+        None => spool.tempdir()?,
+    });
     let reader = std::cell::RefCell::new(CaptureReader::new(
         &root,
-        spool.clone(),
+        spool,
         started,
         deadline,
         budget.cloned(),
@@ -458,9 +419,7 @@ fn capture_metered(
     let excludes = glob(&c.scan.exclude)?;
     let text_only = glob(&c.scan.text_only)?;
     let text_include = glob(&c.search.text.include)?;
-    let manifest = Manifest::default();
-    let blobs = BTreeMap::new();
-    let total = 0;
+    let mut manifest = CaptureManifest::default();
     let policy = CaptureSelection {
         reader: &reader,
         budget,
@@ -477,31 +436,17 @@ fn capture_metered(
         started,
         deadline,
     };
-    let mut accumulator = CaptureAccumulator {
-        manifest,
-        blobs,
-        total,
-        scanned: 0,
-        spool,
-    };
-    capture_workspace(&policy, &mut accumulator)?;
+    capture_workspace(&policy, &mut manifest)?;
     let plans = if !files_only {
         views::unit_plans(&effective, &root)?
     } else {
         vec![]
     };
     let unit_manifests = if !files_only {
-        views::capture_units(&policy, &mut accumulator, &plans)?
+        views::capture_units(&policy, &mut manifest, &plans)?
     } else {
         BTreeMap::new()
     };
-    let CaptureAccumulator {
-        mut manifest,
-        mut blobs,
-        mut total,
-        spool,
-        ..
-    } = accumulator;
     let excludes = &policy.excludes;
     // Validate the control input on every capture. Persist it for FILES/analysis;
     // current text search only exposes paths selected by its own include policy.
@@ -509,29 +454,24 @@ fn capture_metered(
         !excludes.is_match(".code-ana/config.toml"),
         codeana_model::DomainError::new(codeana_model::ErrorCode::ControlInputExcluded, "")
     );
-    let bytes = reader
+    let (config_hash, config_size) = reader
         .borrow_mut()
-        .read(&root.join(".code-ana/config.toml"), 1024 * 1024)?;
-    let h = hash(&bytes);
+        .file_identity(&root.join(".code-ana/config.toml"), 1024 * 1024)?;
     ensure!(
-        h == effective.input_hash,
+        config_hash == effective.input_hash,
         codeana_model::DomainError::new(codeana_model::ErrorCode::ConfigChangedDuringCapture, "")
     );
     if !text_search {
-        let h = registry::store(&mut blobs, &mut total, &spool, &bytes)?;
-        registry::register(
-            &mut manifest,
-            SourceUnit {
-                auxiliary: false,
-                path: ".code-ana/config.toml".into(),
-                hash: h,
-                size: bytes.len() as u64,
-                module: String::new(),
-                world: "files".into(),
-                scope: "CONTROL".into(),
-                language: String::new(),
-            },
-        )?;
+        manifest.register(SourceUnit {
+            auxiliary: false,
+            path: ".code-ana/config.toml".into(),
+            hash: config_hash,
+            size: config_size as u64,
+            module: String::new(),
+            world: "files".into(),
+            scope: "CONTROL".into(),
+            language: String::new(),
+        })?;
     }
     if !files_only
         && private.is_none()
@@ -539,7 +479,8 @@ fn capture_metered(
     {
         let path = &preparation.manifest;
         ensure!(!excludes.is_match(path), "CONTROL_INPUT_EXCLUDED: {path}");
-        let bytes = reader.borrow_mut().read(&root.join(path), 32 << 20)?;
+        let (blob, catalog_hash, size) = reader.borrow_mut().file(&root.join(path), 32 << 20)?;
+        let bytes = blob.read(32 << 20)?;
         let catalog: inputs::InputCatalog = serde_json::from_slice(&bytes)?;
         ensure!(
             catalog.units.len() == effective.input_units.len()
@@ -550,13 +491,10 @@ fn capture_metered(
                     .all(|(a, b)| digest(a) == digest(&b.prepared)),
             "INPUT_CATALOG_CHANGED"
         );
-        add_captured(
+        register_captured(
             &mut manifest,
-            &mut blobs,
-            &mut total,
-            &spool,
             path.clone(),
-            bytes,
+            (catalog_hash, size),
             (
                 String::new(),
                 "PREPARATION".into(),
@@ -571,20 +509,17 @@ fn capture_metered(
                     "CONTROL_INPUT_EXCLUDED: {}",
                     artifact.path
                 );
-                let bytes = reader
+                let identity = reader
                     .borrow_mut()
-                    .read(&root.join(&artifact.path), 32 << 20)?;
+                    .file_identity(&root.join(&artifact.path), 32 << 20)?;
                 ensure!(
-                    bytes.len() as u64 == artifact.bytes && hash(&bytes) == artifact.sha256,
+                    identity.1 as u64 == artifact.bytes && identity.0 == artifact.sha256,
                     "INPUT_ARTIFACT_STALE"
                 );
-                add_captured(
+                register_captured(
                     &mut manifest,
-                    &mut blobs,
-                    &mut total,
-                    &spool,
                     artifact.path.clone(),
-                    bytes,
+                    identity,
                     (
                         String::new(),
                         "CONTROL".into(),
@@ -610,7 +545,7 @@ fn capture_metered(
                     .map(|a| a.path.as_str())
             }))
             .collect::<BTreeSet<_>>();
-        for source in &mut manifest.files {
+        for source in manifest.files_mut() {
             if integrity_paths.contains(source.path.as_str())
                 && source.module.is_empty()
                 && source.language.is_empty()
@@ -619,19 +554,12 @@ fn capture_metered(
             }
         }
     }
-    manifest
-        .files
-        .sort_by(|a, b| (&a.path, &a.world).cmp(&(&b.path, &b.world)));
+    let manifest = manifest.finish();
     let sealed = reader.into_inner().seal()?;
-    for (digest, blob, size) in sealed.blobs {
-        registry::retain_blob(&mut blobs, &mut total, digest, blob, size)?;
-    }
+    let blobs = sealed.blobs;
     let observation_index = views::ObservationIndex::new(sealed.observations);
     let mut unit_views = BTreeMap::new();
-    for (unit, mut manifest) in unit_manifests {
-        manifest
-            .files
-            .sort_by(|a, b| (&a.path, &a.world).cmp(&(&b.path, &b.world)));
+    for (unit, manifest) in unit_manifests {
         let unit_blobs = manifest
             .files
             .iter()

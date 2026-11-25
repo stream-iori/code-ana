@@ -1,6 +1,6 @@
 //! Typed persisted report summaries and comparison; no JSON keys drive business decisions.
 use super::*;
-pub(super) const REPORT_SCHEMA_VERSION: u32 = 5;
+pub(super) const REPORT_SCHEMA_VERSION: u32 = 6;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct GlobalReport {
@@ -100,8 +100,6 @@ pub(super) struct ReportConfig {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(super) struct ReportDocument {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub analysis_resources: Option<AnalysisAdmissionReport>,
     pub schema_version: u32,
     pub id: String,
     pub created: u64,
@@ -122,16 +120,6 @@ struct ReportComparison<'a> {
     delta: BTreeMap<String, i128>,
     base_summary: &'a ReportSummary,
     target_summary: &'a ReportSummary,
-}
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct AnalysisAdmissionReport {
-    #[serde(default)]
-    pub mode: IndexAccountingMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub coordinator: Option<AnalysisCoordinatorSnapshot>,
-    pub coverage: String,
-    pub limits: AnalysisLimits,
-    pub usage: AnalysisUsage,
 }
 #[derive(Clone)]
 pub(super) struct ReportService {
@@ -162,7 +150,6 @@ impl ReportService {
         id: &str,
         req: &Request,
         capture: Option<&Capture>,
-        analysis_resources: Option<AnalysisAdmissionReport>,
         result: &mut TaskResult,
     ) -> Result<()> {
         if req.operation != Operation::Index
@@ -188,7 +175,6 @@ impl ReportService {
         let mut persisted = result.clone();
         persisted.report = id.into();
         let report = ReportDocument {
-            analysis_resources,
             schema_version: REPORT_SCHEMA_VERSION,
             id: id.into(),
             created: now(),
@@ -369,9 +355,6 @@ pub fn report_markdown(value: serde_json::Value) -> Result<String> {
         }
         out.push_str("\nDiscovered contexts do not certify published semantics.\n\n");
     }
-    if let Some(resources) = &report.analysis_resources {
-        out.push_str(&analysis_resources_markdown(resources));
-    }
     if report.global.measurements_available {
         out.push_str(&format!(
             "Physical files: {}; semantic files: {}; analysis instances: {}; facts: {}.\n\n",
@@ -434,132 +417,4 @@ pub fn report_markdown(value: serde_json::Value) -> Result<String> {
         out.push_str(&format!("- {}\n", clean(step)));
     }
     Ok(out)
-}
-
-fn analysis_resources_markdown(resources: &AnalysisAdmissionReport) -> String {
-    let clean = |text: &str| text.replace(['\n', '\r', '|'], " ");
-    let cumulative_limit = |limit: u64| match resources.mode {
-        IndexAccountingMode::Enforced => limit.to_string(),
-        IndexAccountingMode::MeterOnly => "—".into(),
-    };
-    let mode = match resources.mode {
-        IndexAccountingMode::Enforced => "enforced",
-        IndexAccountingMode::MeterOnly => "meter only",
-    };
-    let usage = &resources.usage;
-    let limits = resources.limits;
-    let mut out = format!(
-        "Analysis resources: {} ({mode}). Counters include verified consumption only.\n\n| Resource | Known used | Task limit |\n|---|---:|---:|\n| Work | {} | {} |\n| Nodes | {} | {} |\n| Payload bytes | {} | {} |\n| Depth | {} | {} |\n\n",
-        clean(&resources.coverage),
-        usage.work,
-        cumulative_limit(limits.max_work),
-        usage.nodes,
-        cumulative_limit(limits.max_nodes),
-        usage.payload_bytes,
-        cumulative_limit(limits.max_payload_bytes),
-        usage.max_depth,
-        limits.max_depth
-    );
-    if let Some(failure) = &usage.failure {
-        out.push_str(&format!(
-            "Analysis failure: {}.\n\n",
-            clean(&serde_json::to_string(failure).unwrap())
-        ));
-    }
-    if let Some(coordinator) = &resources.coordinator {
-        if coordinator.counters_saturated {
-            out.push_str("An aggregate counter exceeded its representable range.\n\n");
-        }
-        out.push_str(if coordinator.complete {
-            "All issued analysis instances returned complete usage.\n\n"
-        } else {
-            "Usage is incomplete; unreported or unknown consumption is not zero.\n\n"
-        });
-        out.push_str("| Language / account | State | Phase | Work used / grant | Nodes used / grant | Payload used / grant | Depth used / limit |\n|---|---|---|---:|---:|---:|---:|\n");
-        let counters = |usage: Option<&AnalysisUsage>, quota: AnalysisLimits| {
-            let known = |value: fn(&AnalysisUsage) -> u64| {
-                usage.map_or_else(|| "unreported".into(), |usage| value(usage).to_string())
-            };
-            format!(
-                "{} / {} | {} / {} | {} / {} | {} / {}",
-                known(|u| u.work),
-                cumulative_limit(quota.max_work),
-                known(|u| u.nodes),
-                cumulative_limit(quota.max_nodes),
-                known(|u| u.payload_bytes),
-                cumulative_limit(quota.max_payload_bytes),
-                known(|u| u.max_depth.into()),
-                quota.max_depth,
-            )
-        };
-        if let Some(shared) = &coordinator.shared_host_usage {
-            let used = counters(Some(shared), limits);
-            out.push_str(&format!("| task / host | measured | staging | {used} |\n"));
-        }
-        for language in &coordinator.languages {
-            let name = format!("{:?}", language.allocation.language).to_lowercase();
-            let used = counters(Some(&language.host_usage), language.allocation.host);
-            out.push_str(&format!(
-                "| {name} / host | measured | receiver | {used} |\n"
-            ));
-            for worker in &language.workers {
-                let state = format!("{:?}", worker.state).to_lowercase();
-                let phase = worker.phase.as_deref().unwrap_or("unreported");
-                let account = clean(&worker.grant.id);
-                let used = counters(worker.usage.as_ref(), worker.grant.limits);
-                out.push_str(&format!(
-                    "| {name} / {account} | {state} | {phase} | {used} |\n"
-                ));
-            }
-        }
-        out.push('\n');
-    }
-    out
-}
-
-#[cfg(test)]
-mod analysis_presentation_tests {
-    use super::*;
-    #[test]
-    fn unreported_and_unknown_usage_are_not_rendered_as_zero_or_double_counted() {
-        let mut coordinator = AnalysisCoordinator::new(
-            "task",
-            AnalysisLimits::default(),
-            Default::default(),
-            &[AnalysisBackend::Python],
-            None,
-        )
-        .unwrap();
-        let make_report = |coordinator: &AnalysisCoordinator| AnalysisAdmissionReport {
-            mode: IndexAccountingMode::Enforced,
-            limits: AnalysisLimits::default(),
-            usage: coordinator.snapshot().known_usage,
-            coverage: "input_admission_only".into(),
-            coordinator: Some(coordinator.snapshot()),
-        };
-        let mut older = serde_json::to_value(make_report(&coordinator)).unwrap();
-        older.as_object_mut().unwrap().remove("mode");
-        let older: AnalysisAdmissionReport = serde_json::from_value(older).unwrap();
-        assert_eq!(older.mode, IndexAccountingMode::Enforced);
-        let reserved = analysis_resources_markdown(&make_report(&coordinator));
-        assert!(reserved.contains("unreported /"));
-        assert!(reserved.contains("Usage is incomplete"));
-        let grant = coordinator.issue(AnalysisBackend::Python).unwrap();
-        coordinator
-            .reconcile(
-                &grant,
-                AnalysisUsage {
-                    work: 7,
-                    ..Default::default()
-                },
-                false,
-            )
-            .unwrap();
-        coordinator.lost_grant(&grant).unwrap();
-        let unknown = analysis_resources_markdown(&make_report(&coordinator));
-        assert!(unknown.contains("| unknown |"));
-        assert_eq!(unknown.matches(&format!("/ {} |", grant.id)).count(), 1);
-        assert!(unknown.contains("| 7 /"));
-        assert!(unknown.contains("unreported or unknown consumption is not zero"));
-    }
 }

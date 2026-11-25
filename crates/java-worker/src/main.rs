@@ -5,7 +5,6 @@ mod engine_request;
 mod jvm;
 mod native;
 mod product;
-mod receipt_reader;
 mod result;
 mod state;
 mod timings;
@@ -121,21 +120,14 @@ async fn main() -> Result<()> {
             String::from_utf8_lossy(&result)
         );
         if let Some(destination) = args.probe_archive {
-            let limits = codeana_contracts::graph_delivery::OutputLimits {
-                bytes: if request_value.result_bytes == 0 {
-                    codeana_model::MAX_RESULT as u64
-                } else {
-                    request_value.result_bytes
-                },
-                facts: if request_value.fact_limit == 0 {
-                    codeana_model::MAX_FACTS as u64
-                } else {
-                    request_value.fact_limit
-                },
-            };
             println!(
                 "{}",
-                result::probe_archive(&result, scratch, limits, &destination)?
+                result::probe_archive(
+                    &result,
+                    scratch,
+                    codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED,
+                    &destination
+                )?
             );
         } else {
             println!("{}", String::from_utf8(result::probe(&result, scratch)?)?);

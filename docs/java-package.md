@@ -2,7 +2,7 @@
 
 Native 默认采用 G1，worker 进程内复用一个 isolate；显式 `CODEANA_NATIVE_GC=serial` 可构建 Serial。
 
-当前 bundle 使用逻辑 schema 37、物理 schema 18 和 adapter `anatomist-4a903272-codeana-graph7-resource2-analysis14`。GRA1、ABI 4、worker 25 与 Java analysis 14 见[公共契约](contracts.md#现行版本)。旧 adapter bundle 要求成套重建。
+当前 bundle 使用逻辑 schema 37、物理 schema 18 和 adapter `anatomist-4a903272-codeana-graph7-analysis15`。GRA1、ABI 4、worker 26 与 Java analysis 15 见[公共契约](contracts.md#现行版本)。旧 adapter bundle 要求成套重建。
 
 包内包含 CLI、daemon、Java host worker、Rust 语言 worker、GraalVM 共享库、Java 8／17／25 编译器桥、Maven 输入 worker 和 C header。目标 JDK 由本机 SDKMAN 提供，不随包分发。混合语言使用同包 Rust worker 与 `codeana-export-rust-inputs`；Rust 输入导出需要 Python 3.11+，Java 输入导出仍由 Rust CLI 执行。
 
@@ -22,7 +22,6 @@ schema_version = 1
 kind = "user"
 [limits]
 max_workers = 1
-max_worker_memory_bytes = 536870912
 [toolchains.java8]
 language = "java"
 home = "$HOME/.sdkman/candidates/java/8.0.492-zulu"

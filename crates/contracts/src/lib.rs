@@ -25,7 +25,6 @@ pub mod worker_diagnostics {
     pub const MAX_FRAME: usize = 4096;
 }
 pub const QUERY_BATCH_CAPABILITY: &str = "query-batch-v2";
-pub mod analysis_budget;
 pub mod bundle;
 pub mod diagnostics;
 pub mod fixture_graph;
@@ -602,7 +601,6 @@ mod java_protocol_tests {
                 unit: "java".into(),
                 source_languages: vec!["java".into()],
                 deadline_ms: Some(0),
-                analysis_grant: None,
 
                 manifest: None,
                 config: Some(worker::discover::Config::Java(Box::new(config))),
@@ -630,7 +628,6 @@ mod java_protocol_tests {
                 unit: "java".into(),
                 source_languages: vec!["java".into()],
                 deadline_ms: Some(0),
-                analysis_grant: None,
 
                 manifest: None,
                 config: Some(worker::discover::Config::Java(Box::new(java))),
@@ -675,7 +672,7 @@ mod discovery_protocol_tests {
     }
 
     #[test]
-    fn descriptor_backend_and_grant_must_match_before_discovery() {
+    fn descriptor_backend_and_source_languages_agree() {
         use worker::discover::Config;
         for (config, backend) in [
             (Config::Java(Box::default()), m::AnalysisBackend::Java),
@@ -686,16 +683,10 @@ mod discovery_protocol_tests {
                 m::AnalysisBackend::TypeScript,
             ),
         ] {
-            let grant = m::AnalysisGrant {
-                id: "task/backend/worker".into(),
-                language: backend,
-                limits: Default::default(),
-            };
             let discovery = worker::Discover {
                 unit: backend.as_str().into(),
                 source_languages: vec![backend.as_str().into()],
                 config: Some(config),
-                analysis_grant: Some(Box::new(analysis_budget::encode_grant(&grant))),
                 deadline_ms: Some(0),
                 ..Default::default()
             };
@@ -704,10 +695,6 @@ mod discovery_protocol_tests {
                 worker::envelope::Body::Discover(discovery.clone()),
             );
             assert!(decode_frame(&frame.encode_to_vec()).is_ok());
-            assert_eq!(
-                analysis_budget::discovery_backend(&discovery).unwrap(),
-                backend
-            );
             build_context::discovery(&discovery, backend).unwrap();
         }
     }

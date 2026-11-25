@@ -10,13 +10,13 @@
 
 当前使用固定基线、归属替换、私有 candidate 和 CAS；语言失效在 adapter，引用/交付/发布校验在 Rust，关联 D05/D07/D09/D11。
 
-索引核心只接收 `IndexCommand`。IndexPlan 固定基线及单元身份，`indexing/unit_plan.rs` 根据冻结输入和上次发布的归属选择单元更新。公共执行器准备 RunningUnit、验证交付并暂存候选，再经过质量门禁和一次 CAS。TaskContext 绑定任务事件、预算、截止时间和发布屏障。基线及候选通过窄端口接入。已发布结果由 PublishedIndex 交给报告，退役回收由 daemon 独立执行。
+索引核心接收 `IndexCommand`。IndexPlan 固定基线和单元身份，`indexing/unit_plan.rs` 依据冻结输入和上次发布的归属选择更新方式。执行器准备 RunningUnit、验证交付、暂存候选，通过质量门禁后执行一次 CAS。TaskContext 管理事件、截止时间和发布屏障。PublishedIndex 交给报告服务，daemon 独立回收退役索引。
 
 Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只使自己的单元 Full。Java bundle/捕获输入/工具链、Rust frozen inputs、Python 描述符均由对应 RunningUnit 持有。临时目录、会话与候选的生命周期覆盖最终消费者，失败清理等待进程回收。
 
 普通、混合、prepared 入口先生成内部 IndexPlan：参与语言包含删除/零输出模块，普通/prepared 实例均按后端、稳定 ID 排序并保留原实例身份。计划自身的单元数组在分配前接续任务账本，不提前复制实例 ID。公共执行器按准备单元、生成候选、提交与收尾顺序调用阶段函数。最外层持有 RunningUnits 和暂存目录，任一阶段退出都等待清理。Rust/Python 输入模块只构造自身描述符。单个 Full/Delta 单元走流式，其余走归档路径、Java 健康 worker 复用及 Python 保守全量策略保持。
 
-所有路径使用 publish_candidate 的统一质量门禁和发布入口；strict 拒绝在消费 capture blobs 前返回。发布确认仍在 durable commit 后执行，确认失败只记录 warning。
+所有路径使用 `publish_candidate` 的统一质量门禁和发布入口。普通变更在计划确定后并行推进候选分析和冻结内容安装，二者完成才可发布。strict 先做质量检查，整图复用跳过内容安装。任一分支失败会取消另一分支，已安装的未引用内容由 GC 回收。发布确认仍在 durable commit 后执行，确认失败只记录 warning。
 
 空闲 worker 用 `waitid(WNOWAIT)` 观察退出，保留 PID 至进程组清理；协议错误先留出有界诊断宽限，再结束进程组并回收，取消沿用两秒协作期限后统一清理。回收后停止监控且不再向旧 PGID 发信号。Darwin 对仅有 zombie leader 的进程组可能返回 EPERM；只在非回收探针确认自有 leader 已退出时继续 wait，活进程权限错误仍报告清理失败。
 
@@ -35,9 +35,10 @@ Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只�
 | Adapter.discover | 捕获的项目文件、配置 | BuildContext、world、所需依赖和资源 |
 | BuildAdviceService | adapter 披露的缺失产物与构建上下文 | 给 Agent/人类的执行建议；不启动目标项目编译、不自动重新索引 |
 | BaselineReader.export | revision/profile、所需范围 | 足够本轮分析的 BaselineFacts |
-| Adapter.analyze | 输入、基线、计划、预算 | 完整 full/delta，或 ReplanNeeded |
+| Adapter.analyze | 输入、基线、计划、任务期限 | 完整 full/delta，或 ReplanNeeded |
 | CandidateValidator | 输入身份、结果、基线 | 完整性、引用、coverage 与门禁结论 |
-| Publisher.commit | validated candidate、expected revision | committed revision 或 conflict |
+| IndexRepository.install_blobs | 捕获副本和取消检查 | 已同步内容的摘要与 pin |
+| Publisher.commit | 校验通过的候选、内容安装证明、expected revision | committed revision 或 conflict |
 
 ```text
 PREPARING -> CAPTURING -> PLANNING -> ANALYZING -> RECEIVING
@@ -68,7 +69,7 @@ Git commit 可提供树身份；WORKTREE 捕获声明为一次文件清单与字
 
 discover 可提出补充输入需求，但必须先由 daemon 捕获并最终封存 manifest 再分析；分析中发现新输入则重新规划，不能悄悄读活工作区。Agent/人类外部编译产生的文件在新请求中先核验并封存再分析；产品不启动目标项目构建。
 
-PREPARING 固定项目配置字节及用户配置 generation；discover 解析 auto 与真实构建图后，PLANNING 冻结 EffectiveConfig 和各语言分析请求。不同 worker 只收到自己语言的配置、世界条件和公共预算，不读取 TOML。配置详情见 [configuration](../configuration.md)。
+PREPARING 固定项目配置字节及用户配置 generation。发现构建图后，PLANNING 冻结 EffectiveConfig 和各语言分析请求。各 worker 取得自身分析配置、world 和任务期限。见 [配置](../configuration.md)。
 
 发现阶段无法取得完整 classpath/生成产物时，返回 BuildAdvice；能分析的部分按覆盖与门禁处理。产品不运行 Maven/Gradle/Cargo 编译、构建脚本或过程宏。外部准备后必须新建任务，重新核验源码、产物和工具链身份；不能将上次未完成分析就地改成已发布结果。
 
@@ -128,7 +129,7 @@ daemon 不自行实现 Java 名称求解或 Rust 宏失效。adapter 负责解�
 | 新 worker，无任务内模型 | 从固定 revision 导出声明/符号/Bean、依赖/查找摘要及必要未变逻辑记录；不导出已移除的 raw type/binding/syntax 表 |
 | 不知道最小基线 | 使用已实现的基线摘要与必要逻辑记录，缩减范围须先验证全量/增量等价 |
 | 分析发现额外需求 | 返回 ReplanNeeded；当前 attempt 不交付可发布 delta；扩范围重跑 |
-| 反复扩展或 delta 太大 | 按执行路径的重规划边界退全量；全量仍超预算则失败保旧版 |
+| 反复扩展或 delta 太大 | 按执行路径的重规划边界改跑全量；任务失败时保留旧版 |
 | 基线不兼容 / 无输入证据 | 不使用旧事实；profile 不兼容按执行策略全量，物理格式不兼容明确要求 index --full |
 | 发布时 active revision 已变 | CAS 冲突；重新取得基线重新分析，不自动把旧 delta 套到新版 |
 | worker 会话结果未提交 | 不可作为下一次基线；丢弃或保持隔离直到 PublishAck |
@@ -162,13 +163,13 @@ Python 只读取显式清单并验证全部来源哈希。相同单元 profile/�
 
 worker 终态由所属 RunningUnit 处理。执行单元提交后分别 Ack，Reuse 单元不重复确认；只有账户和 scratch 已解除、进程健康的 Java 单元可入池。任何确认失败都保留已发布 revision，并继续处理其余单元。
 
-普通/prepared 均按后端和稳定 ID 准备、启动 Ready 单元。Vec<RunningUnit> 中每个单元独立拥有会话、输入守卫、manifest 和 Unit Capture，集合最后释放共享 scratch；未启动或移交健康池后的单元不能提供流。输入装箱、manifest 副本及基线序列化继续使用既有 host 预算；Rust 默认进程上限仍为 256 MiB，显式项目上限再按 Ready 数量分片。
+普通与 prepared 索引均按后端和稳定 ID 启动 Ready 单元。每个 RunningUnit 持有会话、输入守卫、manifest 和冻结单元视图。最后一个持有者释放共享临时目录。
 
 PlannedUnit 明确 Ready/FilesOnly/Removed。FilesOnly 和从基线归属清单发现的 Removed 均保留静态后端/实例份额，主机封存零 worker 用量，不能重领或借给 Ready；进程内存只按 Ready 数量分片。普通单元和 prepared 一样使用稳定实例 ID。全部单元禁用/删除时发布空语义及当前 FILES，不启动 Java 兜底；无基线且未启用语言仍报 NO_ENABLED_LANGUAGE。
 
 每个新 revision 持久化 unit_ownership v2。Ready 记录发布语言、模块/world/scope、语义/输入身份、完整输入及各自辅助角色和完整非辅助发布来源，包括零输出；FilesOnly 没有语义发布来源。辅助依赖不取得发布 world。清单与图经同一候选/CAS 提交；删除依据取自旧清单。缺清单或仅有 v1 的旧基线需要 index --full，失败保旧 head。该元数据不改变已有公开 ID。公共执行器已接管任意单元 Full/Delta/Reuse，并在同一候选处理 Removed/FilesOnly；真实五模式 fixture 与 Full 对照一致。
 
-计划分别表达资源参与和实际执行：删除或空模块的 worker 用量为零。显式累计硬限额模式仍为这些单元保留份额。实际混合参与语言由计划确定。
+计划记录实际参与的后端和各单元策略。Removed、FilesOnly 由主机处理，无需启动 worker。
 
 Java 输入准备统一经 prepare_java_unit 进入受限 blocking 工作，使用 daemon 冻结的用户配置及 home；单语言、混合、prepared 共享入口。prepared 输入工厂按已规划语言委派现有 Java/Rust/Python 准备器，保留各语言 scratch 与 Python 入口校验策略。
 
@@ -185,21 +186,21 @@ Java 输入准备统一经 prepare_java_unit 进入受限 blocking 工作，使�
 
 application/supervisor 的 Process 统一保有 child 与租约。显式关闭和 Drop 都先终止所属进程组；独立回收线程保有待回收 child，按有界 OS 快照确认组内无非僵尸成员后才 try_wait 回收 leader、释放租约。leader 未回收前不复用其数值 PGID。任务 runtime 关闭不销毁回收登记。显式停止最多等待两秒；失败/超时独立报告并保留输入，后台继续回收。未确认记录达到 1024 时拒绝新增启动；该阈值不是业务预算的可借额度。
 
-验证过 attempt/revision 的 Acked，或验证过 attempt/grant/可信用量的 Java Reused，才解除健康 worker 的任务租约与 scratch 观察；错误回执保留输入并由调用方关闭。正在进行的磁盘检查也持有旧租约，过期检查不能杀死下一任务的 worker。Java 健康池策略与 RSS 监控仍在既有模块；固定基线、公共装配与混合执行已接通；SQLite VM/cache/匿名临时磁盘、基线与派生集合已接入原 host 计费，见 [存储](storage.md#任务内-sql-与基线准入)。
+核实 Acked 的 attempt/revision 或 Reused 的 attempt/baseline 后，解除健康 worker 的任务租约。错误回执保留输入，直到 supervisor 确认进程退出。见 [索引连接与批量写入](storage.md#索引连接与批量写入)。
 
-索引捕获后只读取一次 head，并通过元数据租约持有该 revision，覆盖规划、worker、候选及发布后的处理。后续策略使用计划中的相同 baseline，提交仍做 CAS；GC 在租约释放前保留基线。元数据租约不打开旧 facts.db，因此显式全量可从旧图 schema 迁移；读取前先为元数据解码预留预算。
+捕获后读取一次 head，并持有该 revision 的元数据租约。规划、分析和候选复用同一基线，提交执行 CAS。GC 在租约释放前保留基线。显式全量可从旧 schema 迁移，元数据租约无需打开旧 facts.db。
 
 每个 worker 的 Receiver 在 Begin 时核对 replacement producer 与当前/历史完整输入的精确 world/path，在 Chunk 时核对当前实例冻结来源、模块/scope 和允许语言，失败后不能生成 VerifiedEnd。历史辅助输入只授权删除旧 owner，不授权发布新语义。fixture 允许其显式测试语言标签，仍须遵守来源/world 范围。公共字典/metadata 的单元归属由物理 schema 17 保存，混合候选进一步检查发布范围；读辅助输入不能借用发布权限。
 
 Java 的未变判定比较该单元历史 inputs，避免将全项目 FILES 与单元视图直接比较。增量基线的文件、节点、上下文和类型关系仅取该单元声明输入（含辅助绑定）；变更闭包按 path/world 计算，反向依赖只回到该单元输入，交给 Java 的删除 owner 清单进一步只保留该单元可发布源码/资源；显式 fixture 使用独立测试输入。Python 的汇总 coverage 模块还包括冻结输入描述符中的原生上下文模块，与具体源文件的模块归属分别校验。
 
-所有生产 staging 路径携带主机分配的 Unit/Host/Fixture 来源；普通 Java 流、Rust 增量/混合、Python 和 prepared 不再在存储端口丢弃单元身份。多单元结果逐份读取原主机归档，保留原 count/SHA/EOF 和目录租约，每次只打开一个文件；删除了 Rust 混合和保守/prepared 的二次合并归档。原总输出上限和 Host 尾部准入保留，解码接续原 host 账户。交付策略版本同时进入项目/单元 profile，单元 profile 也纳入注释规则身份；旧策略更新重新分析。持久化观察模块包含实际 BuildContext 模块，存储可据其复核全局 coverage。现已由公共执行器驱动逐单元混合合并；SQL 资源路径已计费；R5 既有三语言矩阵及本机实际包验证已通过；TS 普通/prepared 和四后端产品矩阵已通过，完整任务故障/分发继续验证。
+进入 staging 的每行携带主机确认的来源。多单元结果逐份读取原归档，每次打开一份文件并核对 count、SHA 和 EOF。任务租约保留文件直至消费完成。交付策略进入项目和单元 profile，单元 profile 也包含注释规则身份。存储用 BuildContext 模块复核 coverage。
 
-现行单 Java、Rust、普通保守及 prepared 启动统一为 RunningUnit → WorkerService::launch → LaunchSpec/supervisor；只有工厂可启动或 rediscover，架构反例覆盖关联函数别名、嵌套同名文件与绕过 owner 的调用。Java 池 key/基线匹配和错误后禁止重领 grant 的规则在工厂内；mock 是显式 Fixture 输入，须与该服务配置的 fixtures 路径相同。只有账户已结束、任务 scratch 已解除且进程健康时，单元才可移交健康池；移交后为 Released，不能再提供流、上下文或重启。单 Java 流式暂存与候选磁盘检查保持，工厂/装箱/新增 manifest 副本继续使用原 host 预算。
+启动路径为 RunningUnit → WorkerService::launch → LaunchSpec/supervisor。WorkerService 负责 Java 池身份和基线匹配。mock 需要显式 Fixture 输入。验证发布确认或复用回执后，健康 worker 可归池，单元随即进入 Released。
 
-任务进度的 unit_update 记录规划意图；unit_result 记录 worker 已验证的实际 Full/Delta/Reuse，或候选校验后的 Removed/FilesOnly。NeedFull 可使实际结果从 Delta 变为 Full，两者分别记录；预算与 grant 不因此重置。
+`unit_update` 记录规划意图。`unit_result` 记录已验证的 Full、Delta、Reuse、Removed 或 FilesOnly。NeedFull 触发的重新规划分别记录计划和实际结果。
 
-单元基线通过 `IndexRepository::with_baseline` 借用读者，连接不能交给异步 worker。读者只持有自身后端 host，共享候选使用固定首个原 host。Full/Delta/Reuse 与 Removed/FilesOnly 均受 `host_scratch_bytes` 限制，候选成功后才进入一次 CAS。容量复用不重领 grant；首次 SQL 失败不被后续取消或清理错误覆盖。
+单元基线通过 `IndexRepository::with_baseline` 限定读连接生命周期。SQL 操作检查任务状态，只有校验通过并持久化的候选才进入一次 CAS。
 
 
 TypeScript 单元只用 Full / Reuse：输入、观察、依赖、工具链、规则或 profile 任一变化保守全量；完全相等则认证复用。Removed/FilesOnly、禁用标签、空输出及多单元合并仍由唯一公共执行器处理，不写入 Rust SOURCE_STATE/ANALYSIS_DEPENDENCY。原始归档验证失败、任一单元失败或 strict partial 均不切 head；历史 source/注释/续页继续读捕获内容。

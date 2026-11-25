@@ -829,9 +829,9 @@ public final class JavacBackend implements JavaSemanticBackend {
             var inventory = new AnalysisInventory();
             JavacAnalysisCoordinator.run(
                     new JavacAnalysisPlanner(contexts),
-                    signatures,
-                    config.analysisThreads(),
-                    batch -> analyzeBatch(batch, signatures, consumer, inventory));
+                    activeWorkers,
+                    coordinatedAnalysis(signatures, consumer, inventory),
+                    timings);
             long verificationStarted = timings == null ? 0 : timings.start();
             modelExtensions.verifyInputs();
             signatures.verifyInputs();
@@ -917,44 +917,45 @@ public final class JavacBackend implements JavaSemanticBackend {
                 .toList();
     }
 
-    private void analyzeBatch(
-            List<JavacAnalysisPlanner.Task> tasks,
+    private JavacAnalysisCoordinator.Analysis coordinatedAnalysis(
             JavacSignaturePlan signatures,
             java.util.function.Consumer<JavaAnalysisContext> consumer,
-            AnalysisInventory inventory)
-            throws IOException {
-        int offset = 0;
-        while (offset < tasks.size()) {
-            try (var attempts = new AttemptBatch()) {
-                for (int slot = 0; offset + slot < tasks.size(); slot++) {
-                    var task = tasks.get(offset + slot);
-                    if (slot > 0 && !signatures.canAdmit(task.context())) break;
-                    attempts.values.add(prepareAttempt(task, slot, 0, signatures, false));
-                }
-                activeWorkers.execute(attempts.values);
-                for (int index = 0; index < attempts.values.size(); index++) {
-                    var task = tasks.get(offset + index);
-                    boolean consumed;
-                    try (var attempt = attempts.values.get(index)) {
-                        consumed = consumeAttempt(task, attempt, signatures, consumer, inventory);
-                    }
-                    if (!consumed) {
-                        try (var retry = prepareAttempt(task, index, 1, signatures, true)) {
-                            if (!retry.cached())
-                                retry.received(
-                                        activeWorkers
-                                                .workers
-                                                .get(index)
-                                                .executeBatch(List.of(retry.request()))
-                                                .getFirst());
-                            if (!consumeAttempt(task, retry, signatures, consumer, inventory))
-                                throw new IllegalStateException("source fallback still conflicts");
-                        }
-                    }
-                }
-                offset += attempts.values.size();
+            AnalysisInventory inventory) {
+        var workers = activeWorkers;
+        return new JavacAnalysisCoordinator.Analysis() {
+            @Override
+            public boolean restore(JavacAnalysisPlanner.Task task) throws IOException {
+                return signatures.restore(task.context());
             }
-        }
+
+            @Override
+            public boolean canAdmit(JavacAnalysisPlanner.Task task) {
+                return signatures.canAdmit(task.context());
+            }
+
+            @Override
+            public JavacAnalysisCoordinator.Attempt prepare(
+                    JavacAnalysisPlanner.Task task, int lane, boolean fullSource)
+                    throws IOException {
+                var attempt = prepareAttempt(task, lane, fullSource ? 1 : 0, signatures, fullSource);
+                return new JavacAnalysisCoordinator.Attempt() {
+                    @Override
+                    public void compile() throws IOException {
+                        workers.compile(lane, attempt);
+                    }
+
+                    @Override
+                    public boolean consume() throws IOException {
+                        return modelConsumer.consumeAttempt(task, attempt, signatures, consumer, inventory);
+                    }
+
+                    @Override
+                    public void close() throws IOException {
+                        attempt.close();
+                    }
+                };
+            }
+        };
     }
 
     private JavacAnalysisAttempt prepareAttempt(
@@ -1059,38 +1060,6 @@ public final class JavacBackend implements JavaSemanticBackend {
                 }
             }
             throw failure;
-        }
-    }
-
-    private boolean consumeAttempt(
-            JavacAnalysisPlanner.Task task,
-            JavacAnalysisAttempt attempt,
-            JavacSignaturePlan signatures,
-            java.util.function.Consumer<JavaAnalysisContext> consumer,
-            AnalysisInventory inventory)
-            throws IOException {
-        return modelConsumer.consumeAttempt(task, attempt, signatures, consumer, inventory);
-    }
-
-    private static final class AttemptBatch implements AutoCloseable {
-        private final List<JavacAnalysisAttempt> values = new ArrayList<>();
-
-        @Override
-        public void close() throws IOException {
-            Throwable failure = null;
-            for (var attempt : values.reversed()) {
-                try {
-                    attempt.close();
-                } catch (Throwable cleanup) {
-                    if (failure == null) failure = cleanup;
-                    else failure.addSuppressed(cleanup);
-                }
-            }
-            values.clear();
-            if (failure instanceof IOException io) throw io;
-            if (failure instanceof RuntimeException runtime) throw runtime;
-            if (failure instanceof Error error) throw error;
-            if (failure != null) throw new IOException("javac batch cleanup failed", failure);
         }
     }
 

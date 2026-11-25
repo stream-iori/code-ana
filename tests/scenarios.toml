@@ -271,13 +271,6 @@ selector = "multilang_analysis_e2e.OrdinaryMatrix.test_java_rust_python_typescri
 backends = ["java", "rust", "python", "typescript"]
 
 [[scenario]]
-id = "mixed-unit-quota-recovery"
-group = "full"
-level = "e2e"
-selector = "analysis_resources_e2e.PythonBudget.test_python_rust_failure_keeps_both_published_graphs"
-backends = ["python", "rust"]
-
-[[scenario]]
 id = "ts-broken-gra1"
 group = "full"
 level = "e2e"
@@ -285,10 +278,10 @@ selector = "typescript_faults_e2e.TypeScriptFaults.test_real_fact_archive_trunca
 backends = ["typescript"]
 
 [[scenario]]
-id = "ts-real-cancel-usage"
+id = "ts-real-cancel-preserves-head"
 group = "full"
 level = "e2e"
-selector = "typescript_faults_e2e.TypeScriptFaults.test_real_go_cancellation_reports_terminal_receipt_or_watermark"
+selector = "typescript_faults_e2e.TypeScriptFaults.test_real_go_cancellation_keeps_the_published_head"
 backends = ["typescript"]
 
 [[scenario]]
@@ -350,13 +343,6 @@ id = "ts-package-mixed"
 group = "release-ts"
 level = "e2e"
 selector = "multilang_analysis_e2e.OrdinaryMatrix.test_java_rust_python_typescript"
-backends = ["java", "rust", "python", "typescript"]
-
-[[scenario]]
-id = "ts-package-quota"
-group = "release-ts"
-level = "e2e"
-selector = "multilang_analysis_e2e.OrdinaryMatrix.test_four_backend_inherited_quota_retains_head"
 backends = ["java", "rust", "python", "typescript"]
 
 [[scenario]]

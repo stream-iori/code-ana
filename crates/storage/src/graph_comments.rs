@@ -38,15 +38,6 @@ fn range(row: &Row, at: usize) -> Result<CommentRange> {
         end_column: coordinate(at + 5)?,
     })
 }
-fn language(name: &str) -> Result<AnalysisBackend> {
-    match name {
-        "java" => Ok(AnalysisBackend::Java),
-        "rust" => Ok(AnalysisBackend::Rust),
-        "python" => Ok(AnalysisBackend::Python),
-        "javascript" | "typescript" => Ok(AnalysisBackend::TypeScript),
-        _ => Err(invalid("language")),
-    }
-}
 fn validate_range(
     value: &CommentRange,
     source: &str,
@@ -93,15 +84,13 @@ pub(crate) fn stage(
         .find(|s| s.path == path && s.world == row.world && s.module == module && s.scope == scope)
         .context(invalid("captured source identity"))?;
     ensure!(!unit.auxiliary, invalid("non-published comment source"));
-    let budget = context
-        .hosts
-        .get(&language(&unit.language)?)
-        .context(invalid("language account"))?;
-    let admit = |work, bytes| budget.charge(work, 0, bytes).map_err(DomainError::analysis);
-    admit(
-        1,
-        (codeana_graph_io::stream::row_bytes(row) as u64).saturating_mul(2),
-    )?;
+    let admit = |_, _| {
+        check().map_err(|error| {
+            error
+                .downcast::<DomainError>()
+                .unwrap_or_else(|error| DomainError::new(ErrorCode::Cancelled, error.to_string()))
+        })
+    };
     let line_breaks =
         codeana_model::source_positions::SourceLineBreaks::for_language(&unit.language);
     if cache
@@ -109,7 +98,6 @@ pub(crate) fn stage(
         .as_ref()
         .is_none_or(|(hash, policy, _, _)| hash != &unit.hash || *policy != line_breaks)
     {
-        admit(unit.size.saturating_add(1), unit.size.saturating_mul(2))?;
         let bytes = (context.source)(&unit.hash, unit.size)?;
         ensure!(
             bytes.len() as u64 == unit.size && hash(&bytes) == unit.hash,
@@ -131,7 +119,6 @@ pub(crate) fn stage(
             _ => return Err(invalid("comment kind")),
         };
         let map = text(row, 16)?;
-        admit(1, (map.len() as u64).saturating_mul(8).saturating_add(128))?;
         let fact = CommentFact {
             id: text(row, 0)?.into(),
             source_file: path.into(),
@@ -159,7 +146,6 @@ pub(crate) fn stage(
         ensure!(fact.id == fact.expected_id(), invalid("comment identity"));
         validate_range(&fact.range, source, positions, &admit)?;
         for segment in &fact.body_map {
-            admit(1, 0)?;
             ensure!(
                 segment.source_start >= fact.range.byte_start
                     && segment.source_end <= fact.range.byte_end,
@@ -175,8 +161,6 @@ pub(crate) fn stage(
             &admit,
         )?;
         let terms = codeana_comment_search::index_terms(&fact.body, &admit)?;
-        let bytes = terms.iter().map(|s| s.len() as u64 + 1).sum::<u64>();
-        admit(1, bytes.saturating_mul(2))?;
         let terms = terms.join(" ");
         crate::graph_store::insert(db, row)?;
         db.execute(
@@ -235,7 +219,6 @@ pub(crate) fn validate_baseline(db: &Connection) -> Result<()> {
 fn validate_owners(
     db: &Connection,
     manifest: &Manifest,
-    context: Option<&GraphStagingContext>,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     if !db
@@ -244,10 +227,6 @@ fn validate_owners(
     {
         return Ok(());
     }
-    let context = context.context(DomainError::new(
-        ErrorCode::CommentStagingContextRequired,
-        "retained comments",
-    ))?;
     db.execute_batch("CREATE TEMP TABLE captured_comment_sources(path TEXT,world TEXT,module TEXT,scope TEXT,language TEXT,hash TEXT,PRIMARY KEY(path,world)) WITHOUT ROWID;")?;
     let mut insert =
         db.prepare("INSERT OR REPLACE INTO captured_comment_sources VALUES(?,?,?,?,?,?)")?;
@@ -260,20 +239,6 @@ fn validate_owners(
         if n.is_multiple_of(256) {
             check()?;
         }
-        let budget = context
-            .hosts
-            .get(&language(&source.language)?)
-            .context(invalid("captured source account"))?;
-        let bytes = source.path.len()
-            + source.world.len()
-            + source.module.len()
-            + source.scope.len()
-            + source.language.len()
-            + source.hash.len()
-            + 256;
-        budget
-            .charge(1, 0, (bytes as u64).saturating_mul(4))
-            .map_err(DomainError::analysis)?;
         insert.execute(params![
             source.path,
             source.world,
@@ -293,7 +258,6 @@ fn validate_owners(
 pub(crate) fn promote(
     db: &Connection,
     manifest: &Manifest,
-    context: Option<&GraphStagingContext>,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     check()?;
@@ -305,7 +269,7 @@ pub(crate) fn promote(
       SELECT c.id,f.file_pk,c.source_hash,c.module,c.scope,c.world,c.language,c.provider_id,c.producer_id,c.kind,c.byte_start,c.byte_end,c.begin_line,c.begin_column,c.end_line,c.end_column,c.body,c.body_map,c.rule_version,c.terms FROM staged.stage_comments c JOIN source_files f ON f.path=c.source_file;
       INSERT INTO graph_comment_links(comment_pk,relation,declaration_pk,byte_start,byte_end,begin_line,begin_column,end_line,end_column,basis,rule_version)
       SELECT c.comment_pk,l.relation,n.node_pk,l.byte_start,l.byte_end,l.begin_line,l.begin_column,l.end_line,l.end_column,l.basis,l.rule_version FROM staged.stage_comment_links l JOIN graph_comments c ON c.id=l.comment_id LEFT JOIN graph_nodes n ON n.id=l.declaration_id;")?;
-    validate_owners(db, manifest, context, check)?;
+    validate_owners(db, manifest, check)?;
     db.execute(
         "INSERT OR REPLACE INTO project_meta VALUES('codeana.comment_tokenizer',?)",
         [codeana_comment_search::identity()],
@@ -344,17 +308,6 @@ mod tests {
             .collect(),
         };
         let context = GraphStagingContext {
-            shared_host: None,
-            hosts: BTreeMap::from([
-                (
-                    AnalysisBackend::Java,
-                    AnalysisContext::new(Default::default(), None)?,
-                ),
-                (
-                    AnalysisBackend::TypeScript,
-                    AnalysisContext::new(Default::default(), None)?,
-                ),
-            ]),
             source: Arc::new(move |_, _| Ok(source.as_bytes().to_vec())),
         };
         let mut cache = SourceCache::default();
@@ -494,11 +447,6 @@ mod tests {
         .into_row("main");
         let bytes = source.as_bytes().to_vec();
         let context = GraphStagingContext {
-            shared_host: None,
-            hosts: BTreeMap::from([(
-                AnalysisBackend::Java,
-                AnalysisContext::new(Default::default(), None).unwrap(),
-            )]),
             source: Arc::new(move |_, _| Ok(bytes.clone())),
         };
         (rev, result.header(), context, comment, link)
@@ -558,7 +506,6 @@ mod tests {
                 nodes.into_iter().map(Ok),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )
             .err()
@@ -577,7 +524,6 @@ mod tests {
                     .map(Ok),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "worlds",
@@ -627,7 +573,6 @@ mod tests {
                 std::iter::empty(),
                 &first.id,
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "remove-world",
@@ -650,7 +595,6 @@ mod tests {
                     .map(Ok),
                 &delta.id,
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "full-world",
@@ -694,7 +638,6 @@ mod tests {
                     std::iter::once(test_row.clone()).chain(link).map(Ok),
                     &baseline,
                     || Ok(()),
-                    |_, _| Ok(()),
                     Some(&ctx),
                 )?,
                 task,
@@ -718,7 +661,6 @@ mod tests {
                 std::iter::empty(),
                 &baseline,
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "zero-comments",
@@ -754,7 +696,6 @@ mod tests {
                 vec![row.clone(), link.clone()].into_iter().map(Ok),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "tokenizer",
@@ -774,7 +715,6 @@ mod tests {
                     vec![row.clone(), reserved].into_iter().map(Ok),
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                     Some(&ctx)
                 )
                 .is_err()
@@ -803,7 +743,6 @@ mod tests {
                 std::iter::empty(),
                 &first.id,
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )
             .err()
@@ -822,7 +761,6 @@ mod tests {
                 vec![row, link].into_iter().map(Ok),
                 &first.id,
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "rebuild-tokenizer",
@@ -839,7 +777,7 @@ mod tests {
     }
 
     #[test]
-    fn comment_stream_disk_failure_and_cas_conflict_keep_the_published_head() -> Result<()> {
+    fn incomplete_comment_stream_and_cas_conflict_keep_the_published_head() -> Result<()> {
         let dir = tempfile::tempdir()?;
         let store = Store::open(dir.path())?;
         let (rev, header, ctx, row, link) = setup(&store);
@@ -850,7 +788,6 @@ mod tests {
                 vec![row.clone(), link.clone()].into_iter().map(Ok),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "baseline",
@@ -870,34 +807,11 @@ mod tests {
                 broken.into_iter(),
                 &first.id,
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )
             .err()
             .context("incomplete comments were accepted")?;
         assert!(error.to_string().contains("GRAPH_STREAM_INCOMPLETE"));
-        assert_eq!(store.head("t")?, first.id);
-        let calls = std::cell::Cell::new(0);
-        let error = store
-            .stage_graph_records_with_context(
-                rev.clone(),
-                &header,
-                vec![row.clone(), link.clone()].into_iter().map(Ok),
-                &first.id,
-                || Ok(()),
-                |_, _| {
-                    calls.set(calls.get() + 1);
-                    ensure!(
-                        calls.get() < 6,
-                        DomainError::new(ErrorCode::DiskFull, "candidate quota exhausted")
-                    );
-                    Ok(())
-                },
-                Some(&ctx),
-            )
-            .err()
-            .context("disk failure was ignored")?;
-        assert!(error.to_string().contains("DISK_FULL"));
         assert_eq!(store.head("t")?, first.id);
         let a = store.stage_graph_records_with_context(
             rev.clone(),
@@ -905,7 +819,6 @@ mod tests {
             vec![row.clone(), link.clone()].into_iter().map(Ok),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             Some(&ctx),
         )?;
         let b = store.stage_graph_records_with_context(
@@ -914,7 +827,6 @@ mod tests {
             vec![row, link].into_iter().map(Ok),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             Some(&ctx),
         )?;
         let winner = store.publish_staged(a, "winner")?;
@@ -975,17 +887,6 @@ mod tests {
         )));
         let bytes = source.into_bytes();
         let context = GraphStagingContext {
-            shared_host: None,
-            hosts: BTreeMap::from([(
-                AnalysisBackend::Java,
-                AnalysisContext::new(
-                    AnalysisLimits {
-                        max_payload_bytes: 256 << 20,
-                        ..Default::default()
-                    },
-                    None,
-                )?,
-            )]),
             source: Arc::new(move |_, _| Ok(bytes.clone())),
         };
         let published = store.publish_staged(
@@ -995,7 +896,6 @@ mod tests {
                 std::iter::once(Ok(row)),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&context),
             )?,
             "large-body",
@@ -1030,7 +930,6 @@ mod tests {
                 vec![row.clone(), link.clone()].into_iter().map(Ok),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 Some(&ctx),
             )?,
             "owner",
@@ -1049,7 +948,6 @@ mod tests {
                     std::iter::empty(),
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                     Some(&ctx)
                 )
                 .is_err()
@@ -1065,7 +963,6 @@ mod tests {
                     std::iter::empty(),
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                     Some(&ctx)
                 )
                 .is_err()
@@ -1082,7 +979,6 @@ mod tests {
                     std::iter::once(Ok(row.clone())),
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                     Some(&ctx)
                 )
                 .is_err()
@@ -1098,7 +994,6 @@ mod tests {
                     vec![row, malformed].into_iter().map(Ok),
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                     Some(&ctx)
                 )
                 .is_err()
@@ -1134,7 +1029,6 @@ mod tests {
             nodes.into_iter().map(Ok),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             Some(&ctx),
         )?;
         let published = store.publish_staged(candidate, "query")?;
@@ -1232,7 +1126,6 @@ mod tests {
             vec![row.clone(), link.clone()].into_iter().map(Ok),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             Some(&ctx),
         )?;
         let first = store.publish_staged(candidate, "comments")?;
@@ -1284,7 +1177,6 @@ mod tests {
                         std::iter::once(Ok(bad)),
                         &first.id,
                         || Ok(()),
-                        |_, _| Ok(()),
                         Some(&ctx)
                     )
                     .is_err()
@@ -1301,7 +1193,6 @@ mod tests {
                     vec![row.clone(), wrong].into_iter().map(Ok),
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                     Some(&ctx)
                 )
                 .is_err()
@@ -1313,8 +1204,7 @@ mod tests {
                     &header,
                     std::iter::once(Ok(row)),
                     &first.id,
-                    || Ok(()),
-                    |_, _| Ok(())
+                    || Ok(())
                 )
                 .is_err()
         );
@@ -1324,7 +1214,6 @@ mod tests {
             std::iter::empty(),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             Some(&ctx),
         )?;
         let second = store.publish_staged(candidate, "empty")?;

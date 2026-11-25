@@ -66,13 +66,6 @@ def main():
     tests.extend(selected);exclusions.update(excluded)
     for name in (['rust_comment_e2e'] if args.kind=='rust' else ['rust_comment_e2e','python_comment_e2e']):
         tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name))))
-    resources=importlib.import_module('analysis_resources_e2e')
-    # Honor the resource module's explicit gate; inherited legacy test methods
-    # are outside this matrix and can otherwise pull in an unbundled Java SDK.
-    for test in iter_tests(unittest.defaultTestLoader.loadTestsFromModule(resources)):
-        if isinstance(test,resources.JavaBudget):continue
-        if args.kind=='rust' and not isinstance(test,(resources.RustBudget,resources.PreparedRustBudget)):continue
-        tests.append(test)
     expected=[test.id() for test in tests]
     (output/'expected-cases.json').write_text(json.dumps(expected,indent=2)+'\n')
     before=identities(path for path in package.rglob('*') if path.is_file())

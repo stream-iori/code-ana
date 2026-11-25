@@ -332,7 +332,6 @@ impl TaskRunner {
         publication.tighten_deadline(deadline);
         let job = Arc::new(Job {
             refresh_root: (req.operation == Operation::Index).then(|| root.clone()),
-            analysis: Arc::new(AnalysisTaskState::default()),
             query_budget,
             trace: trace.task(id.as_str()).project(&project),
             started,
@@ -466,8 +465,15 @@ impl TaskRunner {
                     let token = job.control.token.clone();
                     job.control.check()?;
                     if req.operation == Operation::Index {
+                        let started = Clock::start();
                         let capture =
                             capture_worktree(&store, &root, &req, &token, deadline, periodic)?;
+                        job.trace.event(
+                            "index_capture_timing",
+                            None,
+                            started,
+                            serde_json::json!({"files": capture.manifest.files.len()}),
+                        );
                         if diagnostics::detailed() {
                             job.trace.event(
                                 "index_capture",
@@ -547,7 +553,6 @@ impl TaskRunner {
                 &task,
                 &req,
                 report_capture.as_ref(),
-                job.analysis.analysis_admission_report(),
                 &mut result,
             )
         {
@@ -632,7 +637,6 @@ impl TaskRunner {
             diagnostics["manifest"] = manifest.as_str().into();
         }
         trace.terminal(job.started, outcome, code, diagnostics);
-        job.analysis.staging_sources.lock().unwrap().take();
         runtime.jobs.lock().unwrap().remove(&task);
         runtime.touch();
     }
@@ -783,12 +787,6 @@ impl TaskRunner {
             _ = tokio::time::sleep_until(job.control.deadline()) => job.control.interrupt(&job.trace, "execute"),
             _ = job.control.token.cancelled() => job.control.interrupt(&job.trace, "execute"),
         };
-        if let Some((_, _, budget)) = job.analysis.admission.lock().unwrap().as_ref() {
-            budget.cancel();
-        }
-        if let Some(coordinator) = job.analysis.coordinator.lock().unwrap().as_ref() {
-            coordinator.lock().unwrap().cancel();
-        }
         // Never detach a storage operation. The future retains its permits until all
         // blocking operations and any in-flight catalog commit have actually finished.
         let outcome = work.await;
@@ -1133,7 +1131,7 @@ fn capture_worktree(
     let (project, checkout) = store.project_path(&request.project)?;
     let target = worktree_target(&project, &checkout);
     let head = store.head(&target)?;
-    let captured = codeana_config::capture_controlled(root, request, None, cancel.clone());
+    let captured = codeana_config::capture_index(root, request, &store.home, None, cancel.clone());
     let error = match captured {
         Ok(capture)
             if periodic
@@ -1185,7 +1183,7 @@ fn capture_worktree(
     }
     if preparation_needed && periodic {
         let prepared = diagnostics::measure("index_refresh_prepare", || {
-            crate::inputs::capture_static(root, request, token, deadline, false)
+            crate::inputs::capture_static(root, &store.home, request, token, deadline, false)
         })?;
         if let Some(capture) = prepared {
             ensure!(
@@ -1241,52 +1239,9 @@ fn delivery_events(req: &Request, result: &mut TaskResult) -> Result<Vec<Event>>
         .collect())
 }
 
-impl AnalysisTaskState {
-    pub(super) fn analysis_admission_report(
-        &self,
-    ) -> Option<crate::reports::AnalysisAdmissionReport> {
-        let ledger = self.admission.lock().unwrap();
-        ledger.as_ref().map(|(mode, limits, context)| {
-            let coordinator = self
-                .coordinator
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|c| c.lock().unwrap().snapshot());
-            let has_worker_usage = coordinator.as_ref().is_some_and(|c| {
-                c.languages
-                    .iter()
-                    .any(|l| l.workers.iter().any(|w| w.usage.is_some()))
-            });
-            crate::reports::AnalysisAdmissionReport {
-                mode: *mode,
-                coverage: if has_worker_usage {
-                    "input_admission_and_worker_usage"
-                } else {
-                    "input_admission_only"
-                }
-                .into(),
-                limits: *limits,
-                usage: coordinator
-                    .as_ref()
-                    .map(|c| c.known_usage.clone())
-                    .unwrap_or_else(|| context.usage()),
-                coordinator,
-            }
-        })
-    }
-}
-
-#[derive(Default)]
-pub(super) struct AnalysisTaskState {
-    pub staging_sources: Mutex<Option<Arc<BTreeMap<String, codeana_config::CapturedBlob>>>>,
-    pub coordinator: Mutex<Option<Arc<Mutex<AnalysisCoordinator>>>>,
-    pub admission: Mutex<Option<(IndexAccountingMode, AnalysisLimits, AnalysisContext)>>,
-}
 /// Only this task's resources and publication control; no job registry or scheduler.
 pub(super) struct TaskContext {
     pub id: TaskId,
-    pub analysis: Arc<AnalysisTaskState>,
     pub control: Arc<TaskControl>,
     pub(super) trace: Trace,
     events: Arc<dyn TaskRepository>,
@@ -1299,7 +1254,6 @@ impl TaskContext {
     pub(super) fn new(id: TaskId, job: &Job, events: Arc<dyn TaskRepository>) -> Self {
         Self {
             id,
-            analysis: job.analysis.clone(),
             control: job.control.clone(),
             trace: job.trace.clone(),
             events,

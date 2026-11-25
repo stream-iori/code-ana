@@ -107,10 +107,11 @@ struct DirectorySnapshot {
     root: usize,
     relative: PathBuf,
     entries: DirectoryEntries,
+    identity: FileIdentity,
 }
 pub struct SealedCapture {
     pub observations: Vec<ResolutionObservation>,
-    pub blobs: Vec<(String, CapturedBlob, usize)>,
+    pub blobs: BTreeMap<String, CapturedBlob>,
     pub(crate) unit_paths: BTreeMap<AnalysisUnitId, BTreeSet<PathBuf>>,
 }
 pub struct CaptureReader {
@@ -130,9 +131,6 @@ pub struct CaptureReader {
     budget: Option<ResourceBudget>,
     cancelled: Option<CaptureCancellation>,
     live_reads: usize,
-    live_bytes: usize,
-    metadata_nodes: usize,
-    metadata_bytes: usize,
 }
 fn open_relative(root: &File, path: &Path, directory: bool) -> io::Result<File> {
     if path.as_os_str().len() > 16 * 1024 {
@@ -178,8 +176,6 @@ fn open_relative(root: &File, path: &Path, directory: bool) -> io::Result<File> 
 }
 fn directory_entries(
     directory: &File,
-    max_nodes: usize,
-    max_bytes: usize,
     mut check: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<Vec<(String, String)>> {
     // fdopendir owns its descriptor. Dup leaves the anchored root owned by the caller.
@@ -204,7 +200,6 @@ fn directory_entries(
         libc::rewinddir(stream.0);
     }
     let mut entries = Vec::new();
-    let mut retained = 0usize;
     loop {
         #[cfg(target_os = "macos")]
         unsafe {
@@ -225,13 +220,6 @@ fn directory_entries(
             continue;
         }
         let bytes = name.to_bytes().len() + 128;
-        retained = retained
-            .checked_add(bytes)
-            .context("CAPTURE_OBSERVATION_BUDGET")?;
-        ensure!(
-            entries.len() < max_nodes && retained <= max_bytes,
-            "CAPTURE_OBSERVATION_BUDGET"
-        );
         check(2, bytes as u64)?;
         let text = name.to_str().context("NON_UTF8_CAPTURE_PATH")?.to_owned();
         let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
@@ -285,9 +273,6 @@ impl CaptureReader {
             budget,
             cancelled,
             live_reads: 0,
-            live_bytes: 0,
-            metadata_nodes: 0,
-            metadata_bytes: 0,
         };
         value.allow_root(root, None)?;
         Ok(value)
@@ -323,7 +308,7 @@ impl CaptureReader {
             return Ok(());
         }
         let unit = unit.clone();
-        self.admit_metadata(1, path.as_os_str().len() + unit.len() + 256)?;
+        self.charge_query(1, path.as_os_str().len() + unit.len() + 256)?;
         self.unit_paths
             .entry(unit)
             .or_default()
@@ -368,24 +353,10 @@ impl CaptureReader {
         }
         Ok(())
     }
-    fn admit_metadata(&mut self, nodes: usize, bytes: usize) -> Result<()> {
-        let next_nodes = self
-            .metadata_nodes
-            .checked_add(nodes)
-            .context("CAPTURE_OBSERVATION_BUDGET")?;
-        let next_bytes = self
-            .metadata_bytes
-            .checked_add(bytes)
-            .context("CAPTURE_OBSERVATION_BUDGET")?;
-        ensure!(
-            next_nodes <= 400_000 && next_bytes <= 64 * 1024 * 1024,
-            "CAPTURE_OBSERVATION_BUDGET"
-        );
+    fn charge_query(&self, nodes: usize, bytes: usize) -> Result<()> {
         if let Some(budget) = &self.budget {
             budget.charge(nodes as u64, bytes as u64)?;
         }
-        self.metadata_nodes = next_nodes;
-        self.metadata_bytes = next_bytes;
         Ok(())
     }
     fn allow_root(&mut self, path: &Path, exact: Option<PathBuf>) -> Result<()> {
@@ -400,7 +371,7 @@ impl CaptureReader {
             return Ok(());
         }
         let real = path.canonicalize()?;
-        self.admit_metadata(1, path.as_os_str().len() + real.as_os_str().len() + 512)?;
+        self.charge_query(1, path.as_os_str().len() + real.as_os_str().len() + 512)?;
         let directory = std::fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC)
@@ -467,7 +438,7 @@ impl CaptureReader {
             let blob = file.blob.clone().context("CAPTURE_IDENTITY_ONLY_INPUT")?;
             return Ok((blob, file.digest.clone(), file.size));
         }
-        self.admit_metadata(1, path.as_os_str().len() * 2 + 512)?;
+        self.charge_query(1, path.as_os_str().len() * 2 + 512)?;
         let mut input = self.roots[root].open(&relative, false)?;
         let before = input.metadata()?;
         ensure!(before.is_file(), "CAPTURE_REGULAR_FILE_REQUIRED");
@@ -491,11 +462,6 @@ impl CaptureReader {
             );
             return Ok((blob, digest, size));
         }
-        let live_bytes = self
-            .live_bytes
-            .checked_add(usize::try_from(before.len())?.saturating_add(1))
-            .context("CAPTURE_READ_BUDGET")?;
-        ensure!(live_bytes <= MAX_CAPTURE_BYTES, "CAPTURE_READ_BUDGET");
         if let Some(budget) = &self.budget {
             budget.charge(1, before.len().saturating_add(1))?;
         }
@@ -524,7 +490,6 @@ impl CaptureReader {
             identity == FileIdentity::of(&input.metadata()?),
             "CAPTURE_INPUT_CHANGED"
         );
-        self.live_bytes = live_bytes;
         self.live_reads += 1;
         self.by_identity
             .insert(identity.clone(), (Some(blob.clone()), digest.clone(), size));
@@ -556,7 +521,7 @@ impl CaptureReader {
             );
             return Ok(file.digest.clone());
         }
-        self.admit_metadata(1, path.as_os_str().len() * 2 + 512)?;
+        self.charge_query(1, path.as_os_str().len() * 2 + 512)?;
         let mut input = self.roots[root].open(&relative, false)?;
         let before = input.metadata()?;
         ensure!(before.is_file(), "CAPTURE_REGULAR_FILE_REQUIRED");
@@ -568,11 +533,6 @@ impl CaptureReader {
         let (digest, size) = if let Some((_, digest, size)) = self.by_identity.get(&identity) {
             (digest.clone(), *size)
         } else {
-            let live_bytes = self
-                .live_bytes
-                .checked_add(usize::try_from(before.len())?.saturating_add(1))
-                .context("CAPTURE_READ_BUDGET")?;
-            ensure!(live_bytes <= MAX_CAPTURE_BYTES, "CAPTURE_READ_BUDGET");
             if let Some(budget) = &self.budget {
                 budget.charge(1, before.len().saturating_add(1))?;
             }
@@ -597,7 +557,6 @@ impl CaptureReader {
                 bytes == before.len() && identity == FileIdentity::of(&input.metadata()?),
                 "CAPTURE_INPUT_CHANGED"
             );
-            self.live_bytes = live_bytes;
             self.live_reads += 1;
             let digest = format!("{:x}", hasher.finalize());
             self.by_identity
@@ -646,6 +605,11 @@ impl CaptureReader {
         self.private_inputs.is_some()
     }
 
+    pub fn file_identity(&mut self, path: &Path, limit: usize) -> Result<(String, usize)> {
+        let (_, digest, size) = self.file(path, limit)?;
+        Ok((digest, size))
+    }
+
     pub fn read(&mut self, path: &Path, limit: usize) -> Result<Vec<u8>> {
         self.file(path, limit)?.0.read(limit)
     }
@@ -658,30 +622,27 @@ impl CaptureReader {
             return Ok(());
         }
         let input = self.roots[root].open(&relative, true)?;
-        self.admit_metadata(1, path.as_os_str().len() * 2 + 256)?;
-        let entries = directory_entries(
-            &input,
-            400_000 - self.metadata_nodes,
-            64 * 1024 * 1024 - self.metadata_bytes,
-            |work, bytes| {
-                self.checkpoint()?;
-                if let Some(budget) = &self.budget {
-                    budget.charge(work, bytes)?;
-                }
-                Ok(())
-            },
-        )?;
-        self.metadata_nodes += entries.len();
-        self.metadata_bytes += entries
-            .iter()
-            .map(|(name, _)| name.len() + 128)
-            .sum::<usize>();
+        self.charge_query(1, path.as_os_str().len() * 2 + 256)?;
+        let identity = FileIdentity::of(&input.metadata()?);
+        let entries = directory_entries(&input, |work, bytes| {
+            self.checkpoint()?;
+            if let Some(budget) = &self.budget {
+                budget.charge(work, bytes)?;
+            }
+            Ok(())
+        })?;
+        ensure!(
+            FileIdentity::of(&input.metadata()?) == identity,
+            "CAPTURE_DIRECTORY_CHANGED: {}",
+            path.display()
+        );
         self.directories.insert(
             path.into(),
             DirectorySnapshot {
                 root,
                 relative,
                 entries,
+                identity,
             },
         );
         Ok(())
@@ -698,7 +659,7 @@ impl CaptureReader {
                     .is_some_and(|e| e.kind() == io::ErrorKind::NotFound) =>
             {
                 if !self.missing.contains_key(path) {
-                    self.admit_metadata(1, path.as_os_str().len() * 2 + 256)?;
+                    self.charge_query(1, path.as_os_str().len() * 2 + 256)?;
                     self.missing.insert(path.into(), (root, relative));
                 }
                 Ok(false)
@@ -767,7 +728,7 @@ impl CaptureReader {
                 entry: snapshot.entry,
             });
         }
-        let mut blobs = Vec::new();
+        let mut blobs = BTreeMap::new();
         for (path, file) in self.files {
             control()?;
             if let Some(budget) = &self.budget {
@@ -788,7 +749,7 @@ impl CaptureReader {
                 identity: file.identity,
             });
             if let Some(blob) = file.blob {
-                blobs.push((file.digest, blob, file.size));
+                blobs.entry(file.digest).or_insert(blob);
             }
         }
         for (
@@ -796,32 +757,19 @@ impl CaptureReader {
             DirectorySnapshot {
                 root,
                 relative,
-                entries: expected,
+                entries,
+                identity,
             },
         ) in self.directories
         {
             control()?;
-            let input = self.roots[root].open(&relative, true)?;
+            let current = self.roots[root].open(&relative, true)?.metadata()?;
             ensure!(
-                directory_entries(
-                    &input,
-                    expected.len() + 1,
-                    64 * 1024 * 1024,
-                    |work, bytes| {
-                        control()?;
-                        if let Some(budget) = &self.budget {
-                            budget.charge(work, bytes)?;
-                        }
-                        Ok(())
-                    }
-                )? == expected,
+                FileIdentity::of(&current) == identity,
                 "CAPTURE_DIRECTORY_CHANGED: {}",
                 path.display()
             );
-            observations.push(ResolutionObservation::Directory {
-                path,
-                entries: expected,
-            });
+            observations.push(ResolutionObservation::Directory { path, entries });
         }
         for (path, (root, relative)) in self.missing {
             control()?;
@@ -901,15 +849,9 @@ mod tests {
             started: std::time::Instant::now(),
             deadline: std::time::Duration::from_secs(10),
         };
-        let mut accumulator = CaptureAccumulator {
-            manifest: Manifest::default(),
-            blobs: BTreeMap::new(),
-            total: 0,
-            scanned: 0,
-            spool,
-        };
-        capture_workspace(&policy, &mut accumulator)?;
-        assert_eq!(accumulator.manifest.files.len(), 1);
+        let mut manifest = CaptureManifest::default();
+        capture_workspace(&policy, &mut manifest)?;
+        assert_eq!(manifest.finish().files.len(), 1);
         assert_eq!(reader.borrow().live_reads, 2);
         assert_eq!(reader.borrow_mut().read(&config_path, 1024 * 1024)?, config);
         assert_eq!(reader.borrow().live_reads, 2);
@@ -955,20 +897,10 @@ mod tests {
         let effective =
             crate::resolution::resolve_using(&root, &Request::default(), true, &reader)?;
         assert_eq!(reader.borrow().live_reads, 3); // config, inventory, Cargo control
-        let mut manifest = Manifest::default();
-        let mut blobs = BTreeMap::new();
-        let mut total = 0;
-        crate::rust_inputs::capture(
-            &root,
-            &effective,
-            &mut manifest,
-            &mut blobs,
-            &mut total,
-            &spool,
-            &reader,
-        )?;
+        let mut manifest = CaptureManifest::default();
+        crate::rust_inputs::capture(&root, &effective, &mut manifest, &reader)?;
         assert_eq!(reader.borrow().live_reads, 4); // only the source is new
-        assert_eq!(manifest.files.len(), 3);
+        assert_eq!(manifest.finish().files.len(), 3);
         assert_eq!(reader.into_inner().seal()?.blobs.len(), 4);
         Ok(())
     }
@@ -993,8 +925,17 @@ mod tests {
             1
         );
         std::fs::remove_file(path)?;
-        assert_eq!(blobs[0].1.read(32)?, b"original");
-        assert!(blobs[0].1.as_ref().metadata()?.permissions().readonly());
+        assert_eq!(blobs.values().next().unwrap().read(32)?, b"original");
+        assert!(
+            blobs
+                .values()
+                .next()
+                .unwrap()
+                .as_ref()
+                .metadata()?
+                .permissions()
+                .readonly()
+        );
         Ok(())
     }
     #[test]

@@ -1,10 +1,10 @@
 //! Fresh-process product worker and explicit native component diagnostics.
 use anyhow::{Context, Result, ensure};
 use clap::Parser;
-use codeana_contracts::{analysis_budget, protobuf::typescript::v1 as p};
-use codeana_model::{AnalysisBackend, AnalysisContext, AnalysisGrant, AnalysisLimits};
+use codeana_contracts::protobuf::typescript::v1 as p;
+use codeana_model::AnalysisContext;
 use codeana_typescript_worker::native::Native;
-use codeana_worker_runtime::ffi::{BudgetHandoff, Notification, Owner};
+use codeana_worker_runtime::ffi::{Notification, Owner};
 use prost::Message;
 use std::{os::fd::AsRawFd, path::PathBuf, time::Duration};
 
@@ -107,13 +107,7 @@ async fn main() -> Result<()> {
     ensure!(
         matches!(
             args.case.as_str(),
-            "success"
-                | "prepare"
-                | "quota"
-                | "invalid"
-                | "cancel-before-start"
-                | "panic"
-                | "running-close"
+            "success" | "prepare" | "invalid" | "cancel-before-start" | "panic" | "running-close"
         ),
         "UNKNOWN_COMPONENT_CASE"
     );
@@ -152,16 +146,7 @@ async fn main() -> Result<()> {
         files.push(source(name, bytes, true));
     }
     files.push(source("tsconfig.json",br#"{"compilerOptions":{"skipLibCheck":true,"module":"ESNext","moduleResolution":"bundler"},"files":["a.ts","b.ts"]}"#.to_vec(),false));
-    let limits = AnalysisLimits {
-        max_work: if args.case == "quota" { 64 } else { 10_000_000 },
-        ..Default::default()
-    };
-    let grant = AnalysisGrant {
-        id: "component/typescript/instance/fixture".into(),
-        language: AnalysisBackend::TypeScript,
-        limits,
-    };
-    let budget = AnalysisContext::new(limits, None)?;
+    let budget = AnalysisContext::execution(None);
     let mut request = p::Request {
         version: if args.case == "invalid" {
             99
@@ -170,8 +155,6 @@ async fn main() -> Result<()> {
         },
         request_id: "component/fixture/1".into(),
         expected_runtime: Some(runtime.clone()),
-        grant: Some(analysis_budget::encode_grant(&grant)),
-        seed: Some(Default::default()),
         deadline_ms: Some(0),
         operation: Some(p::request::Operation::Analyze(p::Analyze {
             publication_root: "/src".into(),
@@ -203,11 +186,6 @@ async fn main() -> Result<()> {
             }),
             semantic_profile: "typescript-component-v1".into(),
             scratch: scratch.to_string_lossy().into_owned(),
-            output: Some(p::OutputLimits {
-                archive_bytes: 1 << 20,
-                rows: 1000,
-                scratch_bytes: 1 << 20,
-            }),
         })),
     };
     if args.case == "prepare" {
@@ -237,18 +215,12 @@ async fn main() -> Result<()> {
             case_sensitive: Some(case_sensitive),
         }));
     }
-    // Fund encoding, copied Go input, decoded model and terminal reception before
-    // handing over this same account. No Rust debit while it is EngineOwned.
-    budget.charge(1, 16, (request.encoded_len() as u64 + 128) * 16 + (4 << 20))?;
-    let seed = budget.usage();
-    request.seed = Some(analysis_budget::encode_usage(&seed));
     let data = request.encode_to_vec();
     if args.case != "prepare" {
         std::fs::write(live.join("b.ts"), b"changed live file")?;
         std::fs::remove_file(live.join("a.ts"))?;
     }
     let (notification, writer) = Notification::pair()?;
-    let mut handoff = BudgetHandoff::begin(&budget, &seed)?;
     let cancel = args.case == "cancel-before-start";
     owner
         .call(move |native| {
@@ -269,11 +241,6 @@ async fn main() -> Result<()> {
         );
         wait_fixture_phase(&owner, 2).await?;
         ensure!(
-            budget.accounting_owner() == codeana_model::AccountingOwner::EngineOwned
-                && budget.usage() == seed,
-            "TYPESCRIPT_RUNNING_CLOSE_CHANGED_ACCOUNT"
-        );
-        ensure!(
             owner.call(Native::state).await? == 4,
             "TYPESCRIPT_RUNNING_CLOSE_FALSE_TERMINAL"
         );
@@ -284,22 +251,10 @@ async fn main() -> Result<()> {
     let bytes = owner.call(Native::result).await?;
     let result = codeana_contracts::typescript::decode_result(&bytes)?;
     ensure!(
-        result.runtime.as_ref() == Some(&runtime),
+        result.runtime.as_ref() == Some(&runtime)
+            && (result.request_id.is_empty() || result.request_id == request.request_id),
         "TYPESCRIPT_RESULT_RUNTIME"
     );
-    let receipt = result
-        .receipt
-        .as_ref()
-        .context("TYPESCRIPT_RESULT_RECEIPT")?;
-    if receipt.usage_known == Some(true) {
-        ensure!(
-            result.request_id == request.request_id,
-            "TYPESCRIPT_RESULT_REQUEST"
-        );
-        let usage = analysis_budget::decode_receipt(receipt, &grant)?;
-        handoff.complete(usage)?;
-    }
-    drop(handoff);
     let mut semantics = codeana_typescript_worker::evidence::SemanticEvidence::default();
     let mut verified = None;
     let success = matches!(
@@ -308,10 +263,6 @@ async fn main() -> Result<()> {
     );
     let mut prepared = None;
     if let Some(p::result::Outcome::Prepared(value)) = &result.outcome {
-        ensure!(
-            receipt.usage_known == Some(true) && budget.usage().failure.is_none(),
-            "TYPESCRIPT_PREPARATION_USAGE"
-        );
         let archive = value
             .inventory
             .as_ref()
@@ -363,10 +314,6 @@ async fn main() -> Result<()> {
         prepared = Some(inventory);
     }
     if let Some(p::result::Outcome::Analysis(analysis)) = &result.outcome {
-        ensure!(
-            receipt.usage_known == Some(true) && budget.usage().failure.is_none(),
-            "TYPESCRIPT_SUCCESS_USAGE"
-        );
         let descriptor = analysis
             .facts
             .as_ref()
@@ -391,11 +338,8 @@ async fn main() -> Result<()> {
             publication_root,
             profile: semantic_profile,
             compiler_version: &runtime.compiler_version,
-            limits,
-            scratch_bytes: 1 << 20,
-            budget: &budget,
         }
-        .archive()?;
+        .archive(&|| Ok(()))?;
         let proof = codeana_graph_io::reader::read_descriptor(
             &codeana_contracts::graph_delivery::Descriptor {
                 format: "GRA1".into(),
@@ -419,7 +363,7 @@ async fn main() -> Result<()> {
     }
     owner.call(Native::close).await?;
     owner.shutdown().await?;
-    let report = serde_json::json!({"component_only":true,"semantic_partial":semantics.coverage_seen==0 || semantics.partial,"coverage_rows":semantics.coverage_seen,"complete_plan":false,"native_accepted":false,"runtime":runtime,"case":args.case,"outcome":result.outcome,"analysis_usage":budget.usage(),"accounting_owner":format!("{:?}",budget.accounting_owner()),"verified_graph":verified,"prepared_inventory":prepared,"semantic_declarations":semantics.declarations,"semantic_calls":semantics.calls,"development_fixture":args.dev_abi_fixture,"running_close_pending_observed":running_close_pending_observed});
+    let report = serde_json::json!({"component_only":true,"semantic_partial":semantics.coverage_seen==0 || semantics.partial,"coverage_rows":semantics.coverage_seen,"complete_plan":false,"native_accepted":false,"runtime":runtime,"case":args.case,"outcome":result.outcome,"verified_graph":verified,"prepared_inventory":prepared,"semantic_declarations":semantics.declarations,"semantic_calls":semantics.calls,"development_fixture":args.dev_abi_fixture,"running_close_pending_observed":running_close_pending_observed});
     std::fs::write(
         output.join("receipt.json"),
         serde_json::to_vec_pretty(&report)?,

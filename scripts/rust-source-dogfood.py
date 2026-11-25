@@ -24,7 +24,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from cli_response import decode_response
 from diagnostic_log import daemon_records
 
-def prepare(destination, worker_memory_bytes=268435456):
+def prepare(destination):
     destination.resolve().relative_to(ROOT)
     destination.mkdir(parents=True, exist_ok=True)
     for name in ('Cargo.toml', 'Cargo.lock', 'proto', 'crates', 'lang-rust-adaptor'):
@@ -36,15 +36,8 @@ def prepare(destination, worker_memory_bytes=268435456):
             shutil.copy2(source, target)
     config = destination / '.code-ana/config.toml'
     config.parent.mkdir(exist_ok=True)
-    config.write_text('schema_version=1\nkind="project"\n[languages.rust]\nenabled=true\nmode="semantic"\n[languages.rust.discovery]\ninputs_manifest=".code-ana/rust-inputs.json"\n[scan]\nscopes=["MAIN"]\nexclude=["**/tests/**","**/examples/**","**/benches/**"]\n[languages.rust.dependencies]\ninclude=["**"]\nexclude=["tests/**","examples/**","benches/**"]\n[resources.index]\nworker_memory_bytes=268435456\nrust_result_bytes=536870912\nrust_fact_limit=2000000\n[observability]\nmode="full"\n')
-    set_memory(config, worker_memory_bytes)
+    config.write_text('schema_version=1\nkind="project"\n[languages.rust]\nenabled=true\nmode="semantic"\n[languages.rust.discovery]\ninputs_manifest=".code-ana/rust-inputs.json"\n[scan]\nscopes=["MAIN"]\nexclude=["**/tests/**","**/examples/**","**/benches/**"]\n[languages.rust.dependencies]\ninclude=["**"]\nexclude=["tests/**","examples/**","benches/**"]\n[observability]\nmode="full"\n')
     return destination
-
-def set_memory(config, memory):
-    text=config.read_text()
-    if not re.search(r'^worker_memory_bytes\s*=', text, re.M):
-        raise ValueError('RUST_DOGFOOD_MEMORY_CONFIG_REQUIRED')
-    config.write_text(re.sub(r'^worker_memory_bytes\s*=.*$', 'worker_memory_bytes='+str(memory), text, flags=re.M))
 
 class MemoryMonitor:
     """Same-timestamp RSS sum, not a sum of independent process peaks."""
@@ -82,7 +75,7 @@ class MemoryMonitor:
                     worker_tree_peak_rss_bytes=max((s['worker_tree_rss_bytes'] for s in self.samples),default=0),
                     simultaneous_peak_rss_bytes=max((s['total_rss_bytes'] for s in self.samples),default=0))
 
-def measure(project, evidence, build_messages=None, cargo_configs=(), *, worker_memory_bytes=268435456, profile="debug", reuse_inputs=False, purpose="measurement", expected_input_sha256=None,reference_evidence=None):
+def measure(project, evidence, build_messages=None, cargo_configs=(), *, profile="debug", reuse_inputs=False, purpose="measurement", expected_input_sha256=None,reference_evidence=None):
     evidence = evidence.resolve()
     evidence.relative_to(ROOT)
     evidence.mkdir(parents=True, exist_ok=True)
@@ -107,13 +100,12 @@ def measure(project, evidence, build_messages=None, cargo_configs=(), *, worker_
                     if hashlib.file_digest(source,'sha256').digest()!=hashlib.file_digest(actual,'sha256').digest():
                         raise ValueError('RUST_DOGFOOD_REFERENCE_CHANGED: '+member.name)
     if reuse_inputs:
-        set_memory(project/'.code-ana/config.toml',worker_memory_bytes)
         inputs=json.loads((project/'.code-ana/rust-inputs.json').read_text())
     else:
         previous = project/'.code-ana/rust-inputs.json'
         if previous.is_file() and not (evidence/'previous-inputs.json').exists():
             shutil.copy2(previous, evidence/'previous-inputs.json')
-        project = prepare(project, worker_memory_bytes)
+        project = prepare(project)
         spec = importlib.util.spec_from_file_location('rust_export', ROOT/'scripts/export-rust-inputs.py')
         exporter = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(exporter)
@@ -149,11 +141,11 @@ def measure(project, evidence, build_messages=None, cargo_configs=(), *, worker_
     binaries = {name: hashlib.sha256((ROOT/'target'/profile/name).read_bytes()).hexdigest()
                 for name in ('codeana-cli', 'codeana-daemon', 'codeana-rust-worker')}
     frozen = dict(input_sha256=hashlib.sha256(input_bytes).hexdigest(), binaries=binaries,
-                  source_sha256=sources, frozen_sources_sha256=hashlib.sha256((evidence/'frozen-sources.tar.gz').read_bytes()).hexdigest(), profile=profile, purpose=purpose,worker_memory_bytes=worker_memory_bytes,
-                  result_bytes=536870912, fact_limit=2000000, budget_seconds=300,
+                  source_sha256=sources, frozen_sources_sha256=hashlib.sha256((evidence/'frozen-sources.tar.gz').read_bytes()).hexdigest(), profile=profile, purpose=purpose,
+                  deadline_seconds=300,
                   selection=inputs['selection'], crates=len(inputs['crates']),reference_evidence=str(reference_evidence) if reference_evidence else None)
     home.mkdir()
-    (home/'config.toml').write_text(f'schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_worker_memory_bytes={worker_memory_bytes}\nmax_total_worker_memory_bytes={worker_memory_bytes}\n')
+    (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n')
     log = open(evidence/'daemon.stdout', 'w')
     environment=os.environ.copy()
     environment['CODEANA_PERFORMANCE_TIMINGS_DIR']=str(evidence/'timings')
@@ -235,7 +227,6 @@ if __name__ == '__main__':
     mode=parser.add_mutually_exclusive_group()
     mode.add_argument('--measure', action='store_true')
     mode.add_argument('--functional', action='store_true')
-    parser.add_argument('--worker-memory-mib',type=int,default=256)
     parser.add_argument('--profile',choices=['debug','release'],default='debug')
     parser.add_argument('--reuse-inputs',action='store_true')
     parser.add_argument('--expected-input-sha256')
@@ -244,10 +235,8 @@ if __name__ == '__main__':
     parser.add_argument('--build-messages', type=pathlib.Path)
     parser.add_argument('--cargo-config', action='append', default=[])
     args = parser.parse_args()
-    if not 16<=args.worker_memory_mib<=4096:
-        parser.error('--worker-memory-mib must be 16..4096')
     if args.measure or args.functional:
-        receipt = measure(args.destination, args.evidence, args.build_messages, args.cargo_config,worker_memory_bytes=args.worker_memory_mib*1024*1024,profile=args.profile,reuse_inputs=args.reuse_inputs,purpose='measurement' if args.measure else 'functional',expected_input_sha256=args.expected_input_sha256,reference_evidence=args.reference_evidence)
+        receipt = measure(args.destination, args.evidence, args.build_messages, args.cargo_config,profile=args.profile,reuse_inputs=args.reuse_inputs,purpose='measurement' if args.measure else 'functional',expected_input_sha256=args.expected_input_sha256,reference_evidence=args.reference_evidence)
         print(json.dumps({'receipt':str(args.evidence/'receipt.json'), 'exit_code':receipt['exit_code'], 'terminal':receipt['terminal']}))
     else:
-        print(json.dumps({'project': str(prepare(args.destination,args.worker_memory_mib*1024*1024))}))
+        print(json.dumps({'project': str(prepare(args.destination))}))

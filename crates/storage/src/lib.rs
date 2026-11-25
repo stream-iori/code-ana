@@ -1,21 +1,20 @@
 //! Immutable fact revisions, catalog compare-and-swap, durable task and history records.
 mod annotation_context;
 mod blobs;
+pub use blobs::InstalledBlobs;
 mod comment_reader;
 mod graph_calls;
 mod graph_comments;
 mod graph_compact;
 mod graph_query;
 pub mod graph_store;
+mod index_db;
 mod maintenance;
 mod objects;
 mod pages;
 mod query_readers;
 mod retention;
 mod source_positions;
-mod sql_budget;
-#[cfg(all(test, unix))]
-mod sql_budget_tests;
 mod staged;
 mod tasks;
 mod text_search;
@@ -74,10 +73,7 @@ fn unpin_revision(coord: &Mutex<Coordination>, id: &str) {
     }
 }
 pub struct AnalysisRead<'a> {
-    pub root: &'a Path,
-    pub context: Option<&'a GraphStagingContext>,
     pub cancellation: &'a dyn Fn() -> Result<()>,
-    pub check_directory: &'a dyn Fn(&Path, u64) -> Result<()>,
 }
 pub struct ReadContext {
     analysis_budget: Option<AnalysisContext>,
@@ -451,20 +447,14 @@ impl Store {
             Ok((serde_json::from_str(body)?, body.len() as u64))
         })
     }
-    /// Task-owned baseline SQL shares the caller's existing host account and
-    /// scratch admission; the pinned reader cannot escape the callback.
+    /// The pinned baseline reader borrows the task's cancellation scope.
     pub fn with_analysis_reader<T>(
         &self,
         id: &str,
         request: AnalysisRead<'_>,
         read: impl FnOnce(&ReadContext) -> Result<T>,
     ) -> Result<T> {
-        let scope = sql_budget::Scope::new(
-            request.root,
-            request.context,
-            request.cancellation,
-            request.check_directory,
-        )?;
+        let scope = index_db::Scope::new(request.cancellation);
         scope.with_reader(self, id, read)
     }
     pub fn read(&self, id: &str) -> Result<ReadContext> {
@@ -472,16 +462,6 @@ impl Store {
     }
     pub fn read_budgeted(&self, id: &str, budget: ResourceBudget) -> Result<ReadContext> {
         self.read_metered(id, Some(budget), None)
-    }
-    fn read_staging(&self, id: &str, context: Option<&GraphStagingContext>) -> Result<ReadContext> {
-        let analysis = context.and_then(GraphStagingContext::common_host).cloned();
-        let result = self.read_metered(id, None, analysis.clone());
-        if result.is_err()
-            && let Some(budget) = &analysis
-        {
-            budget.checkpoint().map_err(DomainError::analysis)?;
-        }
-        result
     }
     pub fn pin_query_revision(
         &self,
@@ -653,7 +633,7 @@ impl Store {
     ) -> Result<ReadContext> {
         let lease = if let Some(host) = &analysis {
             // This immutable connection validates identity and serves backup pages.
-            host.charge(1, 0, sql_budget::READ_BYTES)
+            host.charge(1, 0, (6 << 20) + (512 << 10))
                 .map_err(DomainError::analysis)?;
             let (revision, pin) = self.pin_revision(id, analysis.as_ref())?;
             RevisionLease::new(revision, pin)
@@ -783,7 +763,6 @@ impl Store {
             rows.into_iter().map(Ok),
             expected,
             || Ok(()),
-            |_, _| Ok(()),
         )?;
         self.publish_staged(candidate, task)
     }

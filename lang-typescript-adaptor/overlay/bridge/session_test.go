@@ -102,7 +102,7 @@ func TestRecoverableGoroutinePanicProducesAnUnknownFailure(t *testing.T) {
 	if err := proto.Unmarshal(s.result, result); err != nil {
 		t.Fatal(err)
 	}
-	if result.GetFailure() == nil || result.GetFailure().Code != pb.FailureCode_INTERNAL_PANIC || result.Receipt == nil || result.Receipt.GetUsageKnown() {
-		t.Fatal("panic certified a complete account", result)
+	if result.GetFailure() == nil || result.GetFailure().Code != pb.FailureCode_INTERNAL_PANIC {
+		t.Fatal("panic did not report a failure", result)
 	}
 }

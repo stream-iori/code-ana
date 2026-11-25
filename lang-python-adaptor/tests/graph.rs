@@ -139,14 +139,8 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
         producer: revision.producer.clone(),
         replacements: vec![],
     };
-    let candidate = store.stage_graph_records(
-        revision,
-        &header,
-        rows.into_iter(),
-        "",
-        || Ok(()),
-        |_, _| Ok(()),
-    )?;
+    let candidate =
+        store.stage_graph_records(revision, &header, rows.into_iter(), "", || Ok(()))?;
     assert!(!candidate.summary.evidence.semantic);
     let revision = store.publish_staged(candidate, "fixture")?;
     let db = rusqlite::Connection::open(
@@ -214,7 +208,6 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
         std::iter::empty(),
         &baseline,
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let reused = store.publish_staged(candidate, "unchanged")?;
     let reused_db = rusqlite::Connection::open(

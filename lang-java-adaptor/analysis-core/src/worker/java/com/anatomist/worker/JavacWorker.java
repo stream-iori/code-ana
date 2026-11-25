@@ -26,12 +26,9 @@ import javax.tools.*;
 public final class JavacWorker {
     private static final int MAGIC = 0x414A4341;
     private static final int LIMIT = 32 * 1024 * 1024;
-    private static final long TOTAL_LIMIT = 128L * 1024 * 1024;
-    private static final int DIAGNOSTIC_LIMIT = 16384;
     private final IdentityHashMap<Tree, Integer> ids = new IdentityHashMap<Tree, Integer>();
     private Trees trees;
     private Set<Tree> originalTrees;
-    private long spoolBytes;
     private long syntaxNanos;
     private Map<String, Integer> syntaxDictionary;
     private long parseBegin, parseEnd, analyzeBegin, analyzeEnd;
@@ -62,9 +59,7 @@ public final class JavacWorker {
         }
     }
 
-    boolean run(DataInputStream in, DataOutputStream destinationOutput) throws Exception {
-        DataOutputStream out =
-                new DataOutputStream(new BoundedOutput(destinationOutput, TOTAL_LIMIT - 1024));
+    boolean run(DataInputStream in, DataOutputStream out) throws Exception {
         long workerStarted = System.nanoTime();
         if (in.readInt() != MAGIC) throw new IOException("unsupported worker protocol");
         int release = in.readInt();
@@ -90,7 +85,7 @@ public final class JavacWorker {
         out.flush();
         JavaCompiler compiler = ToolProvider.getSystemJavaCompiler();
         if (compiler == null) throw new IOException("selected JVM has no javac compiler");
-        BoundedDiagnostics diagnostics = new BoundedDiagnostics();
+        DiagnosticCollector<JavaFileObject> diagnostics = new DiagnosticCollector<JavaFileObject>();
         try (StandardJavaFileManager manager =
                 compiler.getStandardFileManager(diagnostics, Locale.ROOT, StandardCharsets.UTF_8)) {
             List<File> dependencies = new ArrayList<File>();
@@ -115,8 +110,8 @@ public final class JavacWorker {
             // return an arbitrary candidate for an ambiguous invocation after that cutoff.
             options.addAll(
                     Arrays.asList(
-                            "-Xmaxerrs", Integer.toString(DIAGNOSTIC_LIMIT + 1),
-                            "-Xmaxwarns", Integer.toString(DIAGNOSTIC_LIMIT + 1)));
+                            "-Xmaxerrs", Integer.toString(Integer.MAX_VALUE),
+                            "-Xmaxwarns", Integer.toString(Integer.MAX_VALUE)));
             if (compile) {
                 options.addAll(
                         Arrays.asList(
@@ -180,8 +175,6 @@ public final class JavacWorker {
                 failure = ex.getClass().getName() + ": " + ex.getMessage();
             }
             analyzeEnd = System.nanoTime();
-            if (diagnostics.exceeded)
-                throw new IOException("javac diagnostics exceed task budget: " + DIAGNOSTIC_LIMIT);
             timings.put("javac_analyze", Long.valueOf(System.nanoTime() - analyzeStarted));
             boolean success = failure.isEmpty();
             for (Diagnostic<? extends JavaFileObject> diagnostic : diagnostics.getDiagnostics())
@@ -475,8 +468,6 @@ public final class JavacWorker {
             }
             out.writeBoolean(!compile || success);
             write(out, failure);
-            if (diagnostics.getDiagnostics().size() + parseFailures.size() > DIAGNOSTIC_LIMIT)
-                throw new IOException("javac diagnostics exceed task budget: " + DIAGNOSTIC_LIMIT);
             out.writeInt(diagnostics.getDiagnostics().size() + parseFailures.size());
             for (Diagnostic<? extends JavaFileObject> d : diagnostics.getDiagnostics()) {
                 write(
@@ -521,9 +512,9 @@ public final class JavacWorker {
         try (DataOutputStream data =
                 new DataOutputStream(
                         new BufferedOutputStream(
-                                new BoundedOutput(
+                                new FrameOutput(
                                         Files.newOutputStream(file),
-                                        Math.min(LIMIT, TOTAL_LIMIT - spoolBytes))))) {
+                                        LIMIT)))) {
             data.writeInt(0);
             tree(data, unit, unit, 0);
             bodyLength = data.size() - 4;
@@ -536,7 +527,6 @@ public final class JavacWorker {
             header.writeInt(bodyLength);
         }
         syntaxNanos += System.nanoTime() - started;
-        spoolBytes += Files.size(file);
         return file;
     }
 
@@ -552,7 +542,6 @@ public final class JavacWorker {
             Files.copy(file, out);
         }
         Files.delete(file);
-        spoolBytes -= size;
     }
 
     private static String digest(byte[] bytes) throws Exception {
@@ -703,30 +692,10 @@ public final class JavacWorker {
         out.write(bytes);
     }
 
-    private static final class BoundedDiagnostics implements DiagnosticListener<JavaFileObject> {
-        private final DiagnosticCollector<JavaFileObject> collector =
-                new DiagnosticCollector<JavaFileObject>();
-        private int count;
-        private boolean exceeded;
+    private static final class FrameOutput extends FilterOutputStream {
+        private long remaining;
 
-        @Override
-        public void report(Diagnostic<? extends JavaFileObject> diagnostic) {
-            if (++count > DIAGNOSTIC_LIMIT) {
-                exceeded = true;
-                throw new IllegalStateException("javac diagnostic budget exceeded");
-            }
-            collector.report(diagnostic);
-        }
-
-        List<Diagnostic<? extends JavaFileObject>> getDiagnostics() {
-            return collector.getDiagnostics();
-        }
-    }
-
-    private static final class BoundedOutput extends FilterOutputStream {
-        private long remaining = TOTAL_LIMIT;
-
-        BoundedOutput(OutputStream output, long maximum) {
+        FrameOutput(OutputStream output, long maximum) {
             super(output);
             remaining = maximum;
         }
@@ -734,14 +703,14 @@ public final class JavacWorker {
         @Override
         public void write(int value) throws IOException {
             if (--remaining < 0)
-                throw new IOException("worker output exceeds total protocol budget");
+                throw new IOException("javac tree frame exceeds length limit");
             out.write(value);
         }
 
         @Override
         public void write(byte[] bytes, int offset, int length) throws IOException {
             if ((remaining -= length) < 0)
-                throw new IOException("worker output exceeds total protocol budget");
+                throw new IOException("javac tree frame exceeds length limit");
             out.write(bytes, offset, length);
         }
     }

@@ -66,8 +66,6 @@ def prepare(args):
     (project/'.code-ana').mkdir()
     config=(ROOT/'tests/fixtures/java-native/base/.code-ana/config.toml').read_text()
     config=config.replace('id = "app"','id = "bench"')
-    config += '\n[resources.index]\nworker_memory_bytes='+str(spec['worker_memory_bytes'])+'\n'
-    config += '\n[resources.index.analysis]\n'+''.join(f'{key}={value}\n' for key,value in spec['analysis'].items())
     (project/'.code-ana/config.toml').write_text(config)
     subprocess.run(['git','init','--quiet'],cwd=project,check=True,capture_output=True)
     proof=dict(kind='comment_feature_fixed_fixture',spec=spec,files=inventory(project),
@@ -99,7 +97,7 @@ def run(args):
     home.mkdir(mode=0o700)
     # A new home contains only explicit policy; caches, revisions and catalog do not exist.
     (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n'
-        'max_worker_memory_bytes=2147483648\nmax_total_worker_memory_bytes=2147483648\n'
+        ''
         '[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(fixture['jdk'])+'\n')
     base=[str(binaries/'codeana-cli'),'--home',str(home),'--project',str(project)]
     def cli(name,argv):

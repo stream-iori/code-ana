@@ -8,7 +8,6 @@ import (
 	"errors"
 	"hash"
 	"io"
-	"math"
 	"os"
 	"path/filepath"
 
@@ -20,23 +19,22 @@ const factMagic = "TSF1"
 
 // ArchiveWriter seals facts for the Rust projection without holding a second copy.
 type ArchiveWriter struct {
-	root    *os.Root
-	file    *os.File
-	buffer  *bufio.Writer
-	digest  hash.Hash
-	meter   *Meter
-	limits  *pb.OutputLimits
-	bytes   uint64
-	count   uint64
-	sealed  bool
-	failure error
+	root      *os.Root
+	file      *os.File
+	buffer    *bufio.Writer
+	digest    hash.Hash
+	execution *Execution
+	bytes     uint64
+	count     uint64
+	sealed    bool
+	failure   error
 }
 
-func NewArchive(scratch string, limits *pb.OutputLimits, meter *Meter) (*ArchiveWriter, error) {
-	if !filepath.IsAbs(scratch) || limits == nil || limits.ArchiveBytes < 4 || limits.Rows == 0 || limits.ScratchBytes < 4 {
-		return nil, invalid("absolute private scratch and explicit output limits required")
+func NewArchive(scratch string, execution *Execution) (*ArchiveWriter, error) {
+	if !filepath.IsAbs(scratch) {
+		return nil, invalid("absolute private scratch required")
 	}
-	if err := meter.Charge(1, 1, 65536+1024); err != nil {
+	if err := execution.Check(); err != nil {
 		return nil, err
 	}
 	root, err := os.OpenRoot(scratch)
@@ -68,7 +66,7 @@ func NewArchive(scratch string, limits *pb.OutputLimits, meter *Meter) (*Archive
 	if err != nil {
 		return nil, err
 	}
-	writer := &ArchiveWriter{root: root, file: file, buffer: bufio.NewWriterSize(file, 65536), digest: sha256.New(), meter: meter, limits: limits, bytes: 4}
+	writer := &ArchiveWriter{root: root, file: file, buffer: bufio.NewWriterSize(file, 65536), digest: sha256.New(), execution: execution, bytes: 4}
 	if _, err := writer.buffer.WriteString(factMagic); err != nil {
 		file.Close()
 		return nil, err
@@ -91,11 +89,10 @@ func (w *ArchiveWriter) Write(row *pb.Fact) (failure error) {
 		return invalid("invalid archive row or writer state")
 	}
 	size := uint64(proto.Size(row))
-	if size == 0 || size > math.MaxUint32 || w.count >= w.limits.Rows ||
-		w.bytes > w.limits.ScratchBytes || size+4 > w.limits.ScratchBytes-w.bytes {
-		return &Fault{Code: pb.FailureCode_OUTPUT_LIMIT, Message: "fact output limit"}
+	if size == 0 || size > 8<<20 {
+		return invalid("fact record length")
 	}
-	if err := w.meter.Charge(1, 1, size+132); err != nil {
+	if err := w.execution.Check(); err != nil {
 		return err
 	}
 	encoded, err := (proto.MarshalOptions{Deterministic: true}).Marshal(row)
@@ -127,7 +124,7 @@ func (w *ArchiveWriter) Seal() (_ *pb.Archive, failure error) {
 	if w.sealed || w.file == nil {
 		return nil, invalid("archive already closed or sealed")
 	}
-	if err := w.meter.Charge(1, 1, 512); err != nil {
+	if err := w.execution.Check(); err != nil {
 		return nil, err
 	}
 	if err := w.buffer.Flush(); err != nil {

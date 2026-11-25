@@ -1,9 +1,6 @@
 //! Definition membership and binding visibility, assigned by the host rather than producers.
 use super::*;
-use codeana_model::{
-    AnalysisContext, AnalysisUnitId, DomainError, ErrorCode, GraphStagingContext, Revision,
-    UnitAvailability,
-};
+use codeana_model::{AnalysisUnitId, DomainError, ErrorCode, Revision, UnitAvailability};
 use std::collections::BTreeMap;
 
 pub(crate) fn initialize_stage(db: &Connection) -> Result<()> {
@@ -17,7 +14,6 @@ pub(crate) fn setup(
     stage: &Connection,
     revision: &Revision,
     units: &BTreeMap<&AnalysisUnitId, i64>,
-    context: Option<&GraphStagingContext>,
 ) -> Result<()> {
     if let Some(ledger) = &revision.unit_ownership {
         for unit in ledger
@@ -27,47 +23,12 @@ pub(crate) fn setup(
         {
             let pk = units[&unit.unit];
             for input in &unit.inputs {
-                if let Some(context) = context {
-                    let host = context.hosts.get(&unit.backend).context(DomainError::new(
-                        ErrorCode::AnalysisUnitScope,
-                        "binding owner has no host account",
-                    ))?;
-                    host.charge(
-                        1,
-                        0,
-                        256 + 2 * (input.path.len() + input.world.len()) as u64,
-                    )
-                    .map_err(DomainError::analysis)?;
-                }
                 stage.execute(
                     "INSERT INTO stage_unit_inputs VALUES(?,?,?)",
                     params![pk, input.path, input.world],
                 )?;
             }
         }
-    }
-    Ok(())
-}
-pub(crate) fn admit(row: &Row, budget: Option<&AnalysisContext>) -> Result<()> {
-    if matches!(
-        Table::try_from(row.table),
-        Ok(Table::Node | Table::Declaration)
-    ) && let Some(budget) = budget
-    {
-        let bytes = row.cells.iter().fold(row.world.len() as u64, |n, c| {
-            n.saturating_add(match &c.value {
-                Some(cell::Value::Text(s)) => s.len() as u64,
-                Some(cell::Value::Blob(b)) => b.len() as u64,
-                _ => 8,
-            })
-        });
-        budget
-            .charge(
-                bytes.div_ceil(64).saturating_add(2),
-                0,
-                bytes.saturating_mul(2).saturating_add(1024),
-            )
-            .map_err(DomainError::analysis)?;
     }
     Ok(())
 }
@@ -208,14 +169,17 @@ pub(crate) fn seed(stage: &Connection) -> Result<()> {
       UPDATE stage_nodes AS n SET arity_key=(SELECT min(arity_key) FROM stage_node_units m WHERE m.node_id=n.id);")?;
     Ok(())
 }
-pub(crate) fn promote(db: &Connection) -> Result<()> {
+pub(crate) fn promote(db: &Connection, full: bool) -> Result<()> {
     // Calls are promoted separately. Match the partial stage_edges_fact index here.
     db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS graph_replaced(source_file TEXT,world TEXT,PRIMARY KEY(source_file,world));
       DELETE FROM node_units WHERE unit_pk IN(SELECT unit_pk FROM staged.stage_active_units) AND node_pk IN(SELECT n.node_pk FROM graph_nodes n LEFT JOIN source_files f ON f.file_pk=n.source_file WHERE coalesce(f.path,'')='' OR EXISTS(SELECT 1 FROM temp.graph_replaced r WHERE r.source_file=f.path AND r.world=n.world));
       INSERT INTO node_units(unit_pk,node_pk,node_hash,declaration_hash,arity_key) SELECT m.unit_pk,n.node_pk,m.node_hash,m.declaration_hash,m.arity_key FROM staged.stage_node_units m JOIN graph_nodes n ON n.id=m.node_id WHERE 1
       ON CONFLICT(unit_pk,node_pk) DO UPDATE SET node_hash=excluded.node_hash,declaration_hash=excluded.declaration_hash,arity_key=excluded.arity_key;
-      DELETE FROM graph_nodes WHERE NOT EXISTS(SELECT 1 FROM node_units m WHERE m.node_pk=graph_nodes.node_pk);
-      UPDATE graph_edges AS e
+      DELETE FROM graph_nodes WHERE NOT EXISTS(SELECT 1 FROM node_units m WHERE m.node_pk=graph_nodes.node_pk);")?;
+    if full {
+        return Ok(());
+    }
+    db.execute_batch("UPDATE graph_edges AS e
       SET unit_pk=(SELECT s.unit_pk FROM staged.stage_edges s
                    WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash
                      AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world)

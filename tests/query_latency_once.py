@@ -50,8 +50,6 @@ def provision(project, home):
     }) + "\n")
     (project / ".code-ana/config.toml").write_text("""schema_version=1
 kind="project"
-[resources.index]
-worker_memory_bytes=1073741824
 [languages.javascript]
 enabled=true
 [languages.typescript]
@@ -72,8 +70,6 @@ kind="user"
 [limits]
 max_workers=1
 max_query_tasks=2
-max_worker_memory_bytes=1073741824
-max_total_worker_memory_bytes=2147483648
 """)
     files = [*script.iterdir(), project / ".code-ana/config.toml", home / "config.toml"]
     return {str(path.relative_to(project.parent)): sha256(path) for path in sorted(files)}

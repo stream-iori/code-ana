@@ -141,7 +141,6 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
             first_rows,
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "aux-initial",
@@ -184,7 +183,6 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
             observations("left", 2, false, &source.hash).into_iter(),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "aux-delta-and-reuse",
@@ -212,7 +210,6 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
             full_rows,
             &mixed.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "aux-full-control",
@@ -233,7 +230,6 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
             std::iter::empty(),
             &full.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "aux-remove-left",
@@ -340,7 +336,6 @@ fn regenerating_scoped_dependencies_preserves_explicit_observations_and_reuse() 
             rows.into_iter(),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "deps-explicit-and-derived",
@@ -363,13 +358,7 @@ fn regenerating_scoped_dependencies_preserves_explicit_observations_and_reuse() 
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assert_eq!(dependencies, [("left.java".into(), "right.java".into())]);
     let reused = store.publish_staged(
-        store.stage_reused_graph_with_context(
-            revision.clone(),
-            &first.id,
-            || Ok(()),
-            |_, _| Ok(()),
-            None,
-        )?,
+        store.stage_reused_graph_with_context(revision.clone(), &first.id, || Ok(()), None)?,
         "deps-reused",
     )?;
     assert_eq!(
@@ -386,7 +375,6 @@ fn regenerating_scoped_dependencies_preserves_explicit_observations_and_reuse() 
             std::iter::empty(),
             &reused.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "deps-clear-left",
@@ -408,7 +396,6 @@ fn regenerating_scoped_dependencies_preserves_explicit_observations_and_reuse() 
             [Ok(node("right", "p.Target")), Ok(meta("right", "p.Owner"))].into_iter(),
             &mixed.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "deps-empty-full-control",
@@ -449,7 +436,6 @@ fn explicit_file_dependencies_cannot_select_a_peer_target_outside_their_bindings
             std::iter::once(Ok(row)),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )
         .err()
@@ -553,7 +539,6 @@ fn annotation_context_fixture(
                 .map(|record| Ok(record.origin.record(record.row.clone()))),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "meta-contexts",
@@ -733,7 +718,6 @@ fn mixed_reuse_preserves_global_occurrence_ids_and_their_meta_paths() -> Result<
                 .map(|record| Ok(record.origin.record(record.row.clone()))),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "mixed-global-occurrences",
@@ -754,7 +738,6 @@ fn mixed_reuse_preserves_global_occurrence_ids_and_their_meta_paths() -> Result<
                 .map(|record| Ok(record.origin.record(record.row.clone()))),
             &mixed.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "full-global-occurrences",

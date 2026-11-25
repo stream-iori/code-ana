@@ -7,12 +7,12 @@ import (
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
 )
 
-func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, meter *Meter) (_ *pb.Archive, failure error) {
+func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, execution *Execution) (_ *pb.Archive, failure error) {
 	if analyze.SemanticProfile == "" {
 		return nil, invalid("semantic profile required")
 	}
-	meter.phase = "backend"
-	program, err := OpenProgram(analyze.Project, meter)
+
+	program, err := OpenProgram(analyze.Project, execution)
 	if err != nil {
 		return nil, err
 	}
@@ -20,13 +20,13 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, meter *Meter) 
 		return nil, invalid("explicit publication root required")
 	}
 	program.publicationRoot = analyze.PublicationRoot
-	meter.phase = "extract"
+
 	facts, err := program.Semantics(ctx)
 	if err != nil {
 		return nil, err
 	}
-	meter.phase = "records"
-	writer, err := NewArchive(analyze.Scratch, analyze.Output, meter)
+
+	writer, err := NewArchive(analyze.Scratch, execution)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +34,7 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, meter *Meter) 
 	if err := writeFacts(facts, writer); err != nil {
 		return nil, err
 	}
-	meter.phase = "archive"
+
 	return writer.Seal()
 }
 
@@ -77,7 +77,7 @@ func writeFacts(facts *SemanticFacts, writer *ArchiveWriter) error {
 		}
 	}
 	for _, c := range facts.Comments {
-		if err := writer.meter.Charge(uint64(len(c.BodyMap))+1, uint64(len(c.BodyMap)), uint64(len(c.BodyMap))*64); err != nil {
+		if err := writer.execution.Check(); err != nil {
 			return err
 		}
 		record := &pb.CommentFact{

@@ -40,10 +40,6 @@ kind = "project"
 enabled = true
 [languages.python.discovery]
 inputs_manifest = ".code-ana/python-inputs.json"
-[resources.index]
-python_result_bytes = 67108864
-python_fact_limit = 100000
-python_scratch_bytes = 536870912
 ```
 
 外部准备依赖后导出；导出器只列文件并计算哈希：
@@ -87,7 +83,7 @@ python3 scripts/export-python-inputs.py --project /path/to/project \
 | 继承 | 可提取的直接基类；没有运行时 MRO/猴子补丁枚举、完整 override 图或 Java CHA |
 | 未知 | Any、可调用协议无唯一来源、合成函数、无法提取的引用保留 partial；不按同名猜目标 |
 | 完整性 | 语法、缺模块/源码、提取缺口使 coverage partial；普通类型诊断单独记录；ignore 注释不能掩盖缺模块 |
-| 预算 | 单文件 8 MiB、输入 ≤100,000 文件 / 128 contexts；输出默认 64 MiB / 100,000 行；scratch 默认 512 MiB；worker RSS 沿用用户总预算，混合任务均分 |
+| 输入 | 清单限制单文件 8 MiB、最多 100,000 文件及 128 个 contexts。GRA1 校验单行形状、条数及摘要 |
 | 已验收 fixture | Python CLI、九个探针、取消/崩溃/预算失败、删除/import 恢复、Rust/Python、Java/Python、三语言；Java Native 与显式 JVM 组合 |
 | 分发验证 | 独立 home 的 Release 包包含元数据冻结、旧清单兼容及既有 CLI 回归；真实项目范围见当前实现 |
 | 未支持 | 其他目标版本/平台、任意编码、细粒度模块增量、运行时真实调用图；单轮不能证明长期稳定性能 |
@@ -105,22 +101,9 @@ just test-python-mixed         # 需先安装匹配的 Native SDK
 
 验收顺序保持：仓库 Python fixture 全部通过后，才在 diorama-sdd 冻结提交 `31259b761a5ea77672d0e90bc9e2776e4dfe397e` 的独立副本做最终实验；不能直接用 sibling 当前 HEAD。缺依赖样本与完整依赖样本分开记录；功能门禁通过后才做一轮正式性能测量。
 
-## 统一分析预算接入
+## 冻结输入与终态
 
-Python 普通、Python/Rust 组合及 prepared 多实例入口下发静态 grant；输入副本、各 world/context、AST/类型提取、中间结果和行输出共用同一累计账本。AST 使用第三方 source-order visitor 枚举直接子节点，再由显式栈展开；类型 union 使用借用栈，不克隆递归类型树。QName 的嵌套名称也迭代构造。host 接收/重新编码使用独立 host 分片。
-
-重试沿用同一 grant、计数和单调截止时间；Failure / End 携带累计回执，断连用量未知保留 Unknown。预算异常中止整次发布，输入修复后的新任务可恢复。Pyrefly 内部 solver 仍由进程内存与 supervisor 截止时间约束，不能把 adaptor 自有遍历的计数当成其内部每一步的精确计数。
-
-当前严格worker25/Java13，缺失grant和终态回执拒绝；Discover/未变复用共用累计账本。混合/分发按当前实现中的实际产物回执判定，正式容量/语义/来源范围另列。
-
-
-Discover现在先校验生产grant及剩余截止时间，为配置文件读取/解码预留累计额度；BuildContext携带核实水位，Analyze接续同一账户。普通/混合/prepared入口在启动时绑定对应语言与实例，未变复用通过Reuse/Reused记录Discover消耗并结束账户。该接入严格使用worker25；混合/分发按当前实现中的实际产物回执判定，正式边界见当前实现。
-
-业务 IPC 共用 contracts 分配前准入：小型 Hello 初始化账本，随后 Discover/Analyze 在分配/解码前检查额度；有界堆控制通道支持超限后的失败回执，取消保留半帧进度并流式丢弃业务字节。实现与证据见 contracts.md 和当前 frame-admission 回执；语言内部投影/完整分发仍按各自未关闭项验收。
-
-内部JSON DTO复用contracts::json_budget：serde流式预检先累计值节点/深度，预留字符串、容器与解码容量，再由serde构造类型化对象；不分配临时JSON树，不自写JSON语法。Discover配置、Rust基线和重试配置副本都接续同一账本。源码文件使用已准入长度+1的有界读取，变化时拒绝。Python诊断路径自动机固定为稀疏NFA，构造前预留；替换文本按实际匹配计算扩展容量，再创建结果。
-
-本轮统一资源治理八项已完成本机自建fixture验收，状态与历史阶段区分见current-state.md最后一节。三种分发及所有实际release worker的42项资源/混合/历史矩阵已通过；原二进制与SDK恢复记录齐全。此为本机fixture验证，不签完整语义/来源、跨平台或容量/稳定性能放行。
+worker 验证冻结输入身份，在私有目录准备 Pyrefly 视图。图行以有界批次交付，发布由 End 校验和 SQLite 事务决定。supervisor 用任务期限、取消和进程退出管理回收。
 
 ## 源码注释
 

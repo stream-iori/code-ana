@@ -39,19 +39,12 @@ impl<'a> GraphSeed<'a> {
             .map(|i| &plan.updates()[i])
     }
 }
-fn validate_reused_baseline(
-    before: &Revision,
-    after: &Revision,
-    context: Option<&GraphStagingContext>,
-) -> Result<()> {
+fn validate_reused_baseline(before: &Revision, after: &Revision) -> Result<()> {
     let equal = match (&before.unit_ownership, &after.unit_ownership) {
         (Some(_), Some(_)) => {
-            if let Some(context) = context {
-                UnitMergePlan::all_reused_with_budget(before, after, context)?;
-                true
-            } else {
-                UnitMergePlan::all_reused(before, after).is_ok()
-            }
+            UnitMergePlan::all_reused(before, after)
+                .map_err(|e| DomainError::new(ErrorCode::ResultIdentityMismatch, e))?;
+            true
         }
         (None, None) => before.manifest.files == after.manifest.files,
         _ => false,
@@ -78,14 +71,14 @@ impl Store {
         records: impl Iterator<Item = Result<GraphRecord>>,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
+
         context: Option<&GraphStagingContext>,
     ) -> Result<StagedCandidate> {
         cancellation()?;
         let old = if expected.is_empty() {
             None
         } else {
-            Some(self.read_staging(expected, context)?)
+            Some(self.read(expected)?)
         };
         let empty = Revision {
             id: String::new(),
@@ -102,12 +95,8 @@ impl Store {
             }),
         };
         let before = old.as_ref().map_or(&empty, SourceContext::revision);
-        let plan = if let Some(context) = context {
-            UnitMergePlan::new_with_budget(before, &revision, updates, context)?
-        } else {
-            UnitMergePlan::new(before, &revision, updates)
-                .map_err(|e| DomainError::new(ErrorCode::ResultIdentityMismatch, e))?
-        };
+        let plan = UnitMergePlan::new(before, &revision, updates)
+            .map_err(|error| DomainError::new(ErrorCode::ResultIdentityMismatch, error))?;
         let header = AnalysisHeader {
             mode: if expected.is_empty() {
                 AnalysisMode::Full
@@ -131,7 +120,6 @@ impl Store {
             records,
             expected,
             cancellation,
-            check_directory,
             context,
             old,
         )
@@ -143,7 +131,6 @@ impl Store {
         records: impl Iterator<Item = Result<Row>>,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
     ) -> Result<StagedCandidate> {
         self.stage_graph_records_with_context(
             revision,
@@ -151,7 +138,6 @@ impl Store {
             records,
             expected,
             cancellation,
-            check_directory,
             None,
         )
     }
@@ -164,7 +150,7 @@ impl Store {
         records: impl Iterator<Item = Result<Row>>,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
+
         context: Option<&GraphStagingContext>,
     ) -> Result<StagedCandidate> {
         self.stage_owned_graph_records_with_context(
@@ -173,7 +159,6 @@ impl Store {
             records.map(|r| r.map(|row| Origin::Fixture.record(row))),
             expected,
             cancellation,
-            check_directory,
             context,
         )
     }
@@ -185,7 +170,7 @@ impl Store {
         records: impl Iterator<Item = Result<GraphRecord>>,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
+
         context: Option<&GraphStagingContext>,
     ) -> Result<StagedCandidate> {
         self.stage_graph_records_inner(
@@ -194,7 +179,6 @@ impl Store {
             records,
             expected,
             cancellation,
-            check_directory,
             context,
             None,
         )
@@ -204,7 +188,7 @@ impl Store {
         revision: Revision,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
+
         context: Option<&GraphStagingContext>,
     ) -> Result<StagedCandidate> {
         let header = AnalysisHeader {
@@ -221,7 +205,6 @@ impl Store {
             std::iter::empty(),
             expected,
             cancellation,
-            check_directory,
             context,
             None,
         )
@@ -234,7 +217,7 @@ impl Store {
         records: impl Iterator<Item = Result<GraphRecord>>,
         expected: &str,
         cancellation: impl Fn() -> Result<()>,
-        check_directory: impl Fn(&Path, u64) -> Result<()>,
+
         context: Option<&GraphStagingContext>,
         pinned_baseline: Option<ReadContext>,
     ) -> Result<StagedCandidate> {
@@ -262,7 +245,7 @@ impl Store {
             );
             let r = match pinned_baseline {
                 Some(r) => r,
-                None => self.read_staging(expected, context)?,
+                None => self.read(expected)?,
             };
             ensure!(
                 r.revision.id == expected,
@@ -273,7 +256,7 @@ impl Store {
                 codeana_model::DomainError::new(codeana_model::ErrorCode::ProfileMismatch, "")
             );
             if seed.is_reused() {
-                validate_reused_baseline(&r.revision, &revision, context)?;
+                validate_reused_baseline(&r.revision, &revision)?;
             }
             Some(r)
         } else {
@@ -304,8 +287,7 @@ impl Store {
                 },
             }
         };
-        let root = directory.path().to_path_buf();
-        let scope = crate::sql_budget::Scope::new(&root, context, &cancellation, &check_directory)?;
+        let scope = crate::index_db::Scope::new(&cancellation);
         let result = (|| {
             let check = || scope.check();
             check()?;
@@ -323,20 +305,15 @@ impl Store {
                 );
             }
             graph_store::initialize(&db)?;
-            db.execute_batch("PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-1024;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;")?;
+            db.execute_batch("PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-65536;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;")?;
             if baseline.is_some() {
                 crate::graph_comments::validate_baseline(&db)?;
             }
             let stage_path = directory.path().join("stage.db");
             let stage = scope.open(&stage_path)?;
             graph_store::initialize_stage(&stage)?;
-            let unit_pks = graph_store::unit_metadata::setup(
-                &db,
-                &stage,
-                &revision,
-                context,
-                !seed.is_reused(),
-            )?;
+            let unit_pks =
+                graph_store::unit_metadata::setup(&db, &stage, &revision, !seed.is_reused())?;
             if let GraphSeed::Mixed(_, plan) = seed {
                 stage.execute("DELETE FROM stage_active_units", [])?;
                 for update in plan
@@ -368,8 +345,8 @@ impl Store {
                     [],
                 )?;
             }
-            graph_store::unit_aux::setup(&stage, &revision, context)?;
-            graph_store::unit_nodes::setup(&stage, &revision, &unit_pks, context)?;
+            graph_store::unit_aux::setup(&stage, &revision)?;
+            graph_store::unit_nodes::setup(&stage, &revision, &unit_pks)?;
             // The retained baseline catalogue is available to reference resolution without
             // importing or materializing any serialized Fact IR.
             if baseline.is_some() {
@@ -419,7 +396,6 @@ impl Store {
                             u.availability == UnitAvailability::Ready && seed.executes(&u.unit)
                         })
                         .map(|unit| {
-                            let budget = context.and_then(|c| c.hosts.get(&unit.backend));
                             let scope = codeana_graph_io::scope::Scope::from_sources(
                                 &unit.unit,
                                 &unit.inputs,
@@ -427,9 +403,9 @@ impl Store {
                                 &unit.modules,
                                 &unit.source_languages,
                                 codeana_graph_io::scope::Mode::Compiler,
-                                budget,
+                                None,
                             )?;
-                            Ok((&unit.unit, (scope, unit.backend)))
+                            Ok((&unit.unit, scope))
                         })
                         .collect::<Result<BTreeMap<_, _>>>()
                 })
@@ -446,11 +422,10 @@ impl Store {
                 let mut auxiliary_observation = None;
                 let unit_pk = match &origin {
                     Origin::Unit(unit) => {
-                        let (scope, backend) =
-                            unit_scopes.get(unit.as_ref()).context(DomainError::new(
-                                ErrorCode::AnalysisUnitScope,
-                                "unknown or unavailable delivery unit",
-                            ))?;
+                        let scope = unit_scopes.get(unit.as_ref()).context(DomainError::new(
+                            ErrorCode::AnalysisUnitScope,
+                            "unknown or unavailable delivery unit",
+                        ))?;
                         let world = scope.source_world(&row)?;
                         if let Some(update) = seed.update(unit) {
                             row_delta = update.kind == UnitUpdateKind::Delta;
@@ -476,7 +451,7 @@ impl Store {
                             if graph_store::unit_aux::is_observation(table)
                                 && scope.is_auxiliary(path, world)
                             {
-                                auxiliary_observation = Some((path, world, table, *backend));
+                                auxiliary_observation = Some((path, world, table));
                                 row_delta = false;
                             }
                             if row_delta && seed.update(unit).is_some() {
@@ -489,10 +464,6 @@ impl Store {
                                 );
                             }
                         }
-                        graph_store::unit_nodes::admit(
-                            &row,
-                            context.and_then(|c| c.hosts.get(backend)),
-                        )?;
                         *unit_pks.get(unit.as_ref()).context(DomainError::new(
                             ErrorCode::AnalysisUnitScope,
                             "unit catalog entry missing",
@@ -510,23 +481,12 @@ impl Store {
                                 "mixed deliveries require a host-assigned unit"
                             )
                         );
-                        graph_store::unit_nodes::admit(
-                            &row,
-                            context.and_then(GraphStagingContext::common_host),
-                        )?;
                         0
                     }
                 };
                 let owner = validate_record(&row, &sources, &replaced, row_delta)?;
-                if let Some((path, world, table, backend)) = auxiliary_observation {
-                    graph_store::unit_aux::fresh_input(
-                        &stage,
-                        unit_pk,
-                        path,
-                        world,
-                        table,
-                        context.and_then(|c| c.hosts.get(&backend)),
-                    )?;
+                if let Some((path, world, table)) = auxiliary_observation {
+                    graph_store::unit_aux::fresh_input(&stage, unit_pk, path, world, table)?;
                 }
                 if matches!(
                     codeana_contracts::graph::Table::try_from(row.table),
@@ -571,21 +531,13 @@ impl Store {
             );
             started = std::time::Instant::now();
             drop(stage);
-            promote_staged(
-                &db,
-                &stage_path,
-                &revision,
-                header,
-                dropped,
-                context,
-                &check,
-            )?;
+            promote_staged(&db, &stage_path, &revision, header, dropped, &check)?;
             phase_ms.insert(
                 "promotion_calls_wiring".into(),
                 started.elapsed().as_millis() as u64,
             );
             started = std::time::Instant::now();
-            let mut summary = verify_candidate(&db, context, &check)?;
+            let mut summary = verify_candidate(&db, &check)?;
             phase_ms.insert(
                 "graph_integrity_summary".into(),
                 started.elapsed().as_millis() as u64,
@@ -597,7 +549,7 @@ impl Store {
             db.flush_prepared_statement_cache();
             db.execute_batch("PRAGMA locking_mode=NORMAL;")?;
             drop(db);
-            let db = scope.reopen_for_seal(&directory.path().join("facts.db"))?;
+            let db = scope.open(&directory.path().join("facts.db"))?;
             db.execute_batch(
                 "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA wal_checkpoint(TRUNCATE);",
             )
@@ -642,7 +594,6 @@ fn promote_staged(
     revision: &Revision,
     header: &AnalysisHeader,
     dropped: u64,
-    context: Option<&GraphStagingContext>,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let incremental = header.mode == AnalysisMode::Delta;
@@ -650,7 +601,7 @@ fn promote_staged(
         "ATTACH DATABASE ? AS staged",
         [stage_path.to_string_lossy().as_ref()],
     )?;
-    db.execute_batch("PRAGMA staged.cache_size=-1024; BEGIN IMMEDIATE")?;
+    db.execute_batch("PRAGMA staged.cache_size=-65536; BEGIN IMMEDIATE")?;
     let affected = if incremental {
         Some(
             header
@@ -671,19 +622,30 @@ fn promote_staged(
         replace_affected(db, &header.replacements)?;
     }
     graph_store::unit_metadata::replace_active(db)?;
-    graph_store::promote_with_context(db, context)?;
-    crate::graph_comments::promote(db, &revision.manifest, context, check)?;
+    use codeana_contracts::diagnostics::measure;
+    measure("promotion_graph", || {
+        graph_store::promote_graph(db, !incremental)
+    })?;
+    measure("promotion_comments_fts", || {
+        crate::graph_comments::promote(db, &revision.manifest, check)
+    })?;
     db.execute(
         "INSERT OR REPLACE INTO project_meta VALUES('schema_version',?)",
         [graph_store::SOURCE_SCHEMA_VERSION.to_string()],
     )?;
-    graph_calls::rebuild(db, affected.as_ref(), check, context)?;
-    rebuild_wiring(db, check, context)?;
+    measure("promotion_call_sites", || {
+        graph_calls::rebuild(db, affected.as_ref(), check)
+    })?;
+    measure("promotion_wiring", || rebuild_wiring(db, check))?;
     if !incremental {
-        graph_store::restore_bulk(db, &structures, check)?;
+        measure("promotion_rebuild_indexes", || {
+            graph_store::restore_bulk(db, &structures, check)
+        })?;
     }
-    rebuild_dependencies(db, check, context)?;
-    crate::graph_compact::seal(db, check, context)?;
+    measure("promotion_dependencies", || rebuild_dependencies(db, check))?;
+    measure("promotion_compact", || {
+        crate::graph_compact::seal(db, check)
+    })?;
     db.execute(
         "INSERT OR REPLACE INTO project_meta VALUES('codeana.revision',?)",
         [&revision.id],
@@ -705,11 +667,7 @@ fn promote_staged(
     Ok(())
 }
 
-fn verify_candidate(
-    db: &Connection,
-    context: Option<&GraphStagingContext>,
-    check: &dyn Fn() -> Result<()>,
-) -> Result<StagedSummary> {
+fn verify_candidate(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<StagedSummary> {
     check()?;
     let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     ensure!(
@@ -806,7 +764,7 @@ fn verify_candidate(
     )? as u64;
     summary.diagnostic_groups = db
         .prepare("SELECT code,sum(occurrence_count) FROM index_diagnostics GROUP BY code ORDER BY sum(occurrence_count) DESC,code LIMIT 20")?
-        .query_map([], |r| { crate::sql_budget::row(context, r)?; Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)) })?
+        .query_map([], |r| { Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)) })?
         .collect::<rusqlite::Result<_>>()?;
     let group_count = db.query_row(
         "SELECT count(DISTINCT code) FROM index_diagnostics",
@@ -1045,11 +1003,7 @@ fn seed_baseline(
     Ok(())
 }
 
-fn rebuild_dependencies(
-    db: &Connection,
-    check: &dyn Fn() -> Result<()>,
-    context: Option<&GraphStagingContext>,
-) -> Result<()> {
+fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
     check()?;
     db.execute_batch("DELETE FROM graph_file_dependencies WHERE host_derived=1;DELETE FROM graph_symbol_dependencies WHERE host_derived=1;")?;
     db.execute_batch(&include_str!("anatomist-dependencies.sql").replace(
@@ -1066,7 +1020,6 @@ fn rebuild_dependencies(
     )?;
     let mut count = 0usize;
     while let Some(row) = rows.next()? {
-        crate::sql_budget::row(context, row)?;
         if count.is_multiple_of(2048) {
             check()?;
         }
@@ -1080,18 +1033,11 @@ fn rebuild_dependencies(
     Ok(())
 }
 
-fn rebuild_wiring(
-    db: &Connection,
-    check: &dyn Fn() -> Result<()>,
-    context: Option<&GraphStagingContext>,
-) -> Result<()> {
+fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
     db.execute("DELETE FROM graph_edges WHERE host_derived=1", [])?;
     let mut implementations = BTreeMap::<String, BTreeSet<String>>::new();
     let mut statement=db.prepare("SELECT source_id,target_id FROM edges WHERE relation='IMPLEMENTS' AND language='java' AND is_external=0 AND source_id IS NOT NULL AND target_id IS NOT NULL ORDER BY id")?;
-    for row in statement.query_map([], |r| {
-        crate::sql_budget::row(context, r)?;
-        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
-    })? {
+    for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
         let (source, target) = row?;
         implementations.entry(target).or_default().insert(source);
     }
@@ -1099,7 +1045,6 @@ fn rebuild_wiring(
     let mut statement=db.prepare("SELECT e.source_id,e.target_id,e.source_file,e.source_location,e.world,g.unit_pk FROM edges e JOIN graph_edges g ON g.id=e.id WHERE e.relation='INJECTS' AND e.language='java' AND e.is_external=0 AND e.source_id IS NOT NULL AND e.target_id IS NOT NULL ORDER BY e.id")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
-        crate::sql_budget::row(context, row)?;
         check()?;
         let source: String = row.get(0)?;
         let target: String = row.get(1)?;
@@ -1110,7 +1055,6 @@ fn rebuild_wiring(
         let mut allowed = BTreeSet::new();
         for candidate in candidates {
             check()?;
-            crate::sql_budget::admit(context, 1, 128 + 2 * candidate.len() as u64)?;
             let sql = format!(
                 "SELECT EXISTS(SELECT 1 FROM nodes n WHERE n.id=?1 AND {})",
                 graph_store::unit_nodes::visible_persisted("n", "?2")
@@ -1128,21 +1072,22 @@ fn rebuild_wiring(
         let file: Option<String> = row.get(2)?;
         let location: Option<String> = row.get(3)?;
         let world: String = row.get(4)?;
-        let bytes = candidates.iter().fold(target.len() as u64, |n, s| {
-            n.saturating_add(s.len() as u64 + 8)
-        });
-        crate::sql_budget::admit(
-            context,
-            1 + bytes.div_ceil(1024),
-            bytes.saturating_mul(8).saturating_add(2048),
-        )?;
         let metadata = format!(
             "{{\"via\":\"injection\",\"source\":{},\"candidates\":{}}}",
             serde_json::to_string(&target)?,
             serde_json::to_string(candidates)?
         );
         for candidate in candidates {
-            let exists:bool=db.query_row("SELECT EXISTS(SELECT 1 FROM edges e JOIN graph_edges g ON g.id=e.id WHERE relation='WIRES' AND source_id=? AND target_id=? AND external_target_fqn IS NULL AND call_kind IS NULL AND source_location IS ? AND g.unit_pk=?)",params![source,candidate,location,unit],|r|r.get(0))?;
+            let exists: bool = db.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM edges e JOIN graph_edges g ON g.id=e.id
+                    WHERE e.relation='WIRES' AND e.source_id=? AND e.target_id=?
+                      AND e.external_target_fqn IS NULL AND e.call_kind IS NULL
+                      AND e.source_location IS ? AND g.unit_pk=?
+                )",
+                params![source, candidate, location, unit],
+                |r| r.get(0),
+            )?;
             if !exists {
                 db.execute("INSERT INTO edges(source_id,target_id,relation,confidence,is_external,source_file,source_location,metadata,producer_id,world) VALUES(?,?,'WIRES',?,0,?,?,?,'derived-wiring',?)",params![source,candidate,confidence,file,location,metadata,world])?;
                 db.execute("UPDATE graph_edges SET unit_pk=?,host_derived=1 WHERE fact_hash IS NULL AND producer_id='derived-wiring' AND source_id=(SELECT node_pk FROM graph_nodes WHERE id=?) AND target_id=(SELECT node_pk FROM graph_nodes WHERE id=?) AND source_location IS ? AND world=?",params![unit,source,candidate,location,world])?;
@@ -1159,6 +1104,74 @@ mod tests {
         fixture_graph,
         graph::{Cell, Table, cell},
     };
+
+    #[test]
+    fn candidate_publishes_derived_java_wiring() -> Result<()> {
+        use codeana_contracts::graph_rows::{EdgeRow, GraphRow};
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let (revision, header, mut rows) = captured(&store);
+        for id in ["receiver", "service", "implementation"] {
+            let mut node = rows[0].clone();
+            for column in [0, 1] {
+                node.cells[column].value = Some(cell::Value::Text(id.into()));
+            }
+            rows.push(node);
+        }
+        for (source, relation) in [("receiver", "INJECTS"), ("implementation", "IMPLEMENTS")] {
+            rows.push(
+                EdgeRow {
+                    source_ref: Some(source.into()),
+                    target_ref: Some("service".into()),
+                    source_is_key: Some(1),
+                    target_is_key: Some(1),
+                    relation: Some(relation.into()),
+                    is_external: Some(0),
+                    language: Some("java".into()),
+                    provider_id: Some("java-core".into()),
+                    producer_id: Some("mock".into()),
+                    source_file: Some("A.java".into()),
+                    source_module: Some("app".into()),
+                    source_scope: Some("MAIN".into()),
+                    ..Default::default()
+                }
+                .into_row("main"),
+            );
+        }
+        let candidate = store.stage_graph_records(
+            revision,
+            &header,
+            rows.into_iter().map(Ok),
+            "",
+            || Ok(()),
+        )?;
+        let published = store.publish_staged(candidate, "java-wiring")?;
+        let reader = store.read(&published.id)?;
+        let wires = reader.connection.query_row(
+            "SELECT e.source_id,e.target_id,e.confidence,g.host_derived
+             FROM edges e JOIN graph_edges g ON g.id=e.id WHERE e.relation='WIRES'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, bool>(3)?,
+                ))
+            },
+        )?;
+        assert_eq!(
+            wires,
+            (
+                "receiver".into(),
+                "implementation".into(),
+                "INFERRED".into(),
+                true
+            )
+        );
+        Ok(())
+    }
+
     #[test]
     fn verified_graph_reports_source_only_dependency_fallback() -> Result<()> {
         use codeana_contracts::graph_rows::{GraphRow, ProjectMetaRow};
@@ -1178,7 +1191,6 @@ mod tests {
             rows.into_iter().map(Ok),
             "",
             || Ok(()),
-            |_, _| Ok(()),
         )?;
         assert!(!candidate.summary.evidence.semantic);
         assert!(
@@ -1201,7 +1213,7 @@ mod tests {
              CREATE TABLE child(parent_id INTEGER REFERENCES parent(id));
              INSERT INTO child VALUES(1);",
         )?;
-        let error = verify_candidate(&db, None, &|| Ok(())).err().unwrap();
+        let error = verify_candidate(&db, &|| Ok(())).err().unwrap();
         assert_eq!(
             error
                 .downcast_ref::<codeana_model::DomainError>()
@@ -1310,14 +1322,8 @@ mod tests {
                     serde_json::json!(0),
                 ],
             ));
-            let candidate = store.stage_graph_records(
-                rev,
-                &header,
-                rows.into_iter().map(Ok),
-                "",
-                || Ok(()),
-                |_, _| Ok(()),
-            )?;
+            let candidate =
+                store.stage_graph_records(rev, &header, rows.into_iter().map(Ok), "", || Ok(()))?;
             assert!(!candidate.summary.evidence.semantic);
             assert!(
                 candidate
@@ -1341,7 +1347,6 @@ mod tests {
             rows.clone().into_iter().map(Ok),
             "",
             || Ok(()),
-            |_, _| Ok(()),
         )?;
         let first = store.publish_staged(candidate, "first")?;
         for (index, value, message) in [
@@ -1360,7 +1365,6 @@ mod tests {
                     std::iter::once(Ok(row)),
                     &first.id,
                     || Ok(()),
-                    |_, _| Ok(()),
                 )
                 .err()
                 .context("malformed rows accepted")?;
@@ -1382,7 +1386,6 @@ mod tests {
                     )))),
                 &first.id,
                 || Ok(()),
-                |_, _| Ok(()),
             )
             .err()
             .context("unsealed rows accepted")?;
@@ -1399,8 +1402,7 @@ mod tests {
                     &header,
                     std::iter::once(Ok(reserved)),
                     &first.id,
-                    || Ok(()),
-                    |_, _| Ok(())
+                    || Ok(())
                 )
                 .err()
                 .unwrap()
@@ -1417,21 +1419,14 @@ mod tests {
         let (rev, header, rows) = captured(&store);
         let count = std::cell::Cell::new(0);
         let error = store
-            .stage_graph_records(
-                rev,
-                &header,
-                rows.into_iter().map(Ok),
-                "",
-                || {
-                    count.set(count.get() + 1);
-                    ensure!(
-                        count.get() < 3,
-                        codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-                    );
-                    Ok(())
-                },
-                |_, _| Ok(()),
-            )
+            .stage_graph_records(rev, &header, rows.into_iter().map(Ok), "", || {
+                count.set(count.get() + 1);
+                ensure!(
+                    count.get() < 3,
+                    codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
+                );
+                Ok(())
+            })
             .err()
             .context("cancelled rows accepted")?;
         assert!(error.to_string().contains("CANCELLED"));

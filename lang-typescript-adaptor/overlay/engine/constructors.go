@@ -14,7 +14,7 @@ func (b *semanticBuilder) implicitConstructor(c *checker.Checker, t *checker.Typ
 	if symbol == nil || symbol.Flags&ast.SymbolFlagsClass == 0 {
 		return call, nil
 	}
-	if err := b.program.meter.Charge(uint64(len(symbol.Declarations))+1, 1, 512); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return SemanticCall{}, err
 	}
 	var selected *ast.Node
@@ -26,7 +26,7 @@ func (b *semanticBuilder) implicitConstructor(c *checker.Checker, t *checker.Typ
 			return call, nil
 		}
 		selected = d
-		if err := b.program.meter.Charge(uint64(len(d.Members()))+1, 0, 0); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			return SemanticCall{}, err
 		}
 		for _, member := range d.Members() {

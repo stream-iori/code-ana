@@ -2,21 +2,58 @@
 use crate::ports::{IndexPublication, IndexRepository};
 use anyhow::{Result, ensure};
 use codeana_config::CapturedBlob;
+use codeana_contracts::diagnostics::{self, Clock};
 use codeana_model::*;
 use std::{collections::BTreeMap, sync::Arc};
 use tokio_util::sync::CancellationToken;
 pub(super) struct PublicationCoordinator;
 impl PublicationCoordinator {
+    pub(super) async fn install_blobs<R: IndexRepository>(
+        repository: R,
+        blobs: BTreeMap<String, CapturedBlob>,
+        cancel: CancellationToken,
+        fence: Arc<PublicationFence>,
+    ) -> Result<R::InstalledBlobs> {
+        let trace = diagnostics::current();
+        let cancel = cancel.child_token();
+        let _cancel_on_drop = cancel.clone().drop_guard();
+        tokio::task::spawn_blocking(move || {
+            trace.clone().sync(|| {
+                let started = Clock::start();
+                let files = blobs.len();
+                let metrics = codeana_contracts::performance::Report::new("blob-install-detail");
+                let result = metrics.capture.sync(|| {
+                    repository.install_blobs(blobs, &|| {
+                        fence.check()?;
+                        ensure!(
+                            !cancel.is_cancelled(),
+                            DomainError::new(ErrorCode::Cancelled, "")
+                        );
+                        Ok(())
+                    })
+                });
+                trace.event(
+                    "index_blob_install",
+                    None,
+                    started,
+                    serde_json::json!({"files": files, "installed": result.is_ok()}),
+                );
+                result
+            })
+        })
+        .await?
+    }
+
     pub(super) async fn publish<R: IndexRepository>(
         repository: R,
         candidate: R::Candidate,
         task: TaskId,
-        blobs: BTreeMap<String, CapturedBlob>,
+        blobs: R::InstalledBlobs,
         publication: IndexPublication,
         cancel: CancellationToken,
         fence: Arc<PublicationFence>,
     ) -> Result<Revision> {
-        let trace = codeana_contracts::diagnostics::current();
+        let trace = diagnostics::current();
         tokio::task::spawn_blocking(move || {
             trace.sync(|| {
                 let diagnostics = codeana_contracts::performance::Report::new("publish-detail");
@@ -25,14 +62,7 @@ impl PublicationCoordinator {
                         !cancel.is_cancelled(),
                         DomainError::new(ErrorCode::Cancelled, "")
                     );
-                    repository.persist_and_publish(
-                        candidate,
-                        &task,
-                        blobs,
-                        publication,
-                        &cancel,
-                        &fence,
-                    )
+                    repository.publish(candidate, &task, blobs, publication, &cancel, &fence)
                 })
             })
         })

@@ -58,8 +58,6 @@ class AnalysisSessionTest {
                         "dependency_modules",
                         List.of());
         return Json.object(
-                "analysis_grant", Json.object("id","fixture/java/worker","language","java","limits",Json.object("max_work",10000000L,"max_nodes",1000000L,"max_payload_bytes",536870912L,"max_depth",256)),
-                "analysis_usage",Json.object("work",0L,"nodes",0L,"payload_bytes",0L,"max_depth",0),
                 "deadline_ms",0L,
                 "target_java", 8, "version", AnalysisSession.REQUEST_VERSION,
                 "scratch",
@@ -71,11 +69,7 @@ class AnalysisSessionTest {
                 "full",
                 true,
                 "compiler_heap_bytes",
-                256L << 20,
-                "result_bytes",
-                64L << 20,
-                "fact_limit",
-                100000);
+                256L << 20);
     }
 
     private List<dev.codeana.graph.GraphRecords.Row> run(Map<String,Object> request) throws Exception {

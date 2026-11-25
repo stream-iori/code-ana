@@ -1,28 +1,17 @@
 //! Persist observations by host-assigned unit; public summaries are deliberate aggregates.
 use super::*;
-use codeana_model::{
-    AnalysisUnitId, DomainError, ErrorCode, GraphStagingContext, Revision, UnitAvailability,
-};
+use codeana_model::{AnalysisUnitId, DomainError, ErrorCode, Revision, UnitAvailability};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn setup<'a>(
     db: &Connection,
     stage: &Connection,
     revision: &'a Revision,
-    context: Option<&GraphStagingContext>,
     active: bool,
 ) -> Result<BTreeMap<&'a AnalysisUnitId, i64>> {
     let mut units = BTreeMap::new();
     if let Some(ledger) = &revision.unit_ownership {
         for unit in &ledger.units {
-            if let Some(context) = context {
-                let host = context.hosts.get(&unit.backend).context(DomainError::new(
-                    ErrorCode::AnalysisUnitScope,
-                    "unit owner has no host account",
-                ))?;
-                host.charge(2, 0, 2048 + 3 * unit.unit.len() as u64)
-                    .map_err(DomainError::analysis)?;
-            }
             db.execute(
                 "INSERT OR IGNORE INTO unit_catalog(unit_id,backend) VALUES(?,?)",
                 params![unit.unit.as_str(), unit.backend.as_str()],
@@ -72,7 +61,7 @@ pub(crate) fn replace_active(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn promote(db: &Connection, context: Option<&GraphStagingContext>) -> Result<()> {
+pub(crate) fn promote(db: &Connection) -> Result<()> {
     db.execute_batch("INSERT OR IGNORE INTO source_files(path)
       SELECT source_file FROM staged.stage_diagnostics WHERE source_file IS NOT NULL
       UNION SELECT source_file FROM staged.stage_coverage WHERE source_file IS NOT NULL;
@@ -86,7 +75,7 @@ pub(crate) fn promote(db: &Connection, context: Option<&GraphStagingContext>) ->
       SELECT unit_pk,provider_id,language,provider_version,operations,limitations,profile_hash FROM staged.stage_providers;
       INSERT OR REPLACE INTO unit_project_meta(unit_pk,key,value) SELECT unit_pk,key,value FROM staged.stage_meta;")?;
     summarize_meta(db)?;
-    summarize_providers(db, context)
+    summarize_providers(db)
 }
 
 fn summarize_meta(db: &Connection) -> Result<()> {
@@ -113,7 +102,7 @@ struct Provider {
     limitations: String,
     profile: String,
 }
-fn summarize_providers(db: &Connection, context: Option<&GraphStagingContext>) -> Result<()> {
+fn summarize_providers(db: &Connection) -> Result<()> {
     // One provider group at a time. The raw per-unit values remain authoritative.
     let mut statement = db.prepare("SELECT p.provider_id,u.unit_id,p.language,p.provider_version,p.operations,p.limitations,p.profile_hash,u.backend FROM unit_providers p JOIN unit_catalog u USING(unit_pk) ORDER BY p.provider_id,u.unit_id")?;
     let mut rows = statement.query([])?;
@@ -121,35 +110,9 @@ fn summarize_providers(db: &Connection, context: Option<&GraphStagingContext>) -
     let mut providers = Vec::new();
     db.execute("DELETE FROM index_providers", [])?;
     while let Some(row) = rows.next()? {
-        if let Some(context) = context {
-            let backend = row.get_ref(7)?.as_str()?;
-            let host = if backend.is_empty() {
-                context.common_host()
-            } else {
-                context
-                    .hosts
-                    .iter()
-                    .find(|(b, _)| b.as_str() == backend)
-                    .map(|(_, h)| h)
-            }
-            .context(DomainError::new(
-                ErrorCode::AnalysisUnitScope,
-                "provider owner has no host account",
-            ))?;
-            let mut bytes = 0u64;
-            for column in 0..7 {
-                bytes = bytes.saturating_add(row.get_ref(column)?.as_str()?.len() as u64);
-            }
-            host.charge(
-                bytes.saturating_add(1),
-                0,
-                bytes.saturating_mul(32).saturating_add(4096),
-            )
-            .map_err(DomainError::analysis)?;
-        }
         let next: String = row.get(0)?;
         if next != key && !providers.is_empty() {
-            write_provider(db, &key, &providers, context)?;
+            write_provider(db, &key, &providers)?;
             providers.clear();
         }
         key = next;
@@ -163,25 +126,11 @@ fn summarize_providers(db: &Connection, context: Option<&GraphStagingContext>) -
         });
     }
     if !providers.is_empty() {
-        write_provider(db, &key, &providers, context)?;
+        write_provider(db, &key, &providers)?;
     }
     Ok(())
 }
-fn check(context: Option<&GraphStagingContext>) -> Result<()> {
-    if let Some(context) = context {
-        for host in context.hosts.values().chain(&context.shared_host) {
-            host.charge(0, 0, 0).map_err(DomainError::analysis)?;
-        }
-    }
-    Ok(())
-}
-fn write_provider(
-    db: &Connection,
-    id: &str,
-    providers: &[Provider],
-    context: Option<&GraphStagingContext>,
-) -> Result<()> {
-    check(context)?;
+fn write_provider(db: &Connection, id: &str, providers: &[Provider]) -> Result<()> {
     let first = &providers[0];
     let same = |field: fn(&Provider) -> &str| providers.iter().all(|p| field(p) == field(first));
     let language = if same(|p| &p.language) {
@@ -211,7 +160,6 @@ fn write_provider(
     } else {
         let mut common: Option<BTreeSet<String>> = None;
         for p in providers {
-            check(context)?;
             let values: BTreeSet<String> = serde_json::from_str(&p.operations).map_err(|e| {
                 DomainError::new(
                     ErrorCode::GraphColumnType,
@@ -231,7 +179,6 @@ fn write_provider(
         let by_unit = providers
             .iter()
             .map(|p| {
-                check(context)?;
                 Ok((
                     p.unit.as_str(),
                     serde_json::from_str::<serde_json::Value>(&p.limitations).map_err(|e| {
@@ -340,12 +287,7 @@ mod tests {
         }
         rows
     }
-    fn apply(
-        db: &Connection,
-        active: &[i64],
-        records: Vec<(i64, Row)>,
-        context: Option<&GraphStagingContext>,
-    ) -> Result<()> {
+    fn apply(db: &Connection, active: &[i64], records: Vec<(i64, Row)>) -> Result<()> {
         let directory = tempfile::tempdir()?;
         let path = directory.path().join("stage.db");
         let stage = Connection::open(&path)?;
@@ -361,7 +303,7 @@ mod tests {
         db.execute_batch("BEGIN IMMEDIATE")?;
         let result = (|| {
             replace_active(db)?;
-            promote(db, context)?;
+            promote(db)?;
             db.execute_batch("COMMIT")?;
             Ok(())
         })();
@@ -393,7 +335,6 @@ mod tests {
                 .map(|r| (1, r))
                 .chain(metadata(2, false).into_iter().map(|r| (2, r)))
                 .collect(),
-            None,
         )?;
         assert_eq!(raw(&db, "SELECT count(*) FROM unit_providers")?, 2);
         assert_eq!(raw(&db, "SELECT count(*) FROM index_providers")?, 1);
@@ -438,9 +379,8 @@ mod tests {
                 .map(|r| (1, r))
                 .chain(metadata(2, false).into_iter().map(|r| (2, r)))
                 .collect(),
-            None,
         )?;
-        apply(&db, &[2], vec![], None)?;
+        apply(&db, &[2], vec![])?;
         assert_eq!(
             raw(&db, "SELECT count(*) FROM unit_providers WHERE unit_pk=2")?,
             0
@@ -469,11 +409,10 @@ mod tests {
             &db,
             &[1],
             metadata(1, false).into_iter().map(|r| (1, r)).collect(),
-            None,
         )?;
         assert_eq!(value(&db, "analysis_mode")?, "semantic");
         assert_eq!(value(&db, "classpath_status")?, "available");
-        apply(&db, &[], vec![], None)?;
+        apply(&db, &[], vec![])?;
         assert_eq!(raw(&db, "SELECT count(*) FROM unit_providers")?, 1);
         assert_eq!(raw(&db, "SELECT count(*) FROM unit_project_meta")?, 3);
         assert_eq!(raw(&db, "SELECT count(*) FROM index_diagnostics")?, 1);
@@ -490,8 +429,8 @@ mod tests {
             }
             .into_row("")
         };
-        apply(&db, &[1], vec![(1, row("one"))], None)?;
-        let error = apply(&db, &[2], vec![(2, row("two"))], None).unwrap_err();
+        apply(&db, &[1], vec![(1, row("one"))])?;
+        let error = apply(&db, &[2], vec![(2, row("two"))]).unwrap_err();
         assert_eq!(
             error.downcast_ref::<DomainError>().unwrap().code,
             ErrorCode::GraphWorldOwnershipConflict
@@ -507,36 +446,6 @@ mod tests {
         Ok(())
     }
     #[test]
-    fn provider_aggregation_prepays_the_existing_owner_account_before_copying() -> Result<()> {
-        let db = database()?;
-        let host = codeana_model::AnalysisContext::new(
-            codeana_model::AnalysisLimits {
-                max_payload_bytes: 1,
-                ..Default::default()
-            },
-            None,
-        )?;
-        let context = GraphStagingContext {
-            shared_host: None,
-            hosts: BTreeMap::from([(codeana_model::AnalysisBackend::Python, host.clone())]),
-            source: std::sync::Arc::new(|_, _| panic!("metadata does not read source")),
-        };
-        let error = apply(
-            &db,
-            &[1],
-            metadata(1, false).into_iter().map(|r| (1, r)).collect(),
-            Some(&context),
-        )
-        .unwrap_err();
-        assert_eq!(
-            error.downcast_ref::<DomainError>().unwrap().code,
-            ErrorCode::AnalysisResourceLimit
-        );
-        assert!(host.usage().failure.is_some());
-        assert_eq!(raw(&db, "SELECT count(*) FROM unit_providers")?, 0);
-        Ok(())
-    }
-    #[test]
     fn provider_summary_does_not_depend_on_private_unit_numbers() -> Result<()> {
         let first = database()?;
         let second = database()?;
@@ -549,7 +458,6 @@ mod tests {
                 .map(|r| (1, r))
                 .chain(metadata(2, false).into_iter().map(|r| (2, r)))
                 .collect(),
-            None,
         )?;
         apply(
             &second,
@@ -559,7 +467,6 @@ mod tests {
                 .map(|r| (2, r))
                 .chain(metadata(2, false).into_iter().map(|r| (1, r)))
                 .collect(),
-            None,
         )?;
         let summary = |db: &Connection| -> Result<Vec<(String, String, String)>> {
             Ok(db.prepare("SELECT profile_hash,operations,limitations FROM index_providers ORDER BY provider_id")?.query_map([],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?.collect::<rusqlite::Result<_>>()?)

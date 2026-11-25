@@ -12,6 +12,7 @@ public final class AnalysisContext {
         public static Limits defaults() { return new Limits(10000000, 1000000, 512L << 20, 256); }
     }
     private final Limits limits;
+    private final boolean metered;
     private final AnalysisContext root;
     // Root is accounted separately; ancestors run from the outermost scope inward.
     private final List<AnalysisContext> ancestors;
@@ -21,11 +22,16 @@ public final class AnalysisContext {
     private long work, nodes, payload;
     private int depth;
     private Object failure;
-    private boolean cancelled;
+    private volatile boolean cancelled;
     private String phase = "input_decode";
 
     public AnalysisContext(Limits limits) { this(limits, "diagnostic", 0, Map.of()); }
     public AnalysisContext(Limits limits, String grantId, long remainingMs, Map<String, Object> seed) {
+        this(limits, grantId, remainingMs, seed, true);
+    }
+
+    private AnalysisContext(Limits limits, String grantId, long remainingMs, Map<String, Object> seed, boolean metered) {
+        this.metered = metered;
         this.limits = Objects.requireNonNull(limits);
         this.root = this;
         this.ancestors = List.of();
@@ -41,6 +47,7 @@ public final class AnalysisContext {
     }
     private AnalysisContext(AnalysisContext parent, Limits limits) {
         this.root = parent.root;
+        this.metered = parent.metered;
         this.limits = limits;
         this.grantId = root.grantId;
         this.started = root.started;
@@ -51,6 +58,7 @@ public final class AnalysisContext {
     }
     public AnalysisContext childScope(Limits requested) {
         Objects.requireNonNull(requested);
+        if (!metered) return this;
         synchronized (root) {
             var local = new Limits(Math.min(limits.maxWork, requested.maxWork),
                     Math.min(limits.maxNodes, requested.maxNodes),
@@ -71,6 +79,14 @@ public final class AnalysisContext {
             return n;
         } catch (RuntimeException invalid) { throw new IllegalArgumentException("ANALYSIS_USAGE_INVALID", invalid); }
     }
+    public static AnalysisContext forExecution(Map<String, Object> request) {
+        if (!request.containsKey("deadline_ms"))
+            throw new IllegalArgumentException("ANALYSIS_DEADLINE_REQUIRED");
+        return new AnalysisContext(Limits.defaults(), "execution", number(request, "deadline_ms", 0), Map.of(), false);
+    }
+
+    public boolean isMetered() { return metered; }
+
     @SuppressWarnings("unchecked")
     public static AnalysisContext fromRequest(Map<String, Object> request) {
         Object raw = request.get("analysis_grant");
@@ -88,9 +104,17 @@ public final class AnalysisContext {
                 id, number(request,"deadline_ms",0), (Map<String,Object>)seed);
     }
     public Limits limits() { return limits; }
-    public void cancel() { synchronized(root) { root.cancelled = true; } }
-    public void phase(String value) { synchronized(root) { check(); root.phase = Objects.requireNonNull(value); } }
-    public void check() { synchronized(root) {
+    public void cancel() { root.cancelled = true; }
+    public void phase(String value) {
+        if (!metered) { check(); return; }
+        synchronized(root) { check(); root.phase = Objects.requireNonNull(value); } }
+    public void check() {
+        if (!metered) {
+            if (cancelled || Thread.currentThread().isInterrupted()) throw new FatalAnalysisFailure("CANCELLED");
+            if (System.nanoTime() - started >= durationNanos) throw new FatalAnalysisFailure("TIMEOUT");
+            return;
+        }
+        synchronized(root) {
         if (root.failure == null) {
             if (root.cancelled || Thread.currentThread().isInterrupted()) root.failure = "Cancelled";
             else if (System.nanoTime() - root.started >= root.durationNanos) root.failure = "Deadline";
@@ -114,7 +138,9 @@ public final class AnalysisContext {
         if (morePayload > limits.maxPayloadBytes - payload) limit("payload_bytes",limits.maxPayloadBytes,payload,morePayload);
     }
     private void add(long moreWork,long moreNodes,long morePayload) { work+=moreWork;nodes+=moreNodes;payload+=morePayload; }
-    public void charge(long moreWork, long moreNodes, long morePayload) { synchronized(root) {
+    public void charge(long moreWork, long moreNodes, long morePayload) {
+        if (!metered) { check(); return; }
+        synchronized(root) {
         check();
         if (moreWork < 0 || moreNodes < 0 || morePayload < 0) throw new IllegalArgumentException("ANALYSIS_USAGE_INVALID");
         root.capacity(moreWork,moreNodes,morePayload);
@@ -125,7 +151,13 @@ public final class AnalysisContext {
         if(this!=root)add(moreWork,moreNodes,morePayload);
     } }
     public void depth(int value) { depth(value, limits.maxDepth); }
-    public void depth(int value,int localMaximum) { synchronized(root) {
+    public void depth(int value,int localMaximum) {
+        if (!metered) {
+            check();
+            if (value > localMaximum) throw new IllegalArgumentException("ANALYSIS_NESTING_LIMIT");
+            return;
+        }
+        synchronized(root) {
         check();
         if (value < 0 || localMaximum<1) throw new IllegalArgumentException("ANALYSIS_USAGE_INVALID");
         int cap=Math.min(limits.maxDepth,localMaximum);

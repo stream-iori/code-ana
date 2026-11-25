@@ -3,8 +3,8 @@ use super::IndexTask;
 use anyhow::{Context, Result};
 use codeana_config::Capture;
 use codeana_model::{
-    AnalysisBackend, AnalysisUnitId, BuildContext, GraphStagingContext, Manifest, Revision,
-    UNIT_OWNERSHIP_VERSION, UnitMergePlan, UnitOwnershipLedger, UnitUpdate, UnitUpdateKind, digest,
+    AnalysisBackend, AnalysisUnitId, BuildContext, Manifest, Revision, UNIT_OWNERSHIP_VERSION,
+    UnitMergePlan, UnitOwnershipLedger, UnitUpdate, UnitUpdateKind, digest,
 };
 use std::collections::BTreeMap;
 
@@ -58,7 +58,6 @@ impl UnitStagingPlan {
         baseline: Option<&Revision>,
         capture: &Capture,
         force_full: bool,
-        context: Option<&GraphStagingContext>,
     ) -> Result<Self> {
         let empty = Revision {
             unit_ownership: Some(UnitOwnershipLedger::default()),
@@ -83,7 +82,6 @@ impl UnitStagingPlan {
             revision,
             force_full,
             &[AnalysisBackend::Java, AnalysisBackend::Rust],
-            context,
         )?;
         let unchanged = !force_full
             && baseline.is_some_and(|old| {
@@ -102,7 +100,7 @@ impl UnitStagingPlan {
             });
         let updates = if !unchanged && !force_full && capture.effective.config.index.mode == "full"
         {
-            UnitMergePlan::select_updates(before, revision, true, &[], context)?
+            UnitMergePlan::select_updates(before, revision, true, &[])?
         } else {
             updates
         };

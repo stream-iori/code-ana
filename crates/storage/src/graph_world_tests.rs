@@ -83,7 +83,6 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
             rows(true).into_iter(),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "unit-nodes-full",
@@ -116,13 +115,7 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
             .any(|n| n.id == "library")
     );
     let reused = store.publish_staged(
-        store.stage_reused_graph_with_context(
-            revision.clone(),
-            &first.id,
-            || Ok(()),
-            |_, _| Ok(()),
-            None,
-        )?,
+        store.stage_reused_graph_with_context(revision.clone(), &first.id, || Ok(()), None)?,
         "unit-nodes-reused",
     )?;
     assert_eq!(
@@ -142,7 +135,6 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
             conflicting.into_iter(),
             &reused.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )
         .err()
@@ -175,7 +167,6 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
             rows(false).into_iter(),
             &reused.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "unit-nodes-delta",
@@ -210,7 +201,6 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
             rows(false).into_iter(),
             &delta.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "unit-nodes-full-again",
@@ -338,7 +328,6 @@ fn unit_metadata_survives_real_candidates_delta_reuse_and_matches_full() -> Resu
             records(true).into_iter(),
             "",
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "unit-metadata-full",
@@ -368,7 +357,6 @@ fn unit_metadata_survives_real_candidates_delta_reuse_and_matches_full() -> Resu
             records(false).into_iter(),
             &first.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "unit-metadata-delta",
@@ -382,13 +370,7 @@ fn unit_metadata_survives_real_candidates_delta_reuse_and_matches_full() -> Resu
         0
     );
     let reused = store.publish_staged(
-        store.stage_reused_graph_with_context(
-            revision.clone(),
-            &delta.id,
-            || Ok(()),
-            |_, _| Ok(()),
-            None,
-        )?,
+        store.stage_reused_graph_with_context(revision.clone(), &delta.id, || Ok(()), None)?,
         "unit-metadata-reuse",
     )?;
     let before = canonical(&store.read(&reused.id)?.connection)?;
@@ -402,7 +384,6 @@ fn unit_metadata_survives_real_candidates_delta_reuse_and_matches_full() -> Resu
             records(false).into_iter(),
             &reused.id,
             || Ok(()),
-            |_, _| Ok(()),
             None,
         )?,
         "unit-metadata-full-again",
@@ -459,7 +440,6 @@ fn host_assigned_delivery_origin_cannot_borrow_a_peer_or_an_unavailable_unit() -
                 rows.clone().into_iter().map(|row| Ok(origin.record(row))),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 None,
             )
             .err()
@@ -487,7 +467,6 @@ fn host_assigned_delivery_origin_cannot_borrow_a_peer_or_an_unavailable_unit() -
                 rows.clone().into_iter().map(|row| Ok(origin.record(row))),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 None
             )
             .is_err()
@@ -501,7 +480,6 @@ fn host_assigned_delivery_origin_cannot_borrow_a_peer_or_an_unavailable_unit() -
                 std::iter::once(Ok(origin.record(rows[0].clone()))),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
                 None
             )
             .is_err()
@@ -513,7 +491,6 @@ fn host_assigned_delivery_origin_cannot_borrow_a_peer_or_an_unavailable_unit() -
         rows.into_iter().map(|row| Ok(origin.record(row))),
         "",
         || Ok(()),
-        |_, _| Ok(()),
         None,
     )?;
     store.publish_staged(candidate, "correct-unit-origin")?;
@@ -565,7 +542,6 @@ fn rust_state_and_lookup_dependencies_are_replaced_by_world_even_without_nodes()
         rows.into_iter().map(Ok),
         "",
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let first = store.publish_staged(candidate, "rust-worlds")?;
     assert_eq!(
@@ -586,14 +562,8 @@ fn rust_state_and_lookup_dependencies_are_replaced_by_world_even_without_nodes()
         kind: "source".into(),
         id: "A.rs".into(),
     }];
-    let candidate = store.stage_graph_records(
-        revision,
-        &header,
-        std::iter::empty(),
-        &first.id,
-        || Ok(()),
-        |_, _| Ok(()),
-    )?;
+    let candidate =
+        store.stage_graph_records(revision, &header, std::iter::empty(), &first.id, || Ok(()))?;
     let second = store.publish_staged(candidate, "delete-rust-main")?;
     let states = store.read(&second.id)?.rust_baseline_summary()?.rust_states;
     assert_eq!(states.len(), 1);
@@ -708,7 +678,6 @@ fn reverse_dependencies_bind_both_worlds_and_one_world_deletion_keeps_the_other(
         rows.into_iter().map(Ok),
         "",
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let first = store.publish_staged(candidate, "dependency-worlds")?;
     let before = store.read(&first.id)?;
@@ -737,14 +706,8 @@ fn reverse_dependencies_bind_both_worlds_and_one_world_deletion_keeps_the_other(
         kind: "source".into(),
         id: "A.java".into(),
     }];
-    let candidate = store.stage_graph_records(
-        revision,
-        &header,
-        std::iter::empty(),
-        &first.id,
-        || Ok(()),
-        |_, _| Ok(()),
-    )?;
+    let candidate =
+        store.stage_graph_records(revision, &header, std::iter::empty(), &first.id, || Ok(()))?;
     let next = store.publish_staged(candidate, "delete-main-reference")?;
     let after = store.read(&next.id)?;
     assert!(
@@ -921,7 +884,6 @@ fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revisio
         rows.into_iter().map(Ok),
         "",
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let first = store.publish_staged(candidate, "first")?;
     revision.manifest.files.retain(|s| s.world == "test");
@@ -940,7 +902,6 @@ fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revisio
         std::iter::once(Ok(global)),
         &first.id,
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let second = store.publish_staged(candidate, "delete-main")?;
     let reader = store.read(&second.id)?;
@@ -986,7 +947,6 @@ fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revisio
         full_rows.into_iter().map(Ok),
         &second.id,
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let full = store.publish_staged(full_candidate, "full-test-world")?;
     assert_eq!(expected, canonical(&store.read(&full.id)?.connection)?);
@@ -1053,7 +1013,6 @@ fn declarations_with_the_same_symbol_and_scope_keep_each_worlds_metadata() -> Re
         rows.into_iter().map(Ok),
         "",
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let first = store.publish_staged(candidate, "declaration-worlds")?;
     let reader = store.read(&first.id)?;
@@ -1079,14 +1038,8 @@ fn declarations_with_the_same_symbol_and_scope_keep_each_worlds_metadata() -> Re
         kind: "source".into(),
         id: "A.java".into(),
     }];
-    let candidate = store.stage_graph_records(
-        revision,
-        &header,
-        std::iter::empty(),
-        &first.id,
-        || Ok(()),
-        |_, _| Ok(()),
-    )?;
+    let candidate =
+        store.stage_graph_records(revision, &header, std::iter::empty(), &first.id, || Ok(()))?;
     let second = store.publish_staged(candidate, "delete-main-type")?;
     let reader = store.read(&second.id)?;
     assert_eq!(
@@ -1113,7 +1066,6 @@ fn colliding_worlds_cannot_overwrite_nodes_or_publish_ambiguous_public_ids() -> 
                 template.clone().into_iter().map(Ok),
                 "",
                 || Ok(()),
-                |_, _| Ok(()),
             )?,
             "good",
         )?;
@@ -1174,7 +1126,6 @@ fn colliding_worlds_cannot_overwrite_nodes_or_publish_ambiguous_public_ids() -> 
                 rows.into_iter().map(Ok),
                 &first.id,
                 || Ok(()),
-                |_, _| Ok(()),
             )
             .err()
             .context(format!("identity collision accepted: {fault}"))?;
@@ -1255,17 +1206,11 @@ fn explicit_reuse_keeps_global_diagnostics_coverage_and_metadata_and_rejects_cha
         rows.into_iter().map(Ok),
         "",
         || Ok(()),
-        |_, _| Ok(()),
     )?;
     let first = store.publish_staged(candidate, "reuse-baseline")?;
     let expected = canonical(&store.read(&first.id)?.connection)?;
-    let candidate = store.stage_reused_graph_with_context(
-        revision.clone(),
-        &first.id,
-        || Ok(()),
-        |_, _| Ok(()),
-        None,
-    )?;
+    let candidate =
+        store.stage_reused_graph_with_context(revision.clone(), &first.id, || Ok(()), None)?;
     let reused = store.publish_staged(candidate, "explicit-reused")?;
     assert_eq!(expected, canonical(&store.read(&reused.id)?.connection)?);
     assert_eq!(
@@ -1287,13 +1232,7 @@ fn explicit_reuse_keeps_global_diagnostics_coverage_and_metadata_and_rejects_cha
         }
         assert!(
             store
-                .stage_reused_graph_with_context(
-                    changed,
-                    &reused.id,
-                    || Ok(()),
-                    |_, _| Ok(()),
-                    None
-                )
+                .stage_reused_graph_with_context(changed, &reused.id, || Ok(()), None)
                 .is_err(),
             "{change}"
         );
@@ -1362,7 +1301,6 @@ fn reuse_ledger_ignores_only_integrity_generation_and_config_presentation_bytes(
             rows.into_iter().map(Ok),
             "",
             || Ok(()),
-            |_, _| Ok(()),
         )?,
         "ledger-baseline",
     )?;
@@ -1383,53 +1321,12 @@ fn reuse_ledger_ignores_only_integrity_generation_and_config_presentation_bytes(
         }
     }
     changed.unit_ownership.as_mut().unwrap().units[0].inputs = changed.manifest.files.clone();
-    let candidate = store.stage_reused_graph_with_context(
-        changed.clone(),
-        &first.id,
-        || Ok(()),
-        |_, _| Ok(()),
-        None,
-    )?;
+    let candidate =
+        store.stage_reused_graph_with_context(changed.clone(), &first.id, || Ok(()), None)?;
     let reused = store.publish_staged(candidate, "new-integrity-generation")?;
     assert_eq!(
         canonical(&store.read(&first.id)?.connection)?,
         canonical(&store.read(&reused.id)?.connection)?
-    );
-    let host = AnalysisContext::new(
-        AnalysisLimits {
-            max_work: 1,
-            ..AnalysisLimits::default()
-        },
-        None,
-    )
-    .map_err(DomainError::analysis)?;
-    let limited = GraphStagingContext {
-        shared_host: None,
-        hosts: BTreeMap::from([(AnalysisBackend::Java, host.clone())]),
-        source: std::sync::Arc::new(|_, _| panic!("reuse validation must not read source bodies")),
-    };
-    let failure = store
-        .stage_reused_graph_with_context(
-            changed.clone(),
-            &reused.id,
-            || Ok(()),
-            |_, _| Ok(()),
-            Some(&limited),
-        )
-        .err()
-        .context("reuse bypassed its host budget")?;
-    assert_eq!(
-        failure
-            .downcast_ref::<DomainError>()
-            .context(format!("{failure:#}"))?
-            .code,
-        ErrorCode::AnalysisResourceLimit
-    );
-    assert!(host.usage().failure.is_some());
-    assert_eq!(store.head("t")?, reused.id);
-    assert_eq!(
-        canonical(&store.read(&reused.id)?.connection)?,
-        canonical(&store.read(&first.id)?.connection)?
     );
     for field in [
         "binding-bytes",
@@ -1462,7 +1359,7 @@ fn reuse_ledger_ignores_only_integrity_generation_and_config_presentation_bytes(
             }
         }
         let failure = store
-            .stage_reused_graph_with_context(forged, &reused.id, || Ok(()), |_, _| Ok(()), None)
+            .stage_reused_graph_with_context(forged, &reused.id, || Ok(()), None)
             .err()
             .context(format!("changed reuse accepted: {field}"))?;
         assert_eq!(
@@ -1596,14 +1493,8 @@ fn unit_baseline_keeps_only_declared_bindings_and_never_collapses_same_path_worl
         units: ownership,
     });
     header.manifest = revision.manifest.id();
-    let candidate = store.stage_graph_records(
-        revision,
-        &header,
-        rows.into_iter().map(Ok),
-        "",
-        || Ok(()),
-        |_, _| Ok(()),
-    )?;
+    let candidate =
+        store.stage_graph_records(revision, &header, rows.into_iter().map(Ok), "", || Ok(()))?;
     let published = store.publish_staged(candidate, "scoped-unit-baseline")?;
     let reader = store.read(&published.id)?;
     let mut next = Manifest {

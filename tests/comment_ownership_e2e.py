@@ -49,14 +49,13 @@ class DisabledJava(rust.RustHarness):
     def test_disabled_java_removes_comments_while_rust_remains_and_can_restore(self):
         user = self.home / 'config.toml'
         if not user.exists():
-            user.write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_memory_bytes=3221225472\nmax_total_worker_memory_bytes=6442450944\n')
+            user.write_text('schema_version=1\nkind="user"\n[limits]\n')
         # Explicit Rust inputs bypass ignore discovery; isolate the newly added Java sources too.
         subprocess.run(['git', 'init', '--quiet'], cwd=self.project, check=True, capture_output=True)
         PythonHarness.add_java(self)
         (self.project/'src/p/CommentOwner.java').write_text('package p;\n/** 语言停用文档 */\nclass CommentOwner {}\n')
         config = self.project / '.code-ana/config.toml'
-        # Match the pre-existing mixed-language lifecycle matrix's fixed total request.
-        config.write_text(config.read_text() + '\n[resources.index]\nworker_memory_bytes=1073741824\n')
+        config.write_text(config.read_text() + '\n[resources.index]\n')
         rust.exporter.export(self.project, self.project/'.code-ana/rust-inputs.json')
         _, first = self.cli('index', '--full', timeout=180)
         self.assertEqual(len(self.cli('search-comments', '语言停用文档')[0]), 1)
@@ -72,7 +71,7 @@ class DisabledJava(rust.RustHarness):
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as catalog:
             self.assertEqual(catalog.execute('SELECT revision FROM heads WHERE target=?', (target,)).fetchone()[0], first['revision'])
         # Existing strict configuration requires disabled languages' explicit modules to be removed.
-        config.write_text(disabled.split('\n[[modules]]', 1)[0] + '\n[resources.index]\nworker_memory_bytes=1073741824\n')
+        config.write_text(disabled.split('\n[[modules]]', 1)[0] + '\n[resources.index]\n')
         _, current = self.cli('index', timeout=180)
         self.assertFalse(self.cli('search-comments', '语言停用文档')[0])
         with self.db(current['revision']) as db:

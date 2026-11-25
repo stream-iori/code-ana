@@ -4,7 +4,6 @@ import (
 	"testing"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
-	w "github.com/microsoft/typescript-go/codeana/workerpb"
 	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
@@ -12,22 +11,20 @@ import (
 func wireFixture() *pb.Request {
 	zero := uint64(0)
 	return &pb.Request{Version: RequestVersion, RequestId: "task/typescript/unit-a", ExpectedRuntime: RuntimeIdentity(), DeadlineMs: &zero,
-		Grant: &w.AnalysisBudgetGrant{Id: "grant", Language: "typescript", Limits: &w.AnalysisBudgetLimits{MaxWork: 100, MaxNodes: 100, MaxPayloadBytes: 10000, MaxDepth: 16}},
-		Seed:  &w.AnalysisBudgetUsage{}, Operation: &pb.Request_Analyze{Analyze: &pb.Analyze{}}}
+
+		Operation: &pb.Request_Analyze{Analyze: &pb.Analyze{}}}
 }
 
 func TestDecodeRequiresExplicitIdentityBudgetDeadlineAndOperation(t *testing.T) {
 	request := wireFixture()
 	encoded, _ := proto.Marshal(request)
-	decoded, nodes, err := DecodeRequest(encoded)
-	if err != nil || nodes == 0 || !proto.Equal(request, decoded) {
-		t.Fatal(decoded, nodes, err)
+	decoded, err := DecodeRequest(encoded)
+	if err != nil || !proto.Equal(request, decoded) {
+		t.Fatal(decoded, err)
 	}
 	for _, edit := range []func(*pb.Request){
 		func(r *pb.Request) { r.Version = 0 },
 		func(r *pb.Request) { r.RequestId = "" },
-		func(r *pb.Request) { r.Grant = nil },
-		func(r *pb.Request) { r.Seed = nil },
 		func(r *pb.Request) { r.DeadlineMs = nil },
 		func(r *pb.Request) { r.Operation = nil },
 		func(r *pb.Request) { r.ExpectedRuntime.Abi++ },
@@ -35,7 +32,7 @@ func TestDecodeRequiresExplicitIdentityBudgetDeadlineAndOperation(t *testing.T) 
 		bad := proto.Clone(request).(*pb.Request)
 		edit(bad)
 		data, _ := proto.Marshal(bad)
-		if _, _, err := DecodeRequest(data); err == nil {
+		if _, err := DecodeRequest(data); err == nil {
 			t.Fatal("missing or foreign identity accepted", bad)
 		}
 	}
@@ -51,7 +48,7 @@ func TestWireRejectsDuplicateOperationsAndMergedSeedsBeforeDecode(t *testing.T) 
 		{0x80},
 	} {
 		data := append(append([]byte(nil), encoded...), suffix...)
-		if _, _, err := DecodeRequest(data); err == nil {
+		if _, err := DecodeRequest(data); err == nil {
 			t.Fatal("ambiguous or malformed wire accepted", suffix)
 		}
 	}

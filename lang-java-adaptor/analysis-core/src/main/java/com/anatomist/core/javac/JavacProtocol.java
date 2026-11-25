@@ -12,7 +12,6 @@ final class JavacProtocol {
     static final int MAGIC = 0x414A4341;
     static final int MAX_BYTES = 32 * 1024 * 1024;
     static final int MAX_COUNT = 1_000_000;
-    static final long MAX_RESPONSE_BYTES = 128L * 1024 * 1024;
 
     record Result(
             String version,
@@ -337,7 +336,7 @@ final class JavacProtocol {
                 failure,
                 unitCount,
                 List.copyOf(diagnostics),
-                MAX_RESPONSE_BYTES - measured.remaining,
+                measured.bytes,
                 Collections.unmodifiableMap(timings),
                 budget.usage());
     }
@@ -415,7 +414,7 @@ final class JavacProtocol {
     }
 
     private static final class ResponseInput extends FilterInputStream {
-        private long remaining = MAX_RESPONSE_BYTES;
+        private long bytes;
 
         ResponseInput(InputStream input) {
             super(input);
@@ -424,16 +423,14 @@ final class JavacProtocol {
         @Override
         public int read() throws IOException {
             int value = in.read();
-            if (value >= 0 && --remaining < 0)
-                throw new IOException("worker response exceeds total byte budget");
+            if (value >= 0) bytes++;
             return value;
         }
 
         @Override
         public int read(byte[] bytes, int offset, int length) throws IOException {
-            int count = in.read(bytes, offset, (int) Math.min(length, remaining + 1));
-            if (count > 0 && (remaining -= count) < 0)
-                throw new IOException("worker response exceeds total byte budget");
+            int count = in.read(bytes, offset, length);
+            if (count > 0) this.bytes += count;
             return count;
         }
     }

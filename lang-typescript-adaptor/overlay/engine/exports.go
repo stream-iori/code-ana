@@ -1,7 +1,6 @@
 package engine
 
 import (
-	"math/bits"
 	"slices"
 	"sort"
 	"strings"
@@ -24,7 +23,7 @@ func (b *semanticBuilder) moduleExports(c *checker.Checker, file *semanticFile) 
 		if failure != nil {
 			return
 		}
-		failure = b.program.meter.Charge(1, 1, uint64(len(name))*8+4096)
+		failure = b.program.execution.Check()
 		if failure != nil {
 			return
 		}
@@ -32,13 +31,13 @@ func (b *semanticBuilder) moduleExports(c *checker.Checker, file *semanticFile) 
 		visited := map[*ast.Symbol]bool{}
 		var targets func(*ast.Symbol, uint32) error
 		targets = func(symbol *ast.Symbol, depth uint32) error {
-			if err := b.program.meter.Depth(depth); err != nil {
+			if err := b.program.execution.Depth(depth); err != nil {
 				return err
 			}
 			if symbol == nil || visited[symbol] {
 				return nil
 			}
-			if err := b.program.meter.Charge(uint64(len(symbol.Declarations))+1, 1, uint64(len(symbol.Declarations))*512+256); err != nil {
+			if err := b.program.execution.Check(); err != nil {
 				return err
 			}
 			visited[symbol] = true
@@ -79,7 +78,7 @@ func (b *semanticBuilder) moduleExports(c *checker.Checker, file *semanticFile) 
 		if failure != nil {
 			return
 		}
-		if err := b.program.meter.Charge(uint64(len(ref.Targets)+len(ref.External))*(uint64(bits.Len(uint(len(ref.Targets)+len(ref.External))))+1), 0, 0); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			failure = err
 			return
 		}
@@ -91,7 +90,7 @@ func (b *semanticBuilder) moduleExports(c *checker.Checker, file *semanticFile) 
 			ref.Resolution = "symbol"
 		}
 		if previous, ok := values[name]; ok {
-			if err := b.program.meter.Charge(1, 0, uint64(len(previous.Targets)+len(previous.External)+len(ref.Targets)+len(ref.External))*128+256); err != nil {
+			if err := b.program.execution.Check(); err != nil {
 				failure = err
 				return
 			}
@@ -107,10 +106,10 @@ func (b *semanticBuilder) moduleExports(c *checker.Checker, file *semanticFile) 
 	if failure != nil {
 		return failure
 	}
-	if err := b.program.meter.Charge(uint64(len(values))*(uint64(bits.Len(uint(len(values))))+1), 0, 0); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return err
 	}
-	if err := b.program.meter.Charge(1, 1, uint64(len(values))*32+128); err != nil {
+	if err := b.program.execution.Check(); err != nil {
 		return err
 	}
 	names := make([]string, 0, len(values))
@@ -120,7 +119,7 @@ func (b *semanticBuilder) moduleExports(c *checker.Checker, file *semanticFile) 
 	sort.Strings(names)
 	for _, name := range names {
 		ref := values[name]
-		if err := b.program.meter.Charge(uint64(len(ref.Targets)+len(ref.External))*(uint64(bits.Len(uint(len(ref.Targets)+len(ref.External))))+1), 0, 0); err != nil {
+		if err := b.program.execution.Check(); err != nil {
 			return err
 		}
 		sort.Strings(ref.Targets)

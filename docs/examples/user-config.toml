@@ -15,8 +15,6 @@ java_signature_cache = true
 
 [limits]
 max_workers = 1 # 全部项目合计的索引任务槽位
-max_worker_memory_bytes = 268435456 # 默认 256 MiB；项目申请不得超过此上限
-max_total_worker_memory_bytes = 4294967296
 
 # 每个别名有语言和本机绝对路径。启用示例前替换成真实安装路径。
 # 分析项目可以用 toolchain = "java8"，但不能用它改 adapter 的构建工具链。

@@ -5,8 +5,8 @@ pub(super) struct UnitLaunch<'a> {
     pub manifest: &'a Manifest,
     pub input: &'a crate::analysis_unit::PreparedInput,
     pub cancel: &'a CancellationToken,
-    pub memory: u64,
-    pub analysis: Option<worker::AnalysisBinding>,
+    pub unit: &'a AnalysisUnitId,
+    pub deadline: Option<Instant>,
     pub previous: &'a [SourceUnit],
     pub baseline: &'a str,
 }
@@ -23,7 +23,6 @@ pub(super) struct IdleJava {
 pub(super) struct WorkerService {
     home: PathBuf,
     mock: Option<PathBuf>,
-    memory: u64,
     user: codeana_config::UserConfig,
     idle_java: Arc<Mutex<Option<IdleJava>>>,
     pub(super) diagnostics: Option<worker_diagnostics::Incoming>,
@@ -33,26 +32,24 @@ impl WorkerService {
         home: PathBuf,
         mock: Option<PathBuf>,
         user: codeana_config::UserConfig,
-        memory: u64,
     ) -> Self {
         Self {
             home,
             mock,
             user,
-            memory,
             idle_java: Arc::new(Mutex::new(None)),
             diagnostics: None,
         }
     }
-    /// The only production launch factory. Pool rediscovery never retries a failed grant.
+    /// Launch a fresh worker or rebind the Java worker for this project and baseline.
     pub(super) async fn launch(&self, request: UnitLaunch<'_>) -> Result<StartedUnit> {
         let UnitLaunch {
             capture,
             manifest,
             input,
             cancel,
-            memory,
-            analysis,
+            unit,
+            deadline,
             previous,
             baseline,
         } = request;
@@ -60,30 +57,6 @@ impl WorkerService {
             input.fixtures() == self.mock_fixtures(),
             "WORKER_FIXTURE_POLICY_MISMATCH"
         );
-        if let Some(binding) = &analysis {
-            let host = binding
-                .coordinator
-                .lock()
-                .unwrap()
-                .host(input.backend())
-                .map_err(DomainError::analysis)?;
-            host.charge(1, 0, std::mem::size_of::<StartedUnit>() as u64 + 128)
-                .map_err(DomainError::analysis)?;
-            if let Some(java) = input.java() {
-                codeana_contracts::json_budget::admit_owned_copy(
-                    &(
-                        &capture.target,
-                        &capture.effective.semantic_digest,
-                        &java.library,
-                        &java.config.toolchain_digest,
-                        &java.config.semantic_identity,
-                        java.config.native_heap_bytes,
-                        memory,
-                    ),
-                    &host,
-                )?;
-            }
-        }
         let pool_key = input.java().map(|p| {
             digest(&(
                 &capture.target,
@@ -92,30 +65,25 @@ impl WorkerService {
                 &p.config.toolchain_digest,
                 &p.config.semantic_identity,
                 p.config.native_heap_bytes,
-                memory,
             ))
         });
-        if pool_key.is_some()
+        let launch = worker::LaunchSpec {
+            fixtures: input.fixtures(),
+            language: input.language(),
+            checkout: &capture.root,
+            manifest,
+            inputs: crate::supervisor::InputLease::new(capture, input.directories()),
+            publication: crate::analysis_unit::publication(capture, input.backend(), previous),
+            diagnostics: self.diagnostics.as_ref(),
+        };
+        if let Some(key) = pool_key.as_ref()
             && self.can_keep_java()
             && let Some(mut idle) = self.take_java()
         {
-            if let (Some(prepared), Some(key)) = (input.java(), pool_key.as_ref())
-                && idle.key == *key
-                && idle.revision == baseline
-                && idle.worker.alive().unwrap_or(false)
+            if idle.key == *key && idle.revision == baseline && idle.worker.alive().unwrap_or(false)
             {
                 let rebind = codeana_contracts::diagnostics::Clock::start();
-                let discovered = idle
-                    .worker
-                    .rediscover(
-                        prepared,
-                        manifest,
-                        cancel,
-                        analysis,
-                        crate::supervisor::InputLease::new(capture, input.directories()),
-                        crate::analysis_unit::publication(capture, input.backend(), previous),
-                    )
-                    .await;
+                let discovered = idle.worker.rediscover(launch, cancel, unit, deadline).await;
                 codeana_contracts::diagnostics::current().phase("java_worker_rebind", rebind);
                 if let Err(error) = discovered {
                     if let Err(cleanup) = idle.worker.shutdown().await {
@@ -132,21 +100,7 @@ impl WorkerService {
                 eprintln!("java_idle_cleanup_warning: {cleanup:#}");
             }
         }
-        let worker = worker::Worker::start_language(
-            worker::LaunchSpec {
-                fixtures: input.fixtures(),
-                language: input.language(),
-                checkout: &capture.root,
-                manifest,
-                inputs: crate::supervisor::InputLease::new(capture, input.directories()),
-                publication: crate::analysis_unit::publication(capture, input.backend(), previous),
-                diagnostics: self.diagnostics.as_ref(),
-            },
-            cancel,
-            memory,
-            analysis,
-        )
-        .await?;
+        let worker = worker::Worker::start_language(launch, cancel, unit, deadline).await?;
         Ok(StartedUnit { worker, pool_key })
     }
     pub(super) fn is_mock(&self) -> bool {
@@ -154,9 +108,6 @@ impl WorkerService {
     }
     pub(super) fn mock_fixtures(&self) -> Option<&Path> {
         self.mock.as_deref()
-    }
-    pub(super) fn memory_cap(&self) -> u64 {
-        self.memory
     }
     pub(super) fn java_toolchain(
         &self,

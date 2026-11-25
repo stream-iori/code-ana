@@ -260,6 +260,9 @@ impl Process {
                 .map(|_| self.group)
         })
     }
+    pub fn has_inputs(&self) -> bool {
+        self.inputs.is_some()
+    }
     pub fn release_inputs(&mut self) {
         self.inputs.take();
     }

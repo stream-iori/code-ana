@@ -30,6 +30,6 @@ Java SDK 与目标 JDK 单独安装；测试四后端时，把已验证的 Java 
 
 安装器从不覆盖已存在版本目录的库；重新验证相同版本后可复用。current 是相对符号链接，切换后旧版本继续可读，已打开的库 inode 不变；旧版本不会自动删除。坏 SHA、错 ABI/私有分析版本、错平台及开发 fixture SDK 都在选中前拒绝。语义身份包含库/header/标准库/协议摘要，不包含安装目录。
 
-analysis 4 worker 与 SDK 成对升级。切换后用 `index --prepare --full` 重新生成编译器身份和索引；已有 revision 仍可查询。
+analysis 5 worker 与 SDK 成对升级。切换后用 `index --prepare --full` 重新生成编译器身份和索引；已有 revision 仍可查询。
 
 支持范围为本机 macOS ARM64。真实 CLI、故障、组合和实际包的阶段回执见 [当前实现](current-state.md)；不把开发构建或单机成功解释为正式 Native、Linux、Java 25 目标或容量稳定性放行。

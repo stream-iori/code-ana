@@ -24,7 +24,7 @@ async fn main() -> Result<()> {
     std::fs::write(
         home.join("config.toml"),
         format!(
-            "schema_version=1\nkind=\"user\"\n[limits]\nmax_workers=1\nmax_worker_memory_bytes=1073741824\n[toolchains.java8]\nlanguage=\"java\"\nhome={}\n",
+            "schema_version=1\nkind=\"user\"\n[limits]\nmax_workers=1\n[toolchains.java8]\nlanguage=\"java\"\nhome={}\n",
             serde_json::to_string(&jdk)?
         ),
     )?;

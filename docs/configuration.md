@@ -54,8 +54,6 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `daemon.java_signature_cache` | 布尔值，默认 true；启用安全子集的 NoCode 签名缓存，缺失/损坏自动回退完整源码分析 |
 | `limits.max_query_tasks` | 1–8，默认 2。控制查询执行槽和只读图库连接池的总容量，至少有两槽时留一槽给短查询。设为 3 时可同时运行两个批次分支并保留短查槽。 |
 | `limits.max_workers` | 1–8，默认 1；全部项目合计的分析任务槽位。同一任务可持有多个语言单元的独立 worker |
-| `limits.max_worker_memory_bytes` | 正整数字节；每 worker 进程树的最大可申请预算（Java host/原生库与目标 JDK 子进程合计） |
-| `limits.max_total_worker_memory_bytes` | 正整数字节；worker 合计预算，默认 4 GiB，调度时按任务预约；不包含 daemon 自身 RSS |
 | `toolchains.<alias>.language` | 已知语言 ID，别名匹配时检查语言一致 |
 | `toolchains.<alias>.home` | 已安装工具链的绝对根目录；解析后记录实际版本/产物身份，而不只记录路径 |
 
@@ -67,7 +65,6 @@ project = "/absolute/path/to/dev-worktree"
 interval_seconds = 300
 ```
 
-用户数值未配置时使用明确缺省值；默认每 worker 256 MiB，可申请 16 MiB–4 GiB，项目请求仍受用户上限约束。不同平台的内存计量、主动停止与进程级限制需实测，TOML 设置本身不代表已经实现精确 OS 硬限制。
 
 ## 3. 公共与语言命名空间
 
@@ -78,7 +75,7 @@ interval_seconds = 300
 | `[scan]` | `scopes`、`include`、`exclude`、`text_only` | 各语言共用范围；scope 的语言映射必须披露 |
 | `[build]` | `suggestions = true / false` | 默认 true，缺产物时返回执行建议；false 只隐藏命令建议，仍报告缺口；两者都不运行目标项目构建 |
 | `[index]` | `mode = "auto" / "full"` | 增量策略，不容纳 Java 专属字段 |
-| `[resources.index]` | worker/heap/并行/模型/结果/暂存预算 | 已实现，见下表；受用户上限约束，显式大预算不代表容量验收通过 |
+| `[resources.index]` | Java 堆、编译并行数和超时 | 见下表 |
 | `[resources.query]` | `diff_spill_bytes` | schema 接受，但当前执行路径未读取该字段，不能作为生效的 diff 暂存预算 |
 | `[query]` | `scopes`、`max_output_bytes` | schema 接受，scopes 会补 ALL；当前查询未应用这些 TOML 默认，以 CLI/TaskRequest 的 scopes 和 max_output_bytes 为准 |
 | `[observability]` | `mode = "off" / "basic" / "full"` | 当前默认 basic；旧拼写 `detailed` 暂作为 full 的兼容别名 |
@@ -93,28 +90,20 @@ interval_seconds = 300
 | `[[modules]]` | `id`、`language`、`root`、`manifest` | 一个语言构建入口；同目录不同语言必须分开列出 |
 | `[[modules.worlds]]` | `id` 及该语言 world 参数 | 显式语义实例，不自动生成 features 的组合矩阵 |
 
-### 已执行的索引预算
+### Java 执行参数
 
-| resources.index 字段 | 默认 | 值域 / 约束 |
-|---|---|---|
-| worker_memory_bytes | 用户分配值，默认 256 MiB | 项目不超用户上限；同时刻进程树 RSS 采样超额终止，不是内核硬隔离 |
-| java_native_heap_bytes | 256 MiB | 8–2048 MiB，按 MiB 对齐 |
-| java_compiler_heap_bytes | 128 MiB | 8–512 MiB，按 MiB 对齐 |
-| java_parallelism | 预算允许时 2，否则 1 | 显式 1–8，预约 native heap + 256 MiB + N×(javac heap + 64 MiB) |
-| java_model_record_limit | 100,000 / context | 1–5,000,000 |
-| java_model_archive_bytes | 64 MiB / context | 64 KiB–1 GiB |
-| java_model_decode_bytes | 512 MiB / context | 64 KiB–2 GiB，保守分配累计估算 |
-| java_compiler_timeout_seconds | 120 / context | 1–3600 秒 |
-| java_result_bytes | 64 MiB | 64 KiB–8 GiB，控制结果 / GRA1 归档分别受限 |
-| java_fact_limit | 100,000 | 1–5,000,000，全任务行/归属计数 |
-| java_scratch_bytes | 2 GiB | 64 KiB–32 GiB，捕获副本 / 模型 / 候选暂存 |
-| host_scratch_bytes | 2 GiB | 64 KiB–32 GiB，公共宿主 scratch、单元基线暂存与候选 SQLite；含匿名/已 unlink 临时文件及写入前增长；零 Ready 任务同样检查 |
+| `resources.index` 字段 | 默认 | 允许范围 |
+|---|---:|---|
+| `java_native_heap_bytes` | 256 MiB | 8–2048 MiB，按 MiB 对齐 |
+| `java_compiler_heap_bytes` | 128 MiB | 8–512 MiB，按 MiB 对齐 |
+| `java_parallelism` | 2 | 1–8 |
+| `java_compiler_timeout_seconds` | 120 秒 | 1–3600 秒 |
 
-当前 schema 显式声明 Java/Rust/Python，未知语言/字段拒绝；不从项目下载插件。Rust/Python 使用匹配的冻结输入；JS/TS 生产配置仍待接入。
+Java、Rust、Python、JavaScript 和 TypeScript 均显式启用。
 
 | 语言专属键 | 值域 / 解释 |
 |---|---|
-| Java `analysis.source_version` | `"auto"` 或十进制版本字符串，如 `"8"`；产品仅接受显式 8、17，auto 或其他版本在分析前拒绝 |
+| Java `analysis.source_version` | `"auto"` 或十进制版本字符串，如 `"8"`；支持显式 8、17、25 |
 | Java `analysis.toolchain` | `"auto"` 或 Java 工具链别名；解析出的 JDK 必须满足所请求的分析能力 |
 | Java `analysis.classpath` | `"existing"` 或 `"none"`；none 仅禁用项目依赖类路径，javac 所需目标 JDK 平台类型仍必需 |
 | Java `analysis.vm_classpath` | boolean；javac semantic 只接受 true，false 在分析前拒绝；不取宿主 GraalVM JDK 冒充目标 JDK |
@@ -399,11 +388,11 @@ javac 的 `parse/analyze` 在禁用处理器、无业务字节码生成、仅使
 
 以上来自 crates/config/src/lib.rs 的字段定义及 application/query/storage 的使用检查，不能把 TOML 解析成功写成能力已实现。
 
-## Rust 输入范围与内存预算
+## Rust 输入范围
 
 项目 `[scan]` 和模块 scan 在捕获 Rust 文件前过滤；辅助依赖使用 `[languages.rust.dependencies] include/exclude`，按依赖包内相对路径匹配。include 省略或空数组表示全部，exclude 优先。仅保留已选项目 target 的一层 Cargo 直接依赖；依赖不发布图，截断上下文明确标 partial。主动宏展开已关闭，HIR 内部按需展开不在此次禁用范围。
 
-Rust 项目 `resources.index.worker_memory_bytes` 默认 268435456（256 MiB），范围 16 MiB–4 GiB；用户 home `[limits].max_worker_memory_bytes` 控制上限，省略同样为 256 MiB。项目不得超过服务上限；用户提高上限后项目仍默认请求 256 MiB。预算改动不要求重新导出；过滤、scope/world、语言语义设置变化要求重导 schema 2 输入。
+过滤规则、scope/world 或 Rust 语义设置变化后，重新导出 schema 2 输入。
 
 导出器与捕获共用 Rust worker 的准备入口和 globset；旧 schema 1 输入明确要求重导。诊断和单轮测量入口见 [Rust worker](modules/rust-worker.md)。
 
@@ -415,7 +404,7 @@ Rust 项目 `resources.index.worker_memory_bytes` 默认 268435456（256 MiB）�
 
 ## Python
 
-`[languages.python] enabled=true` 与 `[languages.python.discovery] inputs_manifest=".code-ana/python-inputs.json"` 同时显式配置。清单由 `scripts/export-python-inputs.py` 从外部准备的源码/依赖根导出，目标先固定 3.12/darwin；不会运行目标解释器。资源字段为 `python_result_bytes`、`python_fact_limit`、`python_scratch_bytes`，worker 内存沿用公共上限。完整示例和边界见 [Python worker](modules/python-worker.md)。
+`[languages.python] enabled=true` 与 `[languages.python.discovery] inputs_manifest=".code-ana/python-inputs.json"` 同时显式配置。清单由 `scripts/export-python-inputs.py` 从外部准备的源码/依赖根导出，目标先固定 3.12/darwin；不会运行目标解释器。完整示例和边界见 [Python worker](modules/python-worker.md)。
 
 导出器可选 `--pyproject PATH` 静态读取标准项目字段、setuptools 布局和 TEST 的 pytest pythonpath；无 pyproject 时继续显式根流程。`--extra` 选择可选依赖，`--scope` 默认 MAIN。显式根覆盖全部推导根；动态元数据不求值。schema 3 冻结被读取配置的哈希，不接受其他输入版本；控制文件变更要求重新导出，不能沿用旧基线。依赖请求和版本范围只作说明，不代表已满足。
 
@@ -436,26 +425,11 @@ max_payload_bytes = 67108864
 耗尽后停止后续读取和展开，保留已经成立的结果，返回 `COMPUTATION_LIMIT`、`enumeration=false` 和可选 `resource_usage`（额度、已接受用量、首次被拒申请）。非 strict 仍退出 0，strict 退出 3。深度、记录、输出字节、取消和超时保持独立边界。缓存初始化受限不得发布或回退绕过预算。受限冻结页携带原资源信息，翻页不会继续计算或恢复额度。
 
 
-## 索引分析累计预算
+## 索引执行与迁移
 
-默认建库累计记录 work、nodes 和 payload_bytes。Java、Rust、Python 和 JS/TS 使用同一策略，共用的合并和写库记入任务的宿主用量。报告以 `analysis_resources.mode = "meter_only"` 标明此模式。worker 内存、临时磁盘、后端结果、帧大小、深度、并发和超时继续各自生效。CLI 输入准备和查询各用自己的策略。
+旧配置删除 `[resources.index.analysis]`、worker 内存、准备盘与结果总量字段。索引使用任务 deadline、worker 槽位和协议单帧长度。Java 仍使用上表的 JVM/Native 堆参数。查询的 `[resources.query]` 单独配置。
 
-在项目或用户配置中显式设置任一累计上限，会启用原有硬限额模式 `enforced`。单独设置 `max_depth` 仍采用只记账模式，并执行配置的深度上限。
-
-```toml
-[resources.index.analysis]
-max_work = 10000000
-max_nodes = 1000000
-max_payload_bytes = 536870912
-max_depth = 256
-```
-
-硬限额模式逐字段按项目、用户、内置值继承。前三项为 1..=i64::MAX，深度为 1..=4096。节点与载荷覆盖分析中的描述、模型、事实及保留副本。每次任务累计，执行策略独立于语义指纹。
-
-硬限额模式扣除冻结输入准入用量后，按实际后端 Java/Rust/Python/TypeScript 平均静态分片（JS/TS 共一个后端），余数顺序固定；每语言host取向上取整的1/4，其余worker额度再按稳定实例ID拆分，不借用其他语言或实例的余量。索引硬超限返回ANALYSIS_RESOURCE_LIMIT、整次不发布，旧head可读；超时与取消分别保留TIMEOUT/CANCELLED。
-
-回执包括 Discover、复用及分析终态。只记账模式沿用 worker 25 的账本报文，报文中的累计上界用于计数器表示。工作进程失联时，报告保留最后核实的累计用量并标记未知。Java 作用域等后端局部限制继续生效。
-
+修改项目配置后，使用 `index --prepare` 刷新由该配置生成的清单。
 
 注释检索不再读取或输出源码窗口。删除 `[query.comments]`、`--context-before` 和 `--context-after`；旧配置／参数报错，通用文本检索的 `--context` 保持。检索后以 symbol 和同一 revision 调用 source 读取完整声明。prepared 输入只接受原始 config_sha256 精确匹配，配置字节变化后需重新 index --prepare。
 
@@ -468,4 +442,4 @@ max_depth = 256
 
 分别显式设置 `[languages.javascript] enabled=true` 和 `[languages.typescript] enabled=true`，同一 tsconfig/jsconfig 上下文共用一个后端单元。使用 `[inputs]` 的 JS/TS entry 配合 `index --prepare`；已有原生清单可通过各自 discovery.inputs_manifest 指定。SDK 来自 CODEANA_TYPESCRIPT_SDK 或可执行文件旁的 ../lib/typescript/current，实际装载前严格验证版本和内容 SHA。
 
-`[resources.index]` 的 typescript_result_bytes 默认 67108864（65536–67108864）、typescript_fact_limit 默认 100000（1–100000）、typescript_scratch_bytes 默认 536870912（至少结果限额，最多 32 GiB）。描述符、图与候选共享暂存额度；逻辑累计账本和进程组 RSS 限制另外生效。任何输入或 profile 改变保守全量，完全相同则认证复用。支持边界见 [TypeScript worker](modules/typescript-worker.md)。
+任何输入或 profile 改变保守全量，完全相同则认证复用。支持边界见 [TypeScript worker](modules/typescript-worker.md)。

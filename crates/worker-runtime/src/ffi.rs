@@ -157,28 +157,6 @@ impl Notification {
     }
 }
 
-/// RAII transfer: dropping an active handoff records Unknown instead of pretending zero engine work.
-pub struct BudgetHandoff {
-    lease: codeana_model::EngineAccountingLease,
-}
-impl BudgetHandoff {
-    pub fn begin(
-        context: &codeana_model::AnalysisContext,
-        seed: &codeana_model::AnalysisUsage,
-    ) -> Result<Self> {
-        let lease = context
-            .transfer_to_engine(seed)
-            .map_err(codeana_model::DomainError::analysis)?;
-        Ok(Self { lease })
-    }
-    pub fn complete(&mut self, usage: codeana_model::AnalysisUsage) -> Result<()> {
-        self.lease
-            .complete_usage(usage)
-            .map_err(codeana_model::DomainError::analysis)?;
-        Ok(())
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -234,96 +212,5 @@ mod tests {
         owner.shutdown().await?;
         assert_eq!(*dropped.lock().unwrap(), Some(id));
         Ok(())
-    }
-}
-
-#[cfg(test)]
-mod handoff_tests {
-    use super::*;
-    use codeana_model::{AccountingOwner, AnalysisContext, AnalysisUsage};
-    #[test]
-    fn engine_owned_clones_cannot_debit_or_change_the_seed_and_return_is_monotonic() {
-        let context = AnalysisContext::new(Default::default(), None).unwrap();
-        context.charge(3, 2, 1).unwrap();
-        let seed = context.usage();
-        let mut handoff = BudgetHandoff::begin(&context, &seed).unwrap();
-        let clone = context.clone();
-        assert_eq!(context.accounting_owner(), AccountingOwner::EngineOwned);
-        assert!(clone.charge(1, 1, 1).is_err());
-        assert!(clone.observe_depth(2).is_err());
-        assert!(clone.child_scope(Default::default()).is_err());
-        clone.fail(codeana_model::AnalysisFailure::Deadline);
-        assert_eq!(clone.usage(), seed);
-        assert!(
-            handoff
-                .complete(AnalysisUsage {
-                    work: 2,
-                    ..seed.clone()
-                })
-                .is_err()
-        );
-        assert_eq!(context.usage(), seed);
-        handoff.complete(AnalysisUsage { work: 7, ..seed }).unwrap();
-        assert_eq!(context.accounting_owner(), AccountingOwner::HostOwned);
-        assert!(handoff.complete(context.usage()).is_err());
-        clone.charge(1, 0, 0).unwrap();
-        assert_eq!(context.usage().work, 8);
-    }
-    #[test]
-    fn missing_receipt_or_cancellation_keeps_the_last_verified_watermark_unknown() {
-        let context = AnalysisContext::new(Default::default(), None).unwrap();
-        context.charge(3, 2, 1).unwrap();
-        let seed = context.usage();
-        let handoff = BudgetHandoff::begin(&context, &seed).unwrap();
-        context.cancel();
-        assert!(context.checkpoint().is_err());
-        assert_eq!(context.usage(), seed);
-        drop(handoff);
-        assert_eq!(context.accounting_owner(), AccountingOwner::Unknown);
-        assert!(context.charge(1, 0, 0).is_err());
-        assert_eq!(context.usage(), seed);
-    }
-    #[test]
-    fn ownership_is_per_account_and_a_stale_seed_cannot_steal_it() {
-        let first = AnalysisContext::new(Default::default(), None).unwrap();
-        let second = AnalysisContext::new(Default::default(), None).unwrap();
-        let stale = first.usage();
-        first.charge(1, 0, 0).unwrap();
-        assert!(BudgetHandoff::begin(&first, &stale).is_err());
-        let handoff = BudgetHandoff::begin(&first, &first.usage()).unwrap();
-        second.charge(1, 1, 1).unwrap();
-        assert_eq!(second.usage().work, 1);
-        let clone = first.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || tx.send(clone.charge(1, 0, 0).is_err()).unwrap());
-        assert!(rx.recv_timeout(std::time::Duration::from_secs(1)).unwrap());
-        thread.join().unwrap();
-        drop(handoff);
-    }
-    #[tokio::test]
-    async fn notification_requires_exactly_the_bounded_completion_token() {
-        use std::io::Write;
-        for token in [0u8, 1, 2] {
-            let (notification, mut writer) = Notification::pair().unwrap();
-            writer.write_all(&[token]).unwrap();
-            assert_eq!(notification.wait().await.is_ok(), token == 1);
-        }
-        let (notification, writer) = Notification::pair().unwrap();
-        drop(writer);
-        assert!(notification.wait().await.is_err());
-    }
-    #[tokio::test]
-    async fn closing_notification_protocol_requires_one_token_then_eof() {
-        use std::io::Write;
-        for bytes in [&[][..], &[1][..], &[0][..], &[1, 1][..], &[1, 0][..]] {
-            let (notification, mut writer) = Notification::pair().unwrap();
-            writer.write_all(bytes).unwrap();
-            drop(writer);
-            let result =
-                tokio::time::timeout(std::time::Duration::from_secs(1), notification.wait_eof())
-                    .await
-                    .unwrap();
-            assert_eq!(result.is_ok(), bytes == [1]);
-        }
     }
 }

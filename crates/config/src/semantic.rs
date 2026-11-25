@@ -26,7 +26,7 @@ pub(crate) fn context(root: &Path, config: &ProjectConfig, inputs: &[UnitInput])
         .iter()
         .map(|input| {
             let identity = match input {
-                UnitInput::Java { metadata } => metadata.as_ref().map(|m| m.semantic_digest()),
+                UnitInput::Java { metadata, .. } => metadata.as_ref().map(|m| m.semantic_digest()),
                 UnitInput::Rust { metadata } => Some(metadata.semantic_digest()),
                 UnitInput::Python { metadata } => Some(digest(metadata)),
                 UnitInput::TypeScript { metadata } => Some(typescript_identity(root, metadata)),
@@ -131,7 +131,7 @@ mod tests {
             context: Some(child),
         });
         let expected = prepared(&effective);
-        effective.config.resources.index.worker_memory_bytes = Some(16 << 20);
+        effective.config.resources.index.java_native_heap_bytes = Some(16 << 20);
         let unit = &mut effective.input_units[0];
         unit.prepared.log = Some("generation-b/preparation.log".into());
         let artifact = unit.prepared.config.as_mut().unwrap();
