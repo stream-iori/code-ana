@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期 2026-11-24。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-11-25。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -27,6 +27,44 @@
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
 
+## 索引执行与存储（2026-11-25）
+
+索引移除累计配额、RSS 轮询和 SQLite 逐页磁盘准入。捕获阶段复用目录观察，边复制边计算 SHA；Java 和发布阶段可复用冻结文件。SQLite 候选使用标准 VFS 和批量 SQL，取消检查、GRA1 校验和原子发布继续执行。见 [配置](configuration.md#java-执行参数)和[存储](modules/storage.md#索引连接与批量写入)。
+
+先验证本仓 Java 8 fixture 和 Release 产物，再用 `iopengw` 的独立空应用目录做一次有效全量实验。Git 提交为 `b7d7a4c1d52387d3893ad2ef8839610cc8f6da03`，Java 8、MAIN、41 Maven 模块。重导的 Maven 清单与原清单有相同的源码根、依赖顺序及 classpath。Anatomist 使用既有同提交单轮回执，计时包含其 Maven 准备。系统缓存未控制，RSS 为同一采样时刻进程树之和。
+
+| 指标 | 改前 code-ana | 本轮 code-ana | Anatomist 1.3.0 |
+|---|---:|---:|---:|
+| 端到端耗时 | 621.59 秒 | 194.11 秒 | 94.00 秒 |
+| 峰值 RSS | 2.522 GiB | 2.613 GiB | 4.134 GiB |
+| code-ana SQLite 候选阶段合计 | 383.98 秒 | 30.05 秒 | — |
+| code-ana 封存与发布 | 61.94 秒 | 50.56 秒 | — |
+
+| 验证 | 结果 |
+|---|---|
+| 发布图 | 358,117 条事实；2,861 份 reactor 内 MAIN Java 全部有覆盖记录，报告标记 816 份部分语义覆盖，SQLite 完整性和外键检查通过 |
+| 基线对照 | 调用位置、61,783 条已登记目标和 625 条派生装配关系一致；元数据解码后的值一致，少量 JSON 键顺序和由此计算的边 hash 有变化 |
+| 复杂查询 | 实现关系、79 条继承边、3 个直接注解、调用者和源码范围与 Anatomist 一致；两边均返回有源码证据的四跳路径 |
+
+证据位于 `target/index-architecture-iopengw/`。`preflight-stale-maven/` 保留旧 Maven 导出器摘要导致的前置失败，`input-comparison.json` 记录重导对照，`report.txt` 汇总单轮结果。Native SDK 为 build-only。iopengw 实验独立于正式验收。
+
+## 捕获登记、内容安装与 javac 槽位（2026-11-25）
+
+捕获清单按路径和 world 登记。Java 描述符解析绑定原始摘要，重复 JAR 路径只核对一次。普通变更并行安装冻结内容与构建候选库，发布等两条路径完成。javac 按依赖和空闲槽位调度，单个模型验收后立即释放后继上下文。详见 [索引](modules/indexing.md)与[Java worker](modules/java-worker.md#2-增量与缓存)。
+
+同一 `iopengw` 提交、Java 8、MAIN、41 个 Maven 模块。在 Java Native fixture、四后端矩阵和历史索引回归后，使用空应用目录完成一次全量实验。重新导出的源码根、依赖和 classpath 顺序与上轮一致。
+
+| 单轮指标 | 上轮 | 本轮 |
+|---|---:|---:|
+| 端到端耗时 | 194.11 秒 | 200.53 秒 |
+| 进程树峰值 RSS | 2.613 GiB | 2.730 GiB |
+| Java worker 分析与交付 | 80.33 秒 | 130.19 秒 |
+| SQLite 候选阶段合计 | 30.05 秒 | 45.39 秒 |
+
+本轮安装 9,448 份冻结内容耗时 52.05 秒，候选完成时内容已就绪。Java worker 和 SQLite 候选阶段都变长，总耗时增加 3.3%。首个 javac 子进程在 worker 可见后约 21 秒出现，上轮约 6.7 秒。主机 I/O 和调度等待缺少独立采样，单轮结果无法量化各改动的贡献。Anatomist 既有基线为 94.00 秒、4.134 GiB，计时包含其 Maven 准备。
+
+发布 358,117 条事实。2,861 份 MAIN Java 的覆盖记录、调用点与目标、派生装配关系与上轮一致，报告仍标记 816 份部分语义覆盖。六类复杂查询以及 SQLite 完整性和外键检查均通过。证据位于 `target/index-pipeline-iopengw/`，本地多语言包位于 `target/index-pipeline/package/`。
+
 ## 本仓 dogfood 与 Java 25（2026-11-24）
 
 | 范围 | 本机结果 | `target/codeana-dogfood/` 中的证据 |
@@ -36,7 +74,7 @@
 | 本仓联合索引 | Java 25 Maven reactor、两个 Rust 工作区和 Python 脚本共同发布，回执 179,601 条事实，278 个文件为部分覆盖。 | `java25/maven-self-inputs.json`、`java25/self-index-current.json` |
 | 捕获与存储 | Git 忽略枚举应用目录剪枝。非调用边归属更新改用现有 SQLite 部分索引。 | `baseline/stable-index-first.json`、`baseline/edge-ownership-query-plan.txt` |
 
-macOS 拦截起始包新目录下的执行。随后的基线查询使用仓库原有执行路径，核对了与包内文件相同的摘要。联合索引曾触及 Java 每上下文默认 100,000 条模型记录上限，复验使用[本仓配置](examples/codeana-dogfood.toml)中的 1,000,000 条预算。对应记录为 `baseline/system-policy.log` 与 `java25/self-index-model-limit.json`。Native 构建回执标记为 build-only。
+macOS 拦截起始包新目录下的执行。随后的基线查询使用仓库原有执行路径，核对了与包内文件相同的摘要。联合索引曾触及 Java 每上下文默认 100,000 条模型记录上限，当轮复验将上限调至 1,000,000 条。对应记录为 `baseline/system-policy.log` 与 `java25/self-index-model-limit.json`。Native 构建回执标记为 build-only。
 
 ## CLI 阶段校验与查询文本（2026-11-24）
 
