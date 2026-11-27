@@ -18,6 +18,7 @@ anyhow.workspace = true
 codeana-model = { path = "../model" }
 codeana-contracts = { path = "../contracts" }
 tempfile.workspace = true
+zstd = "0.14.3"
 
 [dev-dependencies]
 codeana-query = { path = "../query" }

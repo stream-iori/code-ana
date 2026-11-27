@@ -13,6 +13,12 @@ mod resources;
 pub use resources::*;
 mod publication;
 pub use publication::PublicationFence;
+mod archive;
+pub use archive::{ArchiveStats, SourceArchive};
+mod external;
+pub use external::{
+    ExternalOrigin, ExternalOriginKind, ExternalTargetEvidence, ExternalTargetKind,
+};
 pub mod source_metrics;
 pub mod source_positions;
 pub use source_positions::SourcePositions;
@@ -52,13 +58,13 @@ pub const VERSION: u32 = 7;
 pub const GRAPH_SCHEMA_VERSION: u32 = 37;
 pub const GRAPH_SEMANTICS_VERSION: u32 = 29;
 pub const WORKER_PROTOCOL_VERSION: u32 = 26;
-pub const JAVA_ANALYSIS_VERSION: u32 = 15;
+pub const JAVA_ANALYSIS_VERSION: u32 = 16;
 pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (8, "compiler-bridge.jar"),
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 11;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 12;
 
 pub fn java_compiler_bridge(release: u32) -> Option<&'static str> {
     JAVA_COMPILER_BRIDGES
@@ -195,10 +201,21 @@ pub struct Fact {
     pub evidence_complete: bool,
     #[serde(default)]
     pub declaration_resolved: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<ExternalTargetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_origin: Option<ExternalOrigin>,
     #[serde(default)]
     pub attributes: FactAttributes,
 }
 impl Fact {
+    pub fn external_target_evidence(&self) -> ExternalTargetEvidence {
+        ExternalTargetEvidence {
+            target_kind: self.target_kind.unwrap_or_default(),
+            target_origin: self.target_origin.clone().unwrap_or_default(),
+        }
+    }
+
     /// Public configuration nodes are entities even though their authoritative
     /// payload is a language facet. Syntax/binding/type helper facets are not.
     pub fn is_public_entity(&self) -> bool {
@@ -862,6 +879,7 @@ pub struct Revision {
     pub project: String,
     pub checkout: String,
     pub manifest: Manifest,
+    pub archive: SourceArchive,
     pub profile: String,
     pub producer: String,
     pub created: u64,

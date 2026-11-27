@@ -306,6 +306,7 @@ public final class JavaTypeFacts {
                     written.sourceFile = sourceFile(unit.path());
                     written.isExternal = true;
                     written.externalTargetFqn = target;
+                    written.externalBinaryOwner = target;
                     written.resolution = GraphConstants.Resolution.CLASSPATH;
                     sites.coordinates(written, unit.path(), node.span());
                     result.edges.add(written);
@@ -395,6 +396,7 @@ public final class JavaTypeFacts {
         else {
             edge.isExternal = true;
             edge.externalTargetFqn = type.binaryName().isEmpty() ? type.name() : type.binaryName();
+            edge.externalBinaryOwner = edge.externalTargetFqn;
             if (externalPolicy.isExternalExcluded(edge.externalTargetFqn)) return;
         }
         if (result.edges.stream()
@@ -519,6 +521,7 @@ public final class JavaTypeFacts {
         else {
             edge.isExternal = true;
             edge.externalTargetFqn = type.binaryName().isEmpty() ? type.name() : type.binaryName();
+            edge.externalBinaryOwner = edge.externalTargetFqn;
             if (relation.equals(GraphConstants.Relation.REFERENCES)
                     && externalPolicy.isExternalExcluded(edge.externalTargetFqn)) return;
             edge.resolution = GraphConstants.Resolution.CLASSPATH;

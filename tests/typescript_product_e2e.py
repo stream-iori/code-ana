@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual native product semantics, history and conservative unit updates."""
+from product_support import active_graph
 import argparse
 import hashlib
 import json
@@ -12,6 +13,26 @@ from backend_test_support import run_cases, select_cases
 
 
 class TypeScriptProduct(TypeScriptHarness):
+    def test_package_declaration_is_bound_without_archiving_its_body(self):
+        package = self.script/'node_modules'/'sample'
+        package.mkdir(parents=True)
+        (package/'package.json').write_text('{"name":"sample","version":"1.0.0","types":"index.d.ts"}')
+        declaration = package/'index.d.ts'
+        declaration.write_text('export declare function fetch(value: number): number;\n')
+        self.a.write_text('import {fetch} from "sample";\nexport function exercise() { return fetch(1); }\nexport function greet(x: number) { return x; }\n')
+        self.b.write_text('')
+        index, result = self.index('--prepare', '--full')
+        digest = hashlib.sha256(declaration.read_bytes()).hexdigest()
+        self.assertGreater(index[0]['source_archive']['omitted_instances'], 0)
+        self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
+        call = self.cli_record('calls', 'exercise', '--revision', result['revision'])
+        self.assertTrue(call['to'].startswith('external:'))
+        self.assertEqual(call['target_kind'], 'function')
+        self.assertEqual(call['target_origin'], dict(kind='js_package', identity='sample', sha256=digest))
+        _, text = self.cli('search-text', 'fetch', '--path', '**/*.d.ts', '--revision', result['revision'])
+        self.assertFalse(text['evidence']['enumeration'])
+        self.assertIn('body_not_archived', text['evidence']['reasons'])
+
     def test_batch_binds_one_of_multiple_real_analysis_worlds(self):
         other = self.project / 'other'
         other.mkdir()
@@ -69,7 +90,7 @@ root="other"
         })
 
         digest = hashlib.sha256(recorded).hexdigest()
-        checkpoints = self.home / 'revisions' / first / 'source-positions.db'
+        checkpoints = active_graph(self.home, first)
         with sqlite3.connect(checkpoints) as db:
             db.execute("UPDATE checkpoints SET body=x'fe' WHERE hash=?", (digest,))
         rows, result = self.cli('source', ids['tail'], '--revision', first)
@@ -77,7 +98,8 @@ root="other"
         self.assertEqual(result['code'], 'COMPUTATION_LIMIT')
         self.assertFalse(result['evidence']['enumeration'])
 
-        blob = self.home / 'blobs' / digest
+        blob = self.home / 'blobs' / (digest+'.zst')
+        self.assertTrue(blob.is_file())
         corrupted = blob.with_suffix('.test-corrupt')
         corrupted.write_bytes(bytes(len(recorded)))
         corrupted.replace(blob)
@@ -100,7 +122,8 @@ root="other"
         revision = self.index('--prepare', '--full')[1]['revision']
         record = self.cli('resolve', 'tail', '--revision', revision)[0][0]
         self.assertIsNone(record['span'])
-        (self.home / 'revisions' / revision / 'source-positions.db').unlink()
+        with sqlite3.connect(active_graph(self.home, revision)) as db:
+            db.execute('DELETE FROM checkpoints')
         rows, result = self.cli('source', record['id'], '--revision', revision)
         self.assertTrue(result['evidence']['enumeration'])
         self.assertEqual(rows[0]['text'], tail)
@@ -141,29 +164,20 @@ root="other"
         comments = self.cli('search-comments','库存','--max-records','1')
         self.assertEqual(len(comments[0]),1)
         self.assertTrue(comments[1]['cursor'])
-        original = canonical_graph(self,first)
-        archived = self.cli('snapshot','before','--kind','analysis')[1]['revision']
         retained = self.cli('overview')[1]['revision']
         self.a.write_text('/** 更新库存文档 */\nexport function greet(value: number) { return value + 2; }\n')
         self.index(code=1)
         self.assertEqual(self.cli('overview')[1]['revision'],retained)
         changed = self.index('--prepare')[1]['revision']
         self.assertEqual(next(d for d in self.cli('search-code','greet')[0] if d['name']=='greet' and d['source']=='nested/a.ts')['id'],target['id'])
-        self.cli('snapshot','after','--kind','analysis')
-        self.assertTrue(self.cli('diff','--base','before','--target','after')[0])
         remaining = self.cli('search-comments','--cursor',comments[1]['cursor'],'--max-records','100')[0]
         self.assertTrue(remaining)
-        self.assertEqual(canonical_graph(self,archived),original)
         self.assert_reclaimed(first)
-        self.a.unlink()
-        self.assertTrue(self.cli('source',target['id'],'--revision','snapshot:before')[0])
-        self.assertTrue(self.cli('search-comments','库存文档','--revision','snapshot:before')[0])
         self.assertNotEqual(changed,first)
 
     def test_reprepare_and_ordinary_input_reuse_equal_full_and_delete_to_zero(self):
         first = self.index('--prepare','--full')[1]['revision']
         expected = canonical_graph(self,first)
-        self.cli('snapshot','before','--kind','analysis')
         repeated = self.index('--prepare')[1]
         self.assertEqual(canonical_graph(self,repeated['revision']),expected)
         unit = self.catalog()['units'][0]
@@ -182,7 +196,6 @@ root="other"
         empty = self.index()[1]['revision']
         self.assertFalse(self.cli('search-code','greet')[0])
         self.assertFalse(self.cli('search-comments','库存')[0])
-        self.assertTrue(self.cli('search-code','greet','--revision','snapshot:before')[0])
         self.assertTrue(all(not u['sources'] for u in self.ownership(empty)['units']))
 
     def test_strict_failure_retains_head(self):

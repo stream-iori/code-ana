@@ -111,6 +111,11 @@ pub struct FrozenUnitView {
     pub observations: ObservationSet,
     pub(super) context: ResolvedContext,
 }
+impl FrozenUnitView {
+    pub fn java_inputs(&self) -> Option<&crate::java_inputs::JavaInputs> {
+        self.context.java_inputs()
+    }
+}
 impl Capture {
     pub fn backend_capture(&self, backend: AnalysisBackend) -> Result<Self> {
         if matches!(self.scope, CaptureScope::Unit(_)) {
@@ -149,7 +154,6 @@ impl Capture {
         );
         Ok(Self {
             automatically_prepared: self.automatically_prepared,
-            source_tree: self.source_tree.clone(),
             index_source: self.index_source.clone(),
             scope: CaptureScope::Unit(unit.clone()),
             root: self.root.clone(),
@@ -158,6 +162,7 @@ impl Capture {
             target: self.target.clone(),
             effective: Effective::from_context(context),
             manifest: view.manifest.clone(),
+            archive: Default::default(),
             blobs: view.blobs.clone(),
             observations: view.observations.clone(),
             unit_views: BTreeMap::new(),
@@ -448,7 +453,7 @@ pub(super) fn capture_units(
             }
         }
         for source in local.files() {
-            manifest.merge_view(source)?;
+            manifest.merge_view(source, !local.archive.contains(source))?;
         }
         manifests.insert(id, local.finish());
         policy.reader.borrow_mut().leave_unit();

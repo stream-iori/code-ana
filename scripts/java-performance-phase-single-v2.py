@@ -13,6 +13,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT / 'scripts'))
+from active_graph import active_graph
 from cli_response import decode_response
 sys.path.insert(0, str(ROOT / 'tests'))
 from acceptance_support import sha256
@@ -93,7 +94,7 @@ def main():
         if execution.returncode or len(terminal) != 1 or terminal[0].get('publication') != 'published' or not records:
             raise ValueError('PERFORMANCE_INDEX_NOT_PUBLISHED')
         row.update(revision=terminal[0]['revision'], terminal=terminal[0], records=records)
-        database = args.home / 'revisions' / row['revision'] / 'facts.db'
+        database = active_graph(args.home, row['revision'])
         start = time.monotonic()
         if expected.get('graph_encoding') != 'anatomist-logical-rows':
             raise ValueError('TYPED_LOGICAL_GRAPH_BASELINE_REQUIRED')

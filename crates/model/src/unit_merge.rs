@@ -438,6 +438,7 @@ mod tests {
             }
         }
         Revision {
+            archive: Default::default(),
             id: "revision".into(),
             target: "target".into(),
             project: "project".into(),

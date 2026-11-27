@@ -464,6 +464,44 @@ fn default_origins(
 }
 
 #[cfg(test)]
+mod storage_tests {
+    use super::*;
+
+    #[test]
+    fn blob_compression_is_a_strict_user_setting() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let path = home.path().join("config.toml");
+        let user = "schema_version=1\nkind='user'\n";
+        assert_eq!(
+            load_user(home.path())?.storage.blob_compression,
+            BlobCompression::Auto
+        );
+        for (settings, expected) in [
+            ("", BlobCompression::Auto),
+            ("[storage]\n", BlobCompression::Auto),
+            ("[storage]\nblob_compression='auto'", BlobCompression::Auto),
+            ("[storage]\nblob_compression='off'", BlobCompression::Off),
+        ] {
+            std::fs::write(&path, format!("{user}{settings}"))?;
+            assert_eq!(load_user(home.path())?.storage.blob_compression, expected);
+        }
+        for setting in [
+            "blob_compression='on'",
+            "blob_compression=false",
+            "compression='off'",
+        ] {
+            std::fs::write(&path, format!("{user}[storage]\n{setting}"))?;
+            assert!(load_user(home.path()).is_err(), "{setting}");
+        }
+        assert!(
+            parse_project("schema_version=1\nkind='project'\n[storage]\nblob_compression='off'")
+                .is_err()
+        );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
 mod refresh_tests {
     use super::*;
 

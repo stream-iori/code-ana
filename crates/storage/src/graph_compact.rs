@@ -21,16 +21,17 @@ fn intern_metadata(db: &Connection, digest: &[u8], value: &str) -> Result<i64> {
 
 pub fn seal(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
     check()?;
-    // Restore shared values before counting both inherited and newly inserted
-    // observations. This also unshares values whose last duplicate was deleted.
-    for table in ["graph_nodes", "graph_edges", "graph_call_sites"] {
-        db.execute_batch(&format!("UPDATE {table} SET metadata=(SELECT value FROM metadata_values m WHERE m.value_pk={table}.metadata_pk),metadata_pk=NULL WHERE metadata_pk IS NOT NULL;"))?;
-    }
+    // Count both inline and already interned text without rewriting inherited rows.
     db.execute_batch("CREATE TEMP TABLE compact_metadata_wanted(value TEXT PRIMARY KEY,value_pk INTEGER);
-      INSERT INTO compact_metadata_wanted(value) SELECT value FROM (
-        SELECT metadata value FROM graph_nodes UNION ALL SELECT metadata FROM graph_edges
-        UNION ALL SELECT metadata FROM graph_call_sites)
-      WHERE value IS NOT NULL AND length(cast(value AS BLOB))>=256 GROUP BY value HAVING count(*)>=2;")?;
+      INSERT INTO compact_metadata_wanted(value)
+      SELECT value FROM (
+        SELECT metadata AS value FROM graph_nodes WHERE metadata IS NOT NULL
+        UNION ALL SELECT metadata FROM graph_edges WHERE metadata IS NOT NULL
+        UNION ALL SELECT metadata FROM graph_call_sites WHERE metadata IS NOT NULL
+        UNION ALL SELECT m.value FROM metadata_values m JOIN graph_nodes n ON n.metadata_pk=m.value_pk
+        UNION ALL SELECT m.value FROM metadata_values m JOIN graph_edges e ON e.metadata_pk=m.value_pk
+        UNION ALL SELECT m.value FROM metadata_values m JOIN graph_call_sites c ON c.metadata_pk=m.value_pk
+      ) WHERE length(cast(value AS BLOB))>=256 GROUP BY value HAVING count(*)>=2;")?;
     let mut cursor = 0i64;
     loop {
         check()?;
@@ -49,19 +50,26 @@ pub fn seal(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
     }
     for table in ["graph_nodes", "graph_edges", "graph_call_sites"] {
         check()?;
-        db.execute_batch(&format!("UPDATE {table} SET metadata_pk=(SELECT value_pk FROM compact_metadata_wanted w WHERE w.value={table}.metadata),metadata=NULL WHERE metadata IN(SELECT value FROM compact_metadata_wanted);"))?;
+        db.execute_batch(&format!(
+            "UPDATE {table} SET metadata=(SELECT value FROM metadata_values m WHERE m.value_pk={table}.metadata_pk),metadata_pk=NULL
+               WHERE metadata_pk IS NOT NULL AND metadata_pk NOT IN(SELECT value_pk FROM compact_metadata_wanted);
+             UPDATE {table} SET metadata_pk=(SELECT value_pk FROM compact_metadata_wanted w WHERE w.value={table}.metadata),metadata=NULL
+               WHERE metadata IN(SELECT value FROM compact_metadata_wanted);"
+        ))?;
     }
     db.execute_batch("DROP TABLE compact_metadata_wanted;
       DELETE FROM annotation_meta_relations WHERE id NOT IN(SELECT relation_id FROM annotation_meta_owners);
       DELETE FROM annotation_meta_sources WHERE id NOT IN(SELECT source_id FROM annotation_meta_owners);
-      UPDATE annotation_meta_relations SET resolution_status=(SELECT min(resolution_status) FROM annotation_meta_owners WHERE relation_id=annotation_meta_relations.id);
+      UPDATE annotation_meta_relations SET resolution_status=(SELECT min(resolution_status) FROM annotation_meta_owners WHERE relation_id=annotation_meta_relations.id) WHERE resolution_status IS NOT (SELECT min(resolution_status) FROM annotation_meta_owners WHERE relation_id=annotation_meta_relations.id);
       DELETE FROM metadata_values WHERE value_pk NOT IN(
         SELECT metadata_pk FROM graph_nodes WHERE metadata_pk IS NOT NULL UNION
         SELECT metadata_pk FROM graph_edges WHERE metadata_pk IS NOT NULL UNION
         SELECT metadata_pk FROM graph_call_sites WHERE metadata_pk IS NOT NULL);
       DELETE FROM external_targets WHERE external_pk NOT IN(
         SELECT external_pk FROM graph_edges WHERE external_pk IS NOT NULL UNION
-        SELECT external_pk FROM graph_call_site_targets WHERE external_pk IS NOT NULL);")?;
+        SELECT external_pk FROM graph_call_site_targets WHERE external_pk IS NOT NULL);
+      DELETE FROM external_evidence_values WHERE evidence_pk NOT IN(
+        SELECT evidence_pk FROM external_targets WHERE evidence_pk IS NOT NULL);")?;
     db.execute_batch("DELETE FROM rust_strings WHERE string_pk NOT IN(SELECT world FROM graph_rust_source_states UNION SELECT world FROM graph_rust_analysis_dependencies UNION SELECT target_world FROM graph_rust_analysis_dependencies UNION SELECT target_key FROM graph_rust_analysis_dependencies)")?;
     let mut references = Vec::new();
     for table in [

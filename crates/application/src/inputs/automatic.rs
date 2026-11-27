@@ -1,21 +1,5 @@
-//! Task-private input preparation for historical and periodic indexing.
+//! Task-private input preparation for periodic indexing.
 use super::*;
-
-pub(crate) fn capture_history(
-    root: &Path,
-    home: &Path,
-    request: &codeana_model::Request,
-    cancel: &tokio_util::sync::CancellationToken,
-    deadline: std::time::Instant,
-) -> Result<codeana_config::Capture> {
-    if request.name == "analysis"
-        && let Some(capture) = capture_static(root, home, request, cancel, deadline, true)?
-    {
-        return Ok(capture);
-    }
-    codeana_config::capture_index(root, request, home, None, cancellation(cancel, deadline))
-        .map_err(preparation_error)
-}
 
 pub(crate) fn capture_static(
     root: &Path,
@@ -23,7 +7,6 @@ pub(crate) fn capture_static(
     request: &codeana_model::Request,
     cancel: &tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
-    historical: bool,
 ) -> Result<Option<codeana_config::Capture>> {
     let config_path = checked_path(root, ".code-ana/config.toml")?;
     let config_sha256 = hash_file(&config_path)?;
@@ -38,30 +21,6 @@ pub(crate) fn capture_static(
         .any(|entry| entry.language == "python" || typescript::is_script(&entry.language))
     {
         return Ok(None);
-    }
-
-    if historical {
-        // A checkout-dependent package directory cannot prove the contents of
-        // an older commit. Static preparation may use its own Git-tree roots.
-        let dependency_roots = preparation
-            .entries
-            .iter()
-            .filter(|entry| entry.language == "python")
-            .flat_map(|entry| &entry.python.dependency_roots)
-            .chain(
-                [&config.languages.javascript, &config.languages.typescript]
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|script| &script.discovery.dependency_roots),
-            );
-        for dependency in dependency_roots {
-            if Path::new(dependency).is_absolute() || !root.join(dependency).is_dir() {
-                bail!(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::BuildInputRequired,
-                    format!("historical dependency root {dependency} requires frozen inputs")
-                ));
-            }
-        }
     }
 
     let temp = tempfile::tempdir()?;

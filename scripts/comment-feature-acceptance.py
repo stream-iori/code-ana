@@ -17,6 +17,7 @@ import time
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT / 'scripts'))
+from active_graph import active_graph
 from cli_response import decode_response
 from sdk_manifest import JAVA_COMPILER_BRIDGES
 SPEC = ROOT/'fixtures/comment-indexing/acceptance.json'
@@ -95,7 +96,7 @@ def run(args):
     output.mkdir(exist_ok=False)
     home=output/'home'
     home.mkdir(mode=0o700)
-    # A new home contains only explicit policy; caches, revisions and catalog do not exist.
+    # A new home contains only explicit policy; caches, worktree graphs and catalog do not exist.
     (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n'
         ''
         '[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(fixture['jdk'])+'\n')
@@ -125,7 +126,7 @@ def run(args):
             _,terminal=cli('index',['index','--full','--strict','--deadline-seconds','600'])
             if args.mode=='measurement':receipt['index_seconds']=time.monotonic()-started
             receipt['revision']=terminal['revision']
-            db_path=home/'revisions'/terminal['revision']/'facts.db'
+            db_path=active_graph(home, terminal['revision'])
             with contextlib.closing(sqlite3.connect('file:'+str(db_path)+'?mode=ro',uri=True)) as db:
                 counts={table:db.execute('SELECT count(*) FROM '+table).fetchone()[0] for table in ('comments','comment_links','nodes','edges')}
                 if counts['comments']!=fixture['spec']['expected_comments']:

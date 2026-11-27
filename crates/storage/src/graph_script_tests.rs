@@ -60,7 +60,7 @@ fn script_vocabulary_round_trips_through_compact_views_without_widening_java() -
     );
     assert_eq!(
         db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
-        18
+        graph_store::SCHEMA_VERSION
     );
     assert_eq!(
         db.query_row(

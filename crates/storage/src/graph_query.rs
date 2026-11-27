@@ -1,5 +1,6 @@
 //! Query the Anatomist tables directly. Display entities are assembled only on reads.
 use super::*;
+use codeana_model::ExternalTargetEvidence;
 use rusqlite::{Row, types::ValueRef};
 use serde_json::{Value as JsonValue, json};
 use sha2::Digest;
@@ -94,7 +95,7 @@ fn projections(filter: &FactFilter) -> Vec<Projection> {
             kind: FactKind::ExternalSymbol,
             world: "''",
             producer: "x.external_target_provider_id",
-            from: "(SELECT external_target_fqn,external_target_language,external_target_provider_id FROM edges WHERE is_external=1 UNION SELECT external_target_fqn,external_target_language,external_target_provider_id FROM call_site_targets WHERE external_target_fqn IS NOT NULL) x",
+            from: "(SELECT DISTINCT external_target_fqn,external_target_language,external_target_provider_id FROM external_targets t WHERE EXISTS(SELECT 1 FROM external_target_uses u WHERE u.external_pk=t.external_pk)) x",
             id: "'external:'||x.external_target_fqn",
             parent: "''",
             target: "''",
@@ -199,6 +200,28 @@ fn projections(filter: &FactFilter) -> Vec<Projection> {
     output
 }
 
+fn external_scope(filter: &FactFilter, values: &mut Vec<String>) -> String {
+    let mut predicate = String::new();
+    for (column, value) in [
+        ("world", &filter.world),
+        ("module", &filter.module),
+        ("scope", &filter.scope),
+    ] {
+        if let Some(value) = value {
+            predicate.push_str(&format!(" AND u.{column}=?"));
+            values.push(value.clone());
+        }
+    }
+    predicate
+}
+
+fn decode_external(value: Option<String>) -> Result<ExternalTargetEvidence> {
+    match value.as_deref() {
+        Some(value) => Ok(serde_json::from_str(value)?),
+        None => Ok(ExternalTargetEvidence::default()),
+    }
+}
+
 /// Immutable revision metadata; no extra graph table or index is introduced.
 pub(crate) fn overview_counts(db: &Connection) -> Result<BTreeMap<String, u64>> {
     let mut counts = BTreeMap::new();
@@ -286,14 +309,16 @@ impl ReadContext {
     ) -> Result<(String, Vec<String>)> {
         let mut sql = "1=1".to_owned();
         let mut values = Vec::new();
-        for (column, value) in [
+        let mut selectors = vec![
             (p.parent, &f.parent),
             (p.target, &f.target),
             (p.source, &f.source),
-            (p.module, &f.module),
-            (p.scope, &f.scope),
             (p.name, &f.name),
-        ] {
+        ];
+        if p.kind != FactKind::ExternalSymbol {
+            selectors.extend([(p.module, &f.module), (p.scope, &f.scope)]);
+        }
+        for (column, value) in selectors {
             if let Some(v) = value {
                 sql.push_str(&format!(" AND {column}=?"));
                 self.charge(1, v.len() as u64)?;
@@ -329,7 +354,9 @@ impl ReadContext {
                 values.extend(ids.clone());
             }
         }
-        if let Some(world) = &f.world {
+        if let Some(world) = &f.world
+            && p.kind != FactKind::ExternalSymbol
+        {
             sql.push_str(&format!(" AND ({}='' OR {}=?)", p.world, p.world));
             values.push(world.clone());
             self.charge(self.revision.manifest.files.len() as u64, 0)?;
@@ -425,6 +452,15 @@ impl ReadContext {
                 values.push(expression);
             }
         } else if p.kind == FactKind::ExternalSymbol {
+            let scope = external_scope(f, &mut values);
+            if !scope.is_empty() {
+                sql.push_str(&format!(
+                    " AND EXISTS(SELECT 1 FROM external_target_uses u
+                    JOIN external_targets et USING(external_pk)
+                    WHERE et.external_target_fqn=x.external_target_fqn
+                      AND et.external_target_provider_id IS x.external_target_provider_id{scope})"
+                ));
+            }
             if let Some(signature) = &f.signature {
                 sql.push_str(" AND x.external_target_fqn=?");
                 values.push(signature.clone());
@@ -454,7 +490,33 @@ impl ReadContext {
         }
         Ok((sql, values))
     }
-    fn display(&self, p: &Projection, row: &Row<'_>) -> Result<Fact> {
+    fn external_evidence(
+        &self,
+        id: &str,
+        provider: &str,
+        filter: &FactFilter,
+    ) -> Result<ExternalTargetEvidence> {
+        let mut values = vec![id.to_owned(), provider.to_owned()];
+        let scope = external_scope(filter, &mut values);
+        let sql = format!(
+            "SELECT DISTINCT ev.value FROM external_target_uses u
+            JOIN external_targets x USING(external_pk)
+            LEFT JOIN external_evidence_values ev USING(evidence_pk)
+            WHERE x.external_target_fqn=? AND coalesce(x.external_target_provider_id,'')=?{scope}"
+        );
+        let mut stmt = self.connection.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+        let mut distinct = Vec::new();
+        while let Some(row) = rows.next()? {
+            self.charge_row(row)?;
+            if let Some(value) = row.get(0)? {
+                distinct.push(decode_external(Some(value))?);
+            }
+        }
+        Ok(ExternalTargetEvidence::consensus(&distinct))
+    }
+
+    fn display(&self, p: &Projection, row: &Row<'_>, filter: &FactFilter) -> Result<Fact> {
         let id = text(row, "display_id")?;
         let source = text(row, "display_source")?;
         let module = text(row, "display_module")?;
@@ -467,6 +529,7 @@ impl ReadContext {
         let mut relation_name = text(row, "display_relation")?;
         let mut complete = true;
         let mut resolved = false;
+        let mut external = None;
         match p.kind {
             FactKind::Declaration => {
                 signature = text(row, "symbol_id")?;
@@ -502,14 +565,11 @@ impl ReadContext {
             FactKind::ExternalSymbol => {
                 signature = text(row, "external_target_fqn")?;
                 attrs.insert("availability".into(), json!("external"));
-                attrs.insert(
-                    "element_kind".into(),
-                    json!(if signature.contains('#') {
-                        "METHOD"
-                    } else {
-                        "CLASS"
-                    }),
-                );
+                external = Some(self.external_evidence(
+                    &signature,
+                    &text(row, "display_producer")?,
+                    filter,
+                )?);
                 status = "external".into();
                 complete = false;
             }
@@ -572,6 +632,12 @@ impl ReadContext {
             }
             _ => {}
         }
+        if matches!(p.kind, FactKind::Relation | FactKind::CallTarget)
+            && !text(row, "external_target_fqn")?.is_empty()
+        {
+            external = Some(decode_external(row.get("external_evidence")?)?);
+        }
+        attrs.remove("external_evidence");
         let prefix = if p.kind == FactKind::Declaration {
             "declaration_"
         } else {
@@ -620,6 +686,8 @@ impl ReadContext {
             .into(),
             evidence_complete: complete,
             declaration_resolved: resolved,
+            target_kind: external.as_ref().map(|e| e.target_kind),
+            target_origin: external.map(|e| e.target_origin),
             attributes: FactAttributes::from_wire_map(attrs)?,
         })
     }
@@ -752,7 +820,7 @@ impl ReadContext {
                     }
                     return Err(e);
                 }
-                result.push(self.display(&p, row)?);
+                result.push(self.display(&p, row, f)?);
             }
             drop(rows);
             if let Some(steps) = steps.as_deref_mut() {
@@ -1446,7 +1514,7 @@ impl DependencyReader for ReadContext {
             values.push(serde_json::to_string(targets)?);values.push(limit.to_string());
             let sql=format!("SELECT c.*,{} AS display_id,{} AS display_parent,{} AS display_target,{} AS display_source,{} AS display_module,{} AS display_scope,{} AS display_name,{} AS display_relation,{} AS display_world,{} AS display_producer FROM {} WHERE {predicate} AND c.resolution_status='unresolved' AND c.syntax_target IN(SELECT value FROM json_each(?)) ORDER BY {} LIMIT ?",p.id,p.parent,p.target,p.source,p.module,p.scope,p.name,p.relation,p.world,p.producer,p.from,p.id);
             let mut statement=self.connection.prepare(&sql)?;let mut rows=statement.query(rusqlite::params_from_iter(values))?;let mut output=Vec::new();
-            while let Some(row)=rows.next()?{ self.charge_row(row)?;output.push(self.display(&p,row)?);}Ok(output)
+            while let Some(row)=rows.next()?{ self.charge_row(row)?;output.push(self.display(&p,row,filter)?);}Ok(output)
         })().map_err(codeana_contracts::read_error)
     }
 }

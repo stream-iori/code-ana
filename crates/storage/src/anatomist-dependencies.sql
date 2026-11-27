@@ -1,5 +1,5 @@
 -- Regenerable indexes retain the observation's host-assigned unit.
-INSERT OR IGNORE INTO graph_file_dependencies(unit_pk,host_derived,source_provider_id,source_file,depends_on_provider_id,depends_on_file,world,target_world)
+INSERT OR IGNORE INTO wanted_file_dependencies
 SELECT unit_pk,1,source_provider_id,(SELECT file_pk FROM source_files WHERE path=source_file),depends_on_provider_id,
  (SELECT file_pk FROM source_files WHERE path=depends_on_file),world,target_world FROM (
  SELECT g.unit_pk,sn.provider_id AS source_provider_id,sn.source_file,tn.provider_id AS depends_on_provider_id,tn.source_file AS depends_on_file,sn.world,tn.world AS target_world

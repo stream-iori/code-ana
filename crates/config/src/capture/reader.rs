@@ -845,7 +845,6 @@ mod tests {
             text_include: glob(&c.search.text.include)?,
             text_search: false,
             files_only: false,
-            historical: false,
             started: std::time::Instant::now(),
             deadline: std::time::Duration::from_secs(10),
         };

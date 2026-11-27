@@ -114,14 +114,22 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
             .iter()
             .any(|n| n.id == "library")
     );
+    let expected = canonical(&reader.connection)?;
+    assert_eq!(
+        reader
+            .connection
+            .query_row("SELECT count(*) FROM nodes WHERE id='library'", [], |r| r
+                .get::<_, i64>(
+                0
+            ))?,
+        1
+    );
+    drop(reader);
     let reused = store.publish_staged(
         store.stage_reused_graph_with_context(revision.clone(), &first.id, || Ok(()), None)?,
         "unit-nodes-reused",
     )?;
-    assert_eq!(
-        canonical(&reader.connection)?,
-        canonical(&store.read(&reused.id)?.connection)?
-    );
+    assert_eq!(expected, canonical(&store.read(&reused.id)?.connection)?);
     let mut conflicting = rows(true);
     let mut library = node("library", "");
     library.cells[21].value = Some(cell::Value::Text(r#"{"different":true}"#.into()));
@@ -171,7 +179,8 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
         )?,
         "unit-nodes-delta",
     )?;
-    let db = &store.read(&delta.id)?.connection;
+    let delta_reader = store.read(&delta.id)?;
+    let db = &delta_reader.connection;
     assert_eq!(
         db.query_row("SELECT count(*) FROM nodes WHERE id='library'", [], |r| r
             .get::<_, i64>(
@@ -194,6 +203,8 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
     header.mode = AnalysisMode::Full;
     header.baseline = delta.id.clone();
     header.replacements.clear();
+    let expected = canonical(db)?;
+    drop(delta_reader);
     let full = store.publish_staged(
         store.stage_owned_graph_records_with_context(
             revision,
@@ -205,19 +216,7 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
         )?,
         "unit-nodes-full-again",
     )?;
-    assert_eq!(
-        canonical(db)?,
-        canonical(&store.read(&full.id)?.connection)?
-    );
-    assert_eq!(
-        reader
-            .connection
-            .query_row("SELECT count(*) FROM nodes WHERE id='library'", [], |r| r
-                .get::<_, i64>(
-                0
-            ))?,
-        1
-    );
+    assert_eq!(expected, canonical(&store.read(&full.id)?.connection)?);
     Ok(())
 }
 #[test]
@@ -350,6 +349,7 @@ fn unit_metadata_survives_real_candidates_delta_reuse_and_matches_full() -> Resu
     );
     header.mode = AnalysisMode::Delta;
     header.baseline = first.id.clone();
+    drop(first_reader);
     let delta = store.publish_staged(
         store.stage_owned_graph_records_with_context(
             revision.clone(),
@@ -369,12 +369,13 @@ fn unit_metadata_survives_real_candidates_delta_reuse_and_matches_full() -> Resu
         )?,
         0
     );
+    let expected = canonical(&store.read(&delta.id)?.connection)?;
     let reused = store.publish_staged(
         store.stage_reused_graph_with_context(revision.clone(), &delta.id, || Ok(()), None)?,
         "unit-metadata-reuse",
     )?;
     let before = canonical(&store.read(&reused.id)?.connection)?;
-    assert_eq!(before, canonical(&store.read(&delta.id)?.connection)?);
+    assert_eq!(before, expected);
     header.mode = AnalysisMode::Full;
     header.baseline = reused.id.clone();
     let full = store.publish_staged(
@@ -389,14 +390,6 @@ fn unit_metadata_survives_real_candidates_delta_reuse_and_matches_full() -> Resu
         "unit-metadata-full-again",
     )?;
     assert_eq!(before, canonical(&store.read(&full.id)?.connection)?);
-    assert_eq!(
-        store.read(&first.id)?.connection.query_row(
-            "SELECT count(*) FROM index_diagnostics",
-            [],
-            |r| r.get::<_, i64>(0)
-        )?,
-        2
-    );
     Ok(())
 }
 #[test]
@@ -564,12 +557,6 @@ fn rust_state_and_lookup_dependencies_are_replaced_by_world_even_without_nodes()
     }];
     let candidate =
         store.stage_graph_records(revision, &header, std::iter::empty(), &first.id, || Ok(()))?;
-    let second = store.publish_staged(candidate, "delete-rust-main")?;
-    let states = store.read(&second.id)?.rust_baseline_summary()?.rust_states;
-    assert_eq!(states.len(), 1);
-    assert_eq!(states[0].world, "test");
-    assert_eq!(states[0].dependencies.len(), 1);
-    assert_eq!(states[0].dependencies[0].world, "dependency");
     assert_eq!(
         store
             .read(&first.id)?
@@ -578,6 +565,12 @@ fn rust_state_and_lookup_dependencies_are_replaced_by_world_even_without_nodes()
             .len(),
         2
     );
+    let second = store.publish_staged(candidate, "delete-rust-main")?;
+    let states = store.read(&second.id)?.rust_baseline_summary()?.rust_states;
+    assert_eq!(states.len(), 1);
+    assert_eq!(states[0].world, "test");
+    assert_eq!(states[0].dependencies.len(), 1);
+    assert_eq!(states[0].dependencies[0].world, "dependency");
     Ok(())
 }
 
@@ -708,6 +701,7 @@ fn reverse_dependencies_bind_both_worlds_and_one_world_deletion_keeps_the_other(
     }];
     let candidate =
         store.stage_graph_records(revision, &header, std::iter::empty(), &first.id, || Ok(()))?;
+    drop(before);
     let next = store.publish_staged(candidate, "delete-main-reference")?;
     let after = store.read(&next.id)?;
     assert!(
@@ -721,17 +715,11 @@ fn reverse_dependencies_bind_both_worlds_and_one_world_deletion_keeps_the_other(
             .len(),
         1
     );
-    assert_eq!(
-        before
-            .reverse_file_dependencies(&targets("main"), None, "", 10)?
-            .len(),
-        1
-    );
     Ok(())
 }
 
 #[test]
-fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revision() -> Result<()> {
+fn deleting_one_world_at_a_shared_path_keeps_the_other_world() -> Result<()> {
     let directory = tempfile::tempdir()?;
     let store = Store::open(directory.path())?;
     let (mut revision, mut header, mut rows) = captured(&store);
@@ -903,6 +891,14 @@ fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revisio
         &first.id,
         || Ok(()),
     )?;
+    assert_eq!(
+        store.read(&first.id)?.connection.query_row(
+            "SELECT count(*) FROM call_sites",
+            [],
+            |r| r.get::<_, i64>(0)
+        )?,
+        4
+    );
     let second = store.publish_staged(candidate, "delete-main")?;
     let reader = store.read(&second.id)?;
     let nodes = reader
@@ -929,14 +925,6 @@ fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revisio
             "{table}"
         );
     }
-    assert_eq!(
-        store.read(&first.id)?.connection.query_row(
-            "SELECT count(*) FROM call_sites",
-            [],
-            |r| r.get::<_, i64>(0)
-        )?,
-        4
-    );
     let expected = canonical(&reader.connection)?;
     header.mode = AnalysisMode::Full;
     header.baseline.clear();
@@ -948,15 +936,9 @@ fn deleting_one_world_at_a_shared_path_keeps_the_other_world_and_the_old_revisio
         &second.id,
         || Ok(()),
     )?;
+    drop(reader);
     let full = store.publish_staged(full_candidate, "full-test-world")?;
     assert_eq!(expected, canonical(&store.read(&full.id)?.connection)?);
-    assert_eq!(
-        store
-            .read(&first.id)?
-            .connection
-            .query_row("SELECT count(*) FROM nodes", [], |r| r.get::<_, i64>(0))?,
-        2
-    );
     Ok(())
 }
 
@@ -1040,6 +1022,7 @@ fn declarations_with_the_same_symbol_and_scope_keep_each_worlds_metadata() -> Re
     }];
     let candidate =
         store.stage_graph_records(revision, &header, std::iter::empty(), &first.id, || Ok(()))?;
+    drop(reader);
     let second = store.publish_staged(candidate, "delete-main-type")?;
     let reader = store.read(&second.id)?;
     assert_eq!(
@@ -1127,6 +1110,7 @@ fn colliding_worlds_cannot_overwrite_nodes_or_publish_ambiguous_public_ids() -> 
                 &first.id,
                 || Ok(()),
             )
+            .and_then(|candidate| store.publish_staged(candidate, "invalid-identity"))
             .err()
             .context(format!("identity collision accepted: {fault}"))?;
         assert_eq!(
@@ -1323,11 +1307,9 @@ fn reuse_ledger_ignores_only_integrity_generation_and_config_presentation_bytes(
     changed.unit_ownership.as_mut().unwrap().units[0].inputs = changed.manifest.files.clone();
     let candidate =
         store.stage_reused_graph_with_context(changed.clone(), &first.id, || Ok(()), None)?;
+    let expected = canonical(&store.read(&first.id)?.connection)?;
     let reused = store.publish_staged(candidate, "new-integrity-generation")?;
-    assert_eq!(
-        canonical(&store.read(&first.id)?.connection)?,
-        canonical(&store.read(&reused.id)?.connection)?
-    );
+    assert_eq!(expected, canonical(&store.read(&reused.id)?.connection)?);
     for field in [
         "binding-bytes",
         "binding-role",

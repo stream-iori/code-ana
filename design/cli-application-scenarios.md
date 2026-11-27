@@ -199,4 +199,4 @@ C01–C31 保留为可复用能力和操作覆盖项，不再称为 31 个产品
 | 实现差距 | 当前 stop 为 cancel_all；若用户要停止服务，现行为不足，不能只改输出名称冒充完成 |
 | 待验收 | 逐变体的 text/help、异常和任务链；实际 agent 调用/token/重试/误判效果 |
 
-代码依据：[CLI](../crates/cli/src/main.rs)、[查询](../crates/query/src/lib.rs)、[索引](../crates/application/src/indexing.rs)、[历史](../crates/application/src/history.rs)、[任务](../crates/application/src/task_runner.rs)、[提交边界](../crates/model/src/publication.rs)、[维护](../crates/storage/src/maintenance.rs)、[报告](../crates/application/src/reports.rs)。[输出设计](cli-output-design.md) 与 [实施计划](../todo/cli-implementation-plan.md) 消费本文件定义，不维护第二套产品场景。
+代码依据：[CLI](../crates/cli/src/main.rs)、[查询](../crates/query/src/lib.rs)、[索引](../crates/application/src/indexing.rs)、[Git 版本重建](../docs/modules/versioning.md)、[任务](../crates/application/src/task_runner.rs)、[提交边界](../crates/model/src/publication.rs)、[维护](../crates/storage/src/maintenance.rs)、[报告](../crates/application/src/reports.rs)。[输出设计](cli-output-design.md) 与 [实施计划](../todo/cli-implementation-plan.md) 消费本文件定义，不维护第二套产品场景。

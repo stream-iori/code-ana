@@ -52,8 +52,8 @@ pub trait TaskRepository: Send + Sync {
         records: &[Event],
         event: &Event,
     ) -> Result<()>;
-    fn committed(&self, id: &TaskId) -> Result<Option<RevisionId>>;
-    fn unfinished(&self) -> Result<Vec<(TaskId, Option<RevisionId>)>>;
+    fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>>;
+    fn unfinished(&self) -> Result<Vec<(TaskId, Option<IndexCommit>)>>;
     fn get(&self, id: &TaskId) -> Result<TaskSnapshot>;
     fn events(&self, id: &TaskId, after: u64) -> Result<Vec<(u64, Event)>>;
 }
@@ -70,14 +70,13 @@ pub trait RustBaselineReader: SourceContext {
 }
 pub struct IndexPublication {
     pub source: IndexSource,
-    pub snapshot: Option<crate::history::Snapshot>,
+    pub strict: bool,
 }
 
 pub trait IndexRepository: Clone + Send + Sync + 'static {
     type Candidate: Send + 'static;
     type InstalledBlobs: Send + 'static;
     type Baseline: IndexBaselineReader;
-    type BaselineLease: Send;
     fn home(&self) -> &Path;
     fn head(&self, target: &IndexTarget) -> Result<RevisionId>;
     fn write_baseline(&self, path: &Path, bytes: &[u8]) -> Result<()>;
@@ -87,12 +86,7 @@ pub trait IndexRepository: Clone + Send + Sync + 'static {
         request: BaselineRequest<'_>,
         read: impl FnOnce(&Self::Baseline) -> Result<T>,
     ) -> Result<T>;
-    fn pin_baseline(
-        &self,
-        id: &str,
-        budget: Option<&AnalysisContext>,
-    ) -> Result<(Revision, Self::BaselineLease)>;
-    fn summary(candidate: &Self::Candidate) -> &IndexSummary;
+    fn baseline_metadata(&self, id: &str) -> Result<Revision>;
     fn stage(
         &self,
         request: StageRequest<'_>,
@@ -111,7 +105,7 @@ pub trait IndexRepository: Clone + Send + Sync + 'static {
         publication: IndexPublication,
         cancel: &CancellationToken,
         fence: &PublicationFence,
-    ) -> Result<Revision>;
+    ) -> Result<IndexPublicationOutcome>;
 }
 pub struct BaselineRequest<'a> {
     pub id: &'a str,
@@ -182,15 +176,8 @@ impl<R: IndexRepository> IndexService<R> {
     ) -> Result<T> {
         self.repository.with_baseline(request, read)
     }
-    pub fn pin_baseline(
-        &self,
-        id: &str,
-        budget: Option<&AnalysisContext>,
-    ) -> Result<(Revision, R::BaselineLease)> {
-        self.repository.pin_baseline(id, budget)
-    }
-    pub fn summary<'a>(&self, candidate: &'a R::Candidate) -> &'a IndexSummary {
-        R::summary(candidate)
+    pub fn baseline_metadata(&self, id: &str) -> Result<Revision> {
+        self.repository.baseline_metadata(id)
     }
     pub fn stage_graph_records(
         &self,
@@ -268,7 +255,7 @@ impl<R: IndexRepository> IndexService<R> {
         publication: IndexPublication,
         cancel: CancellationToken,
         fence: std::sync::Arc<PublicationFence>,
-    ) -> Result<Revision> {
+    ) -> Result<IndexPublicationOutcome> {
         crate::publication::PublicationCoordinator::publish(
             self.repository.clone(),
             candidate,
@@ -302,7 +289,6 @@ pub(super) mod storage {
         type Candidate = StagedCandidate;
         type InstalledBlobs = InstalledBlobs;
         type Baseline = ReadContext;
-        type BaselineLease = codeana_storage::RevisionPin;
         fn home(&self) -> &Path {
             &self.0.home
         }
@@ -328,15 +314,8 @@ pub(super) mod storage {
                 read,
             )
         }
-        fn pin_baseline(
-            &self,
-            id: &str,
-            budget: Option<&AnalysisContext>,
-        ) -> Result<(Revision, Self::BaselineLease)> {
-            self.0.pin_revision(id, budget)
-        }
-        fn summary(candidate: &StagedCandidate) -> &IndexSummary {
-            &candidate.summary
+        fn baseline_metadata(&self, id: &str) -> Result<Revision> {
+            self.0.revision_metadata(id)
         }
         fn stage(
             &self,
@@ -377,7 +356,7 @@ pub(super) mod storage {
             publication: IndexPublication,
             cancel: &CancellationToken,
             fence: &PublicationFence,
-        ) -> Result<Revision> {
+        ) -> Result<IndexPublicationOutcome> {
             ensure!(
                 !cancel.is_cancelled(),
                 DomainError::new(ErrorCode::Cancelled, "")
@@ -387,22 +366,16 @@ pub(super) mod storage {
                 !cancel.is_cancelled(),
                 DomainError::new(ErrorCode::Cancelled, "")
             );
-            let snapshot = publication
-                .snapshot
-                .map(|snapshot| -> Result<_> {
-                    Ok(codeana_storage::NamedSnapshot {
-                        name: snapshot.id.clone(),
-                        body: serde_json::to_value(snapshot)?,
-                    })
-                })
-                .transpose()?;
-            self.0.publish_staged_named(
+            self.0.apply_staged(
                 candidate,
                 task,
-                fence,
-                snapshot,
-                Some(publication.source),
-                Some(&blobs),
+                codeana_storage::ApplyIndex {
+                    source: publication.source,
+                    blobs: Some(&blobs),
+                    strict: publication.strict,
+                    fence,
+                    cancelled: &|| cancel.is_cancelled(),
+                },
             )
         }
     }
@@ -455,13 +428,13 @@ pub(super) mod storage {
         ) -> Result<()> {
             Store::finish_with_events(self, id, result, records, event)
         }
-        fn committed(&self, id: &TaskId) -> Result<Option<RevisionId>> {
-            Ok(Store::committed(self, id)?.map(Into::into))
+        fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>> {
+            Store::committed(self, id)
         }
-        fn unfinished(&self) -> Result<Vec<(TaskId, Option<RevisionId>)>> {
+        fn unfinished(&self) -> Result<Vec<(TaskId, Option<IndexCommit>)>> {
             Ok(Store::unfinished(self)?
                 .into_iter()
-                .map(|(id, rev)| (id.into(), rev.map(Into::into)))
+                .map(|(id, rev)| (id.into(), rev))
                 .collect())
         }
     }
@@ -518,8 +491,7 @@ mod tests {
         type Candidate = Candidate;
         type InstalledBlobs = ();
         type Baseline = Baseline;
-        type BaselineLease = ();
-        fn pin_baseline(&self, _: &str, _: Option<&AnalysisContext>) -> Result<(Revision, ())> {
+        fn baseline_metadata(&self, _: &str) -> Result<Revision> {
             anyhow::bail!("fixture has no baseline")
         }
         fn write_baseline(&self, path: &Path, bytes: &[u8]) -> Result<()> {
@@ -540,9 +512,6 @@ mod tests {
             read: impl FnOnce(&Baseline) -> Result<T>,
         ) -> Result<T> {
             read(&self.read(request.id)?)
-        }
-        fn summary(candidate: &Candidate) -> &IndexSummary {
-            &candidate.summary
         }
         fn stage(
             &self,
@@ -567,28 +536,32 @@ mod tests {
         }
         fn publish(
             &self,
-            _candidate: Candidate,
+            candidate: Candidate,
             _: &TaskId,
             _: (),
             _: IndexPublication,
             _: &CancellationToken,
             _: &PublicationFence,
-        ) -> Result<Revision> {
+        ) -> Result<IndexPublicationOutcome> {
             ensure!(
                 !self.conflict,
                 DomainError::new(ErrorCode::HeadConflict, "")
             );
             self.publications.fetch_add(1, Ordering::SeqCst);
-            Ok(Revision {
-                unit_ownership: None,
-                id: "new".into(),
-                target: "t".into(),
-                project: "p".into(),
-                checkout: "c".into(),
-                manifest: Manifest::default(),
-                profile: "profile".into(),
-                producer: "producer".into(),
-                created: 0,
+            Ok(IndexPublicationOutcome::Committed {
+                revision: Box::new(Revision {
+                    archive: Default::default(),
+                    unit_ownership: None,
+                    id: "new".into(),
+                    target: "t".into(),
+                    project: "p".into(),
+                    checkout: "c".into(),
+                    manifest: Manifest::default(),
+                    profile: "profile".into(),
+                    producer: "producer".into(),
+                    created: 0,
+                }),
+                summary: Box::new(candidate.summary.clone()),
             })
         }
     }
@@ -617,7 +590,7 @@ mod tests {
                     (),
                     IndexPublication {
                         source: IndexSource::default(),
-                        snapshot: None,
+                        strict: false,
                     },
                     cancel,
                     std::sync::Arc::new(PublicationFence::default()),
@@ -666,7 +639,7 @@ mod tests {
                 (),
                 IndexPublication {
                     source: IndexSource::default(),
-                    snapshot: None,
+                    strict: false,
                 },
                 cancel,
                 fence,

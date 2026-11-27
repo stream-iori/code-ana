@@ -1,14 +1,14 @@
 # Rust 实现与本地验收
 
-**Rust 主链路可用独立 mock-worker 验证。集成测试按场景隔离，并验证发布崩溃窗口、迁移回滚和报告失败；diff 保持原行为，暂不扩展。当前 Java/G1 与紧凑存储见 [当前实现](current-state.md) 和 [Java worker](modules/java-worker.md)。**
+**Rust 主链路可用独立 mock-worker 验证。集成测试按场景隔离，并验证发布崩溃窗口、迁移回滚和报告失败。当前 Java/G1 与紧凑存储见 [当前实现](current-state.md) 和 [Java worker](modules/java-worker.md)。**
 
 ```text
 clap CLI ── authenticated gRPC ── Rust daemon
                                   ├─ 配置 / 捕获 / 任务 / 取消
                                   ├─ worker 专用 FD，长度前缀 protobuf
                                   │       └─ Rust mock-worker：匹配 fixture 输入 SHA-256
-                                  ├─ SQLite candidate → immutable revision → catalog CAS
-                                  └─ 查询 / pipeline / snapshot / diff / report / GC
+                                  ├─ 暂存 → 排空图查询 → facts.db 原地事务
+                                  └─ 查询 / pipeline / report / GC
 
 生产：Rust java-worker ── C ABI 4 ── Java 25/G1 ── Java 8 javac
       GRA1/protobuf 行 → 紧凑 SQLite（物理 13 / 逻辑 36）；mock 保留独立回归
@@ -48,7 +48,7 @@ cli=./target/debug/codeana-cli
 
 ## 命令
 
-所有查询可使用 `--revision <revision-id>` 或 `--revision snapshot:<name>`。省略 revision 时使用当前 checkout 最新入口；`source` 校验当前文件，历史读取捕获 blob。
+图查询使用当前 checkout 已提交的图。`--revision R` 校验当前版本并允许读归档正文。
 
 | 命令 | 示例 / 行为 |
 |---|---|
@@ -64,9 +64,6 @@ cli=./target/debug/codeana-cli
 | source / search-text | 源码按 UTF-8 字节范围分块；工作区文本搜索独立捕获，可由 `search.text.include` 选中 `text_only`，无需语义索引；历史只搜原快照文件 |
 | overview | 固定修订的事实计数、profile、coverage 证据 |
 | pipeline | `pipeline /path/stages.txt`，最多 16 个类型校验阶段 |
-| snapshot | `snapshot before --kind files` 可不启用语言；`--kind analysis` 仍需适配器；`--target HEAD` 捕获 Git commit；保存有效配置与捕获策略 |
-| snapshot-list / snapshot-remove | 列出/删除命名快照引用 |
-| diff | `diff --base before --target after --section files`；另有 declarations / relations / impact |
 | report | `report <task-id>`；`--base <task-id>` 比较同 profile/捕获策略/级别的指标，旧版无 summary 报告明确拒绝比较；`--export` 只写新路径 |
 | gc / recover | 默认预览；显式 `--execute` 修改；recover 要求无其他活动任务 |
 | task | `task status/cancel/watch <task-id>`；watch 可用 `--after-seq N` |
@@ -136,12 +133,11 @@ RPC 任务终态仍是类型化 protobuf。stdout 为结果/显式观察事件�
 | 增量 | Rust 真正执行 backup + owner 替换；mock 用全 owner 替换验证独立 worker 基线，不宣称语义失效算法 |
 | 高级语义 | 消费已有 overrides/implements 等事实；不在 Rust 重做 javac 类型推理。派发候选、impact 明确可能性 |
 | Git | 只读解析 commit/tree/blob；不运行 checkout、构建、钩子或 annotation processor |
-| diff | 文件 hash；声明/关系语义多重集；不推断重命名。位置独立 ID 的完整跨版本对应仍需要 Java producer 契约 |
-| GC | 引用可达性回收 revision/blob；按项目 keep/年龄/图文件字节预算回收，失败登记待清理并恢复；命名快照/未过期报告/读者保护引用，预算不足返回 budget_unmet。字节预算当前只计 facts.db，不是整个 home 的硬配额 |
+| GC | 清理过期结果与未引用正文，分批回收活动库空页。 |
 | 报告 | off/basic/full；诊断总量、分组、至多 100 条样例与省略数；自动报告上限 4 MiB。显式导出不可覆盖；没有 Java 原始诊断时 mock 不能验证诊断质量 |
 | 平台 | 本轮 macOS 实测；Linux 分发未验收；Rust 源码能力见 [Rust worker](modules/rust-worker.md) |
 
-`docs/config.toml` 保留目标完整 schema 示例。schema 接受不等于字段已执行；query 默认、diff_spill_bytes、文本 backend、GC include_caches 尚未接入。auto GC 已在发布后调用，adapter 能力仍分别验收；doctor 与本页列出当前能力。真实 Java 8 的 BuildContext、框架、签名缓存和 native/compiler bridge 使用独立门禁，不能由 mock 代替；Java 25 仍未支持；真实 Rust 解析由 `tests/rust_language_e2e.py` 验证。
+`docs/config.toml` 保留目标完整 schema 示例。schema 接受不等于字段已执行；query 默认、文本 backend、GC include_caches 尚未接入。auto GC 已在发布后调用，adapter 能力仍分别验收；doctor 与本页列出当前能力。真实 Java 8 的 BuildContext、框架、签名缓存和 native/compiler bridge 使用独立门禁，不能由 mock 代替；Java 25 仍未支持；真实 Rust 解析由 `tests/rust_language_e2e.py` 验证。
 
 ## 验证入口
 

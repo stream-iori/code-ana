@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Java 17 must cross the real configured worker, graph and public query boundary."""
+from product_support import active_graph
 import json
 import sqlite3
 from contextlib import closing
@@ -38,7 +39,7 @@ class Java17(JavaProductHarness):
             selected[signature] = rows[0]['id']
         # Verify delivery of compiler-selected method-reference targets, whose
         # source owners are separate synthetic callables rather than constructors.
-        with closing(sqlite3.connect('file:'+str(self.home/'revisions'/revision/'facts.db')+'?mode=ro', uri=True)) as db:
+        with closing(sqlite3.connect('file:'+str(active_graph(self.home, revision))+'?mode=ro', uri=True)) as db:
             reference_calls = db.execute("SELECT o.caller_id,t.target_id FROM call_site_targets t JOIN call_sites c ON c.site_pk=t.call_site_pk JOIN call_site_owners o ON o.owner_pk=c.owner_pk WHERE o.caller_id LIKE '%$methodref%' AND t.target_id IS NOT NULL").fetchall()
         self.assertTrue(set(selected.values()).issubset({target for _,target in reference_calls}), reference_calls)
         self.assertTrue(any('Callbacks#Callbacks()$methodref' in owner and target == selected['fixture.modern.Modern.Named#name()'] for owner,target in reference_calls))
@@ -61,13 +62,11 @@ class Java17(JavaProductHarness):
         self.assertEqual(unchanged['publication'], 'unchanged')
         self.assertEqual(unchanged['revision'], revision)
         self.assertEqual(self.cli('calls', method[0]['id'])[0], calls)
-        self.cli('snapshot', 'before', '--kind', 'analysis', timeout=180)
         self.source.write_text(self.source.read_text().replace('方法内注释', '修改后注释'))
         _, delta = self.cli('index', timeout=180)
         self.assertNotEqual(delta['revision'], revision)
         self.assertFalse(self.cli('search-comments', '方法内注释')[0])
         self.assertTrue(self.cli('search-comments', '修改后注释')[0])
-        self.assertTrue(self.cli('search-comments', '方法内注释', '--revision', 'snapshot:before')[0])
 
     def test_cancellation_and_worker_crash_keep_the_java17_revision(self):
         (self.project/'src/p').mkdir(parents=True, exist_ok=True)

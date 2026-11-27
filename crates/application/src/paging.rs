@@ -1,84 +1,5 @@
 use super::*;
-mod git;
-use std::collections::BTreeSet;
 
-#[derive(Clone, Serialize, Deserialize)]
-pub(super) struct SemanticFact {
-    pub(super) kind: FactKind,
-    pub(super) world: WorldId,
-    pub(super) name: String,
-    pub(super) signature: String,
-    pub(super) parent: String,
-    pub(super) target: String,
-    pub(super) relation: String,
-    pub(super) status: FactStatus,
-    pub(super) origin: String,
-    pub(super) evidence_complete: bool,
-    pub(super) declaration_resolved: bool,
-    pub(super) attributes: FactAttributes,
-}
-impl From<&Fact> for SemanticFact {
-    fn from(f: &Fact) -> Self {
-        Self {
-            kind: f.kind,
-            world: f.owner.world.clone(),
-            name: f.name.clone(),
-            signature: f.signature.clone(),
-            parent: f.parent.clone(),
-            target: f.target.clone(),
-            relation: f.relation.clone(),
-            status: f.status.clone(),
-            origin: f.origin.clone(),
-            evidence_complete: f.evidence_complete,
-            declaration_resolved: f.declaration_resolved,
-            attributes: f.attributes.clone(),
-        }
-    }
-}
-fn semantic_hash(f: &SemanticFact) -> String {
-    digest(&serde_json::to_value(f).expect("semantic identity encoding"))
-}
-#[derive(Serialize, Deserialize)]
-#[serde(untagged)]
-pub(super) enum DiffRecord {
-    File(FileChange),
-    Fact(Box<FactChange>),
-    Impact(ImpactRecord),
-}
-#[derive(Serialize, Deserialize)]
-pub(super) struct FileChange {
-    pub(super) path: String,
-    pub(super) base: Option<String>,
-    pub(super) target: Option<String>,
-    pub(super) change: String,
-}
-#[derive(Serialize, Deserialize)]
-pub(super) struct FactChange {
-    pub(super) fact: SemanticFact,
-    pub(super) base_count: i64,
-    pub(super) target_count: i64,
-}
-#[derive(Serialize, Deserialize)]
-pub(super) struct ImpactRecord {
-    pub(super) side: String,
-    pub(super) changed: String,
-    pub(super) edge: CallRelation,
-    pub(super) possible: bool,
-}
-
-#[derive(Clone, Serialize, Deserialize)]
-pub struct Snapshot {
-    pub id: String,
-    pub kind: String,
-    pub manifest: Manifest,
-    pub revision: String,
-    pub profile: String,
-    pub project: String,
-    pub selector: String,
-    pub created: u64,
-    #[serde(default)]
-    pub effective: Option<codeana_config::Effective>,
-}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Page<T = Output> {
@@ -141,446 +62,14 @@ fn options(req: &Request) -> String {
 }
 
 #[derive(Clone)]
-pub(super) struct HistoryService {
+pub(super) struct PagingService {
     store: Store,
-    pub(super) limits: ResourceLimits,
 }
-impl HistoryService {
-    pub(super) fn new(store: Store, limits: ResourceLimits) -> Self {
-        Self { store, limits }
+impl PagingService {
+    pub(super) fn new(store: Store) -> Self {
+        Self { store }
     }
-    pub(super) fn project_identity(&self, path: &str) -> Result<(String, String)> {
-        self.store.project_path(path)
-    }
-    pub(super) fn list_snapshots(&self, project: &str) -> Result<Output> {
-        Ok(Output {
-            records: self
-                .store
-                .objects::<Snapshot>("snapshot", project)?
-                .iter()
-                .map(Record::display)
-                .collect::<Result<_, _>>()?,
-            evidence: Evidence::complete(),
-            ..Default::default()
-        })
-    }
-    pub(super) fn remove_snapshot(&self, project: &str, id: &str) -> Result<Output> {
-        self.store.delete_object("snapshot", id, project)?;
-        Ok(Output {
-            records: vec![Record::display(&RemovedSnapshot { removed: id })?],
-            evidence: Evidence::complete(),
-            ..Default::default()
-        })
-    }
-    pub(crate) async fn snapshot<F, Fut>(
-        &self,
-        req: &Request,
-        capture: Option<Capture>,
-        cancel: &CancellationToken,
-        deadline: Instant,
-        index: F,
-    ) -> Result<TaskResult>
-    where
-        F: FnOnce(Capture, Snapshot) -> Fut + Send,
-        Fut: std::future::Future<Output = Result<TaskResult>> + Send,
-    {
-        let root = Path::new(&req.project);
-        let (project, _checkout) = codeana_config::identity(root);
-        let mut selector = "WORKTREE".to_owned();
-        let mut c = if req.target.is_empty() || req.target == "WORKTREE" {
-            if let Some(c) = capture {
-                c
-            } else {
-                let root = root.to_path_buf();
-                let request = req.clone();
-                let cancellation = cancel.clone();
-                let home = self.store.home.clone();
-                tokio::task::spawn_blocking(move || {
-                    codeana_config::capture_index(
-                        &root,
-                        &request,
-                        &home,
-                        None,
-                        crate::inputs::cancellation(&cancellation, deadline),
-                    )
-                })
-                .await??
-            }
-        } else {
-            let root = root.to_path_buf();
-            let request = req.clone();
-            let project = project.clone();
-            let cancellation = cancel.clone();
-            let home = self.store.home.clone();
-            let (capture, commit) = tokio::task::spawn_blocking(move || {
-                let (temporary, commit) = git::stage(&root, &request, &cancellation, deadline)?;
-                let source = temporary.path().canonicalize()?;
-                let mut capture = crate::inputs::capture_history(
-                    &source,
-                    &home,
-                    &request,
-                    &cancellation,
-                    deadline,
-                )
-                .with_context(|| format!("Git commit {commit}"))?;
-                capture.project = project;
-                capture.source_tree = Some(Arc::new(temporary));
-                Ok::<_, anyhow::Error>((capture, commit))
-            })
-            .await??;
-            selector = commit;
-            capture
-        };
-        let kind = if req.name.is_empty() {
-            "files"
-        } else {
-            &req.name
-        };
-        ensure!(
-            matches!(kind, "files" | "analysis"),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidSnapshotKind, "")
-        );
-        let sid = if req.selector.is_empty() {
-            new_id("snapshot")
-        } else {
-            ensure!(
-                safe_path(&req.selector) && !req.selector.contains('/'),
-                codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidSnapshotName, "")
-            );
-            req.selector.clone()
-        };
-        // The comparison namespace never shares a worktree head or baseline.
-        c.checkout = key("historical_checkout", &[&project, &sid, &selector]);
-        c.target = key("historical_target", &[&project, &sid, &selector]);
-        if selector != "WORKTREE" {
-            c.index_source.git_commit = Some(selector.clone());
-            c.index_source.git_ref = Some(req.target.clone());
-        }
-        let mut snapshot = Snapshot {
-            id: sid,
-            kind: kind.into(),
-            manifest: c.manifest.clone(),
-            revision: String::new(),
-            profile: c.effective.semantic_digest.clone(),
-            project,
-            selector,
-            created: now(),
-            effective: Some(c.effective.clone()),
-        };
-        let _blob_pins = self.store.pin_blobs(c.blobs.keys());
-        let mut t = if kind == "analysis" {
-            let t = index(c, snapshot.clone()).await?;
-            ensure!(
-                t.publication == PublicationState::Published,
-                DomainError::new(ErrorCode::SnapshotAnalysisNotPublished, "")
-            );
-            snapshot.revision = t.revision.clone();
-            snapshot.profile = self.store.revision_metadata(&snapshot.revision)?.profile;
-            t
-        } else {
-            let store = self.store.clone();
-            let saved = snapshot.clone();
-            let cancelled = cancel.clone();
-            tokio::task::spawn_blocking(move || {
-                store.put_blob_files(&c.blobs)?;
-                ensure!(
-                    Instant::now() < deadline,
-                    DomainError::new(ErrorCode::Timeout, "snapshot publication")
-                );
-                ensure!(
-                    !cancelled.is_cancelled(),
-                    DomainError::new(ErrorCode::Cancelled, "snapshot publication")
-                );
-                store.put_object("snapshot", &saved.id, &saved.project, &saved, &[])
-            })
-            .await??;
-            TaskResult::success(Output {
-                evidence: Evidence::complete(),
-                ..Default::default()
-            })
-        };
-        t.output.records = vec![Record::display(&snapshot)?];
-        Ok(t)
-    }
-    pub(crate) fn diff(&self, req: &Request, project: &str) -> Result<Output> {
-        if !req.cursor.is_empty() {
-            return Ok(self.continue_page(req, project)?.output);
-        }
-        let budget = ResourceBudget::new(self.limits);
-        let endpoints = self.store.pin_comparison(
-            project,
-            [&req.base, &req.target],
-            &budget,
-            |snapshot: &Snapshot| &snapshot.revision,
-        );
-        let [(base, _base_pin), (target, _target_pin)] = match endpoints {
-            Ok(pair) => pair,
-            Err(e) if resource_error(&e) => {
-                return Ok(self.resource_page(req, project, None, &budget)?.output);
-            }
-            Err(e) => return Err(e),
-        };
-        codeana_storage::test_fault(&self.store.home, "diff_bound")?;
-        let section = if req.name.is_empty() {
-            "files"
-        } else {
-            &req.name
-        };
-        ensure!(
-            matches!(section, "files" | "declarations" | "relations" | "impact"),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidDiffSection, "")
-        );
-        let mut evidence = Evidence::complete();
-        let mut rows = Vec::<DiffRecord>::new();
-        let compared = (|| -> Result<()> {
-            if section == "files" {
-                for file in base.manifest.files.iter().chain(&target.manifest.files) {
-                    budget.charge(1, retained_size(file)?)?;
-                }
-                let a: BTreeMap<_, _> = base
-                    .manifest
-                    .files
-                    .iter()
-                    .map(|s| (&s.path, &s.hash))
-                    .collect();
-                let b: BTreeMap<_, _> = target
-                    .manifest
-                    .files
-                    .iter()
-                    .map(|s| (&s.path, &s.hash))
-                    .collect();
-                let paths: BTreeSet<_> = a.keys().chain(b.keys()).copied().collect();
-                for p in paths {
-                    budget.charge(1, p.len() as u64)?;
-                    if a.get(p) != b.get(p) {
-                        rows.push(DiffRecord::File(FileChange {
-                            path: p.into(),
-                            base: a.get(p).map(|v| (*v).clone()),
-                            target: b.get(p).map(|v| (*v).clone()),
-                            change: if !a.contains_key(p) {
-                                "added"
-                            } else if !b.contains_key(p) {
-                                "deleted"
-                            } else {
-                                "modified"
-                            }
-                            .into(),
-                        }));
-                    }
-                }
-            } else {
-                ensure!(
-                    !base.revision.is_empty() && !target.revision.is_empty(),
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::AnalysisSnapshotsRequired,
-                        ""
-                    )
-                );
-                let a = self.store.read_budgeted(&base.revision, budget.clone())?;
-                let b = self.store.read_budgeted(&target.revision, budget.clone())?;
-                if base.profile != target.profile {
-                    evidence.semantic = false;
-                    evidence.reasons.push("semantic_profile_changed".into());
-                }
-                let kinds = if section == "declarations" {
-                    vec![FactKind::Declaration]
-                } else {
-                    vec![
-                        FactKind::CallSite,
-                        FactKind::CallTarget,
-                        FactKind::Relation,
-                        FactKind::Reference,
-                    ]
-                };
-                let af = a
-                    .select(&FactFilter {
-                        kinds: kinds.clone(),
-                        ..Default::default()
-                    })
-                    .map_err(anyhow::Error::msg)?;
-                let bf = b
-                    .select(&FactFilter {
-                        kinds,
-                        ..Default::default()
-                    })
-                    .map_err(anyhow::Error::msg)?;
-                if budget.exhausted() {
-                    return Err(ResourceBudget::error().into());
-                }
-                // Compare semantic multisets, ignoring occurrence IDs and byte movement but preserving multiplicity and binding evidence.
-                let mut ac = BTreeMap::<String, (SemanticFact, i64)>::new();
-                let mut bc = BTreeMap::<String, (SemanticFact, i64)>::new();
-                for (facts, map) in [(&af, &mut ac), (&bf, &mut bc)] {
-                    for f in facts {
-                        budget.charge(1, retained_size(f)?)?;
-                        let v = SemanticFact::from(f);
-                        map.entry(semantic_hash(&v)).or_insert((v, 0)).1 += 1;
-                    }
-                }
-                let mut changed_facts = BTreeSet::new();
-                for key in ac.keys().chain(bc.keys()).collect::<BTreeSet<_>>() {
-                    budget.charge(1, key.len() as u64)?;
-                    let av = ac.get(key);
-                    let bv = bc.get(key);
-                    let n = av.map(|x| x.1).unwrap_or(0);
-                    let m = bv.map(|x| x.1).unwrap_or(0);
-                    if n != m {
-                        changed_facts.insert(key.clone());
-                        rows.push(DiffRecord::Fact(Box::new(FactChange {
-                            fact: av.or(bv).unwrap().0.clone(),
-                            base_count: n,
-                            target_count: m,
-                        })));
-                    }
-                }
-                if section == "impact" {
-                    let changed: BTreeSet<String> = af
-                        .iter()
-                        .chain(bf.iter())
-                        .filter(|f| changed_facts.contains(&semantic_hash(&SemanticFact::from(*f))))
-                        .flat_map(|f| [f.parent.clone(), f.target.clone()])
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    rows.clear();
-                    evidence.semantic = false;
-                    evidence.reasons.push("static_possible_impact".into());
-                    evidence.reasons.push("relation_change_roots_only".into());
-                    'impact: for (side, reader) in [("base", &a), ("target", &b)] {
-                        let mut pending = changed.clone();
-                        let mut seen = BTreeSet::new();
-                        let mut roots = BTreeSet::new();
-                        for _ in 0..32 {
-                            if pending.is_empty() {
-                                break;
-                            }
-                            let batch_ids: Vec<_> = std::mem::take(&mut pending)
-                                .into_iter()
-                                .filter(|id| seen.insert(id.clone()))
-                                .collect();
-                            for ids in batch_ids.chunks(500) {
-                                budget.charge(1, ids.iter().map(|id| id.len() as u64).sum())?;
-                                let facts = reader
-                                    .select(&FactFilter {
-                                        ids: ids.to_vec(),
-                                        ..Default::default()
-                                    })
-                                    .map_err(anyhow::Error::new)?;
-                                if budget.exhausted() {
-                                    return Err(ResourceBudget::error().into());
-                                }
-                                for fact in facts {
-                                    if matches!(
-                                        fact.kind,
-                                        FactKind::Declaration | FactKind::ExternalSymbol
-                                    ) {
-                                        roots.insert(fact.id.to_string());
-                                    } else {
-                                        for id in [fact.parent, fact.target] {
-                                            if !id.is_empty() && !seen.contains(&id) {
-                                                pending.insert(id);
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if !pending.is_empty() {
-                            evidence.enumeration = false;
-                            evidence.limits.push("impact_endpoint_depth".into());
-                        }
-                        // Occurrence parents may be call sites, and added/removed
-                        // endpoints need not exist on both sides. Only resolved
-                        // entity roots enter the incoming-call solver.
-                        for symbol in roots {
-                            if budget.charge(1, symbol.len() as u64).is_err() {
-                                break 'impact;
-                            }
-                            let request = Request {
-                                operation: Operation::Calls,
-                                selector: symbol.clone(),
-                                direction: Direction::Incoming,
-                                depth: req.depth.max(1),
-                                ..Default::default()
-                            };
-                            let output = codeana_query::run(reader, &request, &|source| {
-                                self.store.blob_bounded(&source.hash, source.size)
-                            })?;
-                            evidence.merge(&output.evidence);
-                            for record in output.records {
-                                if let Record::Call(edge) = record {
-                                    rows.push(DiffRecord::Impact(ImpactRecord {
-                                        side: side.into(),
-                                        changed: symbol.clone(),
-                                        edge,
-                                        possible: true,
-                                    }));
-                                }
-                            }
-                        }
-                    }
-                }
-                if budget.exhausted() {
-                    return Ok(());
-                }
-                for reader in [&a, &b] {
-                    for f in reader
-                        .select(&FactFilter {
-                            kinds: vec![FactKind::Coverage],
-                            ..Default::default()
-                        })
-                        .map_err(anyhow::Error::msg)?
-                    {
-                        if !f.evidence_complete {
-                            evidence.semantic = false;
-                            evidence.reasons.push("endpoint_coverage_incomplete".into());
-                        }
-                    }
-                }
-            }
-            Ok(())
-        })();
-        if let Err(e) = compared
-            && !e
-                .downcast_ref::<DomainError>()
-                .is_some_and(|e| e.code == ErrorCode::ComputationLimit)
-        {
-            return Err(e);
-        }
-        if section == "impact"
-            && budget.exhausted()
-            && !evidence
-                .reasons
-                .iter()
-                .any(|r| r == "static_possible_impact")
-        {
-            rows.clear();
-        }
-        budget.apply(&mut evidence);
-        let mut output = Output {
-            records: rows.iter().map(Record::display).collect::<Result<_, _>>()?,
-            evidence,
-            producer: "rust-diff-v1".into(),
-            ..Default::default()
-        };
-        output.delivery.context.comparison = Some(ComparisonContext {
-            section: section.to_owned(),
-            base: req.base.clone(),
-            target: req.target.clone(),
-            base_kind: base.kind.clone(),
-            target_kind: target.kind.clone(),
-            base_identity: if base.revision.is_empty() {
-                base.manifest.id()
-            } else {
-                base.revision.clone()
-            },
-            target_identity: if target.revision.is_empty() {
-                target.manifest.id()
-            } else {
-                target.revision.clone()
-            },
-        });
-        Ok(self.page(req, project, output)?.output)
-    }
+
     pub(crate) fn resource_page(
         &self,
         req: &Request,
@@ -693,6 +182,7 @@ impl HistoryService {
         let candidates = if !req.text_regex && !req.text_ignore_case {
             match self.store.text_candidates_budgeted(
                 reader.manifest(),
+                &reader.revision().archive,
                 &req.selector,
                 &|s| {
                     budget.charge(1, s.size)?;
@@ -735,8 +225,7 @@ impl HistoryService {
                     }
                     return Err(error);
                 }
-                // A derived index is optional. Historical/missing/corrupt indexes
-                // retain the authoritative captured-byte matching path.
+                // A derived index is optional. Fall back to scanning verified bytes.
                 Err(_) => None,
             }
         } else {
@@ -1063,6 +552,8 @@ mod tests {
                 to: to.into(),
                 sites: vec![id.clone()],
                 kind: "resolved_call".into(),
+                target_kind: None,
+                target_origin: None,
                 depth: Some(1),
                 recursion: None,
                 locations: vec![CallSiteLocation {
@@ -1144,11 +635,71 @@ mod tests {
         assert!(!error.to_string().contains("call-sites"));
     }
 
+    #[test]
+    fn restoring_a_frozen_query_validates_identity_and_accepts_new_byte_limit() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let project = std::fs::canonicalize(directory.path())?;
+        let engine = PagingService::new(Store::open(&project)?);
+        let request = Request {
+            project: project.to_string_lossy().into_owned(),
+            operation: Operation::SearchCode,
+            selector: "same".into(),
+            max_records: 1,
+            ..Default::default()
+        };
+        let first = engine.page(
+            &request,
+            "project",
+            Output {
+                records: vec![
+                    Record::display(&json!({"id": "first"}))?,
+                    Record::display(&json!({"id": "second"}))?,
+                ],
+                evidence: Evidence::complete(),
+                ..Default::default()
+            },
+        )?;
+        let resume = Request {
+            operation: request.operation,
+            cursor: first.output.cursor,
+            ..Default::default()
+        };
+        let conflict = |candidate: &Request, expected| {
+            let error = engine.restore_request(candidate).unwrap_err();
+            assert_eq!(error.downcast_ref::<DomainError>().unwrap().code, expected);
+        };
+        let mut mismatch = resume.clone();
+        mismatch.operation = Operation::SearchText;
+        conflict(&mismatch, ErrorCode::CursorOptionsMismatch);
+        let mut mismatch = resume.clone();
+        mismatch.selector = "different".into();
+        conflict(&mismatch, ErrorCode::CursorOptionsMismatch);
+        let mut mismatch = resume.clone();
+        mismatch.delivery.supplied.push("revision".into());
+        conflict(&mismatch, ErrorCode::CursorOptionsMismatch);
+        let mut mismatch = resume.clone();
+        mismatch.project = project.parent().unwrap().to_string_lossy().into_owned();
+        mismatch.delivery.project_explicit = true;
+        conflict(&mismatch, ErrorCode::ProjectMismatch);
+        let mut mismatch = resume.clone();
+        mismatch.delivery.detail = Some(true);
+        conflict(&mismatch, ErrorCode::CursorOptionsMismatch);
+
+        let mut resume = resume;
+        resume.max_output_bytes = 4096;
+        let restored = engine.restore_request(&resume)?;
+        assert_eq!(restored.selector, request.selector);
+        assert_eq!(restored.max_output_bytes, 4096);
+        let next = engine.continue_page(&restored, "project")?;
+        assert_eq!(next.output.records[0].wire()?, json!({"id": "second"}));
+        assert!(next.output.cursor.is_empty());
+        Ok(())
+    }
+
     #[tokio::test]
     async fn limited_pages_replay_identical_usage_without_refilling() {
         let dir = tempfile::tempdir().unwrap();
-        let engine =
-            HistoryService::new(Store::open(dir.path()).unwrap(), ResourceLimits::default());
+        let engine = PagingService::new(Store::open(dir.path()).unwrap());
         let budget = ResourceBudget::new(ResourceLimits {
             max_work: 1,
             max_payload_bytes: 100,
@@ -1192,10 +743,7 @@ mod tests {
     #[tokio::test]
     async fn frozen_pages_store_only_metadata_and_allow_different_page_sizes() {
         let directory = tempfile::tempdir().unwrap();
-        let engine = HistoryService::new(
-            Store::open(directory.path()).unwrap(),
-            ResourceLimits::default(),
-        );
+        let engine = PagingService::new(Store::open(directory.path()).unwrap());
         let mut request = Request {
             operation: codeana_model::Operation::SearchCode,
             selector: "same".into(),

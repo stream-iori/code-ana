@@ -51,7 +51,7 @@ pub(super) fn trace(
                 evidence.limits.push("work".into());
                 break;
             }
-            for ((from, to), sites) in edges {
+            for ((from, to), links) in edges {
                 let (previous, node) = if req.direction == codeana_model::Direction::Incoming {
                     (&to, &from)
                 } else {
@@ -74,22 +74,11 @@ pub(super) fn trace(
                 if node == &target {
                     reached = true;
                 }
+                next.insert(node.clone());
                 predecessor.insert(
                     node.clone(),
-                    (
-                        previous.clone(),
-                        CallRelation {
-                            locations: Vec::new(),
-                            recursion: CallRelation::recursion_for(&from, &to),
-                            from: from.clone(),
-                            to: to.clone(),
-                            sites,
-                            kind: "resolved_call".into(),
-                            depth: None,
-                        },
-                    ),
+                    (previous.clone(), call_relation(from, to, links, None)),
                 );
-                next.insert(node.clone());
             }
         }
         frontier = next.into_iter().collect();
@@ -154,7 +143,7 @@ pub(super) fn run(
                 evidence.limits.push("work".into());
                 break 'layers;
             }
-            for ((from, to), sites) in edges {
+            for ((from, to), links) in edges {
                 if depth + 1 < req.depth.max(1) {
                     next.insert(if req.direction == codeana_model::Direction::Incoming {
                         from.clone()
@@ -163,21 +152,34 @@ pub(super) fn run(
                     });
                 }
                 if emitted.insert((from.clone(), to.clone())) {
-                    records.push(Record::Call(CallRelation {
-                        locations: Vec::new(),
-                        recursion: CallRelation::recursion_for(&from, &to),
+                    records.push(Record::Call(call_relation(
                         from,
                         to,
-                        sites,
-                        kind: "resolved_call".into(),
-                        depth: Some(depth + 1),
-                    }));
+                        links,
+                        Some(depth + 1),
+                    )));
                 }
             }
         }
         frontier = next.into_iter().collect();
     }
     Ok(records)
+}
+
+fn call_relation(from: String, to: String, links: CallLinks, depth: Option<u32>) -> CallRelation {
+    let external =
+        (!links.external.is_empty()).then(|| ExternalTargetEvidence::consensus(&links.external));
+    CallRelation {
+        locations: Vec::new(),
+        recursion: CallRelation::recursion_for(&from, &to),
+        from,
+        to,
+        sites: links.sites,
+        kind: "resolved_call".into(),
+        target_kind: external.as_ref().map(|e| e.target_kind),
+        target_origin: external.map(|e| e.target_origin),
+        depth,
+    }
 }
 
 /// One bounded batch per 500 distinct sites, shared by relations and trace hops.

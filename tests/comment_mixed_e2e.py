@@ -1,6 +1,5 @@
 #!/usr/bin/env python3
 """All language pairs and one three-language comment publication use the same planner."""
-import subprocess
 import unittest
 from python_product_support import PythonHarness
 import rust_language_e2e as rust
@@ -49,13 +48,12 @@ class PythonMixedComments(PythonHarness):
         assert_languages(self,{'python','java','rust'})
         before=self.cli('search-comments','库存','--max-records','100','--max-output-bytes','1048576')[0]
     def test_java_rust_comments(self):
-        user=self.home/'config.toml'
-        if not user.exists():
-            user.write_text('schema_version=1\nkind="user"\n[limits]\n')
-        subprocess.run(['git','init','--quiet'],cwd=self.project,check=True,capture_output=True)
-        PythonHarness.add_java(self);java_comments(self.project);rust_comments(self.project)
         config=self.project/'.code-ana/config.toml'
-        config.write_text(config.read_text()+'\n[resources.index]\n')
+        config.write_text('schema_version=1\nkind="project"\n[resources.index]\n')
+        self.add_java()
+        self.add_rust()
+        java_comments(self.project)
+        rust_comments(self.project)
         rust.exporter.export(self.project,self.project/'.code-ana/rust-inputs.json')
         self.cli('index','--full',timeout=180)
         assert_languages(self,{'java','rust'})

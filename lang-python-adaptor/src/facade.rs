@@ -2,12 +2,14 @@
 mod comments;
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::performance::{Metric, Timer};
-use codeana_model::{AnalysisContext, AnalysisFailure};
+use codeana_model::{AnalysisContext, AnalysisFailure, ExternalTargetKind};
 pub use comments::Comment;
 use pyrefly::state::{load::FileContents, lsp::FindPreference, require::Require, state::State};
 use pyrefly_build::{handle::Handle, source_db::map_db::MapDatabase};
 use pyrefly_config::{base::InferReturnTypes, config::ConfigFile, finder::ConfigFinder};
-use pyrefly_python::{module_name::ModuleName, module_path::ModulePath, qname::QName};
+use pyrefly_python::{
+    module_name::ModuleName, module_path::ModulePath, qname::QName, symbol_kind::SymbolKind,
+};
 use pyrefly_types::{
     function::FunctionKind,
     types::{BoundMethodType, Forallable, Type},
@@ -39,6 +41,8 @@ pub struct Target {
     pub path: String,
     pub start: u32,
     pub end: u32,
+    pub module: String,
+    pub kind: ExternalTargetKind,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -100,7 +104,7 @@ pub enum Attribution {
     Unknown,
 }
 
-fn target(qname: &QName, budget: &AnalysisContext) -> Result<Target> {
+fn target(qname: &QName, kind: ExternalTargetKind, budget: &AnalysisContext) -> Result<Target> {
     // QName's Display implementation recurses through enclosing scopes. Build
     // the name iteratively and reserve all retained bytes before allocation.
     let mut context = Some(qname.parent());
@@ -136,6 +140,8 @@ fn target(qname: &QName, budget: &AnalysisContext) -> Result<Target> {
         path: qname.module_path().as_path().to_string_lossy().into_owned(),
         start: qname.range().start().into(),
         end: qname.range().end().into(),
+        module: qname.module_name().as_str().into(),
+        kind,
     })
 }
 
@@ -146,7 +152,14 @@ fn function(
     budget: &AnalysisContext,
 ) -> Result<()> {
     match kind {
-        FunctionKind::Def(def) => targets.push(target(&def.qname, budget)?),
+        FunctionKind::Def(def) => {
+            let declaration_kind = if def.cls.is_some() {
+                ExternalTargetKind::Method
+            } else {
+                ExternalTargetKind::Function
+            };
+            targets.push(target(&def.qname, declaration_kind, budget)?);
+        }
         _ => unknown.push("synthesized_callable".into()),
     }
     Ok(())
@@ -192,12 +205,27 @@ fn call_targets(
                 }
             }
             Type::Any(_) => unknown.push("dynamic_any".into()),
-            Type::ClassDef(class) => targets.push(target(class.qname(), budget)?),
+            Type::ClassDef(class) => {
+                targets.push(target(class.qname(), ExternalTargetKind::Class, budget)?)
+            }
             Type::Callable(_) => unknown.push("callable_target_unknown".into()),
             _ => unknown.push("callable_type_not_extracted".into()),
         }
     }
     Ok(())
+}
+
+fn definition_kind(kind: Option<SymbolKind>) -> ExternalTargetKind {
+    match kind {
+        Some(SymbolKind::Class) => ExternalTargetKind::Class,
+        Some(SymbolKind::Function) => ExternalTargetKind::Function,
+        Some(SymbolKind::Method) => ExternalTargetKind::Method,
+        Some(SymbolKind::TypeAlias) => ExternalTargetKind::Type,
+        Some(SymbolKind::Module) => ExternalTargetKind::Module,
+        Some(SymbolKind::Attribute) => ExternalTargetKind::Property,
+        Some(SymbolKind::Variable) => ExternalTargetKind::Variable,
+        _ => ExternalTargetKind::Unknown,
+    }
 }
 
 struct AstFacts<'a> {
@@ -678,6 +706,8 @@ fn analyze_inner(
                             path: d.module.path().as_path().to_string_lossy().into_owned(),
                             start: d.definition_range.start().into(),
                             end: d.definition_range.end().into(),
+                            module: d.module.name().as_str().into(),
+                            kind: definition_kind(d.metadata.symbol_kind()),
                         });
                     }
                 }

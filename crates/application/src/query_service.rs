@@ -4,11 +4,11 @@ use codeana_query::{SourceLocation, SourceReader};
 #[derive(Clone)]
 pub(super) struct QueryService {
     store: Store,
-    history: history::HistoryService,
+    paging: paging::PagingService,
 }
 impl QueryService {
-    pub(super) fn new(store: Store, history: history::HistoryService) -> Self {
-        Self { store, history }
+    pub(super) fn new(store: Store, paging: paging::PagingService) -> Self {
+        Self { store, paging }
     }
     pub(super) fn execute(&self, req: &Request, cancel: &CancellationToken) -> Result<TaskResult> {
         ensure!(
@@ -23,34 +23,17 @@ impl QueryService {
         let (project, checkout) = self.store.project_path(&req.project)?;
 
         if !req.cursor.is_empty() {
-            return self.history.continue_page(req, &project);
+            return self.paging.continue_page(req, &project);
         }
-        let name = req.revision.strip_prefix("snapshot:");
-        let budget = ResourceBudget::new(if name.is_some() {
-            self.history.limits
-        } else {
-            codeana_config::query_limits(root, &self.store.home)?
-        });
-        use codeana_storage::NamedQuery;
-        let binding = timings::query_phase("pin_revision", || match name {
-            Some(name) => self.store.pin_named_query(
-                &project,
-                name,
-                &budget,
-                |snapshot: &history::Snapshot| (&snapshot.revision, &snapshot.manifest),
-            ),
-            None => self
-                .store
+        let budget = ResourceBudget::new(codeana_config::query_limits(root, &self.store.home)?);
+        let binding = timings::query_phase("pin_revision", || {
+            self.store
                 .pin_query_revision(&project, &checkout, &req.revision, &budget)
-                .map(NamedQuery::Analysis),
         });
         let lease = match binding {
-            Ok(NamedQuery::Analysis(lease)) => lease,
-            Ok(NamedQuery::Files(snapshot, _pin)) => {
-                return self.read_files(req, checkout, snapshot, &budget, cancel);
-            }
+            Ok(lease) => lease,
             Err(error) if resource_error(&error) => {
-                return self.history.resource_page(req, &project, None, &budget);
+                return self.paging.resource_page(req, &project, None, &budget);
             }
             Err(error) => return Err(error),
         };
@@ -71,7 +54,7 @@ impl QueryService {
                 Ok(reader) => reader,
                 Err(e) if resource_error(&e) => {
                     return self
-                        .history
+                        .paging
                         .resource_page(req, &project, Some((&id, stale)), &budget);
                 }
                 Err(e) => return Err(e),
@@ -79,7 +62,7 @@ impl QueryService {
             self.read_graph(req, root, &project, stale, &reader, cancel)
                 .or_else(|error| {
                     if resource_error(&error) {
-                        return self.history.resource_page(
+                        return self.paging.resource_page(
                             req,
                             &project,
                             Some((&id, stale)),
@@ -92,49 +75,6 @@ impl QueryService {
                     Err(error)
                 })
         })
-    }
-    fn read_files(
-        &self,
-        req: &Request,
-        checkout: String,
-        snapshot: history::Snapshot,
-        budget: &ResourceBudget,
-        cancel: &CancellationToken,
-    ) -> Result<TaskResult> {
-        ensure!(
-            matches!(req.operation, Operation::Source | Operation::SearchText),
-            DomainError::new(ErrorCode::AnalysisSnapshotRequired, "")
-        );
-        let raw_reader = FilesReader(Revision {
-            unit_ownership: None,
-            id: req.revision.clone(),
-            target: String::new(),
-            project: snapshot.project,
-            checkout,
-            manifest: snapshot.manifest,
-            profile: snapshot.profile,
-            producer: "files-capture-v1".into(),
-            created: snapshot.created,
-        });
-        let reader = BudgetedSource {
-            inner: &raw_reader,
-            budget,
-        };
-        let source = SourceReader {
-            locate: &|_| frozen_source(cancel),
-            read: &|unit, location| read_source(&self.store, unit, location, cancel),
-        };
-        if req.operation == Operation::SearchText {
-            return self
-                .history
-                .text_page(req, &reader, &|unit| source.bytes(unit), cancel, false);
-        }
-        let output = codeana_query::run_files_verified(&reader, req, source)?;
-        ensure!(
-            !cancel.is_cancelled(),
-            DomainError::new(ErrorCode::Cancelled, "")
-        );
-        self.history.page(req, &reader.revision().project, output)
     }
     fn read_graph(
         &self,
@@ -152,21 +92,23 @@ impl QueryService {
         if req.operation == codeana_model::Operation::SearchCode && req.search_in == SearchIn::Names
         {
             return self
-                .history
+                .paging
                 .search_page(req, project, &guarded, cancel, stale);
         }
         let source = SourceReader {
-            locate: &|unit| source_location(req.revision.is_empty().then_some(root), cancel, unit),
+            locate: &|unit| {
+                if req.revision.is_empty() {
+                    source_location(root, cancel, unit)
+                } else {
+                    archived_source(reader.revision(), unit, cancel)
+                }
+            },
             read: &|unit, location| read_source(&self.store, unit, location, cancel),
         };
         if req.operation == codeana_model::Operation::SearchText {
-            return self.history.text_page(
-                req,
-                &guarded,
-                &|unit| source.bytes(unit),
-                cancel,
-                stale,
-            );
+            return self
+                .paging
+                .text_page(req, &guarded, &|unit| source.bytes(unit), cancel, stale);
         }
         let mut out = timings::query_phase("query_execute", || {
             codeana_query::run_verified(&guarded, req, source)
@@ -176,7 +118,7 @@ impl QueryService {
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
         out.delivery.context.stale = stale;
-        self.history.page(req, project, out)
+        self.paging.page(req, project, out)
     }
 }
 
@@ -188,14 +130,24 @@ pub(super) fn frozen_source(cancel: &CancellationToken) -> Result<SourceLocation
     Ok(SourceLocation::Frozen)
 }
 
+pub(super) fn archived_source(
+    revision: &Revision,
+    unit: &SourceUnit,
+    cancel: &CancellationToken,
+) -> Result<SourceLocation> {
+    let location = frozen_source(cancel)?;
+    ensure!(
+        revision.archive.contains(unit),
+        DomainError::new(ErrorCode::SourceUnavailable, "body not archived")
+    );
+    Ok(location)
+}
+
 fn source_location(
-    root: Option<&Path>,
+    root: &Path,
     cancel: &CancellationToken,
     unit: &SourceUnit,
 ) -> Result<SourceLocation> {
-    let Some(root) = root else {
-        return frozen_source(cancel);
-    };
     ensure!(
         !cancel.is_cancelled(),
         DomainError::new(ErrorCode::Cancelled, "")

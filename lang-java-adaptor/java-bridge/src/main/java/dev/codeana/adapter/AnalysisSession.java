@@ -17,8 +17,8 @@ import java.util.*;
 
 /** Task lifetime at the native boundary. All semantics belong to the migrated core. */
 public final class AnalysisSession implements AutoCloseable {
-    public static final int REQUEST_VERSION = 15;
-    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-analysis15";
+    public static final int REQUEST_VERSION = 16;
+    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-analysis16";
     private final AnalysisRequest request;
     private final Path taskRoot;
     private GraphArchive output;

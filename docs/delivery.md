@@ -1,15 +1,15 @@
 # 实施与验收
 
-对齐日期为 2026-11-20。开发构建、产品回归、真实项目观测与正式验收分别记录。已执行范围、测量口径及原回执路径见 [当前实现](current-state.md)。
+对齐日期为 2026-11-26。开发构建、产品回归、真实项目观测与正式验收分别记录。已执行范围、测量口径及原回执路径见 [当前实现](current-state.md)。
 
 ## 1. 当前状态
 
 | 已落实 | 仍需完成 |
 |---|---|
-| Rust CLI/daemon/gRPC、任务与取消、不可变 revision/CAS | 规模化公平性、内核级资源隔离 |
+| Rust CLI/daemon/gRPC、任务与取消、原地图库更新与提交恢复 | 规模化公平性、内核级资源隔离 |
 | Java 8／17／25 javac、Java 25 Native/G1、C ABI、NoCode、框架静态图 | Gradle、Linux、完整框架覆盖 |
 | GRA1 行交付、紧凑图、单活 catalog、FTS，版本见 [公共契约](contracts.md#现行版本) | 当前版本完整语义和来源覆盖验收 |
-| 查询/pipeline、源码、快照/diff、报告、GC | 跨语言语义 |
+| 查询/pipeline、源码、Git worktree 重建、报告、GC | 跨语言语义 |
 | 冻结 iopengw 单轮观测，逐轮输入和产物见当前实现 | 独占容量/稳定性能承诺；native_accepted/performance_accepted 仍 false |
 | 独立 mock、真实 Rust fixture、一层依赖与过滤/预算回归 | 完整 Rust sysroot/过程宏/动态派发；Linux、稳定性能 |
 
@@ -22,6 +22,7 @@
 | 定向开发测试 | Rust 用 `cargo test -p CRATE --locked FILTER`。CLI 和工作区用例先构建原路径产物，再运行对应 Python 文件和 `Class.test_method`。 |
 | `just test-fast EVIDENCE` | 文档、架构、DDL、Rust 单测和集成、mock CLI 以及独立 Rust 后端。无需 JDK。 |
 | `just test-pr BASE EVIDENCE` | 日常 PR 门禁。纯文档跑文档检查，CLI 参数契约和呈现跑快速组与改动行覆盖，其余代码变更再按影响范围加真实后端冒烟。 |
+| `just test-git-worktree` | 用真实后端在 detached worktree 分别全量索引两个固定提交，并查询各自的图。 |
 | `just test-full EVIDENCE` | 先跑 Java fixture，再跑局部及产品门禁、真实后端和 prepared、资源与生命周期、覆盖基线。当前完整环境为 macOS ARM64。 |
 | `just test-verify BASE EVIDENCE` | 一轮完成 PR 与完整门禁。快速门禁、相同冒烟用例和相同覆盖率采样各执行一次。 |
 | `just test-resume EVIDENCE` | 在同一证据目录继续中断或超时的门禁，复用已通过且摘要一致的结果。断言失败后使用新目录复验。 |
@@ -72,9 +73,10 @@ JVM 图产品门禁同样使用原 `target/debug/codeana-*` 路径；新构建�
 | FTS / 查询 / pipeline | 整数 node_pk 映射公开 ID；固定 revision；上游缺口传播；续页不漂移 |
 | 错块/错序/错摘要/EOF/End/引用 | candidate 拒绝，不发布半图 |
 | G1 / 取消 / OOM / 真实崩溃 | 每进程一次 isolate；失败换进程，旧 head 保留，所属 javac 回收 |
-| 提交窗口/断连/重复请求 | catalog commit 裁决；发布后故障不伪称未提交，不重复写入 |
-| 普通/历史 source | 普通当前文件 hash 不匹配拒绝；兼容历史图读捕获 blob，无需当前 JDK |
-| 旧 graph schema | 查询/delta 明确要求 index --full；全量成功再切 head，已有读者释放后旧文件可回收 |
+| 提交窗口/断连/重复请求 | 以图库内原子提交的回执裁决。崩溃时回滚未提交事务，恢复已提交任务 |
+| 原地更新 / 查询准入 | 全量和增量使用同一 `facts.db`。落盘只暂停本 worktree 的图查询。写满、取消或失败保留上次提交 |
+| 源码和 Git 重建 | 普通 source 校验当前文件，带 revision 守卫时读取归档正文。历史提交以 detached worktree 重建 |
+| 旧 catalog 或图库格式 | 明确提示在空 home 全量重建 |
 | GC / 报告 | 引用保护；报告失败与 publication 分开 |
 | 输入准备 | index 不运行目标构建/处理器；缺输入给 BuildAdvice；外部准备后重新捕获 |
 
@@ -92,7 +94,7 @@ fixture 的预期来自源码语义、人工断言或固定参考多重集；必
 
 Native 没有冷热分类。应用缓存状态与 worker 复用是独立条件，记录即可；本次只做一轮，不要求三轮测量。启动时间、全量、增量和查询分别解释，阶段重叠不能直接相加。
 
-历史 214.28 s 记录只有一轮实际索引，随后同库查询修复未重索引；对应 233.49 MB 是发布的单个 SQLite 图。它不代表 GRA1 传输字节、分析临时目录或整个 home；索引时存在捕获、归档、candidate、backup 和旧 revision，磁盘峰值另记。不同轮次的预算、GC/后端/源码可能不同，不能将单点差异归因到单项优化。
+历史 214.28 s 记录只有一轮实际索引，随后同库查询修复未重索引；对应 233.49 MB 是发布的单个 SQLite 图。它不代表 GRA1 传输字节、分析临时目录或整个 home；当时的峰值包含捕获、归档、候选、备份和旧 revision。当前口径见 [当前实现](current-state.md#工作区图库原地更新)。不同轮次的预算、GC/后端/源码可能不同，不能将单点差异归因到单项优化。
 
 当前 854 个 partial 文件保留，不能写成完整语义覆盖；当前 native_accepted/performance_accepted 未关闭。
 

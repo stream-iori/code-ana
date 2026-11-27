@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Production typed Anatomist graph regressions; uses the existing executable paths."""
-import contextlib, json, os, sqlite3, unittest, subprocess, zipfile, sys
+from product_support import active_graph
+import contextlib, hashlib, json, os, sqlite3, unittest, subprocess, zipfile, sys
 from product_support import JavaProductHarness, ROOT, BIN, JDK, MAVEN
 
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -9,18 +10,68 @@ from sdk_manifest import java
 from graph_product_support import TABLES, canonical_graph
 
 class GraphStorage(JavaProductHarness):
+    def test_blob_compression_switch_preserves_active_archives_and_refresh(self):
+        path = 'src/p/CompressionProbe.java'
+        source = self.project / path
+        original = ('package p;\r\n/*\r\n' + 'archive probe UTF-8 源😀\r\n' * 300
+                    + '*/\r\nclass CompressionProbe { int value() { return 1; } }\r\n').encode()
+        blobs = self.home / 'blobs'
+
+        def digest(body):
+            return hashlib.sha256(body).hexdigest()
+
+        source.write_bytes(original)
+        initial = self.cli('index', '--full', timeout=180)[1]['revision']
+        self.assertTrue((blobs / f'{digest(original)}.zst').is_file())
+
+        saved, _ = self.cli('source', path, '--revision', initial, '--max-output-bytes', '131072')
+        self.assertEqual(''.join(row['text'] for row in saved).encode(), original)
+        user = self.home / 'config.toml'
+        user.write_text(user.read_text() + '\n[storage]\nblob_compression="off"\n')
+        before_restart = original.replace(b'return 1', b'return 2')
+        source.write_bytes(before_restart)
+        _, old = self.cli('index', timeout=180)
+        self.assertTrue((blobs / f'{digest(before_restart)}.zst').is_file())
+
+        self.cli('daemon', 'restart', '--deadline-seconds', '30', timeout=45)
+        self.addCleanup(self.cli, 'daemon', 'stop', '--deadline-seconds', '30', timeout=45)
+        _, unchanged = self.cli('index', timeout=180)
+        self.assertEqual((unchanged['publication'], unchanged['revision']), ('unchanged', old['revision']))
+        overview = json.loads(self.cli('overview', raw=True))
+        self.assertNotIn('stale', overview['delivery']['context'])
+
+        current = original.replace(b'return 1', b'return 3')
+        source.write_bytes(current)
+        rows, indexed = self.cli('index', timeout=180)
+        self.assertEqual(rows[0]['mode'], 'delta')
+        self.assertEqual(indexed['publication'], 'published')
+        self.assertEqual((blobs / digest(current)).read_bytes(), current)
+        self.assertFalse((blobs / f'{digest(current)}.zst').exists())
+
+        saved, _ = self.cli('source', path, '--revision', indexed['revision'], '--max-output-bytes', '131072')
+        self.assertEqual(''.join(row['text'] for row in saved).encode(), current)
+        matches, _ = self.cli('search-text', 'return 3', '--revision', indexed['revision'], '--path', path)
+        self.assertEqual([(row['path'], row['hash']) for row in matches], [(path, digest(current))])
+        self.assertEqual(self.cli('source', path, '--revision', initial, code=1)[1]['code'], 'REVISION_CHANGED')
+        self.cli('gc', '--execute')
+        self.assertFalse((blobs / f'{digest(original)}.zst').exists())
+        self.assertFalse((blobs / f'{digest(before_restart)}.zst').exists())
+        self.assertFalse((blobs / digest(original)).exists())
+
     def test_maven_fallback_transitions_preserve_source_and_strict_head(self):
         repo=self.root/'repository';repo.mkdir()
         settings=self.root/'settings.xml'
         settings.write_text('<settings><localRepository>'+str(repo)+'</localRepository></settings>')
         dependency=self.root/'External.java'
-        dependency.write_text('package dep; public class External {public static void work(){}}')
+        dependency.write_text('package dep; public class External {public static void work(){} public static int VALUE; public interface Api {}}')
         classes=self.root/'classes';classes.mkdir()
         subprocess.run([str(JDK/'bin/javac'),'-d',str(classes),str(dependency)],check=True,capture_output=True)
         artifact=repo/'fixture/external/1';artifact.mkdir(parents=True)
         (artifact/'external-1.pom').write_text('<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId><artifactId>external</artifactId><version>1</version></project>')
         jar=artifact/'external-1.jar'
-        with zipfile.ZipFile(jar,'w') as out:out.write(classes/'dep/External.class','dep/External.class')
+        with zipfile.ZipFile(jar,'w') as out:
+            for path in sorted(classes.rglob('*.class')):
+                out.write(path,path.relative_to(classes))
         original=jar.read_bytes()
         (self.project/'pom.xml').write_text('''<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version><packaging>pom</packaging><properties><maven.compiler.source>1.8</maven.compiler.source><maven.compiler.target>1.8</maven.compiler.target></properties><modules><module>lib</module><module>app</module></modules></project>''')
         parent='<parent><groupId>fixture</groupId><artifactId>parent</artifactId><version>1</version></parent>'
@@ -31,7 +82,7 @@ class GraphStorage(JavaProductHarness):
         library=self.project/'lib/src/main/java/lib/Library.java'
         library.write_text('package lib; public class Library {public static void work(){}}')
         caller=self.project/'app/src/main/java/app/App.java'
-        caller.write_text('package app; class App {void run(){lib.Library.work();dep.External.work();"ok".trim();}}')
+        caller.write_text('package app; class App implements dep.External.Api {void run(){lib.Library.work();dep.External.work();"ok".trim();int v=dep.External.VALUE;}}')
         (self.project/'.code-ana/config.toml').write_text('''schema_version=1
 kind="project"
 [scan]
@@ -65,10 +116,31 @@ enabled=false
             output.replace(self.project/'.code-ana/inputs.json')
             return manifest
         def targets(revision):
-            with contextlib.closing(sqlite3.connect(self.home/'revisions'/revision/'facts.db')) as db:
+            with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db:
                 return {r[0] for r in db.execute('SELECT coalesce(n.symbol_id,t.external_target_symbol) FROM call_site_targets t LEFT JOIN nodes n ON n.id=t.target_id')}
-        export();_,first=self.cli('index','--full',timeout=180)
+        manifest=export();records,first=self.cli('index','--full',timeout=180)
         self.assertIn('dep.External#work()',targets(first['revision']))
+        digest=hashlib.sha256(original).hexdigest()
+        coordinate=next(a['coordinate'] for module in manifest['modules']
+                        for jars in module['classpath'].values() for a in jars if a['sha256']==digest)
+        external=self.cli_record('resolve','external:dep.External#work()','--revision',first['revision'])
+        self.assertEqual(external['target_kind'],'method')
+        self.assertEqual(external['target_origin'],dict(kind='jar',identity=coordinate,sha256=digest))
+        scoped=self.cli_record('resolve','external:dep.External#work()','--module','app','--revision',first['revision'])
+        self.assertEqual(scoped['target_origin'],external['target_origin'])
+        self.cli('resolve','external:dep.External#work()','--module','lib','--revision',first['revision'],code=1)
+        for target, kind in [('dep.External#VALUE','field'),('dep.External$Api','interface')]:
+            found=self.cli_record('resolve','external:'+target,'--revision',first['revision'])
+            self.assertEqual(found['target_kind'],kind)
+            self.assertEqual(found['target_origin'],external['target_origin'])
+        jdk=self.cli_record('resolve','external:java.lang.String#trim()','--revision',first['revision'])
+        self.assertEqual(jdk['target_origin'],dict(kind='jdk',identity='8'))
+        self.assertEqual(records[0]['source_archive']['omitted_instances'],1)
+        self.assertEqual(records[0]['source_archive']['omitted_input_bytes'],len(original))
+        self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
+        _,frozen=self.cli('search-text','dep','--path','.code-ana/inputs/*.jar','--revision',first['revision'])
+        self.assertFalse(frozen['evidence']['enumeration'])
+        self.assertIn('body_not_archived',frozen['evidence']['reasons'])
         jar.rename(jar.with_suffix('.unavailable'))
         manifest=export()
         self.assertEqual(manifest['dependency_mode'],'source_only_fallback')
@@ -82,7 +154,7 @@ enabled=false
         self.assertEqual(report['summary']['classpath_status'],'unavailable')
         self.assertIn('lib.Library#work()',targets(degraded['revision']))
         self.assertNotIn('dep.External#work()',targets(degraded['revision']))
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/degraded['revision']/'facts.db')) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, degraded['revision']))) as db:
             self.assertGreater(db.execute("SELECT count(*) FROM index_diagnostics WHERE code='CLASSPATH_UNAVAILABLE'").fetchone()[0],0)
         methods,_=self.cli('resolve','app.App#run()')
         self.assertTrue(methods)
@@ -117,7 +189,7 @@ enabled=false
         jar.rename(jar.with_suffix('.missing'));export(selected=True)
         _,selected=self.cli('index',timeout=180)
         self.assertIn('lib.Library#work()',targets(selected['revision']))
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/selected['revision']/'facts.db')) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, selected['revision']))) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE source_file LIKE 'lib/%'").fetchone()[0],0)
         # Missing unused dependencies still fail the strict quality gate.
         caller.write_text('package app; class App {void run(){lib.Library.work();}}')
@@ -135,7 +207,7 @@ enabled=false
         subprocess.run([sys.executable,str(ROOT/'scripts/export-rust-inputs.py'),'--project',str(self.project),'--worker',str(BIN/'codeana-rust-worker')],check=True,capture_output=True,text=True)
         first=self.cli('index','--full',timeout=180)[1]['revision']
         def languages(revision):
-            with sqlite3.connect(self.home/'revisions'/revision/'facts.db') as db:
+            with sqlite3.connect(active_graph(self.home, revision)) as db:
                 return dict(db.execute('SELECT language,count(*) FROM nodes GROUP BY language'))
         self.assertGreater(languages(first).get('java',0),0)
         self.assertGreater(languages(first).get('rust',0),0)
@@ -158,28 +230,37 @@ enabled=false
         source.write_text('pub fn rust_answer() -> i32 { 2 }\npub fn added() -> i32 { rust_answer() }\n')
         delta=self.cli('index',timeout=180)[1]['revision']
         delta_graph=self.canonical(delta)
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/delta/'facts.db')) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, delta))) as db:
             self.assertGreater(db.execute('SELECT count(*) FROM rust_source_states').fetchone()[0],0)
         full=self.cli('index','--full',timeout=180)[1]['revision']
         self.assertEqual(delta_graph,self.canonical(full))
         self.assertEqual(first_languages.get('java'),languages(full).get('java'))
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/full/'facts.db')) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, full))) as db:
             self.assertGreater(db.execute('SELECT count(*) FROM rust_source_states').fetchone()[0],0)
         self.cli('index','--strict',code=3,timeout=180)
         self.assertEqual(self.cli('overview')[1]['revision'],full)
 
     canonical = canonical_graph
 
-    def test_graph_full_delta_delete_and_old_revision(self):
+    def test_graph_full_delta_delete_and_rebuild_in_place(self):
+        control=self.project/'lombok.config'
+        control.write_text('config.stopBubbling = true\n')
+        config=self.project/'.code-ana/config.toml'
+        config.write_text(config.read_text()+'\n[languages.java.lombok]\nmode="model"\n')
         (self.project/'src/p/Extra.java').write_text('package p; @Deprecated class Extra { String read(Service s){return s.greet("汉字🧪");} }')
         _,first=self.cli('index','--full',timeout=180)
+        live = active_graph(self.home, first['revision'])
+        identity = (live.stat().st_dev, live.stat().st_ino)
+        frozen=self.cli_record('source','lombok.config','--revision',first['revision'])
+        self.assertEqual(frozen['text'],control.read_text())
         before=self.canonical(first['revision'])
         worker=self.java_worker_pid();self.assertIsNotNone(worker)
         self.assertTrue(before['nodes']);self.assertTrue(before['call_sites']);self.assertTrue(before['annotations'])
         rows,_=self.cli('resolve','p.Service');self.assertTrue(rows)
         path=self.project/'src/p/Extra.java'
         path.write_text(path.read_text().replace('s.greet("汉字🧪")','s.identity("汉字🧪")'))
-        _,delta=self.cli('index',timeout=180)
+        rows,delta=self.cli('index',timeout=180)
+        self.assertEqual(rows[0]['mode'],'delta')
         changed=self.canonical(delta['revision'])
         self.assertEqual(self.java_worker_pid(),worker)
         _,full=self.cli('index','--full',timeout=180)
@@ -192,14 +273,8 @@ enabled=false
         _,full=self.cli('index','--full',timeout=180)
         self.assertEqual(removed,self.canonical(full['revision']))
         self.assertFalse(any(r[12]=='src/p/Extra.java' for r in removed['nodes']))
-        # The legacy-version guard must reject reads while allowing an explicit
-        # full rebuild to replace the head without trying to read its graph.
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/full['revision']/'facts.db')) as db:
-            db.execute('PRAGMA user_version=6');db.commit()
-        _,rejected=self.cli('overview','--revision',full['revision'],code=1)
-        self.assertIn('GRAPH_SCHEMA_REBUILD_REQUIRED',rejected['message'])
-        _,rebuilt=self.cli('index','--full',timeout=180)
-        self.assertEqual(removed,self.canonical(rebuilt['revision']))
+        self.assertEqual(active_graph(self.home, full['revision']), live)
+        self.assertEqual((live.stat().st_dev, live.stat().st_ino), identity)
 
     def test_search_calls_source_and_external_resolution(self):
         _,publication=self.cli('index','--full',timeout=180)
@@ -249,7 +324,7 @@ enabled=false
                 page = self.cli('calls', '--cursor', cursor, '--format', 'text', raw=True)
             else:
                 self.assertIsNone(cursor)
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/publication['revision']/'facts.db')) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, publication['revision']))) as db:
             self.assertTrue(db.execute("SELECT rowid FROM node_names WHERE node_names MATCH ?",('\"Service\"*',)).fetchall())
 
     def test_xml_resource_identity_and_incremental_equivalence(self):
@@ -259,7 +334,7 @@ enabled=false
         xml=self.project/'beans.xml';xml.write_text('<beans><bean id="service" class="p.XmlChild"><property name="name" value="one"/></bean></beans>')
         _,first=self.cli('index','--full',timeout=180)
         original=self.canonical(first['revision'])
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/first['revision']/'facts.db')) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, first['revision']))) as db:
             resources=db.execute("SELECT module,scope FROM nodes WHERE source_file='beans.xml'").fetchall()
             self.assertTrue(resources);self.assertEqual(set(resources),{('app','MAIN')})
         xml.write_text('<beans><bean id="other" class="p.XmlChild"><property name="name" value="two"/></bean></beans>')
@@ -322,9 +397,10 @@ enabled=false
 # Explicit suite avoids inheriting the legacy capability matrix.
 def load_tests(loader,tests,pattern):
     names = [
+        'test_blob_compression_switch_preserves_active_archives_and_refresh',
         'test_maven_fallback_transitions_preserve_source_and_strict_head',
         'test_mixed_java_rust_delta_full_and_strict_preserve_both_languages',
-        'test_graph_full_delta_delete_and_old_revision',
+        'test_graph_full_delta_delete_and_rebuild_in_place',
         'test_search_calls_source_and_external_resolution',
         'test_xml_resource_identity_and_incremental_equivalence',
         'test_unchanged_index_preserves_graph_and_fts',

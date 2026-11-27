@@ -278,19 +278,33 @@ impl Store {
         Ok(())
     }
 
-    pub fn committed(&self, task: &str) -> Result<Option<String>> {
-        Ok(self
+    pub fn committed(&self, task: &str) -> Result<Option<IndexCommit>> {
+        let target: Option<String> = self
             .catalog()?
-            .query_row("SELECT revision FROM commits WHERE task=?", [task], |row| {
-                row.get(0)
+            .query_row("SELECT index_target FROM tasks WHERE id=?", [task], |row| {
+                row.get::<_, Option<String>>(0)
             })
-            .optional()?)
+            .optional()?
+            .flatten();
+        let Some(target) = target else {
+            return Ok(None);
+        };
+        let state = self.coord.lock().unwrap();
+        Self::check_read(&state, &target)?;
+        if !self.graph_path(&target).try_exists()? {
+            return Ok(None);
+        }
+        crate::live::read_commit(&self.open_live(&target)?, task)
     }
 
-    pub fn unfinished(&self) -> Result<Vec<(String, Option<String>)>> {
+    pub fn unfinished(&self) -> Result<Vec<(String, Option<IndexCommit>)>> {
         let catalog = self.catalog()?;
-        let mut q = catalog.prepare("SELECT t.id,c.revision FROM tasks t LEFT JOIN commits c ON c.task=t.id WHERE t.finished IS NULL")?;
-        Ok(q.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
-            .collect::<rusqlite::Result<_>>()?)
+        let mut query = catalog.prepare("SELECT id FROM tasks WHERE finished IS NULL")?;
+        let ids = query
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        ids.into_iter()
+            .map(|id| Ok((id.clone(), self.committed(&id)?)))
+            .collect()
     }
 }

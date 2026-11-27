@@ -218,7 +218,7 @@ pub(super) fn capture(
                             })
                         || file.path.ends_with("py.typed"),
                 };
-                manifest.register(unit)?;
+                manifest.register_role(unit, !input_root.publish)?;
             }
         }
     }

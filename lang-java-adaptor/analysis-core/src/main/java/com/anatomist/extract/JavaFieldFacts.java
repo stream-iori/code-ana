@@ -275,6 +275,9 @@ public final class JavaFieldFacts {
                             + "#"
                             + binding.name();
             if (externalPolicy.isExternalExcluded(edge.externalTargetFqn)) return null;
+            edge.externalBinaryOwner =
+                    binding.binaryOwner().isEmpty() ? binding.owner() : binding.binaryOwner();
+            edge.externalKind = "field";
             edge.resolution = GraphConstants.Resolution.CLASSPATH;
         }
         return edge;
@@ -293,6 +296,8 @@ public final class JavaFieldFacts {
         edge.targetId = target.targetId;
         edge.externalTargetFqn = target.externalTargetFqn;
         edge.isExternal = target.isExternal;
+        edge.externalBinaryOwner = target.externalBinaryOwner;
+        edge.externalKind = target.externalKind;
         edge.resolution = target.resolution;
         edge.relation = relation;
         edge.confidence =

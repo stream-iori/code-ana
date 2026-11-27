@@ -1,4 +1,5 @@
 """Shared real Python fixture and optional Rust/Java setup; no test cases."""
+from product_support import active_graph
 import contextlib
 import json
 import os
@@ -53,7 +54,7 @@ class PythonHarness(ProductHarness):
         subprocess.run(['python3', str(script), '--project', str(self.project), '--source-root', '.', '--python-version', '3.12', '--platform', 'darwin'], check=True, capture_output=True)
 
     def db(self, revision):
-        return contextlib.closing(sqlite3.connect(self.home/'revisions'/revision/'facts.db'))
+        return contextlib.closing(sqlite3.connect(active_graph(self.home, revision)))
 
     def prepare_comment_fixture(self):
         source = self.project/'comments.py'

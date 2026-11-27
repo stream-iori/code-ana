@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Unified input preparation through real workers; no target compilation."""
+from product_support import active_revisions, revision_metadata
 import argparse
 import sys
 import contextlib
@@ -12,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from unittest.mock import patch
 from product_support import ROOT, BIN, JDK
 from prepared_product_support import PreparedHarness
 
@@ -25,70 +27,7 @@ class PreparedInputs(PreparedHarness):
         self.write_config()
         _, failed = self.cli('index', code=1)
         self.assertEqual(failed['code'], 'NO_ENABLED_LANGUAGE')
-        with sqlite3.connect(self.home/'catalog.db') as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM heads').fetchone()[0], 0)
-
-    def test_legacy_ownership_requires_full_and_retains_head_until_rebuilt(self):
-        _, initial = self.cli('index', '--prepare', timeout=120)
-        revision = initial['revision']
-        self.assertEqual(self.ownership(revision)['version'], 2)
-        self.stop()
-        with sqlite3.connect(self.home/'catalog.db') as db:
-            body = json.loads(db.execute('SELECT body FROM revisions WHERE id=?', (revision,)).fetchone()[0])
-            body.pop('unit_ownership')
-            db.execute('UPDATE revisions SET body=? WHERE id=?', (json.dumps(body), revision))
-        (self.home/'revisions'/revision/'revision.json').write_text(json.dumps(body))
-        _, failed = self.cli('index', code=1)
-        self.assertEqual(failed['code'], 'UNIT_OWNERSHIP_REBUILD_REQUIRED')
-        with sqlite3.connect(self.home/'catalog.db') as db:
-            self.assertEqual(db.execute('SELECT revision FROM heads').fetchall(), [(revision,)])
-        _, rebuilt = self.cli('index', '--full', timeout=120)
-        self.assertNotEqual(rebuilt['revision'], revision)
-        self.assertEqual({u['unit'] for u in self.ownership(rebuilt['revision'])['units']}, {'app-a','app-b','common'})
-
-    def test_v1_ownership_requires_explicit_rebuild_and_preserves_historical_queries(self):
-        _, initial = self.cli('index', '--prepare', timeout=120)
-        revision = initial['revision']
-        self.stop()
-        with sqlite3.connect(self.home/'catalog.db') as db:
-            body = json.loads(db.execute('SELECT body FROM revisions WHERE id=?', (revision,)).fetchone()[0])
-            body['unit_ownership']['version'] = 1
-            for unit in body['unit_ownership']['units']:
-                unit.pop('inputs')
-                unit.pop('scopes')
-            db.execute('UPDATE revisions SET body=? WHERE id=?', (json.dumps(body), revision))
-        (self.home/'revisions'/revision/'revision.json').write_text(json.dumps(body))
-        _, failed = self.cli('index', code=1)
-        self.assertEqual(failed['code'], 'UNIT_OWNERSHIP_REBUILD_REQUIRED')
-        with sqlite3.connect(self.home/'catalog.db') as db:
-            self.assertEqual(db.execute('SELECT revision FROM heads').fetchall(), [(revision,)])
-        results, terminal = self.cli('resolve', 'from_a', '--revision', revision)
-        self.assertTrue(results)
-        self.assertEqual(terminal['revision'], revision)
-        _, rebuilt = self.cli('index', '--full', timeout=120)
-        self.assertNotEqual(rebuilt['revision'], revision)
-        self.assertEqual(self.ownership(rebuilt['revision'])['version'], 2)
-
-    def test_old_graph_schema_requires_full_rebuild_then_reclaims_the_old_graph(self):
-        _, initial = self.cli('index', '--prepare', timeout=120)
-        revision = initial['revision']
-        old_graph = self.home/'revisions'/revision/'facts.db'
-        self.stop()
-        with sqlite3.connect(old_graph) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 18)
-            db.execute('PRAGMA user_version=17')
-        _, failed = self.cli('index', code=1)
-        self.assertEqual(failed['code'], 'GRAPH_SCHEMA_REBUILD_REQUIRED')
-        with sqlite3.connect(self.home/'catalog.db') as db:
-            self.assertEqual(db.execute('SELECT revision FROM heads').fetchall(), [(revision,)])
-        _, unavailable = self.cli('resolve', 'from_a', '--revision', revision, code=1)
-        self.assertEqual(unavailable['code'], 'GRAPH_SCHEMA_REBUILD_REQUIRED')
-        _, rebuilt = self.cli('index', '--full', timeout=120)
-        self.assertNotEqual(rebuilt['revision'], revision)
-        with sqlite3.connect(self.home/'revisions'/rebuilt['revision']/'facts.db') as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 18)
-        self.assert_reclaimed(revision)
-        self.assertTrue(self.cli('resolve', 'from_a')[0])
+        self.assertEqual(active_revisions(self.home), {})
 
     def test_disabling_all_units_removes_semantics_without_a_fallback_worker(self):
         _, initial = self.cli('index', '--prepare', timeout=120)
@@ -124,7 +63,7 @@ class PreparedInputs(PreparedHarness):
         original=pyproject.read_text()
         pyproject.write_text('[broken')
         revision=self.cli('index','--prepare',timeout=120)[1]['revision']
-        manifest=json.loads((self.home/'revisions'/revision/'revision.json').read_text())['manifest']['files']
+        manifest=revision_metadata(self.home, revision)['manifest']['files']
         healthy_world=next(f['world'] for f in manifest if f['path']=='app-a/main_a.py' and f['language']=='python')
         files_world=next(f['world'] for f in manifest if f['path']=='app-b/main_b.py')
         results={}
@@ -144,13 +83,9 @@ class PreparedInputs(PreparedHarness):
         check('missing-main',['--scope','MAIN','--path','app-b/**'],0,False)
         _,code=self.cli('search-code','准备库存文档','--in','comments')
         self.assertFalse(code['evidence']['semantic'])
-        self.cli('snapshot', 'incomplete', '--kind', 'analysis', timeout=120)
-        # The named snapshot preserves the gap while the worktree recovers.
         pyproject.write_text(original)
         self.cli('index','--prepare',timeout=120)
         check('recovered',[],2,True)
-        check('historical',['--revision','snapshot:incomplete'],1,False)
-        check('historical-healthy',['--revision','snapshot:incomplete','--path','app-a/**'],1,True)
         destination=os.environ.get('CODEANA_COMMENT_GAP_EVIDENCE')
         if destination:
             pathlib.Path(destination).write_text(json.dumps(results,ensure_ascii=False,indent=2)+'\n')
@@ -159,7 +94,7 @@ class PreparedInputs(PreparedHarness):
         self.add_python_comment_inputs()
         first=self.cli('index','--prepare',timeout=120)[1]['revision']
         catalog_bytes=(self.project/'.code-ana/inputs.json').read_bytes()
-        profile=json.loads((self.home/'revisions'/first/'revision.json').read_text())['profile']
+        profile=revision_metadata(self.home, first)['profile']
         before=self.cli('search-comments','准备库存文档','--module','app-a')[0]
         self.assertTrue(before)
         self.assertTrue(all('source' not in row for row in before))
@@ -173,11 +108,11 @@ class PreparedInputs(PreparedHarness):
     def test_repeat_preparation_keeps_semantics_and_reuses_across_generations(self):
         self.add_python_comment_inputs()
         _, first = self.cli('index', '--prepare', timeout=120)
-        profile = json.loads((self.home/'revisions'/first['revision']/'revision.json').read_text())['profile']
+        profile = revision_metadata(self.home, first['revision'])['profile']
         catalog_before = self.catalog()
         before = self.cli('search-comments', '准备库存文档', '--strict')[0]
         _, second = self.cli('index', '--prepare', timeout=120)
-        revision = json.loads((self.home/'revisions'/second['revision']/'revision.json').read_text())
+        revision = revision_metadata(self.home, second['revision'])
         self.assertEqual(profile, revision['profile'])
         self.assertNotEqual(catalog_before, self.catalog())
         self.assertNotEqual(first['revision'], second['revision'])
@@ -219,7 +154,7 @@ class PreparedInputs(PreparedHarness):
         self.assertEqual(second['publication'], 'unchanged')
         self.assertEqual(second['revision'], first)
         report = self.cli('report', result['report'])[0][0]
-        self.assertEqual(report['schema_version'], 6)
+        self.assertEqual(report['schema_version'], 7)
         self.assertEqual(report['diagnostics'], [])
         self.assertEqual({c['unit'] for c in report['contexts']}, {'app-a','app-b','common'})
         self.assertTrue(all(c['details']['backend']=='python' and c['source_languages']==['python'] and c['semantic_digest'] for c in report['contexts']))
@@ -352,15 +287,27 @@ source_roots=[{path=".",scope="MAIN"}]
             self.config += f'\n[[inputs.entries]]\nid="{name}"\nlanguage="java"\nroot="{name}"\n[inputs.entries.java]\noffline=true\n'
         self.config += '\n[[modules]]\nid="java-last"\nlanguage="java"\nroot="java-last"\n[modules.analysis]\ntoolchain="java8"\n'
         self.write_config()
-        _, initial = self.cli('index', '--prepare', timeout=180)
+        with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root/'timings')):
+            _, initial = self.cli('index', '--prepare', timeout=180)
         self.config = self.config.replace('[modules.analysis]\ntoolchain="java8"', '[modules.analysis]\ntoolchain="missing-toolchain-fixture"')
         self.write_config()
         _, failed = self.cli('index', '--prepare', code=1, timeout=180)
         self.assertEqual(failed['code'], 'TARGET_JDK_REQUIRED')
         self.assertEqual(failed['publication'], 'retained')
         self.assertEqual(self.cli('overview')[1]['revision'], initial['revision'])
-        self.assertEqual(len(java['workers']), 2)
-        self.assertTrue(any(w.get('phase')=='discover' and w['usage']['work'] > 0 for w in java['workers']))
+        log = self.home/'logs/daemon.jsonl'
+
+        def first_unit_ready():
+            for line in log.read_bytes().splitlines(keepends=True):
+                if not line.endswith(b'\n'):
+                    continue
+                event = json.loads(line)
+                if (event.get('task_id') == failed['report'] and event['event'] == 'index_unit_prepare'
+                        and event['data']['unit'] == 'java-first'):
+                    return True
+            return False
+
+        self.wait_until(first_unit_ready, 'the first Java unit was not started before the failure')
         pid = json.loads((self.home/'endpoint.json').read_text())['pid']
         children = []
         for line in subprocess.check_output(['ps','-axo','ppid=,command='], text=True).splitlines():
@@ -488,9 +435,9 @@ vm_classpath=true
         self.assertEqual({r['comment']['language'] for r in comments},{'java','rust','python'})
         self.assertTrue(self.cli('resolve', 'alpha')[0])
         self.assertTrue(self.cli('resolve', 'beta')[0])
-        profile = json.loads((self.home/'revisions'/result['revision']/'revision.json').read_text())['profile']
+        profile = revision_metadata(self.home, result['revision'])['profile']
         _, repeated = self.cli('index', '--prepare', timeout=180)
-        self.assertEqual(profile, json.loads((self.home/'revisions'/repeated['revision']/'revision.json').read_text())['profile'])
+        self.assertEqual(profile, revision_metadata(self.home, repeated['revision'])['profile'])
         pom = self.project/'java-a/pom.xml'
         original = pom.read_text()
         pom.write_text(original.replace('</project>', '<dependencies><dependency><groupId>fixture.missing</groupId><artifactId>unavailable</artifactId><version>1</version></dependency></dependencies></project>'))

@@ -110,10 +110,11 @@ fn counts(db: &Connection) -> Result<Vec<i64>> {
         .collect()
 }
 #[test]
-fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() -> Result<()> {
+fn five_unit_modes_share_one_update_match_full_and_retain_graph_on_failure() -> Result<()> {
     let ids = ["delta", "full", "gone", "keep", "offline"];
     let (_directory, store, before, template) = fixture(&ids)?;
     let initial_context = GraphStagingContext {
+        java_coordinates: Default::default(),
         source: Arc::new(|_, _| {
             Err(DomainError::new(
                 ErrorCode::GraphSourceNotCaptured,
@@ -136,6 +137,7 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
     )?;
     let first_reader = store.read(&first.id)?;
     assert_eq!(counts(&first_reader.connection)?, [10, 5, 5]);
+    drop(first_reader);
 
     let mut after = before.clone();
     after.profile = hash("new-project-profile");
@@ -282,6 +284,9 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
         producer: after.producer.clone(),
         replacements: vec![],
     };
+    let expected = canonical(&mixed_reader.connection)?;
+    assert_eq!(counts(&mixed_reader.connection)?, [6, 3, 3]);
+    drop(mixed_reader);
     let full = store.publish_staged(
         store.stage_owned_graph_records_with_context(
             after.clone(),
@@ -298,10 +303,7 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
         )?,
         "mixed-full-control",
     )?;
-    assert_eq!(
-        canonical(&mixed_reader.connection)?,
-        canonical(&store.read(&full.id)?.connection)?
-    );
+    assert_eq!(expected, canonical(&store.read(&full.id)?.connection)?);
     let no_output = store.publish_staged(
         store.stage_mixed_graph_records_with_context(
             after.clone(),
@@ -327,6 +329,7 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
                 .get::<_, i64>(0))?,
         2
     );
+    drop(no_output_reader);
     let mut empty = after;
     empty.manifest.files.clear();
     empty.unit_ownership = Some(UnitOwnershipLedger::default());
@@ -350,8 +353,7 @@ fn five_unit_modes_share_one_candidate_match_full_and_keep_history_on_failure() 
         "mixed-remove-to-zero",
     )?;
     assert_eq!(counts(&store.read(&zero.id)?.connection)?, [0, 0, 0]);
-    assert_eq!(counts(&first_reader.connection)?, [10, 5, 5]);
-    assert_eq!(counts(&mixed_reader.connection)?, [6, 3, 3]);
+    assert!(store.read(&first.id).is_err());
     Ok(())
 }
 
@@ -455,6 +457,7 @@ fn shared_global_membership_survives_a_peer_snapshot_and_rejects_incompatible_re
             .query_map([], |r| r.get(0))?.collect::<rusqlite::Result<Vec<_>>>()?)
     };
     assert_eq!(owners(&first_reader.connection)?, ["left", "right"]);
+    drop(first_reader);
     let mixed = store.publish_staged(
         store.stage_mixed_graph_records_with_context(
             revision.clone(),
@@ -494,6 +497,7 @@ fn shared_global_membership_survives_a_peer_snapshot_and_rejects_incompatible_re
         ErrorCode::GraphWorldOwnershipConflict
     );
     assert_eq!(store.head("t")?, mixed.id);
+    drop(mixed_reader);
     let mut fresh = records(&template[0], &revision, &[("left", 2), ("right", 2)]);
     fresh.extend([shared("left", 2), shared("right", 2)]);
     let full = store.publish_staged(
@@ -515,7 +519,5 @@ fn shared_global_membership_survives_a_peer_snapshot_and_rejects_incompatible_re
         ["left", "right"]
     );
     assert_eq!(counts(&store.read(&full.id)?.connection)?, [5, 2, 2]);
-    assert_eq!(owners(&first_reader.connection)?, ["left", "right"]);
-    assert_eq!(owners(&mixed_reader.connection)?, ["right"]);
     Ok(())
 }

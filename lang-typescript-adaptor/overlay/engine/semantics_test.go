@@ -10,7 +10,35 @@ import (
 	"testing"
 
 	pb "github.com/microsoft/typescript-go/codeana/typescriptpb"
+	"github.com/microsoft/typescript-go/internal/ast"
 )
+
+func TestExternalDeclarationKindsAndPackageIdentities(t *testing.T) {
+	for kind, expected := range map[ast.Kind]string{
+		ast.KindMethodSignature:      "method",
+		ast.KindGetAccessor:          "property",
+		ast.KindTypeAliasDeclaration: "type",
+		ast.KindCallSignature:        "function",
+		ast.KindConstructSignature:   "constructor",
+		ast.KindModuleDeclaration:    "module",
+		ast.KindEnumMember:           "field",
+		ast.KindSourceFile:           "unknown",
+	} {
+		if actual := externalKind(&ast.Node{Kind: kind}); actual != expected {
+			t.Errorf("syntax kind %v: got %q, want %q", kind, actual, expected)
+		}
+	}
+	for file, expected := range map[string]string{
+		"/project/node_modules/outer/node_modules/@scope/lib/index.d.ts": "@scope/lib",
+		"/project/node_modules/lib/index.d.ts":                           "lib",
+		"/project/node_modules/@scope/index.d.ts":                        "",
+		"/project/node_modules/ambient.d.ts":                             "",
+	} {
+		if actual := externalPackage(file); actual != expected {
+			t.Errorf("%s: got %q, want %q", file, actual, expected)
+		}
+	}
+}
 
 func semanticFixture(t *testing.T, sources map[string]string, auxiliary map[string]bool) (*Program, *Execution) {
 	t.Helper()

@@ -2,7 +2,6 @@
 use super::*;
 #[derive(Serialize)]
 struct Capabilities<'a> {
-    files_snapshot: &'a str,
     search_text: &'a str,
     java_index: &'a str,
     auto_discovery: &'a str,
@@ -185,7 +184,6 @@ impl DoctorService {
                     })
                     .collect(),
                 capabilities: Capabilities {
-                    files_snapshot: "available",
                     search_text: "available",
                     java_index: if java && discovery && self.workers.is_mock() {
                         "mock_fixture_only"

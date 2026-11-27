@@ -19,8 +19,8 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEBUG_ONLY={
  'test_cancel_before_commit_retains_head','test_timeout_before_commit_retains_head',
  'test_cancel_during_commit_reports_publication','test_cancel_after_commit_reports_publication',
- 'test_duplicate_can_cancel_a_capture_before_first_submit_returns','test_candidate_sync_crash',
- 'test_revision_rename_crash','test_catalog_commit_crash','test_report_write_failure_after_publication',
+ 'test_duplicate_can_cancel_a_capture_before_first_submit_returns','test_staging_crash',
+ 'test_graph_transaction_crash','test_graph_commit_crash','test_report_write_failure_after_publication',
  'test_post_commit_error_recovers_capture_identity'}
 
 def main():

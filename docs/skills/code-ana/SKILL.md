@@ -17,7 +17,7 @@ For `codeana-cli pipeline query.txt`, put one typed query on each line. For exam
 | Find what may have changed | Even when `stale` is omitted, use `git status --short --untracked-files=all`, `git diff` and `git diff --cached` for candidates. Check untracked files, deletions and both paths of renames against project roots and scan rules. Check prepared inputs, including files outside Git. |
 | Verify current callers, references or implementations | Wait for your own `index` task to return `published` or `unchanged`, then requery with its revision as a guard. After `unchanged`, check that `stale` is omitted on that revision. The receipt covers the inputs captured by that task. Check files again after further edits. If refresh fails, limit claims to the revision actually read. |
 
-Use named analysis snapshots and `diff` when comparing two Git refs. If a refresh exits with an error and reports `publication=published`, use its revision to verify what committed. Check the task code for the interrupted step. If a frozen cursor expires, start a new query and check its revision before combining results.
+Use `git diff` for source changes. Rebuild pinned Git commits with `index --full` in separate detached worktrees when semantic queries are needed. Retry graph reads after `INDEX_UPDATING`. If a refresh exits with an error and reports `publication=published`, use its revision to verify what committed. Check the task code for the interrupted step. If a frozen cursor expires, start a new query and check its revision before combining results.
 
 If refresh reports `BUILD_INPUT_REQUIRED`, check the task message for the failing input. A standalone input manifest may need to be exported again before indexing.
 

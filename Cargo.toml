@@ -43,7 +43,7 @@ thiserror = "2"
 anyhow = "1"
 toml = "0.9"
 clap = { version = "4", features = ["derive"] }
-rusqlite = { version = "0.40", features = ["bundled", "backup", "hooks"] }
+rusqlite = { version = "0.40", features = ["bundled", "hooks"] }
 libc = "0.2"
 tokio-stream = { version = "0.1", features = ["net", "sync"] }
 tokio-util = { version = "0.7", features = ["rt"] }

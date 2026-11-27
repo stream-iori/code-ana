@@ -39,6 +39,7 @@ impl IndexTask {
                 .collect::<Vec<_>>(),
         ));
         Ok(Revision {
+            archive: capture.archive.clone(),
             unit_ownership: Some(ownership),
             id: String::new(),
             target: capture.target.clone(),
@@ -60,6 +61,7 @@ impl UnitStagingPlan {
         force_full: bool,
     ) -> Result<Self> {
         let empty = Revision {
+            archive: Default::default(),
             unit_ownership: Some(UnitOwnershipLedger::default()),
             manifest: Manifest::default(),
             id: String::new(),

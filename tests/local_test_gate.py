@@ -69,16 +69,14 @@ PRODUCT_LANES = {
     'cli_contract_e2e.CliContract.test_cursor_only_restores_format_filters_and_frozen_bytes_from_another_cwd': 'normal',
     'cli_contract_e2e.CliContract.test_source_chunks_preserve_bytes_at_the_minimum_json_budget': 'normal',
     'cli_contract_e2e.CliContract.test_text_pipeline_can_trace_with_an_explicit_shared_target': 'normal',
-    'cli_contract_e2e.CliContract.test_diff_projections_and_cursor_keep_the_original_snapshot_identities': 'normal',
     'query_batch_e2e.QueryBatch.test_batch_orders_branches_joins_sites_and_leaves_no_tasks_or_pages': 'normal',
     'query_batch_e2e.QueryBatch.test_revision_guard_rejects_a_moved_head_through_all_query_entries': 'normal',
-    'live_index_e2e.WorktreeIndex.test_named_git_snapshots_stay_independent_of_the_worktree_head': 'normal',
-    'git_history_e2e.JavaHistory.test_pair': 'heavy',
-    'git_history_e2e.Java17History.test_pair': 'heavy',
-    'git_history_e2e.RustHistory.test_pair': 'normal',
-    'git_history_e2e.PythonHistory.test_pair': 'normal',
-    'git_history_e2e.TypeScriptHistory.test_pair': 'normal',
-    'git_history_e2e.MixedHistory.test_prepared_external_and_static_backends_share_each_snapshot': 'heavy',
+    'git_worktree_e2e.JavaWorktree.test_pair': 'heavy',
+    'git_worktree_e2e.Java17Worktree.test_pair': 'heavy',
+    'git_worktree_e2e.RustWorktree.test_pair': 'normal',
+    'git_worktree_e2e.PythonWorktree.test_pair': 'normal',
+    'git_worktree_e2e.TypeScriptWorktree.test_pair': 'normal',
+    'git_worktree_e2e.MixedWorktree.test_mixed_units_rebuild_in_detached_checkout': 'heavy',
 }
 
 

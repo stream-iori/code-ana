@@ -37,7 +37,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | 文件 / 输入 | 建议位置 | 允许内容 |
 |---|---|---|
 | 项目配置 | `<project>/.code-ana/config.toml` | 可移植的分析、模块、world、查询默认值、版本策略 |
-| 用户配置 | `~/.code-ana/config.toml` | daemon 生命周期、用户级资源上限、本机工具链位置 |
+| 用户配置 | `~/.code-ana/config.toml` | daemon 生命周期、正文归档压缩、用户级资源上限、本机工具链位置 |
 | 运行时 endpoint | 用户运行目录中的生成文件 | 实际 gRPC endpoint、进程身份；不是项目配置 |
 | CLI overrides | 一次 TaskRequest | 明确存在的参数映射、选择范围与预算；不写回文件 |
 
@@ -52,10 +52,18 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `daemon.idle_timeout_seconds` | 整数秒，默认 600。0 关闭空闲退出。预检、待执行任务及在途批次均计为活动。 |
 | `daemon.java_warm_workers` | 布尔值，默认 true；仅复用已确认发布且身份匹配的单个空闲 Java worker，60 秒过期 |
 | `daemon.java_signature_cache` | 布尔值，默认 true；启用安全子集的 NoCode 签名缓存，缺失/损坏自动回退完整源码分析 |
+| `storage.blob_compression` | `auto`（默认）或 `off`。重启 daemon 后决定新归档正文的编码。已有正文按原始 SHA-256 复用。 |
 | `limits.max_query_tasks` | 1–8，默认 2。控制查询执行槽和只读图库连接池的总容量，至少有两槽时留一槽给短查询。设为 3 时可同时运行两个批次分支并保留短查槽。 |
 | `limits.max_workers` | 1–8，默认 1；全部项目合计的分析任务槽位。同一任务可持有多个语言单元的独立 worker |
 | `toolchains.<alias>.language` | 已知语言 ID，别名匹配时检查语言一致 |
 | `toolchains.<alias>.home` | 已安装工具链的绝对根目录；解析后记录实际版本/产物身份，而不只记录路径 |
+
+在应用 home 的 `config.toml` 中关闭新正文压缩，配置经 `daemon restart` 生效。见 [正文归档](modules/storage.md#正文归档)。
+
+```toml
+[storage]
+blob_compression = "off"
+```
 
 周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新已有索引，跳过已有刷新任务的工作区。配置周期刷新后 daemon 保持驻留。空闲退出适用于未配置周期刷新的 daemon。Python 和 JS/TS 的声明式 `[[inputs.entries]]` 清单缺失或过期时，daemon 在任务内静态准备。独立 `discovery.inputs_manifest` 由用户重新导出。
 
@@ -76,7 +84,6 @@ interval_seconds = 300
 | `[build]` | `suggestions = true / false` | 默认 true，缺产物时返回执行建议；false 只隐藏命令建议，仍报告缺口；两者都不运行目标项目构建 |
 | `[index]` | `mode = "auto" / "full"` | 增量策略，不容纳 Java 专属字段 |
 | `[resources.index]` | Java 堆、编译并行数和超时 | 见下表 |
-| `[resources.query]` | `diff_spill_bytes` | schema 接受，但当前执行路径未读取该字段，不能作为生效的 diff 暂存预算 |
 | `[query]` | `scopes`、`max_output_bytes` | schema 接受，scopes 会补 ALL；当前查询未应用这些 TOML 默认，以 CLI/TaskRequest 的 scopes 和 max_output_bytes 为准 |
 | `[observability]` | `mode = "off" / "basic" / "full"` | 当前默认 basic；旧拼写 `detailed` 暂作为 full 的兼容别名 |
 | `[search.text]` | `backend`、`include` | include 已控制工作区文本范围；backend 当前不切换引擎，实际使用 Rust 匹配与可选 FTS 缓存 |
@@ -236,7 +243,7 @@ Java world 首版由真实模块、源码集和已解析构建上下文派生；
 | 源码边界 | 规范化后仍须位于捕获项目内；JDK/依赖是单独身份输入，不能冒充项目源码 |
 | 字符串展开 | 首版不执行 shell、不隐式展开 `$VAR`/`~`；本机路径在用户配置中用绝对路径 |
 
-注释、TOML 字段顺序和无语义的格式变化不触发语义重建；但配置文件自身的文本变化仍属于文件捕获/diff 证据。
+注释、TOML 字段顺序和无语义的格式变化不触发语义重建；但配置文件自身的文本变化仍属于输入清单证据。
 
 ## 7. EffectiveConfig 与指纹
 
@@ -246,7 +253,7 @@ Java world 首版由真实模块、源码集和已解析构建上下文派生；
 | FieldOrigin | 文件/键路径/行列，或 CLI 参数/内置默认/构建发现；doctor 可解释“为何生效” |
 | ConfigDigest | 规范化有效配置与 schema/默认值版本的整体摘要，描述请求，不直接等同语义 profile |
 | SemanticConfigDigest | 按模块/world 切分的模式、版本、工具链内容身份、依赖顺序、扩展、语义分析预算等 |
-| CapturePolicyDigest | scan、text_only、ignored 文件和控制输入选择；影响 snapshot 可比性 |
+| CapturePolicyDigest | scan、text_only、ignored 文件和控制输入选择；参与工作区捕获身份 |
 | QueryPolicy / ExecutionPolicy | 查询、报告、服务调度、GC 与资源策略；分别记录，不无故清空语言事实 |
 
 ```text
@@ -262,7 +269,7 @@ EffectiveConfig + 捕获源码/依赖/工具链 + adapter/model/compiler-bridge/
 | Java source_version / JDK / classpath / Lombok / Spring XML | 对应 Java 模块及依赖闭包；无法证明局部安全则该语言全量 |
 | Rust target / features / cfg / toolchain / mode | 对应 Rust world/依赖闭包，或创建新 world；旧世界保留为历史 |
 | 关闭语言 / 移除模块或 world | 新 revision 显式替换掉相应 owners，不能继续当作当前结果 |
-| scan/capture 变化 | 输入清单与覆盖变化，重算受影响事实与 snapshot 请求身份 |
+| scan/capture 变化 | 输入清单与覆盖变化，重算受影响事实与捕获身份 |
 | CLI scopes / output bytes / report / GC / daemon idle / build.suggestions | 请求与执行策略独立于语义事实。查询预算按 [查询累计预算](#查询累计预算) 生效 |
 | javac 线程数、编译器堆/进程回收策略 | 属于执行策略；成功结果必须等价。改变恢复搜索范围的预算属于语义配置，需指纹与限制披露 |
 | 索引内存上限改变 | 记录执行策略；成功结果不应变义；若某分析预算影响求解结果，则必须计入语义指纹并披露 |
@@ -282,7 +289,6 @@ EffectiveConfig + 捕获源码/依赖/工具链 + adapter/model/compiler-bridge/
 
 项目配置在每个新任务接受/准备时重新检查；排队任务持有固定输入配置，变化要显式重新准备，不能分析到一半换配置。daemon 进程级配置首次启动载入，首版修改后经 drain/restart 生效；不做半生效热更新。用户工具链映射同样绑定配置 generation，新任务说明使用哪个 generation。
 
-历史 `snapshot:<id>` 读取使用已保存的 profile 和 EffectiveConfig；当前项目文件或用户工具链变化不会重解释历史事实。files-only 和兼容图的历史只读不要求启动语言 worker，也不因缺少当前 JDK/adapter binary 而失去已有证据；旧图物理格式仍会返回 GRAPH_SCHEMA_REBUILD_REQUIRED。
 
 | 无效输入 | 预期处理（错误码以 Rust 校验/实际返回为准） |
 |---|---|
@@ -304,7 +310,7 @@ EffectiveConfig + 捕获源码/依赖/工具链 + adapter/model/compiler-bridge/
 | XML / 配置资源 | 所属框架 producer 依赖 | 无所属 adapter 时只按文件/文本证据处理 |
 | 同物理文件多 world | 同一字节、不同语义身份 | 同一字节、不同语义身份 |
 
-当前实现中 `scan.include` 筛选捕获文件，模块 source_roots 再决定语义归属；exclude 同时限制语义、文本和捕获，必需控制输入被排除则报错。text_only 不参与语义/持久捕获/diff，只有 search.text.include 另选中才进入本次工作区文本查询；历史查询仍只读取当时已捕获文件。`.code-ana/config.toml` 在文件/语义捕获中作为控制输入保留；工作区文本搜索校验它的 hash，但不把它当作搜索内容。工具自己的缓存和产物默认排除。
+当前实现中 `scan.include` 筛选捕获文件，模块 source_roots 再决定语义归属；exclude 同时限制语义、文本和捕获，必需控制输入被排除则报错。text_only 不参与语义与持久捕获，只有 search.text.include 另选中才进入本次工作区文本查询。`.code-ana/config.toml` 在文件/语义捕获中作为控制输入保留；工作区文本搜索校验它的 hash，但不把它当作搜索内容。工具自己的缓存和产物默认排除。
 
 某语言无法精确映射 scope 时披露 unknown/partial，不能全部贴 MAIN。同一源文件被同一语言的两个模块无依据重复拥有时拒绝；真实多 world 或不同语言的显式事实各有 owner。
 
@@ -383,7 +389,6 @@ javac 的 `parse/analyze` 在禁用处理器、无业务字节码生成、仅使
 | 字段 | 当前代码边界 |
 |---|---|
 | query.scopes / query.max_output_bytes | 配置加载/默认化，查询仍读 CLI/TaskRequest |
-| resources.query.diff_spill_bytes | 配置结构接受，执行路径不读取 |
 | search.text.backend | 不选择外部 grep/rg；include 独立生效 |
 
 以上来自 crates/config/src/lib.rs 的字段定义及 application/query/storage 的使用检查，不能把 TOML 解析成功写成能力已实现。
@@ -410,7 +415,7 @@ javac 的 `parse/analyze` 在禁用处理器、无业务字节码生成、仅使
 
 ## 查询累计预算
 
-工作区查询逐字段使用项目、用户和内置默认值。命名快照查询、对应批次及 diff 使用 daemon 启动时读取的用户配置和默认值。
+工作区查询逐字段使用项目、用户和内置默认值。
 
 ```toml
 [resources.query]
@@ -420,7 +425,7 @@ max_payload_bytes = 67108864
 
 两项均要求 `1..=i64::MAX`。工作区配置修改在下次根查询生效，历史预算通过 `daemon restart` 生效。执行预算独立于语义指纹。续页使用原冻结信息。
 
-查询、FILES、pipeline 所有阶段和 subject、diff 两端和 impact、文本缓存共用一次累计账本。工作区文本查询在捕获前创建账本，目录发现、路径和捕获源码也计费；耗尽后不再读取源码或初始化缓存。revision/snapshot 元数据在反序列化前计费，候选解码前预收读取、过滤、去重、遍历四个工作单位；缓存重用和阶段处理另计工作。载荷在复制前累计，源码按捕获字节计费，结构化副本使用无分配序列化计数作保守上界；行投影为原字段保留两份字节的额度，包含映射副本。释放不返还。这些是逻辑工作/载荷额度，不是 RSS 或 SQLite 内部运算硬限制。
+查询、pipeline 各阶段与 subject、文本缓存共用一次累计账本。工作区文本查询在捕获前创建账本，目录发现、路径和捕获源码也计费；耗尽后不再读取源码或初始化缓存。revision 元数据在反序列化前计费，候选解码前预收读取、过滤、去重、遍历四个工作单位；缓存重用和阶段处理另计工作。载荷在复制前累计，源码按捕获字节计费，结构化副本使用无分配序列化计数作保守上界；行投影为原字段保留两份字节的额度，包含映射副本。释放不返还。这些是逻辑工作/载荷额度，不是 RSS 或 SQLite 内部运算硬限制。
 
 耗尽后停止后续读取和展开，保留已经成立的结果，返回 `COMPUTATION_LIMIT`、`enumeration=false` 和可选 `resource_usage`（额度、已接受用量、首次被拒申请）。非 strict 仍退出 0，strict 退出 3。深度、记录、输出字节、取消和超时保持独立边界。缓存初始化受限不得发布或回退绕过预算。受限冻结页携带原资源信息，翻页不会继续计算或恢复额度。
 

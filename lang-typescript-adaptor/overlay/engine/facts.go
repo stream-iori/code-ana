@@ -70,6 +70,9 @@ func writeFacts(facts *SemanticFacts, writer *ArchiveWriter) error {
 			Resolution: r.Resolution, Span: byteRange(r.Span), Targets: r.Targets,
 			External: r.External, Name: r.Name,
 		}
+		for _, id := range r.External {
+			record.ExternalEvidence = append(record.ExternalEvidence, facts.externalEvidence[id])
+		}
 		if err := writer.Write(&pb.Fact{Record: &pb.Fact_Reference{Reference: record}}); err != nil {
 			return err
 		}
@@ -79,6 +82,7 @@ func writeFacts(facts *SemanticFacts, writer *ArchiveWriter) error {
 			File: c.File, Id: c.ID, Caller: c.Caller, SyntaxKind: c.SyntaxKind,
 			Span: byteRange(c.Span), Target: c.Target, SelectedDeclaration: c.SelectedDeclaration,
 			TargetKind: c.TargetKind, Reason: c.Reason, External: c.External, Ordinal: c.Ordinal,
+			ExternalEvidence: facts.externalEvidence[c.External],
 		}
 		if err := writer.Write(&pb.Fact{Record: &pb.Fact_Call{Call: record}}); err != nil {
 			return err

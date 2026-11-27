@@ -11,7 +11,9 @@ import sys
 
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0,str(ROOT/'tests'))
+sys.path.insert(0,str(ROOT/'scripts'))
 from acceptance_support import sha256
+from active_graph import active_graph, read_revision
 from java_release import atomic_binary_copy
 
 
@@ -106,7 +108,7 @@ def main():
         name.startswith(('crates/','proto/','lang-java-adaptor/','scripts/','tests/'))}
     source_inputs.update({str(project/'.code-ana/config.toml'):sha256(project/'.code-ana/config.toml'),
         str(project/'.code-ana/java-inputs-v2.json'):sha256(project/'.code-ana/java-inputs-v2.json')})
-    revision=json.loads((baseline.parent/'revision.json').read_text())
+    revision=read_revision(baseline)
     source_inputs.update(frozen_inputs(project,revision))
     binaries=ROOT/'target/debug';release=ROOT/'target/release'
     for line in subprocess.check_output(['ps','-axo','pid=,comm='],text=True).splitlines():
@@ -143,7 +145,7 @@ def main():
         report.update(phase=phase,monitor=monitor)
         if execution.returncode or phase['status']!='passed' or monitor['status']!='passed' or monitor.get('foreign_analyzers'):
             raise ValueError('COMPACT_SINGLE_ROUND_FAILED')
-        database=home/'revisions'/phase['revision']/'facts.db'
+        database=active_graph(home, phase['revision'])
         report.update(database=str(database),database_bytes=database.stat().st_size,index_seconds=phase['index_seconds'],
             reduction_percent=100*(1-database.stat().st_size/baseline.stat().st_size))
         if database.stat().st_size>400_000_000:raise ValueError('COMPACT_DATABASE_SIZE_TARGET')

@@ -200,7 +200,7 @@ pub(super) async fn run(
             Err(error) => {
                 let code = diagnostics::error_code(&error);
                 trace.terminal(started, trace_outcome(code), code, serde_json::Value::Null);
-                if matches!(code, "REVISION_CHANGED" | "NO_INDEX") {
+                if matches!(code, "REVISION_CHANGED" | "NO_INDEX" | "INDEX_UPDATING") {
                     return binding_failure(
                         &request_id,
                         &task_runner::task_failure(error),
@@ -221,12 +221,7 @@ struct Bound {
     bytes: u64,
 }
 
-fn bind(
-    store: &Store,
-    input: &p::QueryBatchRequest,
-    cancel: &CancellationToken,
-    history_limits: ResourceLimits,
-) -> Result<Bound> {
+fn bind(store: &Store, input: &p::QueryBatchRequest, cancel: &CancellationToken) -> Result<Bound> {
     ensure!(
         !cancel.is_cancelled(),
         DomainError::new(ErrorCode::Cancelled, "")
@@ -237,17 +232,13 @@ fn bind(
         .to_str()
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
     let (project, checkout) = store.known_project_path(path)?.with_context(|| {
-        if root.is_dir() && !input.revision.starts_with("snapshot:") {
+        if root.is_dir() {
             DomainError::new(ErrorCode::NoIndex, "")
         } else {
             DomainError::new(ErrorCode::ProjectNotRegistered, "")
         }
     })?;
-    let budget = ResourceBudget::new(if input.revision.starts_with("snapshot:") {
-        history_limits
-    } else {
-        codeana_config::query_limits(&root, &store.home)?
-    });
+    let budget = ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
     let lease = timings::query_phase("pin_revision", || {
         store.pin_query_revision(&project, &checkout, &input.revision, &budget)
     })?;
@@ -311,10 +302,9 @@ async fn execute(
     let timing_pin = trace.clone();
     let input = Arc::new(input);
     let request = input.clone();
-    let history_limits = runtime.history_limits;
     let bound = Arc::new(
         tokio::task::spawn_blocking(move || {
-            let bound = timing_pin.sync(|| bind(&lookup, &request, &pin_cancel, history_limits))?;
+            let bound = timing_pin.sync(|| bind(&lookup, &request, &pin_cancel))?;
             codeana_storage::test_fault(&lookup.home, "query_batch_bound")?;
             Ok::<_, anyhow::Error>(bound)
         })
@@ -584,7 +574,11 @@ fn query_branch(
             let output = timings::query_phase("query_execute", || {
                 let source = codeana_query::SourceReader {
                     locate: &|source| {
-                        let location = crate::query_service::frozen_source(cancel)?;
+                        let location = crate::query_service::archived_source(
+                            reader.revision(),
+                            source,
+                            cancel,
+                        )?;
                         if req.operation == Operation::Source && req.selector == source.path {
                             ensure!(
                                 (req.world.is_empty() || req.world == source.world)

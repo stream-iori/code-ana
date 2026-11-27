@@ -102,6 +102,8 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
             path: module.path.clone(),
             start: source.len() as u32,
             end: source.len() as u32,
+            module: "main".into(),
+            kind: codeana_model::ExternalTargetKind::Unknown,
         }],
     });
     let mut rows = vec![];
@@ -121,6 +123,7 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
         },
     )?;
     let revision = Revision {
+        archive: Default::default(),
         unit_ownership: None,
         id: String::new(),
         target: "target".into(),
@@ -141,12 +144,16 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
     };
     let candidate =
         store.stage_graph_records(revision, &header, rows.into_iter(), "", || Ok(()))?;
-    assert!(!candidate.summary.evidence.semantic);
     let revision = store.publish_staged(candidate, "fixture")?;
+    assert!(
+        !store
+            .worktree_evidence(&revision.target, &revision.id)?
+            .semantic
+    );
     let db = rusqlite::Connection::open(
         home.path()
-            .join("revisions")
-            .join(&revision.id)
+            .join("worktrees")
+            .join(codeana_model::hash(&revision.target))
             .join("facts.db"),
     )?;
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));
@@ -193,6 +200,31 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
             .values()
             .all(|v| v.as_array().unwrap().len() <= 3)
     );
+    let logical = |connection: &rusqlite::Connection,
+                   sql: &str|
+     -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
+        let mut statement = connection.prepare(sql)?;
+        let width = statement.column_count();
+        statement
+            .query_map([], |row| (0..width).map(|i| row.get(i)).collect())?
+            .collect()
+    };
+    let queries = [
+        "SELECT count(*) FROM nodes",
+        "SELECT count(*) FROM edges",
+        "SELECT count(*) FROM call_sites",
+        "SELECT count(*) FROM analysis_coverage",
+        "SELECT id,hex(fact_hash) FROM nodes ORDER BY id",
+        "SELECT hex(fact_hash),fact_ordinal FROM edges ORDER BY 1,2",
+        "SELECT hex(c.stable_hash),o.caller_id,o.source_file,c.resolution_status,t.target_id,t.external_target_fqn FROM call_sites c JOIN call_site_owners o USING(owner_pk) LEFT JOIN call_site_targets t ON t.call_site_pk=c.site_pk ORDER BY 1,5,6",
+        "SELECT * FROM analysis_coverage ORDER BY source_file,world",
+    ];
+    let expected = queries
+        .iter()
+        .map(|sql| logical(&db, sql))
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let graph_path = db.path().expect("worktree graph").to_owned();
+    drop(db);
     let baseline = revision.id.clone();
     let reuse = AnalysisHeader {
         mode: AnalysisMode::Delta,
@@ -210,38 +242,11 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
         || Ok(()),
     )?;
     let reused = store.publish_staged(candidate, "unchanged")?;
-    let reused_db = rusqlite::Connection::open(
-        home.path()
-            .join("revisions")
-            .join(&reused.id)
-            .join("facts.db"),
-    )?;
-    for table in ["nodes", "edges", "call_sites", "analysis_coverage"] {
-        let sql = format!("SELECT count(*) FROM {table}");
-        assert_eq!(
-            count(&sql)?,
-            reused_db.query_row(&sql, [], |r| r.get::<_, i64>(0))?,
-            "{table}"
-        );
+    let reused_db = rusqlite::Connection::open(graph_path)?;
+    for (sql, before) in queries.into_iter().zip(expected) {
+        assert_eq!(before, logical(&reused_db, sql)?, "{sql}");
     }
-    let logical = |connection: &rusqlite::Connection,
-                   sql: &str|
-     -> rusqlite::Result<Vec<Vec<rusqlite::types::Value>>> {
-        let mut statement = connection.prepare(sql)?;
-        let width = statement.column_count();
-        statement
-            .query_map([], |row| (0..width).map(|i| row.get(i)).collect())?
-            .collect()
-    };
-    for sql in [
-        "SELECT id,hex(fact_hash) FROM nodes ORDER BY id",
-        "SELECT hex(fact_hash),fact_ordinal FROM edges ORDER BY 1,2",
-        "SELECT hex(c.stable_hash),o.caller_id,o.source_file,c.resolution_status,t.target_id,t.external_target_fqn FROM call_sites c JOIN call_site_owners o USING(owner_pk) LEFT JOIN call_site_targets t ON t.call_site_pk=c.site_pk ORDER BY 1,5,6",
-        "SELECT * FROM analysis_coverage ORDER BY source_file,world",
-    ] {
-        assert_eq!(logical(&db, sql)?, logical(&reused_db, sql)?, "{sql}");
-    }
-    let reader = store.read(&revision.id)?;
+    let reader = store.read(&reused.id)?;
     for (operation, selector) in [
         (Operation::Resolve, "factory"),
         (Operation::Structure, "Service"),

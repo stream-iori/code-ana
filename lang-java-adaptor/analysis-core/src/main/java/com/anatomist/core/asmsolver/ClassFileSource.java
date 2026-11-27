@@ -35,6 +35,13 @@ public interface ClassFileSource extends AutoCloseable {
         return List.of();
     }
 
+    /** A class located in the selected platform or ordered dependency classpath. */
+    record BinaryOrigin(Path archive, boolean platform) {}
+
+    default Optional<BinaryOrigin> binaryOrigin(String binaryName) {
+        return Optional.empty();
+    }
+
     @Override
     default void close() {}
 }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Comment owners, immutable revisions and failure publication with the real Java backend."""
+"""Comment owners, in-place updates and failure publication with the real Java backend."""
+from product_support import active_graph, revision_metadata
 import contextlib
 import json
 import sqlite3
@@ -15,7 +16,7 @@ class CommentLifecycle(JavaProductHarness):
         return self.project / 'src/fixture/comments/Comments.java'
 
     def db(self, revision):
-        return contextlib.closing(sqlite3.connect(self.home / 'revisions' / revision / 'facts.db'))
+        return contextlib.closing(sqlite3.connect(active_graph(self.home, revision)))
 
     def canonical_comments(self, revision):
         with self.db(revision) as db:
@@ -38,7 +39,7 @@ class CommentLifecycle(JavaProductHarness):
     def test_comment_code_edits_zero_rename_delete_and_full_delta_equivalence(self):
         first = self.prepare_comments()
         original = self.source().read_text()
-        frozen=self.cli('snapshot','before','--kind','analysis',timeout=180)[1]['revision']
+        original_comments = self.canonical_comments(first)
         with self.db(first) as db:
             fingerprint = db.execute('SELECT contract_hash FROM file_cache').fetchone()[0]
         self.source().write_text(original.replace('扣减库存', '预留库存'))
@@ -75,7 +76,7 @@ class CommentLifecycle(JavaProductHarness):
         self.assertEqual(self.canonical_comments(empty), {'comments': [], 'comment_links': []})
         self.assertFalse(self.cli('search-comments', '库存')[0])
         self.source().write_text(original)
-        self.assertEqual(self.canonical_comments(self.index_delta()), self.canonical_comments(frozen))
+        self.assertEqual(self.canonical_comments(self.index_delta()), original_comments)
         renamed = self.source().with_name('Renamed.java')
         self.source().rename(renamed)
         renamed_revision = self.delta_equals_full()
@@ -85,14 +86,9 @@ class CommentLifecycle(JavaProductHarness):
         renamed.unlink()
         deleted = self.delta_equals_full()
         self.assertFalse(self.canonical_comments(deleted)['comments'])
-        self.assertEqual(len(self.canonical_comments(frozen)['comments']), 8)
-        historical = self.cli('search-comments', '扣减库存', '--revision', 'snapshot:before')[0]
-        self.assertEqual(len(historical), 1)
-        self.assertIn('扣减库存', historical[0]['comment']['body'])
-
     def test_frozen_pages_survive_source_edits_publication_and_configuration_changes(self):
         first = self.prepare_comments()
-        self.cli('snapshot','before','--kind','analysis',timeout=180)
+        expected = self.cli('search-comments', '库存')[0]
         arguments = ('search-comments', '库存', '--max-records', '1')
         rows, terminal = self.cli(*arguments)
         self.assertTrue(terminal['cursor'])
@@ -107,18 +103,17 @@ class CommentLifecycle(JavaProductHarness):
         self.assertGreater(len(rows), 1)
         self.assertTrue(all('新版本' not in row['comment']['body'] for row in rows))
         self.assertTrue(all('source' not in row for row in rows))
-        historical = self.cli('search-comments', '库存', '--revision', 'snapshot:before')[0]
-        self.assertEqual([r['comment']['id'] for r in rows], [r['comment']['id'] for r in historical])
+        self.assertEqual([r['comment']['id'] for r in rows], [r['comment']['id'] for r in expected])
         self.assertFalse(self.cli('search-comments', '库存')[0])
     def test_active_source_hash_and_presentation_changes_do_not_rebuild_semantics(self):
         first = self.prepare_comments()
         before = self.canonical_comments(first)
-        profile = json.loads((self.home/'revisions'/first/'revision.json').read_text())['profile']
+        profile = revision_metadata(self.home, first)['profile']
         config = self.project / '.code-ana/config.toml'
         config.write_text(config.read_text() + '\n# configuration whitespace change\n')
         records, changed = self.cli('index', timeout=180)
         self.assertNotEqual(records[0]['mode'], 'full')
-        self.assertEqual(json.loads((self.home/'revisions'/changed['revision']/'revision.json').read_text())['profile'], profile)
+        self.assertEqual(revision_metadata(self.home, changed['revision'])['profile'], profile)
         self.assertEqual(before, self.canonical_comments(changed['revision']))
         self.source().write_text(self.source().read_text().replace('扣减库存', '更新文档'))
         _, stale = self.cli('search-comments', '扣减库存', code=1)

@@ -141,7 +141,7 @@ javac 收集归因诊断，供模型在错误处保留未解析证据。大量�
 Java 8 保留原固定安装默认值，也通过同一选择器验证。
 
 共享 worker 源码分别由匹配的 JDK 构建。JDK 8、17、25 的内嵌桥为 `javac-worker.jar`、`javac-worker17.jar`、`javac-worker25.jar`，字节码分别为 52、61、69。合并包检查桥资源摘要和字节码版本。
-GraalVM 构建 JDK 25 保持独立。产品请求冻结 target_java=8/17/25、实际版本、别名、规范化路径及内容摘要，Java 17 和 25 额外覆盖 modules、ct.sym 与全部 jmods。下游按冻结目标选择对应桥。SDK manifest 登记版本到桥文件的映射及文件摘要。doctor 披露工具链选择及失败原因，报告 schema 6 的 contexts[].details.toolchain 记录实际版本、路径、别名、桥和工具链摘要。
+GraalVM 构建 JDK 25 保持独立。产品请求冻结 target_java=8/17/25、实际版本、别名、规范化路径及内容摘要，Java 17 和 25 额外覆盖 modules、ct.sym 与全部 jmods。下游按冻结目标选择对应桥。SDK manifest 登记版本到桥文件的映射及文件摘要。doctor 披露工具链选择及失败原因，索引报告的 contexts[].details.toolchain 记录实际版本、路径、别名、桥和工具链摘要。
 
 worker 复用和语义缓存身份包含目标、工具链和桥身份；变化要求重新分析。普通 source 校验当前文件，显式 revision 读历史 blob；Java 的含末字符坐标转换为半开 UTF-8 范围后交付完整声明。验证范围见 current-state。
 

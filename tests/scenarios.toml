@@ -48,22 +48,10 @@ level = "integration"
 selector = "query_batch_e2e.QueryBatch.test_short_reads_survive_batch_admission_and_execution_saturation"
 
 [[scenario]]
-id = "index-deadline-includes-retired-reader-wait"
+id = "index-deadline-includes-reader-drain"
 group = "fast"
 level = "integration"
-selector = "query_batch_e2e.QueryBatch.test_index_deadline_includes_retired_reader_wait"
-
-[[scenario]]
-id = "history-budget-independent-of-live-config"
-group = "fast"
-level = "integration"
-selector = "live_index_e2e.WorktreeIndex.test_history_uses_daemon_limits_when_project_config_breaks"
-
-[[scenario]]
-id = "retired-file-removal-releases-coordination-lock"
-group = "fast"
-level = "integration"
-selector = "live_index_e2e.WorktreeIndex.test_retired_graph_deletion_runs_outside_publication_and_reader_locks"
+selector = "query_batch_e2e.QueryBatch.test_index_deadline_includes_reader_drain"
 
 [[scenario]]
 id = "retention-windows-and-quotas"
@@ -93,7 +81,7 @@ selector = "cli_contract_e2e.CliContract.test_direct_query_bypasses_the_catalog_
 id = "batch-holds-revision"
 group = "fast"
 level = "integration"
-selector = "query_batch_e2e.QueryBatch.test_runtime_uses_pinned_revision_across_publication_and_gc"
+selector = "query_batch_e2e.QueryBatch.test_writer_waits_for_pinned_batch_and_rejects_new_graph_queries"
 
 [[scenario]]
 id = "query-guard-after-publication"
@@ -141,13 +129,7 @@ selector = "rust_graph_e2e.GraphProduct.test_post_commit_error_recovers_capture_
 id = "publication-restart-receipt"
 group = "fast"
 level = "integration"
-selector = "rust_graph_e2e.GraphProduct.test_catalog_commit_crash"
-
-[[scenario]]
-id = "history-diff-keeps-both-revisions"
-group = "fast"
-level = "integration"
-selector = "live_index_e2e.WorktreeIndex.test_diff_keeps_both_graphs_until_its_reader_finishes"
+selector = "rust_graph_e2e.GraphProduct.test_graph_commit_crash"
 
 [[scenario]]
 id = "refresh-stale-restart"
@@ -168,12 +150,6 @@ level = "integration"
 selector = "live_index_e2e.WorktreeIndex.test_manual_index_captures_its_own_inputs_after_a_periodic_capture"
 
 [[scenario]]
-id = "refresh-waits-for-retired-lease"
-group = "fast"
-level = "integration"
-selector = "live_index_e2e.WorktreeIndex.test_refresh_waits_for_retired_query_lease"
-
-[[scenario]]
 id = "diagnostics-correlate-and-reuse-sqlite"
 group = "fast"
 level = "integration"
@@ -189,14 +165,14 @@ selector = "cli_contract_e2e.CliContract.test_worker_can_publish_after_the_diagn
 id = "backend-java8"
 group = "smoke"
 level = "e2e"
-selector = "git_history_e2e.JavaHistory.test_pair"
+selector = "git_worktree_e2e.JavaWorktree.test_pair"
 backends = ["java"]
 
 [[scenario]]
 id = "backend-java17"
 group = "smoke"
 level = "e2e"
-selector = "git_history_e2e.Java17History.test_pair"
+selector = "git_worktree_e2e.Java17Worktree.test_pair"
 backends = ["java"]
 
 [[scenario]]
@@ -211,56 +187,84 @@ exclusive = true
 id = "backend-rust"
 group = "smoke"
 level = "e2e"
-selector = "git_history_e2e.RustHistory.test_pair"
+selector = "git_worktree_e2e.RustWorktree.test_pair"
 backends = ["rust"]
 
 [[scenario]]
 id = "backend-python"
 group = "smoke"
 level = "e2e"
-selector = "git_history_e2e.PythonHistory.test_pair"
+selector = "git_worktree_e2e.PythonWorktree.test_pair"
 backends = ["python"]
 
 [[scenario]]
 id = "backend-js-ts"
 group = "smoke"
 level = "e2e"
-selector = "git_history_e2e.TypeScriptHistory.test_pair"
+selector = "git_worktree_e2e.TypeScriptWorktree.test_pair"
 backends = ["typescript"]
 
 [[scenario]]
-id = "backend-mixed-history"
+id = "archive-java-jar"
 group = "smoke"
 level = "e2e"
-selector = "git_history_e2e.MixedHistory.test_prepared_external_and_static_backends_share_each_snapshot"
+selector = "java_graph_storage.GraphStorage.test_maven_fallback_transitions_preserve_source_and_strict_head"
+backends = ["java"]
+
+[[scenario]]
+id = "archive-rust-borrowed-crate"
+group = "smoke"
+level = "e2e"
+selector = "rust_language_e2e.RustLanguage.test_borrowed_crate_binds_one_hop_without_archiving_its_sources"
+backends = ["rust"]
+
+[[scenario]]
+id = "archive-python-stub"
+group = "smoke"
+level = "e2e"
+selector = "python_language_e2e.PythonLanguage.test_analysis_only_stub_has_binding_evidence_and_no_live_blob"
+backends = ["python"]
+
+[[scenario]]
+id = "archive-typescript-package"
+group = "smoke"
+level = "e2e"
+selector = "typescript_product_e2e.TypeScriptProduct.test_package_declaration_is_bound_without_archiving_its_body"
+backends = ["typescript"]
+
+[[scenario]]
+id = "backend-mixed-worktree"
+group = "smoke"
+level = "e2e"
+selector = "git_worktree_e2e.MixedWorktree.test_mixed_units_rebuild_in_detached_checkout"
 backends = ["java", "rust", "python", "typescript"]
 
 [[scenario]]
 id = "refresh-python-inventory"
 group = "full"
 level = "e2e"
-selector = "git_history_e2e.PythonHistory.test_addition_refresh"
+selector = "git_worktree_e2e.PythonWorktree.test_addition_refresh"
 backends = ["python"]
 
 [[scenario]]
 id = "refresh-python-recovery"
 group = "full"
 level = "e2e"
-selector = "git_history_e2e.PythonHistory.test_failed_static_preparation_retries_after_restart"
+selector = "git_worktree_e2e.PythonWorktree.test_failed_static_preparation_retries_after_restart"
 backends = ["python"]
 
 [[scenario]]
 id = "refresh-standalone-proof"
 group = "full"
 level = "e2e"
-selector = "git_history_e2e.PythonHistory.test_stale_standalone_manifest"
+selector = "git_worktree_e2e.PythonWorktree.test_stale_standalone_manifest"
 backends = ["python"]
 
 [[scenario]]
 id = "refresh-ts-edit"
 group = "full"
 level = "e2e"
-selector = "git_history_e2e.TypeScriptHistory.test_edit_refresh"
+selector = "git_worktree_e2e.TypeScriptWorktree.test_edit_refresh"
 backends = ["typescript"]
 
 [[scenario]]
@@ -391,3 +395,15 @@ level = "integration"
 selector = "actual_typescript_archive_publishes_and_queries_real_declarations_and_calls"
 backends = ["typescript"]
 platform = "darwin-arm64"
+
+[[scenario]]
+id = "publication-hot-journal-recovery"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_graph_transaction_crash"
+
+[[scenario]]
+id = "publication-keeps-graph-file"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_typed_graph_delta_and_full_update_the_same_file"

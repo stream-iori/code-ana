@@ -52,7 +52,7 @@ def main():
             elif mode=='missing':(damaged/'codeana_ts.h').unlink()
             elif mode=='abi':metadata['backend']['abi']=999
             elif mode=='analysis':metadata['backend']['analysis_request']=1
-            elif mode=='adapter':metadata['adapter']=metadata['adapter'].replace('inputs7','inputs6')
+            elif mode=='adapter':metadata['adapter']=metadata['adapter'].replace('inputs8','inputs7')
             elif mode=='platform':metadata.update(os='Linux',arch='x86_64')
             path.write_text(json.dumps(metadata))
             try:install(damaged,output/'prefix',worker)

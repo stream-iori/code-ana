@@ -15,12 +15,17 @@ use crate::{
 use anyhow::{Result, ensure};
 use codeana_config::Capture;
 use codeana_model::{
-    AnalysisMode, BuildContext, CandidateStatistics, DomainError, ErrorCode, Evidence, GateState,
-    GraphStagingContext, IndexCommand, IndexSummary, IndexTarget, Output, PublicationState, Record,
-    Revision, TaskResult, UNIT_OWNERSHIP_VERSION, UnitAvailability, now,
+    AnalysisMode, ArchiveStats, BuildContext, CandidateStatistics, DomainError, ErrorCode,
+    Evidence, GateState, GraphStagingContext, IndexCommand, IndexPublicationOutcome, IndexSummary,
+    IndexTarget, Output, PublicationState, Record, Revision, TaskResult, UNIT_OWNERSHIP_VERSION,
+    UnitAvailability, now,
 };
 use serde::Serialize;
-use std::{collections::BTreeMap, sync::Arc, time::Instant};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+    time::Instant,
+};
 use tokio_util::sync::CancellationToken;
 pub(super) type StagedCandidate = <IndexAdapter as IndexRepository>::Candidate;
 pub(super) type InstalledBlobs = <IndexAdapter as IndexRepository>::InstalledBlobs;
@@ -36,6 +41,7 @@ struct IndexReceipt<'a> {
     producer: &'a str,
     ack_warning: Option<&'a str>,
     statistics: &'a CandidateStatistics,
+    source_archive: ArchiveStats,
 }
 pub(super) struct PublishedIndex {
     pub(super) revision: Revision,
@@ -57,13 +63,13 @@ pub(super) struct CandidatePublication<'a> {
 pub(super) enum CandidateOutcome {
     Committed {
         revision: Box<Revision>,
+        summary: Box<IndexSummary>,
         started: Instant,
     },
     Rejected(Box<TaskResult>),
 }
 
 pub(super) struct IndexTask {
-    pub(super) snapshot: Option<crate::history::Snapshot>,
     pub index: IndexService<IndexAdapter>,
     pub task: TaskContext,
     pub workers: Arc<WorkerService>,
@@ -84,7 +90,47 @@ impl IndexTask {
 
     fn staging_context(capture: &Capture) -> GraphStagingContext {
         let blobs = capture.blobs.clone();
+        let mut java_coordinates = BTreeMap::<_, BTreeSet<_>>::new();
+        for view in capture.unit_views.values() {
+            let Some(inputs) = view.java_inputs() else {
+                continue;
+            };
+            let worlds = view
+                .manifest
+                .files
+                .iter()
+                .filter(|file| file.language == "java" && !file.world.is_empty())
+                .map(|file| (&file.module, &file.scope, &file.world))
+                .collect::<BTreeSet<_>>();
+            for (module, scope, world) in worlds {
+                let artifacts = inputs
+                    .modules
+                    .iter()
+                    .find(|m| &m.id == module)
+                    .and_then(|m| m.classpath.get(scope).or_else(|| m.classpath.get("MAIN")));
+                for artifact in artifacts
+                    .into_iter()
+                    .flatten()
+                    .filter(|a| !a.coordinate.is_empty())
+                {
+                    java_coordinates
+                        .entry((
+                            view.unit.to_string(),
+                            world.to_string(),
+                            artifact.sha256.clone(),
+                        ))
+                        .or_default()
+                        .insert(artifact.coordinate.clone());
+                }
+            }
+        }
         GraphStagingContext {
+            java_coordinates: java_coordinates
+                .into_iter()
+                .filter_map(|(key, coordinates)| {
+                    (coordinates.len() == 1).then(|| (key, coordinates.into_iter().next().unwrap()))
+                })
+                .collect(),
             source: Arc::new(move |hash, size| {
                 let blob = blobs.get(hash).ok_or_else(|| {
                     DomainError::new(ErrorCode::SourceHashMismatch, "captured source missing")
@@ -105,6 +151,7 @@ impl IndexTask {
         producer: &str,
     ) -> Result<Revision> {
         Ok(Revision {
+            archive: capture.archive.clone(),
             unit_ownership: self.ownership(capture, contexts)?,
             id: String::new(),
             target: capture.target.clone(),
@@ -125,19 +172,6 @@ impl IndexTask {
         publication: CandidatePublication<'_>,
         cancel: &CancellationToken,
     ) -> Result<CandidateOutcome> {
-        let evidence = &self.index.summary(&publication.candidate).evidence;
-        if req.strict && !evidence.semantic {
-            let mut result = TaskResult::success(Output {
-                delivery: Default::default(),
-                producer: publication.producer.into(),
-                evidence: evidence.clone(),
-                ..Default::default()
-            });
-            result.gate = GateState::Rejected;
-            result.publication = PublicationState::Retained;
-            result.exit_code = 3;
-            return Ok(CandidateOutcome::Rejected(Box::new(result)));
-        }
         ensure!(
             !cancel.is_cancelled(),
             DomainError::new(ErrorCode::Cancelled, "")
@@ -150,16 +184,14 @@ impl IndexTask {
         let installed_blobs = match publication.installed_blobs {
             Some(blobs) => blobs,
             None => {
+                let mut blobs = std::mem::take(&mut capture.blobs);
+                publication.candidate.retain_archived_blobs(&mut blobs);
                 self.index
-                    .install_blobs(
-                        std::mem::take(&mut capture.blobs),
-                        cancel.clone(),
-                        self.task.control.publication.clone(),
-                    )
+                    .install_blobs(blobs, cancel.clone(), self.task.control.publication.clone())
                     .await?
             }
         };
-        let revision = self
+        let outcome = self
             .index
             .publish(
                 publication.candidate,
@@ -167,15 +199,31 @@ impl IndexTask {
                 installed_blobs,
                 crate::ports::IndexPublication {
                     source: capture.index_source.clone(),
-                    snapshot: self.snapshot.clone(),
+                    strict: req.strict,
                 },
                 cancel.clone(),
                 self.task.control.publication.clone(),
             )
             .await?;
-        Ok(CandidateOutcome::Committed {
-            revision: Box::new(revision),
-            started,
+        Ok(match outcome {
+            IndexPublicationOutcome::Committed { revision, summary } => {
+                CandidateOutcome::Committed {
+                    revision,
+                    summary,
+                    started,
+                }
+            }
+            IndexPublicationOutcome::Rejected(summary) => {
+                let mut result = TaskResult::success(Output {
+                    producer: publication.producer.into(),
+                    evidence: summary.evidence.clone(),
+                    ..Default::default()
+                });
+                result.gate = GateState::Rejected;
+                result.publication = PublicationState::Retained;
+                result.exit_code = 3;
+                CandidateOutcome::Rejected(Box::new(result))
+            }
         })
     }
 
@@ -190,12 +238,9 @@ impl IndexTask {
             req.expected_revision.is_empty() || req.expected_revision == baseline_head.as_str(),
             DomainError::new(ErrorCode::HeadConflict, "")
         );
-        let (baseline, _baseline_pin) = if baseline_head.is_empty() {
-            (None, None)
-        } else {
-            let (revision, pin) = self.index.pin_baseline(&baseline_head, None)?;
-            (Some(revision), Some(pin))
-        };
+        let baseline = (!baseline_head.is_empty())
+            .then(|| self.index.baseline_metadata(&baseline_head))
+            .transpose()?;
         if let Some(old) = baseline.as_ref().filter(|_| !self.workers.is_mock()) {
             match &old.unit_ownership {
                 Some(ledger) if ledger.version == UNIT_OWNERSHIP_VERSION => {
@@ -269,6 +314,7 @@ impl IndexTask {
             publish_ms,
             index_elapsed_ms,
         } = published;
+        let source_archive = revision.archive.stats(&revision.manifest);
         let mut t = TaskResult::success(Output {
             delivery: Default::default(),
             revision: revision.id.clone(),
@@ -283,6 +329,7 @@ impl IndexTask {
                 producer: &revision.producer,
                 ack_warning: ack.as_deref(),
                 statistics: &summary.statistics,
+                source_archive: source_archive.clone(),
             })?],
             cursor: String::new(),
         });
@@ -295,6 +342,7 @@ impl IndexTask {
                 classpath_status: summary.classpath_status.clone(),
                 facts: summary.fact_count,
                 files: revision.manifest.files.len(),
+                source_archive: Some(source_archive),
                 counts: summary.counts.clone(),
                 evidence: t.output.evidence.clone(),
                 profile: revision.profile.clone(),

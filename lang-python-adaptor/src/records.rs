@@ -3,8 +3,8 @@ use crate::{Declaration, Target, facade::Attribution, frozen::WorldAnalysis};
 use anyhow::{Result, ensure};
 use codeana_contracts::{graph::Row, graph_rows::*};
 use codeana_model::{
-    AnalysisContext, DomainError, Manifest, SourcePositions, key, python::PRODUCER,
-    source_positions::SourceLineBreaks,
+    AnalysisContext, DomainError, ExternalOrigin, ExternalOriginKind, ExternalTargetEvidence,
+    Manifest, SourcePositions, key, python::PRODUCER, source_positions::SourceLineBreaks,
 };
 use serde::Serialize;
 use serde_json::json;
@@ -81,6 +81,7 @@ struct Rows<'a> {
     world: String,
     declarations: BTreeMap<(&'a str, u32), (&'a Declaration, String)>,
     texts: BTreeMap<&'a str, SourceText<'a>>,
+    hashes: BTreeMap<&'a str, &'a str>,
 }
 
 impl Rows<'_> {
@@ -138,6 +139,25 @@ impl Rows<'_> {
             resolved.is_some() || !self.declarations.contains_key(&(t.path.as_str(), u32::MAX))
         });
         let external = target.filter(|_| resolved.is_none());
+        let mut metadata = json!({"python_unknown_reasons":reasons});
+        if let Some(external) = external {
+            let kind = if external.path.ends_with(".pyi") {
+                ExternalOriginKind::PythonStub
+            } else {
+                ExternalOriginKind::PythonModule
+            };
+            metadata["external_target_evidence"] = json!(ExternalTargetEvidence {
+                target_kind: external.kind,
+                target_origin: ExternalOrigin {
+                    kind,
+                    identity: Some(external.module.clone()),
+                    sha256: self
+                        .hashes
+                        .get(external.path.as_str())
+                        .map(|hash| (*hash).into()),
+                }
+            });
+        }
         let text = &self.texts[file];
         let (bl, bc) = text.position(range.0)?;
         let (el, ec) = text.position(range.1)?;
@@ -187,7 +207,7 @@ impl Rows<'_> {
             end_column: Some(i64::from(ec)),
             source_ordinal: Some(0),
             syntax_target: Some(syntax.into()),
-            metadata: Some(json!({"python_unknown_reasons":reasons}).to_string()),
+            metadata: Some(metadata.to_string()),
             source_module: Some(self.input.module(file)),
             source_scope: Some(self.input.context.scope.clone()),
             source_is_key: Some(1),
@@ -328,6 +348,12 @@ pub fn emit_with_context(
             input,
             world: world.clone(),
             declarations,
+            hashes: manifest
+                .files
+                .iter()
+                .filter(|s| s.world == world)
+                .map(|s| (s.path.as_str(), s.hash.as_str()))
+                .collect(),
             texts: input
                 .modules
                 .iter()

@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期 2026-11-25。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-11-26。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -9,9 +9,10 @@
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
 | 输出 | 内部 GRA1 + protobuf Row；CLI 默认 text，显式 JSON 用于测试与结构化导出 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
-| 存储 | 不可变 SQLite revision；私有 candidate 校验、落盘后 catalog CAS | `crates/storage/src/graph_store.rs`、`crates/storage/src/lib.rs` |
+| 存储 | 每个 worktree 固定一份活动 `facts.db`，图、清单和提交回执同一事务更新 | [存储](modules/storage.md) |
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
+| 正文归档 | 清单保留分析输入身份，活动图选择性保留正文。按原始 SHA-256 去重，压缩可配置。 | [存储](modules/storage.md#正文归档) |
 | 配置 | 显式启用语言。Java plain 使用显式源码根，Maven 由 index --prepare 或外部 inputs_manifest 提供输入 | `crates/config/src/lib.rs` |
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
@@ -22,10 +23,60 @@
 | 范围 | 本机证据 | 待验证 |
 |---|---|---|
 | macOS ARM64、Java 8／17／25、Rust、Python、JS/TS | Java fixture、四后端索引、增量与全量图对照、本仓联合索引 | Linux、完整上游语义及来源覆盖 |
-| Maven 外部输入、静态框架图、历史查询与发布恢复 | 模块文档及下方各阶段回执 | Gradle、完整框架规则、跨语言符号绑定 |
+| Maven 外部输入、静态框架图、Git worktree 重建与发布恢复 | 模块文档及下方各阶段回执 | Gradle、完整框架规则、跨语言符号绑定 |
 | 容量与分发 | 对应版本的本机 fixture 和固定输入单轮证据 | 正式 Native 及跨平台放行、容量与稳定性能 |
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
+
+## 工作区图库原地更新
+
+分析与暂存期间可查询当前图，提交窗口按 worktree 暂停图查询。全量和增量事务写入同一 `facts.db`，重启从库内回执恢复未结束的索引任务。历史 Git commit 通过 detached worktree 和常规全量索引复查。旧 catalog 需要空 home。见 [版本与源码](modules/versioning.md) 和 [公共契约](contracts.md#现行版本)。
+
+本机 iopengw 单轮容量验证使用提交 `b7d7a4c1d52387d3893ad2ef8839610cc8f6da03`、Java 8 MAIN、41 个 Maven 模块和上轮相同的 893 个 JAR。空 home 先全量，再改同一个 Java 方法体触发增量。全量和增量分别与上轮对应图库的规范化内容一致，活动库路径和 inode 相同。
+
+| 单文件增量 | 实测 |
+|---|---:|
+| 旧方式两份图库同时存在 | 426.71 MiB |
+| 原地方式图库与日志峰值 | 236.30 MiB |
+| 原地方式回滚日志峰值 | 7.12 MiB |
+| 原地方式应用 home 已分配峰值 | 1,531.56 MiB |
+| 依赖 JAR 捕获峰值 | 679.34 MiB |
+
+图库比较按文件长度计量。应用 home 按已分配块计量，硬链接按 inode 去重。原始采样与固定输入摘要保存在 `target/inplace-iopengw/receipt.json` 和同目录的阶段回执。
+
+以下按日期保存的验收记录对应各自二进制和接收回执。
+
+## 输入清单与正文归档（2026-11-26）
+
+Rust、Python 和 JS/TS 的真实夹具分别验证了借用 crate、外部桩和包声明的绑定及正文省略。Java Native 夹具验证 JAR 方法、接口、字段、Maven 坐标和 SHA-256，四后端混合索引通过。
+
+`iopengw` 使用同一 Git 提交、Java 8、MAIN 和 41 个 Maven 模块。893 个依赖 JAR 的原始摘要及类路径顺序与前一轮一致。在空应用目录使用 G1 开发构建执行一次全量索引。
+
+| 文件大小合计 | 原实现 | 改造后 |
+|---|---:|---:|
+| 应用目录 | 1,129.88 MiB | 295.62 MiB |
+| 正文 blobs | 860.50 MiB | 25.64 MiB |
+| facts.db | 212.86 MiB | 213.30 MiB |
+
+应用目录减少 834.26 MiB（73.84%）。893 个依赖 JAR 的正文共 679.34 MiB，活跃索引省略了这些正文。发布事实仍为 358,117 条，MAIN Java 源码覆盖仍为 2,861 份，调用目标 61,783 条、派生装配关系 625 条。SQLite 完整性、外键和六类常用查询通过，并核验了真实 JAR 来源、历史读取省略正文和压缩资源的字节一致性。证据位于 `target/storage-archive-iopengw/`。
+
+无变更索引复用原 revision。独立检出中的一次方法体改动只改变一个源码哈希。首轮增量因 Java 将 Lombok 控制文件列入图替换清单而保留旧图。Rust Java worker 按冻结资源的发布角色筛选图替换范围后，同一基线的增量复验通过，事实和调用目标数一致。原失败和复验回执均已保留。
+
+### 正文压缩开关
+
+同一 `iopengw` 提交、Java 8、MAIN、41 个 Maven 模块，使用同一 release 二进制和 G1 开发 SDK，在两个空 home 各做一次全量和一次相同方法体增量。两组的输入摘要、逻辑图、冻结正文与文本搜索结果一致。SQLite 完整性及外键检查通过。使用同一采样方法记录进程树 RSS。
+
+| 指标 | `auto` | `off` |
+|---|---:|---:|
+| 全量后应用目录 | 295.78 MiB | 451.29 MiB |
+| 全量后正文 | 25.64 MiB | 181.16 MiB |
+| 全量耗时 | 178.45 s | 165.43 s |
+| 全量正文安装 | 57.46 s | 44.87 s |
+| 全量峰值 RSS | 2.885 GiB | 2.673 GiB |
+| 单文件增量耗时 | 83.77 s | 80.14 s |
+| 全量后一次冻结正文读取与校验 | 466 µs | 220 µs |
+
+单轮回执在 `target/blob-compression-iopengw/`。采样包装器曾在 `auto` 组全量成功后退出，续跑复用了该次索引的原始采样。上表为本机观测，系统页缓存未控制。
 
 ## 索引执行与存储（2026-11-25）
 
@@ -139,7 +190,7 @@ pipeline 在连接 daemon 前定位阶段错误。续页由 cursor 恢复冻结�
 
 ## CLI stale 变更范围提示（2026-11-24）
 
-文本查询已明确提示工作区输入发生了已确认的变化，具体范围未知。命令帮助保留对应的操作提示，Skill 给出当前源码、变更候选和语义关系的完整取证步骤。真实 Java fixture 验证了刷新失败后还原原输入，增量回执为 `unchanged`，同一 revision 清除 `stale`。见 [公共契约](contracts.md#6-输出证据与历史)及 [code-ana skill](skills/code-ana/SKILL.md)。
+文本查询已明确提示工作区输入发生了已确认的变化，具体范围未知。命令帮助保留对应的操作提示，Skill 给出当前源码、变更候选和语义关系的完整取证步骤。真实 Java fixture 验证了刷新失败后还原原输入，增量回执为 `unchanged`，同一 revision 清除 `stale`。见 [公共契约](contracts.md#6-输出证据与续页)及 [code-ana skill](skills/code-ana/SKILL.md)。
 
 `just test-verify` 通过，包含快速 103 项、冒烟 6 项和完整产品 193 项。应用层改动行覆盖 1/1，CLI 帮助改动可执行行在同轮 LCOV 中覆盖 3/3。回执为 `target/stale-change-scope/verify/receipt.json`，采样为同目录下的 `coverage/pr-rust.lcov`。
 

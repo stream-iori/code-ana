@@ -188,6 +188,13 @@ public final class ClasspathClassFileSource implements ClassFileSource {
     }
 
     @Override
+    public Optional<BinaryOrigin> binaryOrigin(String binaryName) {
+        int id = origin(binaryName);
+        return id < 0 ? Optional.empty()
+                : Optional.of(new BinaryOrigin(origins.get(id).path(), false));
+    }
+
+    @Override
     public Optional<String> artifactAttribute(String binaryName, String name) {
         int id = origin(binaryName);
         if (id < 0 || id >= origins.size()) return Optional.empty();

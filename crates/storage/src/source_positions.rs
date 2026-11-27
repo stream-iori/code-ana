@@ -1,8 +1,7 @@
-//! Optional source coordinates in the immutable revision, keyed by bytes and line rules.
+//! Optional source coordinate checkpoints keyed by bytes and line rules.
 use super::*;
 use codeana_model::source_positions::SourceLineBreaks;
 
-pub(super) const FILE: &str = "source-positions.db";
 const MIN_SOURCE: u64 = 64 << 10;
 
 fn eligible(source: &SourceUnit) -> bool {
@@ -42,63 +41,64 @@ fn read_map(
 }
 
 pub(super) fn stage(
-    scope: &index_db::Scope<'_>,
-    directory: &Path,
+    db: &Connection,
     manifest: &Manifest,
+    archive: &codeana_model::SourceArchive,
     baseline: Option<&ReadContext>,
     context: Option<&GraphStagingContext>,
+    check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
-    let Some(context) = context else {
-        return Ok(());
-    };
-    if !manifest.files.iter().any(eligible) {
-        return Ok(());
-    }
-    let previous = baseline.and_then(|reader| reader.open_published_sidecar(FILE));
-    let db = scope.open(&directory.join(FILE))?;
-    db.execute_batch(
-        "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
-        CREATE TABLE checkpoints(hash TEXT NOT NULL, rules TEXT NOT NULL, digest TEXT NOT NULL,
+    db.execute_batch("
+        CREATE TABLE stage_checkpoint_keys(hash TEXT NOT NULL, rules TEXT NOT NULL,
+            PRIMARY KEY(hash,rules)) WITHOUT ROWID;
+        CREATE TABLE stage_checkpoints(hash TEXT NOT NULL, rules TEXT NOT NULL, digest TEXT NOT NULL,
             body BLOB NOT NULL, PRIMARY KEY(hash,rules)) WITHOUT ROWID;
-        BEGIN;",
-    )?;
+        BEGIN;
+    ")?;
     let charge = |_, _| {
-        scope.check().map_err(|error| {
+        check().map_err(|error| {
             error
                 .downcast::<DomainError>()
                 .unwrap_or_else(|error| DomainError::new(ErrorCode::Cancelled, error.to_string()))
         })
     };
-    let mut stored = BTreeSet::new();
-    for source in manifest.files.iter().filter(|source| eligible(source)) {
-        scope.check()?;
+    for source in archive.files(manifest).filter(|source| eligible(source)) {
+        check()?;
         let rules = SourceLineBreaks::for_language(&source.language);
-        charge(1, 96)?;
-        if !stored.insert((&source.hash, rules.checkpoint_key())) {
+        let key = rules.checkpoint_key();
+        if db.execute(
+            "INSERT OR IGNORE INTO stage_checkpoint_keys VALUES(?,?)",
+            params![source.hash, key],
+        )? == 0
+        {
             continue;
         }
-        let cached = match &previous {
-            Some(db) => read_map(db, source, rules, charge)?,
-            None => None,
+        let Some(context) = context else { continue };
+        if let Some(previous) = baseline
+            && read_map(&previous.connection, source, rules, charge)?.is_some()
+        {
+            continue;
+        }
+        let body = (context.source)(&source.hash, source.size)?;
+        let Ok(text) = std::str::from_utf8(&body) else {
+            continue;
         };
-        let bytes = if let Some(bytes) = cached {
-            bytes
-        } else {
-            charge(1, source.size)?;
-            let source = (context.source)(&source.hash, source.size)?;
-            let Ok(text) = std::str::from_utf8(&source) else {
-                continue;
-            };
-            let positions = SourcePositions::new(text, rules, &charge)?;
-            charge(1, SourcePositions::checkpoint_capacity(text.len()) as u64)?;
-            positions.checkpoint_bytes()
-        };
+        let positions = SourcePositions::new(text, rules, &charge)?;
+        let bytes = positions.checkpoint_bytes();
         db.execute(
-            "INSERT INTO checkpoints VALUES(?,?,?,?)",
-            params![source.hash, rules.checkpoint_key(), hash(&bytes), bytes],
+            "INSERT INTO stage_checkpoints VALUES(?,?,?,?)",
+            params![source.hash, key, hash(&bytes), bytes],
         )?;
     }
     db.execute_batch("COMMIT;")?;
+    Ok(())
+}
+
+pub(super) fn promote(db: &Connection) -> Result<()> {
+    db.execute_batch("
+        DELETE FROM checkpoints WHERE (hash,rules) NOT IN(SELECT hash,rules FROM staged.stage_checkpoint_keys);
+        INSERT OR REPLACE INTO checkpoints SELECT * FROM staged.stage_checkpoints;
+    ")?;
     Ok(())
 }
 
@@ -111,14 +111,11 @@ impl ReadContext {
         if !eligible(source) {
             return Ok(None);
         }
-        let Some(db) =
-            diagnostics::measure("checkpoint_open", || self.open_published_sidecar(FILE))
-        else {
-            return Ok(None);
-        };
         let rules = SourceLineBreaks::for_language(&source.language);
         diagnostics::measure("checkpoint_read", || {
-            let bytes = read_map(&db, source, rules, |work, bytes| self.charge(work, bytes))?;
+            let bytes = read_map(&self.connection, source, rules, |work, bytes| {
+                self.charge(work, bytes)
+            })?;
             Ok(bytes.and_then(|bytes| SourcePositions::from_checkpoints(&bytes, text, rules)))
         })
     }

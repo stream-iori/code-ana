@@ -1,7 +1,6 @@
 //! Application orchestration. CLI and Java adapters contain no product policy.
 mod analysis_unit;
 mod doctor;
-mod history;
 mod index_plan;
 mod indexing;
 mod input_process;
@@ -9,6 +8,7 @@ pub mod inputs;
 mod java;
 pub mod maven_inputs;
 mod output;
+mod paging;
 pub mod presentation;
 mod supervisor;
 mod unit_ownership;
@@ -221,20 +221,24 @@ impl Engine {
         diagnostics: Option<worker_diagnostics::Incoming>,
     ) -> Result<Arc<Self>> {
         let user = codeana_config::load_user(home)?;
-        let store = Store::open(home)?.with_query_readers(user.limits.max_query_tasks.unwrap_or(2));
+        let store = Store::open(home)?
+            .with_query_readers(user.limits.max_query_tasks.unwrap_or(2))
+            .with_blob_compression(
+                user.storage.blob_compression == codeana_config::BlobCompression::Auto,
+            );
         let index_refresh = user.daemon.index_refresh.clone();
         let runtime = task_runner::TaskService::new(store.clone(), &user)?;
         let mut worker_service = worker_service::WorkerService::new(home.to_path_buf(), mock, user);
         worker_service.diagnostics = diagnostics;
         let workers = Arc::new(worker_service);
-        let history = history::HistoryService::new(store.clone(), runtime.history_limits);
+        let paging = paging::PagingService::new(store.clone());
         let reports = reports::ReportService::new(store.clone());
         let maintenance = maintenance::MaintenanceService::new(store.clone());
         let doctor = doctor::DoctorService::new(generation.clone(), workers.clone());
-        let query = query_service::QueryService::new(store.clone(), history.clone());
+        let query = query_service::QueryService::new(store.clone(), paging.clone());
         let operations = operation_router::OperationRouter::new(
             query,
-            history.clone(),
+            store.clone(),
             reports.clone(),
             doctor,
             maintenance.clone(),
@@ -242,7 +246,7 @@ impl Engine {
         let execution = task_execution::TaskExecution {
             index: IndexService::new(ports::storage::IndexAdapter(store)),
             workers,
-            history,
+            paging,
             reports,
             operations,
         };
@@ -413,10 +417,6 @@ mod refresh_tests {
     }
 }
 
-#[derive(Serialize)]
-struct RemovedSnapshot<'a> {
-    removed: &'a str,
-}
 struct FilesReader(Revision);
 struct CancelableReader<'a> {
     inner: &'a dyn GraphReader,

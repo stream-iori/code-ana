@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Single-round CLI latency gates for fixed fixtures with real backends."""
+from product_support import active_graph
 import argparse
 import concurrent.futures
 import hashlib
@@ -113,7 +114,7 @@ class Trial:
         stable = [value["records"], value["evidence"], value["delivery"]]
         return {
             "operation": args[0], "ms": elapsed_ms, "exit_code": exit_code,
-            "revision": value["result"]["revision"], "code": value["result"]["code"],
+            "revision": value["result"].get("revision"), "code": value["result"]["code"],
             "enumeration": value["evidence"]["enumeration"],
             "count": len(value["records"]),
             "sha256": hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest(),
@@ -134,11 +135,14 @@ class Trial:
         summary = self.report["cohorts"][label] = {
             "samples": rows, "success": len(success), "batch_ms": (time.monotonic() - started) * 1000,
         }
-        if len(success) != SAMPLES:
-            raise RuntimeError(f"{label} completed only {len(success)} of {SAMPLES} reads")
+        blocked = [r for r in rows if label == "index_2" and r.get("exit_code") == 1
+                   and r["count"] == 0 and r["code"] in ("INDEX_UPDATING", "REVISION_CHANGED")]
+        summary["commit_window_rejections"] = len(blocked)
+        if not success or len(success) + len(blocked) != SAMPLES:
+            raise RuntimeError(f"{label} received an unexpected response or no graph reads succeeded")
         times = sorted(r["ms"] for r in success)
-        summary.update(p50=statistics.median(times), p95=times[math.ceil(.95 * SAMPLES) - 1],
-                       p99=times[math.ceil(.99 * SAMPLES) - 1])
+        summary.update(p50=statistics.median(times), p95=times[math.ceil(.95 * len(times)) - 1],
+                       p99=times[math.ceil(.99 * len(times)) - 1])
 
     def run_cohorts(self):
         self.report["fixture"] = provision(self.project, self.home)
@@ -147,7 +151,7 @@ class Trial:
         if code or setup["result"]["publication"] != "published":
             raise RuntimeError("could not publish baseline revision")
         revision = self.report["revision"] = setup["result"]["revision"]
-        graph = self.home / "revisions" / revision / "facts.db"
+        graph = active_graph(self.home, revision)
         with sqlite3.connect(graph.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
             if db.execute("SELECT count(*) FROM call_sites").fetchone()[0] != SIZE * 2 + 1:
                 raise RuntimeError("fixture call-site inventory changed")
@@ -157,6 +161,8 @@ class Trial:
         hashes = {}
         for summary in self.report["cohorts"].values():
             for sample in summary["samples"]:
+                if sample["exit_code"]:
+                    continue
                 if hashes.setdefault(sample["operation"], sample["sha256"]) != sample["sha256"]:
                     raise RuntimeError("a pinned result or its evidence changed")
         self.report["result_hashes"] = hashes
@@ -173,7 +179,7 @@ class Trial:
                     return row[0] if row else None
 
                 while time.monotonic() - started < 30 and process.poll() is None:
-                    if state() == "running" and any((self.home / "candidates").glob("*/facts.db")):
+                    if state() == "running" and any((self.home / "candidates").glob("*/stage.db")):
                         break
                     time.sleep(.025)
                 else:

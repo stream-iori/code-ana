@@ -55,10 +55,6 @@ choice!(
     Overview = "overview",
     SearchText = "search-text",
     Pipeline = "pipeline",
-    Snapshot = "snapshot",
-    SnapshotList = "snapshot-list",
-    SnapshotRemove = "snapshot-remove",
-    Diff = "diff",
     Report = "report",
     Gc = "gc",
     Recover = "recover"

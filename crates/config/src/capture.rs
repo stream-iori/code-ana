@@ -188,30 +188,9 @@ struct CaptureSelection<'a> {
     text_include: globset::GlobSet,
     text_search: bool,
     files_only: bool,
-    historical: bool,
     started: std::time::Instant,
     deadline: std::time::Duration,
 }
-/// Read only the policy needed before the rest of a Git tree exists.
-pub fn git_staging_policy(config: &Path) -> Result<impl Fn(&str) -> bool + use<>> {
-    let bytes = bounded_read(config, 1 << 20)?;
-    let mut config = parse_project(std::str::from_utf8(&bytes)?)?;
-    resolution::resolve_common(&mut config)?;
-    resolution::validate_index_resources(&config.resources.index)?;
-    let scan = &config.scan;
-    let includes = glob(&scan.include)?;
-    let excludes = glob(&scan.exclude)?;
-    let text_only = glob(&scan.text_only)?;
-    Ok(move |path: &str| {
-        !path
-            .split('/')
-            .any(|part| PRUNED_DIRECTORIES.contains(&part))
-            && includes.is_match(path)
-            && !excludes.is_match(path)
-            && !text_only.is_match(path)
-    })
-}
-
 /// Use one sealed directory listing for both traversal and input observations.
 pub(crate) fn walk_captured(
     reader: &std::cell::RefCell<CaptureReader>,
@@ -244,11 +223,7 @@ fn capture_workspace(policy: &CaptureSelection<'_>, manifest: &mut CaptureManife
     let text_include = &policy.text_include;
     let text_search = policy.text_search;
     let files_only = policy.files_only;
-    let ignored: BTreeSet<String> = if policy.historical {
-        BTreeSet::new()
-    } else {
-        ignored_workspace_paths(root)?
-    };
+    let ignored = ignored_workspace_paths(root)?;
     let include_ignored = glob(&c.versions.capture.include_ignored)?;
     walk_captured(
         policy.reader,
@@ -387,11 +362,7 @@ fn capture_metered(
     });
     let root = root.canonicalize()?;
     let text_search = request.operation == Operation::SearchText;
-    let historical = request.operation == Operation::Snapshot
-        && !request.target.is_empty()
-        && request.target != "WORKTREE";
-    let files_only = text_search
-        || (request.operation == codeana_model::Operation::Snapshot && request.name != "analysis");
+    let files_only = text_search;
     let mut spool = tempfile::Builder::new();
     spool.prefix("codeana-capture-");
     let spool = std::sync::Arc::new(match home {
@@ -432,7 +403,6 @@ fn capture_metered(
         text_include,
         text_search,
         files_only,
-        historical,
         started,
         deadline,
     };
@@ -554,6 +524,7 @@ fn capture_metered(
             }
         }
     }
+    let archive = std::mem::take(&mut manifest.archive);
     let manifest = manifest.finish();
     let sealed = reader.into_inner().seal()?;
     let blobs = sealed.blobs;
@@ -595,12 +566,7 @@ fn capture_metered(
         );
     }
     let observations = observation_index.all();
-    let (project, checkout) = if historical {
-        let path = root.to_string_lossy();
-        (key("project", &[&path]), key("checkout", &[&path]))
-    } else {
-        identity(&root)
-    };
+    let (project, checkout) = identity(&root);
     let target = codeana_model::worktree_target(&project, &checkout);
     let mut index_source = codeana_model::IndexSource {
         capture_policy: effective.capture_digest.clone(),
@@ -611,9 +577,7 @@ fn capture_metered(
         },
         ..Default::default()
     };
-    if request.operation == codeana_model::Operation::Index
-        || request.operation == codeana_model::Operation::Snapshot && request.name == "analysis"
-    {
+    if request.operation == codeana_model::Operation::Index {
         index_source.git_commit = git(&root, &["rev-parse", "--verify", "HEAD"]);
         if index_source.git_commit.is_some() {
             index_source.git_ref = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
@@ -621,7 +585,6 @@ fn capture_metered(
     }
     Ok(Capture {
         automatically_prepared: private.is_some(),
-        source_tree: None,
         index_source,
         scope: CaptureScope::Task,
         root,
@@ -630,6 +593,7 @@ fn capture_metered(
         target,
         effective,
         manifest,
+        archive,
         blobs,
         observations,
         unit_views,

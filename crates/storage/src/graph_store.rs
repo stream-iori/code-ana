@@ -19,7 +19,7 @@ mod inserts {
 mod hashes {
     include!("anatomist-hashes.rs");
 }
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 20;
 pub const SOURCE_SCHEMA_VERSION: i64 = codeana_model::GRAPH_SCHEMA_VERSION as i64;
 pub const PAGE_SIZE: i64 = 4096;
 
@@ -29,17 +29,49 @@ pub fn initialize(db: &Connection) -> Result<()> {
         version == 0 || version == SCHEMA_VERSION,
         codeana_model::DomainError::new(
             codeana_model::ErrorCode::GraphSchemaRebuildRequired,
-            format!("expected={SCHEMA_VERSION} actual={version}; run index --full")
+            format!("expected={SCHEMA_VERSION} actual={version}; rebuild in a new app home")
         )
     );
     if version == 0 {
         db.pragma_update(None, "page_size", PAGE_SIZE)?;
         db.execute_batch(include_str!("compact-schema.sql"))?;
+        db.execute_batch(include_str!("live-index.sql"))?;
         db.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     db.execute(
         "INSERT OR REPLACE INTO project_meta(key,value) VALUES('schema_version',?)",
         [SOURCE_SCHEMA_VERSION.to_string()],
+    )?;
+    Ok(())
+}
+
+pub(super) fn clear_facts(db: &Connection) -> Result<()> {
+    db.execute_batch(
+        "
+        DELETE FROM graph_comments;
+        DELETE FROM graph_call_site_owners;
+        DELETE FROM graph_nodes;
+        DELETE FROM graph_file_cache;
+        DELETE FROM graph_file_dependencies;
+        DELETE FROM graph_symbol_dependencies;
+        DELETE FROM graph_index_diagnostics;
+        DELETE FROM graph_analysis_coverage;
+        DELETE FROM graph_rust_analysis_dependencies;
+        DELETE FROM graph_rust_source_states;
+        DELETE FROM rust_strings;
+        DELETE FROM annotation_meta_owners;
+        DELETE FROM annotation_meta_sources;
+        DELETE FROM annotation_meta_relations;
+        DELETE FROM unit_project_meta;
+        DELETE FROM unit_providers;
+        DELETE FROM index_providers;
+        DELETE FROM unit_catalog WHERE unit_pk<>0;
+        DELETE FROM external_targets;
+        DELETE FROM external_evidence_values;
+        DELETE FROM metadata_values;
+        DELETE FROM source_files;
+        DELETE FROM project_meta;
+    ",
     )?;
     Ok(())
 }
@@ -240,6 +272,12 @@ pub fn insert_owned_with_world(
 }
 
 pub fn resolve(db: &Connection) -> Result<u64> {
+    // The typed evidence uses the existing EDGE producer extension. Move it to
+    // its target before grouping call sites or interning ordinary edge metadata.
+    db.execute_batch("UPDATE stage_edges
+      SET external_evidence=json_extract(metadata,'$.external_target_evidence'),
+          metadata=NULLIF(json_remove(metadata,'$.external_target_evidence'),'{}')
+      WHERE CASE WHEN json_valid(metadata) THEN json_type(metadata,'$.external_target_evidence')='object' ELSE 0 END;")?;
     unit_nodes::validate_definitions(db)?;
     unit_nodes::validate_references(db)?;
     resolve_reference(db, "stage_edges", "resolved_source", "source_ref", "1=1")?;
@@ -269,6 +307,10 @@ pub fn resolve(db: &Connection) -> Result<u64> {
     db.execute_batch("UPDATE stage_edges SET fact_hash=NULL,external_target_fqn=NULL,is_external=0,resolution=CASE WHEN relation='CALLS' AND confidence='INFERRED' THEN NULL ELSE resolution END WHERE is_external=1 AND resolved_target IS NOT NULL;
       UPDATE stage_edges SET fact_hash=NULL,external_target_fqn=target_ref,external_target_symbol=target_ref,external_target_language=language,external_target_provider_id=provider_id,resolution='source_fallback',target_ref=NULL,is_external=1,confidence='AMBIGUOUS' WHERE is_external=0 AND resolved_target IS NULL AND target_ref IS NOT NULL AND target_is_key=0;")?;
     language_completion::resolve_external(db)?;
+    db.execute_batch(
+        "UPDATE stage_edges SET external_evidence=NULL
+      WHERE external_target_fqn IS NULL AND external_evidence IS NOT NULL;",
+    )?;
     resolve_reference(db, "stage_annotations", "resolved_node", "node_ref", "1=1")?;
     unit_nodes::validate_references(db)?;
     db.execute_batch("UPDATE stage_edges SET source_file=(SELECT n.source_file FROM stage_nodes n WHERE n.id=stage_edges.resolved_source) WHERE source_file IS NULL AND resolved_source IS NOT NULL;
@@ -282,6 +324,60 @@ pub fn resolve(db: &Connection) -> Result<u64> {
         dropped += db.execute(sql, [])? as u64;
     }
     Ok(dropped)
+}
+
+pub fn normalize_external_evidence(
+    db: &Connection,
+    context: Option<&codeana_model::GraphStagingContext>,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    use codeana_model::{ExternalOriginKind, ExternalTargetEvidence};
+    db.execute_batch(
+        "CREATE TEMP TABLE stage_evidence(input TEXT,world TEXT,unit_pk INTEGER,
+      value TEXT NOT NULL,PRIMARY KEY(input,world,unit_pk)) WITHOUT ROWID;",
+    )?;
+    {
+        let mut query = db.prepare("SELECT DISTINCT e.external_evidence,e.world,e.unit_pk,coalesce(u.unit_id,'')
+          FROM stage_edges e LEFT JOIN unit_catalog u USING(unit_pk) WHERE e.external_evidence IS NOT NULL")?;
+        let mut rows = query.query([])?;
+        let mut insert = db.prepare("INSERT INTO stage_evidence VALUES(?,?,?,?)")?;
+        while let Some(row) = rows.next()? {
+            check()?;
+            let input: String = row.get(0)?;
+            let world: String = row.get(1)?;
+            let unit_pk: i64 = row.get(2)?;
+            let unit_id: String = row.get(3)?;
+            let mut evidence: ExternalTargetEvidence = serde_json::from_str(&input)?;
+            let origin = &mut evidence.target_origin;
+            if let Some(sha) = origin.sha256.as_ref() {
+                ensure!(
+                    sha.len() == 64 && sha.bytes().all(|b| b.is_ascii_hexdigit()),
+                    "GRAPH_EXTERNAL_ARTIFACT_DIGEST"
+                );
+                if origin.kind == ExternalOriginKind::Jar && origin.identity.is_none() {
+                    origin.identity = context.and_then(|context| {
+                        context
+                            .java_coordinates
+                            .get(&(unit_id, world.clone(), sha.clone()))
+                            .cloned()
+                    });
+                }
+            }
+            insert.execute(params![
+                input,
+                world,
+                unit_pk,
+                serde_json::to_string(&evidence)?
+            ])?;
+        }
+    }
+    db.execute_batch(
+        "UPDATE stage_edges AS e SET external_evidence=(
+      SELECT v.value FROM stage_evidence v WHERE v.input=e.external_evidence
+      AND v.world=e.world AND v.unit_pk=e.unit_pk) WHERE external_evidence IS NOT NULL;
+      DROP TABLE stage_evidence;",
+    )?;
+    Ok(())
 }
 
 /// Java String.length() counts UTF-16 units, not UTF-8 bytes or Unicode scalars.
@@ -391,14 +487,14 @@ pub fn promote_graph(db: &Connection, full: bool) -> Result<()> {
 mod tests {
     use super::*;
     #[test]
-    fn rust_metadata_is_normalized_and_old_schema_requires_full_rebuild() -> Result<()> {
+    fn rust_metadata_is_normalized_and_old_schema_requires_a_new_home() -> Result<()> {
         let db = Connection::open_in_memory()?;
         db.pragma_update(None, "user_version", 8)?;
         assert!(
             initialize(&db)
                 .unwrap_err()
                 .to_string()
-                .contains("run index --full")
+                .contains("rebuild in a new app home")
         );
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
@@ -409,14 +505,14 @@ mod tests {
             initialize(&db)
                 .unwrap_err()
                 .to_string()
-                .contains("run index --full")
+                .contains("rebuild in a new app home")
         );
         db.pragma_update(None, "user_version", 16)?;
         assert!(
             initialize(&db)
                 .unwrap_err()
                 .to_string()
-                .contains("run index --full")
+                .contains("rebuild in a new app home")
         );
         assert_eq!(
             db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,

@@ -261,16 +261,19 @@ pub(super) fn capture_java_metadata(
                 );
                 path.insert(expected);
                 if registered_artifacts.insert(expected) {
-                    manifest.register(SourceUnit {
-                        auxiliary: false,
-                        path: format!(".code-ana/inputs/{hash}.jar"),
-                        hash,
-                        size: size as u64,
-                        module: String::new(),
-                        world: "files".into(),
-                        scope: "DEPENDENCY".into(),
-                        language: String::new(),
-                    })?;
+                    manifest.register_role(
+                        SourceUnit {
+                            auxiliary: false,
+                            path: format!(".code-ana/inputs/{hash}.jar"),
+                            hash,
+                            size: size as u64,
+                            module: String::new(),
+                            world: "files".into(),
+                            scope: "DEPENDENCY".into(),
+                            language: String::new(),
+                        },
+                        true,
+                    )?;
                 }
             }
         }

@@ -280,6 +280,10 @@ pub struct CallRelation {
     pub sites: Vec<String>,
     pub kind: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_kind: Option<crate::ExternalTargetKind>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_origin: Option<crate::ExternalOrigin>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub depth: Option<u32>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -447,6 +451,8 @@ mod tests {
                 to: "a".into(),
                 kind: "calls".into(),
                 sites: vec![],
+                target_kind: None,
+                target_origin: None,
                 depth: None,
             }),
             Record::Call(CallRelation {
@@ -456,6 +462,8 @@ mod tests {
                 to: "b".into(),
                 kind: "calls".into(),
                 sites: vec![],
+                target_kind: None,
+                target_origin: None,
                 depth: None,
             }),
         ];
@@ -474,6 +482,8 @@ mod tests {
             to: "b".into(),
             sites: vec!["s1".into(), "s2".into()],
             kind: "resolved_call".into(),
+            target_kind: None,
+            target_origin: None,
             depth: Some(1),
         });
         assert_eq!(record.endpoint(crate::Endpoint::Caller).unwrap(), vec!["a"]);

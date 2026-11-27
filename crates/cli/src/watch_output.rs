@@ -95,11 +95,7 @@ impl WatchOutput {
                     DeliveryState::Complete
                 };
             }
-            let mut footer_view = result.clone();
-            if self.request.delivery.format() == OutputFormat::Text {
-                footer_view.output.delivery.context.comparison = None;
-            }
-            let footer = presentation::encode(&self.request, &footer_view)?;
+            let footer = presentation::encode(&self.request, result)?;
             let mut bytes = if self.request.delivery.format() == OutputFormat::Json {
                 let mut metadata: serde_json::Value = serde_json::from_slice(&footer)?;
                 let fields = metadata.as_object_mut().expect("receipt");
@@ -127,12 +123,6 @@ impl WatchOutput {
                     self.after
                 )
                 .into_bytes();
-                bytes.extend(
-                    presentation::comparison_header(
-                        result.output.delivery.context.comparison.as_ref(),
-                    )
-                    .as_bytes(),
-                );
                 for (fragment, _, _) in &self.fragments {
                     bytes.extend(fragment);
                 }

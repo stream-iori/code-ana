@@ -8,15 +8,15 @@
 
 **daemon 决定任务与发布；adapter 决定语言依赖如何失效。增量正确性以同输入全量结果为对照。**
 
-当前使用固定基线、归属替换、私有 candidate 和 CAS；语言失效在 adapter，引用/交付/发布校验在 Rust，关联 D05/D07/D09/D11。
+索引固定基线并按归属暂存变更，在活动库中用一个事务应用。adapter 计算语言失效范围，Rust 核对引用、交付与提交。
 
-索引核心接收 `IndexCommand`。IndexPlan 固定基线和单元身份，`indexing/unit_plan.rs` 依据冻结输入和上次发布的归属选择更新方式。执行器准备 RunningUnit、验证交付、暂存候选，通过质量门禁后执行一次 CAS。TaskContext 管理事件、截止时间和发布屏障。PublishedIndex 交给报告服务，daemon 独立回收退役索引。
+索引核心接收 `IndexCommand`。IndexPlan 固定基线和单元身份，`indexing/unit_plan.rs` 依据冻结输入和上次发布的归属选择更新方式。执行器准备 RunningUnit、验证交付、暂存记录，在同一个图库事务应用变更并验证质量。TaskContext 管理事件、截止时间和发布屏障。PublishedIndex 交给报告服务。
 
 Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只使自己的单元 Full。Java bundle/捕获输入/工具链、Rust frozen inputs、Python 描述符均由对应 RunningUnit 持有。临时目录、会话与候选的生命周期覆盖最终消费者，失败清理等待进程回收。
 
 普通、混合、prepared 入口先生成内部 IndexPlan：参与语言包含删除/零输出模块，普通/prepared 实例均按后端、稳定 ID 排序并保留原实例身份。计划自身的单元数组在分配前接续任务账本，不提前复制实例 ID。公共执行器按准备单元、生成候选、提交与收尾顺序调用阶段函数。最外层持有 RunningUnits 和暂存目录，任一阶段退出都等待清理。Rust/Python 输入模块只构造自身描述符。单个 Full/Delta 单元走流式，其余走归档路径、Java 健康 worker 复用及 Python 保守全量策略保持。
 
-所有路径使用 `publish_candidate` 的统一质量门禁和发布入口。普通变更在计划确定后并行推进候选分析和冻结内容安装，二者完成才可发布。strict 先做质量检查，整图复用跳过内容安装。任一分支失败会取消另一分支，已安装的未引用内容由 GC 回收。发布确认仍在 durable commit 后执行，确认失败只记录 warning。
+所有路径使用 `publish_candidate` 统一提交。暂存完成后补齐图和诊断引用的正文，安装后进入图库事务。strict 在事务内验证覆盖，失败则回滚。整图复用跳过正文安装，未引用归档由 GC 回收。发布确认在 SQLite 持久提交后执行，确认失败记录 warning。
 
 空闲 worker 用 `waitid(WNOWAIT)` 观察退出，保留 PID 至进程组清理；协议错误先留出有界诊断宽限，再结束进程组并回收，取消沿用两秒协作期限后统一清理。回收后停止监控且不再向旧 PGID 发信号。Darwin 对仅有 zombie leader 的进程组可能返回 EPERM；只在非回收探针确认自有 leader 已退出时继续 wait，活进程权限错误仍报告清理失败。
 
@@ -38,7 +38,7 @@ Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只�
 | Adapter.analyze | 输入、基线、计划、任务期限 | 完整 full/delta，或 ReplanNeeded |
 | CandidateValidator | 输入身份、结果、基线 | 完整性、引用、coverage 与门禁结论 |
 | IndexRepository.install_blobs | 捕获副本和取消检查 | 已同步内容的摘要与 pin |
-| Publisher.commit | 校验通过的候选、内容安装证明、expected revision | committed revision 或 conflict |
+| Publisher.commit | 已验证的暂存数据、内容安装证明、expected revision | committed revision 或 conflict |
 
 ```text
 PREPARING -> CAPTURING -> PLANNING -> ANALYZING -> RECEIVING
@@ -117,7 +117,7 @@ PREPARING 固定项目配置字节及用户配置 generation。发现构建图�
 | 解析/扩展失败 | 丢弃本轮部分输出，清旧 owner；写不完整 coverage，由门禁决定是否发布 |
 | toolchain/adapter/规则变化 | 根据能力声明决定失效范围；无法证明局部安全就全量 |
 | 仅一种语言的语义配置变化 | 按模块/world 失效；有证明的其他语言事实可复用，新的项目 revision 仍统一原子发布 |
-| 语言禁用、模块/world 删除 | 新候选清除相应 owners 并更新 coverage；既有历史保持不可变 |
+| 语言禁用、模块/world 删除 | 活动库事务清除相应 owners 并更新 coverage |
 | 仅报告、输出、GC 配置变化 | 更新相应策略，不单独触发语义事实重建 |
 
 daemon 不自行实现 Java 名称求解或 Rust 宏失效。adapter 负责解释依赖种类并返回闭包；daemon 检查它声明的输入、范围和基线是否自洽。
@@ -130,7 +130,7 @@ daemon 不自行实现 Java 名称求解或 Rust 宏失效。adapter 负责解�
 | 不知道最小基线 | 使用已实现的基线摘要与必要逻辑记录，缩减范围须先验证全量/增量等价 |
 | 分析发现额外需求 | 返回 ReplanNeeded；当前 attempt 不交付可发布 delta；扩范围重跑 |
 | 反复扩展或 delta 太大 | 按执行路径的重规划边界改跑全量；任务失败时保留旧版 |
-| 基线不兼容 / 无输入证据 | 不使用旧事实；profile 不兼容按执行策略全量，物理格式不兼容明确要求 index --full |
+| 基线不兼容 / 无输入证据 | profile 不符合复用条件时全量重建。物理格式不兼容时在空 home 重建 |
 | 发布时 active revision 已变 | CAS 冲突；重新取得基线重新分析，不自动把旧 delta 套到新版 |
 | worker 会话结果未提交 | 不可作为下一次基线；丢弃或保持隔离直到 PublishAck |
 
@@ -149,9 +149,9 @@ daemon 不自行实现 Java 名称求解或 Rust 宏失效。adapter 负责解�
 
 ## 当前交付与存储边界
 
-Java 封存 GRA1/protobuf rows，worker 25 的 Begin/Chunk 只能进入私有候选，完整 EOF/SHA/End 才允许封存。Rust 解析引用、hash/ordinal、调用点和派生 WIRES，最终写物理 schema 17，查询以逻辑 schema 36 读取；不再经过 CAF1 / Fact JSON 去重数据库。
+Java 封存 GRA1/protobuf 行。Begin/Chunk 只写私有暂存，EOF、SHA 与 End 全部成立才可开始图库提交。Rust 解析引用、hash、序号与调用点，写入物理 schema 20。
 
-增量对兼容基线使用 SQLite backup，保持未变节点整数主键并重映射新暂存引用，封存时回收孤立字典/元注解定义并重建索引/FTS。旧格式 delta 返回 GRAPH_SCHEMA_REBUILD_REQUIRED；显式 index --full 只固定旧 head 的 CAS 身份，建新库成功后切入口。G1 worker 复用健康 isolate，失败恢复换进程。
+增量沿用基线的整数主键和稳定公开序号，直接合并到活动图库。全量索引在同一文件的事务中替换事实。旧物理格式使用空 home 建库。
 
 Maven manifest schema 4 记录外部依赖三态。自动源码降级仍通过候选完整性检查；模块级 coverage 参与严格门禁，失败保留旧 head。模式改变使 Java 语义身份变化并全量重建，恢复后补齐关系、再次失效时清旧绑定；无变更不自动运行 Maven。详见 [配置](../configuration.md#maven-依赖失败与源码模式)。
 
@@ -159,7 +159,7 @@ Maven manifest schema 4 记录外部依赖三态。自动源码降级仍通过�
 
 Python 只读取显式清单并验证全部来源哈希。相同单元 profile/语义输入可复用，变化后该单元全量重算，不强制其他语言 Full。所有执行单元的 End/归档通过校验后才允许发布；Python 不写 Rust 增量元数据。源码和预算见 [Python worker](python-worker.md)。
 
-公共执行器将明确的逐单元意图通过 StageInput::Units 交给混合候选。Reuse 先取得可信 Reused 回执，不交付新行；Java 可继续健康池，其他后端封存账户后退出。存储核对单元身份、profile、语义输入及绑定发布身份，保留该单元的观察和字典归属。准备 generation 与根配置展示字节只按既有例外比较；项目汇总 profile 改变不自动使所有单元 Full。所有单元完整替换时直接建立新库，因此显式 full 可重建旧物理 schema。
+公共执行器将明确的逐单元意图通过 StageInput::Units 交给混合暂存。Reuse 先取得可信 Reused 回执，不交付新行；Java 可继续健康池，其他后端封存账户后退出。存储核对单元身份、profile、语义输入及绑定发布身份，保留该单元的观察和字典归属。准备 generation 与根配置展示字节只按既有例外比较；项目汇总 profile 改变不自动使所有单元 Full。所有单元完整替换时更新同一活动库。
 
 worker 终态由所属 RunningUnit 处理。执行单元提交后分别 Ack，Reuse 单元不重复确认；只有账户和 scratch 已解除、进程健康的 Java 单元可入池。任何确认失败都保留已发布 revision，并继续处理其余单元。
 
@@ -167,7 +167,7 @@ worker 终态由所属 RunningUnit 处理。执行单元提交后分别 Ack，Re
 
 PlannedUnit 明确 Ready/FilesOnly/Removed。FilesOnly 和从基线归属清单发现的 Removed 均保留静态后端/实例份额，主机封存零 worker 用量，不能重领或借给 Ready；进程内存只按 Ready 数量分片。普通单元和 prepared 一样使用稳定实例 ID。全部单元禁用/删除时发布空语义及当前 FILES，不启动 Java 兜底；无基线且未启用语言仍报 NO_ENABLED_LANGUAGE。
 
-每个新 revision 持久化 unit_ownership v2。Ready 记录发布语言、模块/world/scope、语义/输入身份、完整输入及各自辅助角色和完整非辅助发布来源，包括零输出；FilesOnly 没有语义发布来源。辅助依赖不取得发布 world。清单与图经同一候选/CAS 提交；删除依据取自旧清单。缺清单或仅有 v1 的旧基线需要 index --full，失败保旧 head。该元数据不改变已有公开 ID。公共执行器已接管任意单元 Full/Delta/Reuse，并在同一候选处理 Removed/FilesOnly；真实五模式 fixture 与 Full 对照一致。
+每个新 revision 持久化 unit_ownership v2。Ready 记录发布语言、模块/world/scope、语义/输入身份、完整输入及各自辅助角色和完整非辅助发布来源，包括零输出；FilesOnly 没有语义发布来源。辅助依赖不取得发布 world。清单与图经同一图库事务提交；删除依据取自旧清单。缺清单或仅有 v1 的旧基线需要 index --full，失败保留当前图。公共执行器处理任意单元 Full/Delta/Reuse 及 Removed/FilesOnly。真实五模式 fixture 与 Full 对照一致。
 
 计划记录实际参与的后端和各单元策略。Removed、FilesOnly 由主机处理，无需启动 worker。
 
@@ -175,7 +175,7 @@ Java 输入准备统一经 prepare_java_unit 进入受限 blocking 工作，使�
 
 运行结束和失败清理增加显式异步回收：普通/混合/prepared 执行的输入 guard 保留在 fallible 执行体之外，结束后等待所属 worker 进程退出，再释放输入。Hello/Discover 启动校验失败、Java warm rediscover 失败、Rust 基线准备失败也等待回收；已确认且符合条件的 Java worker 继续进入健康池。清理 warning 独立于原执行错误和已提交 revision。
 
-`IndexTask` 持有本任务状态、IndexService、WorkerService 和 ReportService。健康 Java 池与 60 秒回收由 WorkerService 拥有。提交后等待 worker 确认、报告与任务终态，退役图库由独立的持久删除队列处理。
+`IndexTask` 持有本任务状态、IndexService、WorkerService 和 ReportService。健康 Java 池与 60 秒回收由 WorkerService 拥有。提交后等待 worker 确认、报告与任务终态，提交后继续交付任务与报告。
 
 普通、混合及 prepared 的语言输入均使用 config 的单元视图，Analyze/Discover 共用同一单元 manifest。worker 请求绑定逐单元 semantic_profile，候选绑定项目汇总 profile；交付策略 6 纳入两者身份，旧策略先重分析。Java 的增量 descriptor.files 只列可发布源码/资源，避免把控制文件和只读依赖误报成删除 owner；绑定节点、上下文及失效查询仍来自全部声明输入。
 
@@ -188,9 +188,9 @@ application/supervisor 的 Process 统一保有 child 与租约。显式关闭�
 
 核实 Acked 的 attempt/revision 或 Reused 的 attempt/baseline 后，解除健康 worker 的任务租约。错误回执保留输入，直到 supervisor 确认进程退出。见 [索引连接与批量写入](storage.md#索引连接与批量写入)。
 
-捕获后读取一次 head，并持有该 revision 的元数据租约。规划、分析和候选复用同一基线，提交执行 CAS。GC 在租约释放前保留基线。显式全量可从旧 schema 迁移，元数据租约无需打开旧 facts.db。
+捕获后固定当前 revision。规划和分析需要查询基线时借用只读连接，暂存完成后释放。写入前关闭本 worktree 的图查询准入，排空读者并重查基线。
 
-每个 worker 的 Receiver 在 Begin 时核对 replacement producer 与当前/历史完整输入的精确 world/path，在 Chunk 时核对当前实例冻结来源、模块/scope 和允许语言，失败后不能生成 VerifiedEnd。历史辅助输入只授权删除旧 owner，不授权发布新语义。fixture 允许其显式测试语言标签，仍须遵守来源/world 范围。公共字典/metadata 的单元归属由物理 schema 17 保存，混合候选进一步检查发布范围；读辅助输入不能借用发布权限。
+每个 worker 的 Receiver 在 Begin 时核对 replacement producer 与当前/历史完整输入的精确 world/path，在 Chunk 时核对当前实例冻结来源、模块/scope 和允许语言，失败后不能生成 VerifiedEnd。历史辅助输入只授权删除旧 owner，不授权发布新语义。fixture 允许其显式测试语言标签，仍须遵守来源/world 范围。公共字典和 metadata 的单元归属由物理 schema 20 保存，混合暂存进一步检查发布范围；读辅助输入不能借用发布权限。
 
 Java 的未变判定比较该单元历史 inputs，避免将全项目 FILES 与单元视图直接比较。增量基线的文件、节点、上下文和类型关系仅取该单元声明输入（含辅助绑定）；变更闭包按 path/world 计算，反向依赖只回到该单元输入，交给 Java 的删除 owner 清单进一步只保留该单元可发布源码/资源；显式 fixture 使用独立测试输入。Python 的汇总 coverage 模块还包括冻结输入描述符中的原生上下文模块，与具体源文件的模块归属分别校验。
 
@@ -200,7 +200,7 @@ Java 的未变判定比较该单元历史 inputs，避免将全项目 FILES 与�
 
 `unit_update` 记录规划意图。`unit_result` 记录已验证的 Full、Delta、Reuse、Removed 或 FilesOnly。NeedFull 触发的重新规划分别记录计划和实际结果。
 
-单元基线通过 `IndexRepository::with_baseline` 限定读连接生命周期。SQL 操作检查任务状态，只有校验通过并持久化的候选才进入一次 CAS。
+单元基线通过 `IndexRepository::with_baseline` 限定读连接生命周期。SQL 操作检查任务状态，暂存验证成功后进入图库事务。
 
 
-TypeScript 单元只用 Full / Reuse：输入、观察、依赖、工具链、规则或 profile 任一变化保守全量；完全相等则认证复用。Removed/FilesOnly、禁用标签、空输出及多单元合并仍由唯一公共执行器处理，不写入 Rust SOURCE_STATE/ANALYSIS_DEPENDENCY。原始归档验证失败、任一单元失败或 strict partial 均不切 head；历史 source/注释/续页继续读捕获内容。
+TypeScript 单元只用 Full / Reuse：输入、观察、依赖、工具链、规则或 profile 任一变化保守全量；完全相等则认证复用。Removed/FilesOnly、禁用标签、空输出及多单元合并仍由唯一公共执行器处理，不写入 Rust SOURCE_STATE/ANALYSIS_DEPENDENCY。原始归档验证失败、任一单元失败或 strict partial 均不切 head；带 revision 守卫的源码读取与注释证据使用归档正文，续页读取冻结结果。

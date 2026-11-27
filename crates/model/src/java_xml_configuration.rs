@@ -184,6 +184,7 @@ mod tests {
             source: "beans.xml".into(), span: Some(Span {start: 1,end: 100}), name: String::new(),
             signature: String::new(), parent: String::new(), target: String::new(), relation: "java.bean".into(),
             status: "possible".into(), origin: "spring-model-v1".into(), evidence_complete: false, declaration_resolved: false,
+            target_kind: None, target_origin: None,
             attributes: serde_json::from_value(json!({"kind":"xml_bean","xml_configuration_model":{
                 "version":1,"construction":{"name":"api","ordinal":0,"abstract":false,"attributes":{},
                     "className":null,"parent":null,"factoryBean":null,"factoryMethod":null,"initMethod":null,"destroyMethod":null,"nestedIn":null},

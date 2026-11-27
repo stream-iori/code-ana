@@ -7,6 +7,7 @@ pub type CapturedSourceReader = dyn Fn(&str, u64) -> Result<Vec<u8>, DomainError
 #[derive(Clone)]
 pub struct GraphStagingContext {
     pub source: std::sync::Arc<CapturedSourceReader>,
+    pub java_coordinates: std::collections::BTreeMap<(String, String, String), String>,
 }
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

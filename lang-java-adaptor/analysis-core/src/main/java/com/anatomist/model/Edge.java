@@ -5,6 +5,9 @@ import static com.anatomist.model.GraphConstants.Relation.CALLS;
 import static com.anatomist.model.GraphConstants.Relation.REFERENCES;
 
 public class Edge {
+    // The compiler-selected binary owner, carried until external evidence is sealed.
+    public transient String externalBinaryOwner;
+    public transient String externalKind;
     public String sourceId;
     public String targetId;
     public String externalTargetFqn;

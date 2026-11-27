@@ -36,7 +36,6 @@ mode = "auto" # full：明确全量；auto：兼容时增量
 [resources.query]
 max_work = 100000
 max_payload_bytes = 67108864
-diff_spill_bytes = 8388608 # 当前仅 schema 字段，未接入执行预算
 
 [query]
 scopes = ["ALL"] # 当前 TOML query 默认未应用；实际以 CLI/TaskRequest 为准

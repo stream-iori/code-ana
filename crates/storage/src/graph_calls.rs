@@ -28,6 +28,7 @@ struct Target {
     symbol: Option<String>,
     language: Option<String>,
     provider: Option<String>,
+    evidence: Option<String>,
     confidence: Option<String>,
     producer: Option<String>,
 }
@@ -62,6 +63,15 @@ impl Group {
         }) {
             if rank(target.confidence.as_deref()) > rank(old.confidence.as_deref()) {
                 *old = target;
+            } else if rank(target.confidence.as_deref()) == rank(old.confidence.as_deref()) {
+                old.evidence = match (&old.evidence, target.evidence) {
+                    (Some(a), Some(b)) if a != &b => Some(
+                        serde_json::to_string(&codeana_model::ExternalTargetEvidence::default())
+                            .expect("external target evidence serializes"),
+                    ),
+                    (None, evidence) => evidence,
+                    _ => old.evidence.take(),
+                };
             }
         } else {
             self.targets.push(target);
@@ -120,7 +130,7 @@ impl Group {
         )?;
         db.execute("INSERT INTO call_sites(site_pk,stable_hash,owner_pk,begin_line,begin_column,end_line,end_column,ordinal,context,syntax_target,receiver_static_type,dispatch_kind,metadata,origin,resolution_status,producer_id,language,provider_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'extracted',?,?,?,?)",
           params![pk,self.hash(),owner,s.begin_line,s.begin_column,s.end_line,s.end_column,s.ordinal,self.context,self.syntax,self.receiver,self.dispatch,self.metadata,self.status(),s.producer,s.language,s.provider]).map_err(crate::graph_store::identity_error)?;
-        let mut statement=db.prepare_cached("INSERT INTO call_site_targets(call_site_pk,target_id,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,resolution_status,confidence,producer_id) VALUES(?,?,?,?,?,?,?,?,?)")?;
+        let mut statement=db.prepare_cached("INSERT INTO call_site_targets(call_site_pk,target_id,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,external_evidence,resolution_status,confidence,producer_id) VALUES(?,?,?,?,?,?,?,?,?,?)")?;
         for t in &self.targets {
             statement.execute(params![
                 pk,
@@ -129,6 +139,7 @@ impl Group {
                 t.symbol,
                 t.language,
                 t.provider,
+                t.evidence,
                 target_status(t.confidence.as_deref()),
                 t.confidence,
                 t.producer
@@ -155,7 +166,7 @@ pub fn rebuild(
       e.begin_line,e.begin_column,e.end_line,e.end_column,coalesce(e.source_ordinal,0),
       e.context,e.syntax_target,e.receiver_static_type,e.call_kind,e.metadata,e.producer_id,
       e.resolved_target,e.external_target_fqn,e.confidence,e.language,e.provider_id,
-      e.external_target_symbol,e.external_target_language,e.external_target_provider_id,e.world,e.unit_pk
+      e.external_target_symbol,e.external_target_language,e.external_target_provider_id,e.world,e.unit_pk,e.external_evidence
       FROM (SELECT * FROM staged.stage_edges UNION ALL SELECT * FROM staged.stage_call_sites) e
       JOIN nodes src ON src.id=e.resolved_source WHERE e.relation='CALLS' AND e.resolved_source IS NOT NULL
       AND e.source_file IS NOT NULL AND e.begin_line IS NOT NULL AND e.begin_column IS NOT NULL
@@ -243,6 +254,7 @@ pub fn rebuild(
             symbol: row.get(21)?,
             language: row.get(22)?,
             provider: row.get(23)?,
+            evidence: row.get(26)?,
             confidence: row.get(18)?,
             producer: row.get(15)?,
         };

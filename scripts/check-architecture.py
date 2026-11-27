@@ -105,7 +105,7 @@ def rust_violations(path, source):
     if path in index_sources or path.startswith('crates/application/src/indexing/'):
         if re.search(r'\b(?:Engine|Store|TaskRepository)\b|\.\s*jobs\b', code):
             failures.append('index receives task context and index ports, not the global runtime/store')
-    if filename in ('history.rs', 'reports.rs', 'worker_service.rs', 'query_service.rs'):
+    if filename in ('paging.rs', 'reports.rs', 'worker_service.rs', 'query_service.rs'):
         if re.search(r'\bEngine\b|\.\s*jobs\b', code):
             failures.append('service cannot access the Engine or global jobs')
     if re.search(r'Target\s*=\s*Engine\b', code):
@@ -206,11 +206,11 @@ def shared_rust_violations(package, source):
 
 
 def storage_rust_violations(path, source):
-    # Catalog/immutable readers, query spools and text search have separate
+    # Catalog/active readers, query spools and text search have separate
     # admission. Every other production SQL opener must use the task scope.
     path = pathlib.Path(path).as_posix()
     allowed = {'crates/storage/src/'+name for name in
-               ('lib.rs', 'pages.rs', 'text_search.rs', 'index_db.rs')}
+               ('lib.rs', 'live.rs', 'pages.rs', 'text_search.rs', 'index_db.rs')}
     if path in allowed or path.endswith('_tests.rs'):
         return []
     code = scrub(production(source))

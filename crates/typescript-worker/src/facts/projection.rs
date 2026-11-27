@@ -5,8 +5,8 @@ use super::{
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::{graph::Row, graph_rows::*, protobuf::typescript::v1 as p};
 use codeana_model::{
-    CommentBodySegment, CommentFact, CommentKind, CommentRange, SourcePositions,
-    source_positions::SourceLineBreaks,
+    CommentBodySegment, CommentFact, CommentKind, CommentRange, ExternalTargetEvidence,
+    SourcePositions, source_positions::SourceLineBreaks,
 };
 use serde_json::json;
 use std::{cell::OnceCell, collections::BTreeMap};
@@ -20,6 +20,26 @@ fn value(text: &str) -> Option<String> {
 }
 fn optional(text: &str) -> Option<String> {
     (!text.is_empty()).then(|| text.to_owned())
+}
+fn external_evidence(
+    id: &str,
+    fact: Option<&p::ExternalSymbolFact>,
+) -> Result<ExternalTargetEvidence> {
+    let fact = fact.context("TYPESCRIPT_EXTERNAL_EVIDENCE_REQUIRED")?;
+    ensure!(
+        fact.id == id
+            && fact.sha256.len() == 64
+            && fact.sha256.bytes().all(|b| b.is_ascii_hexdigit()),
+        "TYPESCRIPT_EXTERNAL_EVIDENCE_IDENTITY"
+    );
+    Ok(serde_json::from_value(json!({
+        "target_kind": fact.kind,
+        "target_origin": {
+            "kind": fact.origin_kind,
+            "identity": optional(&fact.origin_identity),
+            "sha256": fact.sha256,
+        }
+    }))?)
 }
 fn provider(language: &str) -> String {
     format!("{PRODUCER}:{language}")
@@ -400,9 +420,9 @@ impl<'a> Projection<'a> {
             self.declaration(&r.caller)?;
         }
         let span = r.span.as_ref().context("TYPESCRIPT_FACT_RANGE_REQUIRED")?;
-        let metadata = json!({"ts_reference_id": r.id, "role": r.role, "export_name": r.name,
-            "byte_start": span.start, "byte_end": span.end, "enclosing_callable": r.caller})
-        .to_string();
+        let details = json!({"ts_reference_id": r.id, "role": r.role, "export_name": r.name,
+            "byte_start": span.start, "byte_end": span.end, "enclosing_callable": r.caller});
+        let metadata = details.to_string();
         let relation = match r.role.as_str() {
             "write" => "WRITES",
             "read_write" => "READS_WRITES",
@@ -454,7 +474,16 @@ impl<'a> Projection<'a> {
                 emit,
             )?;
         }
-        for (ordinal, external) in r.external.iter().enumerate() {
+        ensure!(
+            r.external.len() == r.external_evidence.len(),
+            "TYPESCRIPT_EXTERNAL_EVIDENCE_COUNT"
+        );
+        for (ordinal, (external, evidence)) in
+            r.external.iter().zip(&r.external_evidence).enumerate()
+        {
+            let mut details = details.clone();
+            details["external_target_evidence"] =
+                json!(external_evidence(external, Some(evidence))?);
             self.edge(
                 &r.file,
                 &r.source,
@@ -463,6 +492,7 @@ impl<'a> Projection<'a> {
                     external,
                     resolution: "external",
                     ordinal: ordinal as u64,
+                    metadata: &details.to_string(),
                     ..edge
                 },
                 emit,
@@ -476,10 +506,15 @@ impl<'a> Projection<'a> {
             self.declaration(&c.selected_declaration)?;
         }
         let span = c.span.as_ref().context("TYPESCRIPT_FACT_RANGE_REQUIRED")?;
-        let metadata = json!({"ts_call_id": c.id, "target_kind": c.target_kind,
+        let mut metadata = json!({"ts_call_id": c.id, "target_kind": c.target_kind,
             "selected_declaration": c.selected_declaration, "binding_reason": c.reason,
-            "syntax_kind": c.syntax_kind, "byte_start": span.start, "byte_end": span.end})
-        .to_string();
+            "syntax_kind": c.syntax_kind, "byte_start": span.start, "byte_end": span.end});
+        if !c.external.is_empty() {
+            metadata["external_target_evidence"] = json!(external_evidence(
+                &c.external,
+                c.external_evidence.as_ref()
+            )?);
+        }
         let resolution = if !c.target.is_empty() {
             "exact"
         } else if !c.external.is_empty() {
@@ -499,7 +534,7 @@ impl<'a> Projection<'a> {
                 kind: "STATIC",
                 resolution,
                 ordinal: c.ordinal,
-                metadata: &metadata,
+                metadata: &metadata.to_string(),
             },
             emit,
         )

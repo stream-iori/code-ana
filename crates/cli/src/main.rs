@@ -87,10 +87,6 @@ enum Command {
         #[arg(long, value_parser = ["json"], default_value = "json")]
         format: String,
     },
-    Snapshot(QueryArgs),
-    SnapshotList(QueryArgs),
-    SnapshotRemove(QueryArgs),
-    Diff(QueryArgs),
     Report(ReportArgs),
     Gc(QueryArgs),
     Recover(QueryArgs),
@@ -784,10 +780,6 @@ async fn run() -> Result<i32> {
         Command::Overview(a) => ("overview", a),
         Command::SearchText(a) => ("search-text", a),
         Command::Pipeline(a) => ("pipeline", a),
-        Command::Snapshot(a) => ("snapshot", a),
-        Command::SnapshotList(a) => ("snapshot-list", a),
-        Command::SnapshotRemove(a) => ("snapshot-remove", a),
-        Command::Diff(a) => ("diff", a),
         Command::Report(a) => ("report", a.query),
         Command::Gc(a) => ("gc", a),
         Command::Recover(a) => ("recover", a),
@@ -829,11 +821,7 @@ async fn run() -> Result<i32> {
         package: a.package,
         package_prefix: a.package_prefix,
         paths: a.paths,
-        entity_kind: if operation == "snapshot" {
-            String::new()
-        } else {
-            a.entity_kind.clone()
-        },
+        entity_kind: a.entity_kind,
         annotation: a.annotation,
         visibility: a.visibility,
         synthetic: a.synthetic,
@@ -884,11 +872,7 @@ async fn run() -> Result<i32> {
         base: a.base,
         target: a.target,
         cursor: a.cursor,
-        name: match operation {
-            "diff" => a.section,
-            "snapshot" => a.entity_kind,
-            _ => String::new(),
-        },
+        name: String::new(),
         stages,
         max_records: a.max_records,
         max_output_bytes: a.max_output_bytes,

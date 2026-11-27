@@ -294,16 +294,19 @@ pub(super) fn capture(
         let (digest, size) = reader.borrow_mut().file_identity(&file, 8 << 20)?;
         for index in owners {
             let owner = &inputs.crates[index];
-            manifest.register(SourceUnit {
-                path: path.clone(),
-                hash: digest.clone(),
-                size: size as u64,
-                module: owner.module.clone(),
-                world: owner.world.clone(),
-                scope: owner.scope.clone(),
-                language: "rust".into(),
-                auxiliary: !owner.publish,
-            })?;
+            manifest.register_role(
+                SourceUnit {
+                    path: path.clone(),
+                    hash: digest.clone(),
+                    size: size as u64,
+                    module: owner.module.clone(),
+                    world: owner.world.clone(),
+                    scope: owner.scope.clone(),
+                    language: "rust".into(),
+                    auxiliary: !owner.publish,
+                },
+                !owner.publish,
+            )?;
         }
     }
     for control in std::iter::once(path.to_owned()).chain(inputs.controls.keys().cloned()) {

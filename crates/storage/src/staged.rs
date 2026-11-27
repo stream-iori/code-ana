@@ -2,18 +2,35 @@ use super::*;
 #[path = "graph_candidate.rs"]
 mod graph_candidate;
 
-/// A named comparison graph is committed with its reference, without a worktree head.
-pub struct NamedSnapshot {
-    pub name: String,
-    pub body: serde_json::Value,
-}
-
 pub struct StagedCandidate {
     directory: CandidateDirectory,
     revision: Revision,
     expected: String,
-    _baseline: Option<ReadContext>,
-    pub summary: StagedSummary,
+    header: AnalysisHeader,
+    dropped: u64,
+    phase_ms: BTreeMap<String, u64>,
+    #[cfg(test)]
+    page_limit: Option<i64>,
+}
+
+pub struct ApplyIndex<'a> {
+    pub source: IndexSource,
+    pub blobs: Option<&'a InstalledBlobs>,
+    pub strict: bool,
+    pub fence: &'a PublicationFence,
+    pub cancelled: &'a dyn Fn() -> bool,
+}
+
+impl StagedCandidate {
+    pub fn retain_archived_blobs<T>(&self, blobs: &mut BTreeMap<String, T>) {
+        let hashes = self
+            .revision
+            .archive
+            .files(&self.revision.manifest)
+            .map(|file| &file.hash)
+            .collect::<BTreeSet<_>>();
+        blobs.retain(|hash, _| hashes.contains(hash));
+    }
 }
 struct CandidateDirectory {
     directory: tempfile::TempDir,
@@ -97,251 +114,246 @@ fn prepare_statistics(
     summary.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(summary)
 }
+/// Leave room for preimages of existing pages, journal headers, and recovery.
+fn check_disk_space(path: &Path, existing_bytes: u64) -> Result<u64> {
+    let usable = available_bytes(path)?;
+    let reserve = existing_bytes.saturating_mul(2).saturating_add(8 << 20);
+    ensure!(
+        usable >= reserve,
+        DomainError::new(
+            ErrorCode::DiskFull,
+            "insufficient space to update and roll back the index"
+        )
+    );
+    Ok(usable - reserve)
+}
+
+#[cfg(unix)]
+fn available_bytes(path: &Path) -> Result<u64> {
+    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
+    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
+    // SAFETY: name is NUL terminated and stats points to writable storage.
+    if unsafe { libc::statvfs(name.as_ptr(), stats.as_mut_ptr()) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: a successful statvfs initialized the structure.
+    let stats = unsafe { stats.assume_init() };
+    let bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
+    Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
+}
+
+#[cfg(not(unix))]
+fn available_bytes(_path: &Path) -> Result<u64> {
+    Ok(u64::MAX)
+}
+
 impl Store {
     pub fn publish_staged(&self, candidate: StagedCandidate, task: &str) -> Result<Revision> {
-        self.publish_staged_controlled(candidate, task, &PublicationFence::default())
-    }
-    pub fn publish_staged_controlled(
-        &self,
-        candidate: StagedCandidate,
-        task: &str,
-        fence: &PublicationFence,
-    ) -> Result<Revision> {
-        self.publish_staged_named(candidate, task, fence, None, None, None)
-    }
-
-    pub fn publish_staged_named(
-        &self,
-        candidate: StagedCandidate,
-        task: &str,
-        fence: &PublicationFence,
-        snapshot: Option<NamedSnapshot>,
-        source: Option<IndexSource>,
-        installed: Option<&crate::blobs::InstalledBlobs>,
-    ) -> Result<Revision> {
-        let id = candidate.revision.id.clone();
-        let worktree = snapshot
-            .is_none()
-            .then(|| candidate.revision.target.clone());
-        let result = diagnostics::defer_phases(|| {
-            self.publish_measured(candidate, task, fence, snapshot, source, installed)
-        });
-        if result.is_err()
-            && self.home.join("revisions").join(&id).is_dir()
-            && let Err(error) = self.queue_unpublished_cleanup(&id, worktree.as_deref())
-        {
-            diagnostics::current().event(
-                "index_reclaim_failed",
-                None,
-                Clock::start(),
-                serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}),
-            );
+        match self.apply_staged(
+            candidate,
+            task,
+            ApplyIndex {
+                source: IndexSource::default(),
+                blobs: None,
+                strict: false,
+                fence: &PublicationFence::default(),
+                cancelled: &|| false,
+            },
+        )? {
+            IndexPublicationOutcome::Committed { revision, .. } => Ok(*revision),
+            IndexPublicationOutcome::Rejected(_) => unreachable!("non-strict update"),
         }
-        result
     }
 
-    fn queue_unpublished_cleanup(&self, id: &str, worktree: Option<&str>) -> Result<()> {
-        let _guard = self.coord.lock().unwrap();
-        let mut catalog = self.catalog()?;
-        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        // A write can fail after the durable commit. The catalog decides whether
-        // the renamed graph is an orphan before any cleanup is recorded.
-        let published: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM revisions WHERE id=?)",
-            [id],
-            |row| row.get(0),
-        )?;
-        if !published {
-            tx.execute(
-                "INSERT OR IGNORE INTO cleanup_pending(kind,id,created) VALUES('revision',?,?)",
-                params![id, now() as i64],
-            )?;
-            if let Some(target) = worktree {
-                tx.execute(
-                    "INSERT OR IGNORE INTO retired_indexes VALUES(?,?)",
-                    params![target, id],
-                )?;
+    pub fn apply_staged(
+        &self,
+        mut candidate: StagedCandidate,
+        task: &str,
+        apply: ApplyIndex<'_>,
+    ) -> Result<IndexPublicationOutcome> {
+        let fence = apply.fence;
+        let check = || {
+            if (apply.cancelled)() {
+                fence.cancel();
             }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
-    fn publish_measured(
-        &self,
-        candidate: StagedCandidate,
-        task: &str,
-        fence: &PublicationFence,
-        snapshot: Option<NamedSnapshot>,
-        source: Option<IndexSource>,
-        installed: Option<&crate::blobs::InstalledBlobs>,
-    ) -> Result<Revision> {
-        fence.check()?;
+            Ok(fence.check()?)
+        };
+        check()?;
         let revision = &candidate.revision;
-        let live = snapshot.is_none();
-        let retire =
-            live && revision.target == worktree_target(&revision.project, &revision.checkout);
-        let _pins = self.pin_blobs(revision.manifest.files.iter().map(|s| &s.hash));
-        ensure!(
-            !live || self.head(&revision.target)? == candidate.expected,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::HeadConflict, "")
-        );
-        use codeana_contracts::performance::{Metric, measure};
+        let archive = || revision.archive.files(&revision.manifest);
+        let _pins = self.pin_blobs(archive().map(|source| &source.hash));
+        use codeana_contracts::performance::{Metric, measure, monotonic_ns};
         measure(Metric::PublishBlobCheck, 0, false, || -> Result<()> {
-            let hashes = revision
-                .manifest
-                .files
-                .iter()
-                .map(|file| file.hash.as_str())
+            let hashes = archive()
+                .map(|file| (file.hash.as_str(), file.size))
                 .collect::<BTreeSet<_>>();
-            for hash in hashes {
-                fence.check()?;
-                let valid = match installed {
-                    Some(blobs) => blobs.contains(self, hash),
-                    None => hash_file(&self.home.join("blobs").join(hash))? == hash,
+            for (hash, size) in hashes {
+                check()?;
+                let valid = match apply.blobs {
+                    Some(installed) => installed.contains(self, hash),
+                    None => {
+                        self.verify_archived_blob(hash, size, &check)?;
+                        true
+                    }
                 };
                 ensure!(valid, DomainError::new(ErrorCode::CorruptBlob, ""));
             }
             Ok(())
         })?;
-        measure(Metric::PublishFileSync, 0, false, || {
-            std::fs::File::open(candidate.directory.path().join("facts.db"))?.sync_all()
-        })?;
-        let positions = candidate
-            .directory
-            .path()
-            .join(crate::source_positions::FILE);
-        if positions.try_exists()? {
-            std::fs::File::open(positions)?.sync_all()?;
-        }
-        durable_write(
-            &candidate.directory.path().join("revision.json"),
-            json(revision)?.as_bytes(),
-        )?;
-        sync_dir(candidate.directory.path())?;
-        test_fault(&self.home, "candidate_synced")?;
-        fence.check()?;
-        use codeana_contracts::performance::monotonic_ns;
+
+        let path = self.graph_path(&revision.target);
+        let parent = path.parent().expect("graph directory");
+        let prior = if path.try_exists()? {
+            path.metadata()?.len()
+        } else {
+            0
+        };
+        let writable = check_disk_space(&self.home.join("worktrees"), prior)?;
+        let pending = self.record_task_target(task, &revision.target)?;
+        test_fault(&self.home, "before_apply")?;
         let mut timing = PublicationTiming {
             trace: diagnostics::current()
                 .task(task)
-                .revision(revision.id.as_str())
+                .revision(&revision.id)
                 .project(&revision.project),
             clock: Clock::start(),
             acquired: None,
             commit: None,
             released: None,
         };
-        let mut lock = self.coord.lock().unwrap();
+        let gate = self.pause_graph(&revision.target, &candidate.expected, &check)?;
         timing.acquired = monotonic_ns();
-        ensure!(
-            !live || self.head(&revision.target)? == candidate.expected,
-            DomainError::new(ErrorCode::HeadConflict, "")
-        );
-        measure(Metric::PublishMove, 0, false, || {
-            std::fs::rename(
-                candidate.directory.path(),
-                self.home.join("revisions").join(&revision.id),
-            )
-        })?;
-        sync_dir(&self.home.join("revisions"))?;
-        test_fault(&self.home, "revision_renamed")?;
-        let mut catalog = self.catalog()?;
-        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        if retire {
-            let pending: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM retired_indexes WHERE target=?)",
-                [&revision.target],
-                |row| row.get(0),
-            )?;
+        if !parent.try_exists()? {
+            std::fs::create_dir(parent)?;
+            sync_dir(&self.home.join("worktrees"))?;
+        }
+        let scope = crate::index_db::Scope::new(&check);
+        let result = (|| {
+            let db = scope.open(&path)?;
+            let mode: String = db.query_row("PRAGMA journal_mode=DELETE", [], |row| row.get(0))?;
             ensure!(
-                !pending,
-                DomainError::new(ErrorCode::HeadConflict, "previous index awaits reclamation")
+                mode == "delete",
+                DomainError::new(ErrorCode::GraphFinalizeDurability, mode)
             );
-        }
-        let actual: String = tx
-            .query_row(
-                "SELECT revision FROM heads WHERE target=?",
-                [&revision.target],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or_default();
-        ensure!(
-            !live || actual == candidate.expected,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::HeadConflict, "")
-        );
-        fence.begin_commit()?;
-        test_fault(&self.home, "before_catalog_commit")?;
-        tx.execute(
-            "INSERT INTO revisions VALUES(?,?,?,?)",
-            params![
-                revision.id,
-                revision.target,
-                revision.project,
-                json(revision)?
-            ],
-        )?;
-        if let Some(source) = source {
-            tx.execute(
-                "INSERT INTO revision_sources VALUES(?,?)",
-                params![revision.id, json(&source)?],
+            db.execute_batch(
+                "PRAGMA synchronous=EXTRA; PRAGMA cache_size=-65536;
+                PRAGMA temp_store=FILE; PRAGMA foreign_keys=ON; PRAGMA threads=0;",
             )?;
-        }
-        if let Some(mut snapshot) = snapshot {
-            snapshot.body["revision"] = revision.id.clone().into();
-            snapshot.body["profile"] = revision.profile.clone().into();
-            tx.execute(
-                "INSERT OR REPLACE INTO objects(kind,id,project,body) VALUES('snapshot',?,?,?)",
-                params![snapshot.name, revision.project, json(&snapshot.body)?],
+            let version: i64 = db.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if version == 0 {
+                db.pragma_update(None, "page_size", graph_store::PAGE_SIZE)?;
+                db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
+            }
+            let pages: i64 = db.pragma_query_value(None, "page_count", |row| row.get(0))?;
+            let limit = (pages as u64).saturating_add(writable / graph_store::PAGE_SIZE as u64);
+            let limit = limit.clamp(1, 4_294_967_294) as i64;
+            #[cfg(test)]
+            let limit = candidate.page_limit.unwrap_or(limit);
+            db.pragma_update(None, "max_page_count", limit)?;
+            db.execute(
+                "ATTACH DATABASE ? AS staged",
+                [crate::index_db::read_only_uri(
+                    &candidate.directory.path().join("stage.db"),
+                )],
             )?;
-            tx.execute("INSERT OR IGNORE INTO retired_indexes SELECT r.target,r.id FROM revisions r JOIN refs f ON f.revision=r.id WHERE f.kind='snapshot' AND f.id=? AND f.project=?",
-                params![snapshot.name, revision.project])?;
-            tx.execute(
-                "DELETE FROM refs WHERE kind='snapshot' AND id=? AND project=?",
-                params![snapshot.name, revision.project],
+            db.execute_batch("PRAGMA staged.cache_size=-65536")?;
+            let tx = rusqlite::Transaction::new_unchecked(
+                &db,
+                rusqlite::TransactionBehavior::Immediate,
             )?;
-            tx.execute(
-                "INSERT INTO refs VALUES('snapshot',?,?,?)",
-                params![snapshot.name, revision.project, revision.id],
+            graph_store::initialize(&tx)?;
+            let previous = crate::live::read_head(&tx)?.unwrap_or_default();
+            ensure!(
+                previous == candidate.expected,
+                DomainError::new(ErrorCode::HeadConflict, "")
+            );
+            let started = std::time::Instant::now();
+            graph_candidate::promote_staged(
+                &tx,
+                revision,
+                &candidate.header,
+                candidate.dropped,
+                &check,
             )?;
-        } else {
+            crate::source_positions::promote(&tx)?;
+            candidate
+                .phase_ms
+                .insert("apply_graph".into(), started.elapsed().as_millis() as u64);
+            let started = std::time::Instant::now();
+            let mut summary = graph_candidate::verify_candidate(&tx, &check)?;
+            candidate.phase_ms.insert(
+                "graph_integrity_summary".into(),
+                started.elapsed().as_millis() as u64,
+            );
+            if apply.strict && (!summary.evidence.semantic || !summary.evidence.enumeration) {
+                tx.rollback()?;
+                summary.phase_ms = std::mem::take(&mut candidate.phase_ms);
+                return Ok(IndexPublicationOutcome::Rejected(Box::new(summary)));
+            }
+            summary.statistics = prepare_statistics(&tx, &check)?;
+            let receipt = IndexCommit::from(revision);
             tx.execute(
-                "INSERT OR REPLACE INTO heads(target,revision,stale,evidence) VALUES(?,?,0,?)",
+                "INSERT OR REPLACE INTO live_index VALUES(1,?,?,?,?)",
                 params![
-                    revision.target,
                     revision.id,
-                    json(&candidate.summary.evidence)?
+                    json(revision)?,
+                    json(&apply.source)?,
+                    json(&summary.evidence)?
                 ],
             )?;
-            if retire && !actual.is_empty() {
-                tx.execute(
-                    "INSERT INTO retired_indexes VALUES(?,?)",
-                    params![revision.target, actual],
-                )?;
+            {
+                let mut rows = tx.prepare("SELECT task FROM index_commits")?;
+                let old = rows
+                    .query_map([], |row| row.get::<_, String>(0))?
+                    .collect::<rusqlite::Result<Vec<_>>>()?;
+                drop(rows);
+                for id in old.iter().filter(|id| !pending.contains(*id)) {
+                    tx.execute("DELETE FROM index_commits WHERE task=?", [id])?;
+                }
             }
-        }
-        tx.execute(
-            "INSERT INTO commits VALUES(?,?)",
-            params![task, revision.id],
-        )?;
-        diagnostics::measure("catalog_commit", || {
-            measure(Metric::CatalogCommit, 0, false, || tx.commit())
-        })?;
-        timing.commit = monotonic_ns();
-        fence.committed();
-        test_fault(&self.home, "catalog_committed")?;
-        for source in &revision.manifest.files {
-            lock.staged_blobs.remove(&source.hash);
-        }
-        let published = revision.clone();
-        // Release the baseline reader outside the coordination mutex.
-        drop(lock);
+            tx.execute(
+                "INSERT INTO index_commits VALUES(?,?,?,?)",
+                params![task, receipt.revision, receipt.manifest, receipt.producer],
+            )?;
+            test_fault(&self.home, "before_graph_commit")?;
+            check()?;
+            fence.begin_commit()?;
+            test_fault(&self.home, "graph_commit_admitted")?;
+            let commit = diagnostics::measure("graph_commit", || tx.commit());
+            drop(db);
+            if let Err(error) = commit {
+                // An I/O error at COMMIT can occur after the durable commit point.
+                let recovered = self
+                    .open_live_for_recovery(&revision.target)
+                    .and_then(|db| crate::live::read_commit(&db, task));
+                if !matches!(recovered, Ok(Some(recovered)) if recovered == receipt) {
+                    return Err(error.into());
+                }
+            }
+            timing.commit = monotonic_ns();
+            fence.committed();
+            {
+                let mut state = self.coord.lock().unwrap();
+                state.heads.insert(
+                    revision.target.clone(),
+                    crate::live::Head {
+                        revision: revision.id.clone(),
+                        stale: false,
+                    },
+                );
+                for file in archive() {
+                    state.staged_blobs.remove(&file.hash);
+                }
+            }
+            test_fault(&self.home, "graph_committed")?;
+            summary.phase_ms = std::mem::take(&mut candidate.phase_ms);
+            Ok(IndexPublicationOutcome::Committed {
+                revision: Box::new(revision.clone()),
+                summary: Box::new(summary),
+            })
+        })();
+        drop(gate);
         timing.released = monotonic_ns();
-        drop(candidate);
-        Ok(published)
+        scope.result(result)
     }
 }
-
-// The DISTINCT subquery is deliberately not flattened: validate each endpoint
-// once using covering indexes, rather than probing the same ID for every facet.

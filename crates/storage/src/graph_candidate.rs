@@ -1,4 +1,4 @@
-//! Private Anatomist graph candidates; catalog publication remains in the parent.
+//! Verify and resolve producer records in scratch space before touching the live graph.
 use super::*;
 use crate::{graph_calls, graph_store};
 use codeana_contracts::graph::Row;
@@ -89,6 +89,7 @@ impl Store {
             profile: String::new(),
             producer: String::new(),
             created: 0,
+            archive: Default::default(),
             unit_ownership: Some(UnitOwnershipLedger {
                 version: UNIT_OWNERSHIP_VERSION,
                 units: vec![],
@@ -293,27 +294,21 @@ impl Store {
             check()?;
             let mut phase_ms = BTreeMap::new();
             let mut started = std::time::Instant::now();
-            let mut db = scope.open(&directory.path().join("facts.db"))?;
-            if let Some(source) = &baseline {
-                let backup_started = std::time::Instant::now();
-                diagnostics::measure("sqlite_backup", || {
-                    db.backup_from(&source.connection, &check)
-                })?;
-                phase_ms.insert(
-                    "sqlite_backup".into(),
-                    backup_started.elapsed().as_millis() as u64,
-                );
-            }
-            graph_store::initialize(&db)?;
-            db.execute_batch("PRAGMA journal_mode=OFF;PRAGMA synchronous=OFF;PRAGMA cache_size=-65536;PRAGMA temp_store=FILE;PRAGMA foreign_keys=ON;")?;
-            if baseline.is_some() {
-                crate::graph_comments::validate_baseline(&db)?;
-            }
             let stage_path = directory.path().join("stage.db");
             let stage = scope.open(&stage_path)?;
+            let usable = super::check_disk_space(directory.path(), 0)?;
+            stage.pragma_update(
+                None,
+                "max_page_count",
+                (usable / graph_store::PAGE_SIZE as u64).clamp(1, 4_294_967_294) as i64,
+            )?;
             graph_store::initialize_stage(&stage)?;
-            let unit_pks =
-                graph_store::unit_metadata::setup(&db, &stage, &revision, !seed.is_reused())?;
+            let unit_pks = graph_store::unit_metadata::setup(
+                baseline.as_ref().map(|reader| &*reader.connection),
+                &stage,
+                &revision,
+                !seed.is_reused(),
+            )?;
             if let GraphSeed::Mixed(_, plan) = seed {
                 stage.execute("DELETE FROM stage_active_units", [])?;
                 for update in plan
@@ -347,18 +342,11 @@ impl Store {
             }
             graph_store::unit_aux::setup(&stage, &revision)?;
             graph_store::unit_nodes::setup(&stage, &revision, &unit_pks)?;
-            // The retained baseline catalogue is available to reference resolution without
-            // importing or materializing any serialized Fact IR.
-            if baseline.is_some() {
-                seed_baseline(&stage, &db, seed, &check)?;
+            if let Some(reader) = &baseline {
+                crate::graph_comments::validate_baseline(&reader.connection)?;
+                seed_baseline(&stage, &reader.connection, seed, &check)?;
             }
-            // Unit registration writes the private copy. Acquire its exclusive lock
-            // only after the separate staging connection has detached that copy.
-            db.pragma_update(None, "locking_mode", "EXCLUSIVE")?;
-            phase_ms.insert(
-                "candidate_setup_backup".into(),
-                started.elapsed().as_millis() as u64,
-            );
+            phase_ms.insert("stage_setup".into(), started.elapsed().as_millis() as u64);
             started = std::time::Instant::now();
             stage.execute_batch("BEGIN")?;
             let sources: BTreeMap<_, _> = revision
@@ -523,6 +511,12 @@ impl Store {
             check()?;
             stage.execute_batch("BEGIN")?;
             let dropped = graph_store::resolve(&stage)?;
+            if let Some(reader) = &baseline {
+                attach_baseline(&stage, &reader.connection)?;
+                graph_store::unit_nodes::validate_retained_references(&stage)?;
+                stage.execute_batch("COMMIT;DETACH DATABASE baseline;BEGIN;")?;
+            }
+            graph_store::normalize_external_evidence(&stage, context, &check)?;
             graph_store::prepare_identities(&stage, &check)?;
             stage.execute_batch("COMMIT")?;
             phase_ms.insert(
@@ -530,78 +524,97 @@ impl Store {
                 started.elapsed().as_millis() as u64,
             );
             started = std::time::Instant::now();
-            drop(stage);
-            promote_staged(&db, &stage_path, &revision, header, dropped, &check)?;
-            phase_ms.insert(
-                "promotion_calls_wiring".into(),
-                started.elapsed().as_millis() as u64,
-            );
-            started = std::time::Instant::now();
-            let mut summary = verify_candidate(&db, &check)?;
-            phase_ms.insert(
-                "graph_integrity_summary".into(),
-                started.elapsed().as_millis() as u64,
-            );
-            started = std::time::Instant::now();
-            summary.statistics = prepare_statistics(&db, &cancellation)?;
-            // Close all prepared statements and FTS cursors before changing journal
-            // mode. A fresh connection cannot retain an OFF-mode table read lock.
-            db.flush_prepared_statement_cache();
-            db.execute_batch("PRAGMA locking_mode=NORMAL;")?;
-            drop(db);
-            let db = scope.open(&directory.path().join("facts.db"))?;
-            db.execute_batch(
-                "PRAGMA journal_mode=WAL;PRAGMA synchronous=NORMAL;PRAGMA wal_checkpoint(TRUNCATE);",
-            )
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::GraphFinalizeDurability,
-                "",
-            ))?;
-            phase_ms.insert(
-                "statistics_finalize".into(),
-                started.elapsed().as_millis() as u64,
-            );
-            drop(db);
-            started = std::time::Instant::now();
+            preserve_staged_sources(&stage, baseline.as_ref(), &mut revision.archive, &check)?;
             crate::source_positions::stage(
-                &scope,
-                directory.path(),
+                &stage,
                 &revision.manifest,
+                &revision.archive,
                 baseline.as_ref(),
                 context,
+                &check,
             )?;
             phase_ms.insert(
                 "source_positions".into(),
                 started.elapsed().as_millis() as u64,
             );
-            summary.phase_ms = phase_ms;
             check()?;
             Ok(StagedCandidate {
                 directory,
                 revision,
                 expected: expected.into(),
-                _baseline: baseline,
-                summary,
+                header: header.clone(),
+                dropped,
+                phase_ms,
+                #[cfg(test)]
+                page_limit: None,
             })
         })();
         scope.result(result)
     }
 }
 
-fn promote_staged(
+fn preserve_staged_sources(
+    stage: &Connection,
+    baseline: Option<&ReadContext>,
+    archive: &mut codeana_model::SourceArchive,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    if archive.is_full() {
+        return Ok(());
+    }
+    let mut sources = String::from(
+        "SELECT source_file,world FROM stage_nodes
+         UNION SELECT source_file,world FROM stage_edges
+         UNION SELECT source_file,world FROM stage_annotations
+         UNION SELECT source_file,world FROM stage_call_sites
+         UNION SELECT source_file,world FROM stage_comments
+         UNION SELECT source_file,world FROM stage_diagnostics",
+    );
+    if let Some(baseline) = baseline {
+        attach_baseline(stage, &baseline.connection)?;
+        sources.push_str(
+            " UNION SELECT c.source_file,c.world FROM baseline.comments c
+              WHERE (c.source_file,c.world) NOT IN(SELECT source_file,world FROM replaced)
+              UNION SELECT f.path,e.world FROM baseline.graph_edges e
+              JOIN baseline.source_files f ON f.file_pk=e.source_file
+              WHERE e.host_derived=0 AND e.is_external=0
+                AND (f.path,e.world) NOT IN(SELECT source_file,world FROM replaced)
+              UNION SELECT f.path,a.world FROM baseline.graph_annotations a
+              JOIN baseline.source_files f ON f.file_pk=a.source_file
+              WHERE (f.path,a.world) NOT IN(SELECT source_file,world FROM replaced)
+              UNION SELECT f.path,o.world FROM baseline.graph_call_site_owners o
+              JOIN baseline.source_files f ON f.file_pk=o.source_file
+              WHERE (f.path,o.world) NOT IN(SELECT source_file,world FROM replaced)
+              UNION SELECT f.path,d.world FROM baseline.graph_index_diagnostics d
+              JOIN baseline.source_files f ON f.file_pk=d.source_file
+              WHERE d.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units)",
+        );
+    }
+    let mut stmt = stage.prepare(&sources)?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        check()?;
+        if let Some(path) = row.get::<_, Option<String>>(0)? {
+            let world = row.get::<_, Option<String>>(1)?;
+            archive.include(&path, world.as_deref().unwrap_or_default());
+        }
+    }
+    drop(rows);
+    drop(stmt);
+    if baseline.is_some() {
+        stage.execute_batch("DETACH DATABASE baseline")?;
+    }
+    Ok(())
+}
+
+pub(super) fn promote_staged(
     db: &Connection,
-    stage_path: &Path,
     revision: &Revision,
     header: &AnalysisHeader,
     dropped: u64,
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let incremental = header.mode == AnalysisMode::Delta;
-    db.execute(
-        "ATTACH DATABASE ? AS staged",
-        [stage_path.to_string_lossy().as_ref()],
-    )?;
-    db.execute_batch("PRAGMA staged.cache_size=-65536; BEGIN IMMEDIATE")?;
     let affected = if incremental {
         Some(
             header
@@ -618,9 +631,12 @@ fn promote_staged(
     } else {
         Vec::new()
     };
-    if affected.is_some() {
+    if incremental {
         replace_affected(db, &header.replacements)?;
+    } else {
+        graph_store::clear_facts(db)?;
     }
+    db.execute_batch("INSERT OR IGNORE INTO unit_catalog SELECT * FROM staged.unit_catalog;")?;
     graph_store::unit_metadata::replace_active(db)?;
     use codeana_contracts::diagnostics::measure;
     measure("promotion_graph", || {
@@ -658,16 +674,13 @@ fn promote_staged(
         "INSERT OR REPLACE INTO project_meta VALUES('codeana.dropped_dangling',?)",
         [dropped.to_string()],
     )?;
-    db.execute_batch("COMMIT;DETACH DATABASE staged;")
-        .context(codeana_model::DomainError::new(
-            codeana_model::ErrorCode::GraphPromotionDetach,
-            "",
-        ))?;
-    std::fs::remove_file(stage_path)?;
     Ok(())
 }
 
-fn verify_candidate(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<StagedSummary> {
+pub(super) fn verify_candidate(
+    db: &Connection,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<StagedSummary> {
     check()?;
     let integrity: String = db.query_row("PRAGMA integrity_check", [], |r| r.get(0))?;
     ensure!(
@@ -937,12 +950,31 @@ fn replace_affected(db: &Connection, owners: &[Owner]) -> Result<()> {
         )?;
     }
     // Retain matching hash/ordinal pairs exactly as Anatomist incremental promotion does.
-    db.execute_batch("DELETE FROM graph_comments WHERE EXISTS(SELECT 1 FROM source_files f JOIN graph_replaced r ON r.source_file=f.path WHERE f.file_pk=graph_comments.source_file AND r.world=graph_comments.world); DELETE FROM edges WHERE NOT EXISTS(SELECT 1 FROM staged.stage_edges s WHERE s.relation<>'CALLS' AND s.fact_hash=edges.fact_hash AND s.fact_ordinal=edges.fact_ordinal AND s.world=edges.world);
-      DELETE FROM annotations WHERE NOT EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=annotations.fact_hash AND s.fact_ordinal=annotations.fact_ordinal AND s.world=annotations.world);
+    db.execute_batch("DELETE FROM graph_comments WHERE EXISTS(SELECT 1 FROM source_files f JOIN graph_replaced r ON r.source_file=f.path WHERE f.file_pk=graph_comments.source_file AND r.world=graph_comments.world);
+      DELETE FROM graph_edges AS e WHERE host_derived=0 AND (
+        e.is_external=1 OR
+        (e.source_file,e.world) IN(SELECT f.file_pk,r.world FROM graph_replaced r JOIN source_files f ON f.path=r.source_file) OR
+        (coalesce((SELECT f.path FROM source_files f WHERE f.file_pk=e.source_file),'')='' AND e.unit_pk IN(SELECT unit_pk FROM staged.stage_active_units))
+      ) AND NOT EXISTS(SELECT 1 FROM staged.stage_edges s WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world);
+      DELETE FROM graph_annotations AS a WHERE (
+        (a.source_file,a.world) IN(SELECT f.file_pk,r.world FROM graph_replaced r JOIN source_files f ON f.path=r.source_file) OR
+        (coalesce((SELECT f.path FROM source_files f WHERE f.file_pk=a.source_file),'')='' AND a.unit_pk IN(SELECT unit_pk FROM staged.stage_active_units))
+      ) AND NOT EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world);
       DELETE FROM nodes WHERE (source_file,world) IN(SELECT source_file,world FROM graph_replaced) AND id NOT IN(SELECT id FROM staged.stage_nodes);
       DELETE FROM rust_analysis_dependencies WHERE (source_file,world) IN(SELECT source_file,world FROM graph_replaced);
       DELETE FROM rust_source_states WHERE (source_file,world) IN(SELECT source_file,world FROM graph_replaced);
 ")?;
+    Ok(())
+}
+
+fn attach_baseline(stage: &Connection, db: &Connection) -> Result<()> {
+    let path = db
+        .path()
+        .context(DomainError::new(ErrorCode::BaselineDatabasePath, ""))?;
+    stage.execute(
+        "ATTACH DATABASE ? AS baseline",
+        [crate::index_db::read_only_uri(Path::new(path))],
+    )?;
     Ok(())
 }
 
@@ -953,13 +985,7 @@ fn seed_baseline(
     check: &dyn Fn() -> Result<()>,
 ) -> Result<()> {
     let header = seed.header();
-    stage.execute(
-        "ATTACH DATABASE ? AS baseline",
-        [db.path().context(codeana_model::DomainError::new(
-            codeana_model::ErrorCode::BaselineDatabasePath,
-            "",
-        ))?],
-    )?;
+    attach_baseline(stage, db)?;
     stage.execute_batch(
         "PRAGMA baseline.cache_size=-1024; CREATE TEMP TABLE replaced(source_file TEXT,world TEXT,PRIMARY KEY(source_file,world)); CREATE TEMP TABLE baseline_policy(reused INTEGER NOT NULL);",
     )?;
@@ -982,20 +1008,14 @@ fn seed_baseline(
       SELECT id,symbol_id,domain,language,provider_id,entity_kind,language_kind,label,kind,qualified_name,package,namespace,source_file,source_location,begin_line,begin_column,end_line,end_column,source_ordinal,module,scope,metadata,producer_id,world,fact_hash FROM baseline.nodes n WHERE NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=n.source_file AND r.world=n.world);
       INSERT INTO stage_declarations(symbol_id,domain,language,provider_id,entity_kind,language_kind,qualified_name,label,kind,declaration_kind,type_kind,visibility,modifiers,declared_modifiers,implicit_modifiers,declaring_type,namespace,source_file,source_location,begin_line,begin_column,end_line,end_column,module,scope,nesting_depth,direct_member,synthetic,binding_resolved,producer_id,world)
       SELECT symbol_id,domain,language,provider_id,entity_kind,language_kind,qualified_name,label,kind,declaration_kind,type_kind,visibility,modifiers,declared_modifiers,implicit_modifiers,declaring_type,declaration_namespace,source_file,declaration_source_location,declaration_begin_line,declaration_begin_column,declaration_end_line,declaration_end_column,module,scope,nesting_depth,direct_member,synthetic,binding_resolved,producer_id,world FROM baseline.nodes n WHERE declaration_kind IS NOT NULL AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=n.source_file AND r.world=n.world);
-      INSERT INTO stage_edges(source_ref,target_ref,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,relation,semantic,mechanism,language,provider_id,call_kind,confidence,resolution,context,is_external,source_file,source_location,begin_line,begin_column,end_line,end_column,source_ordinal,syntax_target,receiver_static_type,metadata,source_module,source_scope,source_is_key,target_is_key,resolved_source,resolved_target,producer_id,world,unit_pk,fact_hash,fact_ordinal)
-      SELECT e.source_id,e.target_id,e.external_target_fqn,e.external_target_symbol,e.external_target_language,e.external_target_provider_id,e.relation,e.semantic,e.mechanism,e.language,e.provider_id,e.call_kind,e.confidence,e.resolution,e.context,e.is_external,e.source_file,e.source_location,e.begin_line,e.begin_column,e.end_line,e.end_column,e.source_ordinal,e.syntax_target,e.receiver_static_type,e.metadata,n.module,n.scope,1,1,e.source_id,e.target_id,e.producer_id,e.world,g.unit_pk,e.fact_hash,e.fact_ordinal FROM baseline.edges e JOIN baseline.graph_edges g ON g.id=e.id JOIN baseline.nodes n ON n.id=e.source_id WHERE g.host_derived=0 AND (coalesce(e.source_file,'')<>'' OR g.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units)) AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=e.source_file AND r.world=e.world);
-      INSERT INTO stage_annotations(node_ref,annotation_fqn,raw_name,attributes,target_kind,target_path,language,provider_id,mechanism,resolution_status,source_file,source_location,begin_line,begin_column,end_line,end_column,source_module,source_scope,node_is_key,resolved_node,producer_id,world,unit_pk,fact_hash,fact_ordinal)
-      SELECT a.node_id,a.annotation_fqn,a.raw_name,a.attributes,a.target_kind,a.target_path,a.language,a.provider_id,a.mechanism,a.resolution_status,a.source_file,a.source_location,a.begin_line,a.begin_column,a.end_line,a.end_column,n.module,n.scope,1,a.node_id,a.producer_id,a.world,g.unit_pk,a.fact_hash,a.fact_ordinal FROM baseline.annotations a JOIN baseline.graph_annotations g ON g.id=a.id JOIN baseline.nodes n ON n.id=a.node_id WHERE (coalesce(a.source_file,'')<>'' OR g.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units)) AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=a.source_file AND r.world=a.world);
+      INSERT INTO stage_edges(source_ref,target_ref,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,external_evidence,relation,semantic,mechanism,language,provider_id,call_kind,confidence,resolution,context,is_external,source_file,source_location,begin_line,begin_column,end_line,end_column,source_ordinal,syntax_target,receiver_static_type,metadata,source_module,source_scope,source_is_key,target_is_key,resolved_source,resolved_target,producer_id,world,unit_pk,fact_hash,fact_ordinal)
+      SELECT e.source_id,e.target_id,e.external_target_fqn,e.external_target_symbol,e.external_target_language,e.external_target_provider_id,e.external_evidence,e.relation,e.semantic,e.mechanism,e.language,e.provider_id,e.call_kind,e.confidence,e.resolution,e.context,e.is_external,e.source_file,e.source_location,e.begin_line,e.begin_column,e.end_line,e.end_column,e.source_ordinal,e.syntax_target,e.receiver_static_type,e.metadata,n.module,n.scope,1,1,e.source_id,e.target_id,e.producer_id,e.world,g.unit_pk,e.fact_hash,e.fact_ordinal FROM baseline.edges e JOIN baseline.graph_edges g ON g.id=e.id JOIN baseline.nodes n ON n.id=e.source_id WHERE g.host_derived=0 AND g.is_external=1 AND (coalesce(e.source_file,'')<>'' OR g.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units)) AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=e.source_file AND r.world=e.world);
       INSERT INTO stage_coverage SELECT f.path,c.module,c.scope,c.language,c.provider_id,c.capability,c.status,c.occurrences,c.groups_count,c.codes,c.code_counts,c.details_truncated,c.world,c.unit_pk
       FROM baseline.graph_analysis_coverage c JOIN baseline.source_files f ON f.file_pk=c.source_file
       WHERE c.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND coalesce(f.path,'') NOT IN('','*') AND (f.path,c.world) NOT IN(SELECT source_file,world FROM replaced);
       INSERT INTO stage_diagnostics SELECT d.severity,d.code,d.phase,d.source_file,d.module,d.scope,d.symbol,d.language,d.provider_id,d.provider_reason,d.reason_code,d.sample_details,d.occurrence_count,d.sample,d.world,g.unit_pk
       FROM baseline.index_diagnostics d JOIN baseline.graph_index_diagnostics g ON g.id=d.id
       WHERE g.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND d.code<>'CLASSPATH_UNAVAILABLE' AND coalesce(d.source_file,'') NOT IN ('','*') AND (d.source_file,d.world) NOT IN(SELECT source_file,world FROM replaced);")?;
-    // Persisted call sites are the canonical source; seed their exact range and
-    // targets, including unresolved sites, without manufacturing method CALLS.
-    stage.execute_batch("INSERT INTO stage_call_sites(source_ref,target_ref,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,relation,language,provider_id,call_kind,confidence,is_external,source_file,begin_line,begin_column,end_line,end_column,source_ordinal,syntax_target,receiver_static_type,context,metadata,source_module,source_scope,source_is_key,target_is_key,resolved_source,resolved_target,producer_id,world,unit_pk)
-      SELECT o.caller_id,t.target_id,t.external_target_fqn,t.external_target_symbol,t.external_target_language,t.external_target_provider_id,'CALLS',c.language,c.provider_id,c.dispatch_kind,t.confidence,t.target_id IS NULL,o.source_file,c.begin_line,c.begin_column,c.end_line,c.end_column,c.ordinal,c.syntax_target,c.receiver_static_type,c.context,c.metadata,n.module,n.scope,1,1,o.caller_id,t.target_id,c.producer_id,o.world,g.unit_pk FROM baseline.call_sites c JOIN baseline.call_site_owners o USING(owner_pk) JOIN baseline.graph_call_site_owners g USING(owner_pk) JOIN baseline.nodes n ON n.id=o.caller_id LEFT JOIN baseline.call_site_targets t ON t.call_site_pk=c.site_pk WHERE NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=o.source_file AND r.world=o.world) AND (coalesce(o.source_file,'')<>'' OR g.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units));")?;
     graph_store::unit_nodes::seed(stage)?;
     graph_store::unit_aux::seed(stage)?;
     check()?;
@@ -1005,7 +1025,17 @@ fn seed_baseline(
 
 fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
     check()?;
-    db.execute_batch("DELETE FROM graph_file_dependencies WHERE host_derived=1;DELETE FROM graph_symbol_dependencies WHERE host_derived=1;")?;
+    db.execute_batch("
+        CREATE TEMP TABLE wanted_file_dependencies(
+            unit_pk INTEGER, host_derived INTEGER, source_provider_id TEXT, source_file INTEGER,
+            depends_on_provider_id TEXT, depends_on_file INTEGER, world TEXT, target_world TEXT,
+            PRIMARY KEY(unit_pk,source_provider_id,source_file,depends_on_provider_id,depends_on_file,world,target_world)
+        ) WITHOUT ROWID;
+        CREATE TEMP TABLE wanted_symbol_dependencies(
+            host_derived INTEGER,unit_pk INTEGER,target_key BLOB,source_file INTEGER,world TEXT,
+            PRIMARY KEY(unit_pk,target_key,source_file,world)
+        ) WITHOUT ROWID;
+    ")?;
     db.execute_batch(&include_str!("anatomist-dependencies.sql").replace(
         "__VISIBLE_TARGET__",
         &graph_store::unit_nodes::visible_persisted("tn", "g.unit_pk"),
@@ -1016,7 +1046,7 @@ fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<()>) -> Resu
     ))?;
     let mut rows = statement.query([])?;
     let mut insert = db.prepare_cached(
-        "INSERT OR IGNORE INTO graph_symbol_dependencies(host_derived,unit_pk,target_key,source_file,world) VALUES(1,?,?,(SELECT file_pk FROM source_files WHERE path=?),?)",
+        "INSERT OR IGNORE INTO wanted_symbol_dependencies VALUES(1,?,?,(SELECT file_pk FROM source_files WHERE path=?),?)",
     )?;
     let mut count = 0usize;
     while let Some(row) = rows.next()? {
@@ -1030,11 +1060,23 @@ fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<()>) -> Resu
         let world: String = row.get(4)?;
         insert.execute(params![row.get::<_, i64>(5)?, &key[..8], file, world])?;
     }
+    db.execute_batch("
+        DELETE FROM graph_file_dependencies AS d WHERE host_derived=1 AND NOT EXISTS(
+            SELECT 1 FROM wanted_file_dependencies w WHERE
+            (w.unit_pk,w.source_provider_id,w.source_file,w.depends_on_provider_id,w.depends_on_file,w.world,w.target_world)=
+            (d.unit_pk,d.source_provider_id,d.source_file,d.depends_on_provider_id,d.depends_on_file,d.world,d.target_world));
+        INSERT OR IGNORE INTO graph_file_dependencies(unit_pk,host_derived,source_provider_id,source_file,depends_on_provider_id,depends_on_file,world,target_world)
+            SELECT * FROM wanted_file_dependencies;
+        DELETE FROM graph_symbol_dependencies AS d WHERE host_derived=1 AND NOT EXISTS(
+            SELECT 1 FROM wanted_symbol_dependencies w
+            WHERE (w.unit_pk,w.target_key,w.source_file,w.world)=(d.unit_pk,d.target_key,d.source_file,d.world));
+        INSERT OR IGNORE INTO graph_symbol_dependencies SELECT * FROM wanted_symbol_dependencies;
+    ")?;
     Ok(())
 }
 
 fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
-    db.execute("DELETE FROM graph_edges WHERE host_derived=1", [])?;
+    db.execute_batch("CREATE TEMP TABLE wanted_wires(id INTEGER PRIMARY KEY)")?;
     let mut implementations = BTreeMap::<String, BTreeSet<String>>::new();
     let mut statement=db.prepare("SELECT source_id,target_id FROM edges WHERE relation='IMPLEMENTS' AND language='java' AND is_external=0 AND source_id IS NOT NULL AND target_id IS NOT NULL ORDER BY id")?;
     for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
@@ -1078,22 +1120,55 @@ fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()>
             serde_json::to_string(candidates)?
         );
         for candidate in candidates {
-            let exists: bool = db.query_row(
+            let already_delivered: bool = db.query_row(
                 "SELECT EXISTS(
-                    SELECT 1 FROM edges e JOIN graph_edges g ON g.id=e.id
-                    WHERE e.relation='WIRES' AND e.source_id=? AND e.target_id=?
-                      AND e.external_target_fqn IS NULL AND e.call_kind IS NULL
-                      AND e.source_location IS ? AND g.unit_pk=?
+                    SELECT 1 FROM graph_edges g
+                    WHERE g.relation='WIRES'
+                      AND g.source_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                      AND g.target_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                      AND g.external_pk IS NULL AND g.call_kind IS NULL
+                      AND g.source_location IS ? AND g.unit_pk=?
+                      AND (g.host_derived=0 OR g.id IN(SELECT id FROM wanted_wires))
                 )",
                 params![source, candidate, location, unit],
                 |r| r.get(0),
             )?;
-            if !exists {
-                db.execute("INSERT INTO edges(source_id,target_id,relation,confidence,is_external,source_file,source_location,metadata,producer_id,world) VALUES(?,?,'WIRES',?,0,?,?,?,'derived-wiring',?)",params![source,candidate,confidence,file,location,metadata,world])?;
-                db.execute("UPDATE graph_edges SET unit_pk=?,host_derived=1 WHERE fact_hash IS NULL AND producer_id='derived-wiring' AND source_id=(SELECT node_pk FROM graph_nodes WHERE id=?) AND target_id=(SELECT node_pk FROM graph_nodes WHERE id=?) AND source_location IS ? AND world=?",params![unit,source,candidate,location,world])?;
+            if already_delivered {
+                continue;
             }
+            let retained: Option<i64> = db
+                .query_row(
+                    "SELECT g.id FROM graph_edges g
+                 LEFT JOIN metadata_values m ON m.value_pk=g.metadata_pk
+                 WHERE g.host_derived=1 AND g.relation='WIRES'
+                   AND g.source_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                   AND g.target_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                   AND g.source_location IS ? AND g.unit_pk=? AND g.world=?
+                   AND g.source_file IS (SELECT file_pk FROM source_files WHERE path=?)
+                   AND g.confidence=? AND coalesce(g.metadata,m.value)=? LIMIT 1",
+                    params![
+                        source, candidate, location, unit, world, file, confidence, metadata
+                    ],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let id = if let Some(id) = retained {
+                id
+            } else {
+                db.execute(
+                    "INSERT INTO graph_edges(source_id,target_id,relation,confidence,source_file,source_location,metadata,producer_id,world,unit_pk,host_derived)
+                     VALUES((SELECT node_pk FROM graph_nodes WHERE id=?),(SELECT node_pk FROM graph_nodes WHERE id=?),
+                            'WIRES',?,(SELECT file_pk FROM source_files WHERE path=?),?,?,'derived-wiring',?,?,1)",
+                    params![source, candidate, confidence, file, location, metadata, world, unit],
+                )?;
+                db.last_insert_rowid()
+            };
+            db.execute("INSERT INTO wanted_wires VALUES(?)", [id])?;
         }
     }
+    db.execute_batch(
+        "DELETE FROM graph_edges WHERE host_derived=1 AND id NOT IN(SELECT id FROM wanted_wires)",
+    )?;
     Ok(())
 }
 
@@ -1104,6 +1179,67 @@ mod tests {
         fixture_graph,
         graph::{Cell, Table, cell},
     };
+
+    fn strict_rejection(store: &Store, candidate: StagedCandidate) -> Result<Box<StagedSummary>> {
+        let outcome = store.apply_staged(
+            candidate,
+            "strict",
+            ApplyIndex {
+                source: IndexSource::default(),
+                blobs: None,
+                strict: true,
+                fence: &PublicationFence::default(),
+                cancelled: &|| false,
+            },
+        )?;
+        let IndexPublicationOutcome::Rejected(summary) = outcome else {
+            panic!("expected quality rejection")
+        };
+        assert!(store.head("t")?.is_empty());
+        Ok(summary)
+    }
+
+    #[test]
+    fn sqlite_full_during_commit_preparation_rolls_back_the_graph() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let (revision, header, rows) = captured(&store);
+        let first = store.publish_staged(
+            store.stage_graph_records(
+                revision.clone(),
+                &header,
+                rows.into_iter().map(Ok),
+                "",
+                || Ok(()),
+            )?,
+            "first",
+        )?;
+        let db = Connection::open(store.graph_path(&first.target))?;
+        db.execute_batch(
+            "CREATE TABLE page_limit_probe(body BLOB);
+            CREATE TRIGGER exceed_page_limit BEFORE INSERT ON index_commits
+            BEGIN INSERT INTO page_limit_probe VALUES(zeroblob(8388608)); END;",
+        )?;
+        let pages = db.pragma_query_value(None, "page_count", |row| row.get(0))?;
+        drop(db);
+        let mut candidate =
+            store
+                .stage_graph_records(revision, &header, std::iter::empty(), &first.id, || Ok(()))?;
+        candidate.page_limit = Some(pages);
+        let error = store.publish_staged(candidate, "disk-full").unwrap_err();
+        assert_eq!(diagnostics::error_code(&error), "DISK_FULL");
+        assert_eq!(store.head(&first.target)?, first.id);
+        let reader = store.read(&first.id)?;
+        assert_eq!(
+            reader
+                .connection
+                .query_row("SELECT count(*) FROM nodes", [], |row| row.get::<_, i64>(0))?,
+            1
+        );
+        assert!(crate::live::read_commit(&reader.connection, "disk-full")?.is_none());
+        assert!(store.recover(false)?.orphans.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn candidate_publishes_derived_java_wiring() -> Result<()> {
@@ -1192,10 +1328,10 @@ mod tests {
             "",
             || Ok(()),
         )?;
-        assert!(!candidate.summary.evidence.semantic);
+        let summary = strict_rejection(&store, candidate)?;
+        assert!(!summary.evidence.semantic);
         assert!(
-            candidate
-                .summary
+            summary
                 .evidence
                 .reasons
                 .iter()
@@ -1324,10 +1460,10 @@ mod tests {
             ));
             let candidate =
                 store.stage_graph_records(rev, &header, rows.into_iter().map(Ok), "", || Ok(()))?;
-            assert!(!candidate.summary.evidence.semantic);
+            let summary = strict_rejection(&store, candidate)?;
+            assert!(!summary.evidence.semantic);
             assert!(
-                candidate
-                    .summary
+                summary
                     .evidence
                     .reasons
                     .iter()

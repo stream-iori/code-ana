@@ -271,7 +271,19 @@ impl IndexTask {
             }
             return Ok(None);
         }
-        let blobs = (!req.strict).then(|| std::mem::take(&mut capture.blobs));
+        // A selective archive needs the verified candidate's source references
+        // before installation. Full archives can still install during analysis.
+        let blobs = (!req.strict && revision.archive.is_full()).then(|| {
+            let mut blobs = std::mem::take(&mut capture.blobs);
+            let hashes = revision
+                .manifest
+                .files
+                .iter()
+                .map(|file| &file.hash)
+                .collect::<BTreeSet<_>>();
+            blobs.retain(|hash, _| hashes.contains(hash));
+            blobs
+        });
         let staging = cancel.child_token();
         let cancel = &staging;
         let stage = async {
@@ -444,15 +456,12 @@ impl IndexTask {
             executed,
             analyze_ms,
         } = staged;
-        let summary = self.index.summary(&candidate).clone();
-        if let Some(timings) = timings.as_deref_mut() {
+        if let Some(timings) = &mut timings {
             timings.phase("candidate_validated");
-            timings.storage(&summary.phase_ms);
         }
-        let evidence = summary.evidence.clone();
         let worker_contexts = sessions.contexts()?;
         self.task.phase("publication");
-        let (revision, publishing) = match self
+        let (revision, summary, publishing) = match self
             .publish_candidate(
                 req,
                 capture,
@@ -466,10 +475,15 @@ impl IndexTask {
             )
             .await?
         {
-            CandidateOutcome::Committed { revision, started } => (*revision, started),
+            CandidateOutcome::Committed {
+                revision,
+                summary,
+                started,
+            } => (*revision, *summary, started),
             CandidateOutcome::Rejected(result) => return Ok(*result),
         };
         if let Some(timings) = timings {
+            timings.storage(&summary.phase_ms);
             timings.phase("published");
         }
         let publish_ms = publishing.elapsed().as_millis() as u64;
@@ -481,8 +495,8 @@ impl IndexTask {
             PublishedIndex {
                 revision,
                 result_mode: mode,
+                evidence: summary.evidence.clone(),
                 summary,
-                evidence,
                 ack,
                 worker_contexts,
                 analyze_ms,
@@ -607,9 +621,7 @@ impl IndexTask {
             })
             .await??;
             let analyze_ms = analyzing.elapsed().as_millis() as u64;
-            let summary = self.index.summary(&candidate).clone();
-            let evidence = summary.evidence.clone();
-            let (revision, publishing) = match self
+            let (revision, summary, publishing) = match self
                 .publish_candidate(
                     req,
                     &mut capture,
@@ -623,7 +635,11 @@ impl IndexTask {
                 )
                 .await?
             {
-                CandidateOutcome::Committed { revision, started } => (*revision, started),
+                CandidateOutcome::Committed {
+                    revision,
+                    summary,
+                    started,
+                } => (*revision, *summary, started),
                 CandidateOutcome::Rejected(result) => return Ok(*result),
             };
             let publish_ms = publishing.elapsed().as_millis() as u64;
@@ -633,8 +649,8 @@ impl IndexTask {
                 PublishedIndex {
                     revision,
                     result_mode,
+                    evidence: summary.evidence.clone(),
                     summary,
-                    evidence,
                     ack,
                     worker_contexts: vec![context],
                     analyze_ms,

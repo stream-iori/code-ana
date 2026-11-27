@@ -102,12 +102,8 @@ impl From<&Request> for IndexCommand {
 pub enum TaskCommand {
     Index(IndexCommand),
     Query(Box<QueryRequest>),
-    Snapshot { analysis: bool, index: IndexCommand },
     Doctor,
-    Diff,
     Report,
-    SnapshotList,
-    SnapshotRemove,
     Gc { execute: bool },
     Recover,
 }
@@ -117,15 +113,8 @@ impl TryFrom<&Request> for TaskCommand {
         use Operation::*;
         Ok(match r.operation {
             Index => Self::Index(r.into()),
-            Snapshot => Self::Snapshot {
-                analysis: r.name == "analysis",
-                index: r.into(),
-            },
             Doctor => Self::Doctor,
-            Diff => Self::Diff,
             Report => Self::Report,
-            SnapshotList => Self::SnapshotList,
-            SnapshotRemove => Self::SnapshotRemove,
             Gc => Self::Gc { execute: r.execute },
             Recover => Self::Recover,
             Unspecified => return Err(DomainError::new(ErrorCode::UnsupportedOperation, "")),
@@ -135,16 +124,12 @@ impl TryFrom<&Request> for TaskCommand {
 }
 impl TaskCommand {
     pub fn requires_analysis(&self) -> bool {
-        matches!(self, Self::Index(_) | Self::Snapshot { analysis: true, .. })
+        matches!(self, Self::Index(_))
     }
     pub fn requires_writer(&self) -> bool {
         matches!(
             self,
-            Self::Index(_)
-                | Self::Snapshot { .. }
-                | Self::SnapshotRemove
-                | Self::Recover
-                | Self::Gc { execute: true }
+            Self::Index(_) | Self::Recover | Self::Gc { execute: true }
         )
     }
 }

@@ -1,4 +1,4 @@
-//! Immutable fact revisions, catalog compare-and-swap, durable task and history records.
+//! Active SQLite graphs, durable tasks, frozen pages and content-addressed source.
 mod annotation_context;
 mod blobs;
 pub use blobs::InstalledBlobs;
@@ -9,6 +9,7 @@ mod graph_compact;
 mod graph_query;
 pub mod graph_store;
 mod index_db;
+mod live;
 mod maintenance;
 mod objects;
 mod pages;
@@ -27,16 +28,18 @@ use query_readers::{GraphConnection, QueryReaders, QueryRevision};
 pub use retention::ReplayLease;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Serialize, de::DeserializeOwned};
-pub use staged::{NamedSnapshot, StagedCandidate};
+pub use staged::{ApplyIndex, StagedCandidate};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex},
+    sync::{Arc, Condvar, Mutex},
     time::Duration,
 };
 pub use text_search::TextCandidates;
 #[derive(Default)]
 struct Coordination {
+    heads: BTreeMap<String, live::Head>,
+    updating: BTreeSet<String>,
     readers: BTreeMap<String, usize>,
     staged_blobs: BTreeMap<String, u64>,
     staged_candidates: BTreeSet<String>,
@@ -46,29 +49,29 @@ struct Coordination {
 pub struct Store {
     pub home: PathBuf,
     coord: Arc<Mutex<Coordination>>,
+    readers_drained: Arc<Condvar>,
     blob_io: Arc<blobs::IoLimit>,
+    blob_compression: bool,
     reaper: Arc<Mutex<()>>,
     file_reaper: Arc<Mutex<()>>,
     replay_readers: Arc<Mutex<BTreeMap<String, usize>>>,
     query_readers: Option<Arc<QueryReaders>>,
 }
 pub type CancellationCheck = dyn Fn() -> bool + Send + Sync;
-/// Pins immutable revision files without retaining a SQLite connection across async work.
+/// Holds a graph admission until its last reader releases it.
 pub struct RevisionPin {
     id: String,
     coord: Arc<Mutex<Coordination>>,
+    drained: Arc<Condvar>,
 }
 impl Drop for RevisionPin {
     fn drop(&mut self) {
-        unpin_revision(&self.coord, &self.id);
-    }
-}
-fn unpin_revision(coord: &Mutex<Coordination>, id: &str) {
-    let mut c = coord.lock().unwrap();
-    if let Some(n) = c.readers.get_mut(id) {
-        *n -= 1;
-        if *n == 0 {
-            c.readers.remove(id);
+        let mut state = self.coord.lock().unwrap();
+        let count = state.readers.get_mut(&self.id).expect("admitted revision");
+        *count -= 1;
+        if *count == 0 {
+            state.readers.remove(&self.id);
+            self.drained.notify_all();
         }
     }
 }
@@ -82,7 +85,6 @@ pub struct ReadContext {
     budget: Option<ResourceBudget>,
     connection: GraphConnection,
     sources: Arc<BTreeMap<String, usize>>,
-    home: PathBuf,
     revision: Arc<Revision>,
     _pin: Arc<RevisionPin>,
 }
@@ -90,18 +92,9 @@ impl ReadContext {
     pub fn discard_query_connection(&self) {
         self.connection.discard();
     }
-
-    fn open_published_sidecar(&self, name: &'static str) -> Option<Connection> {
-        let path = self
-            .home
-            .join("revisions")
-            .join(&self.revision.id)
-            .join(name);
-        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).ok()
-    }
 }
 
-/// An immutable revision and its GC reference, shared by independent readers.
+/// One committed generation and the admission shared by its readers.
 #[derive(Clone)]
 pub struct RevisionLease {
     revision: Arc<Revision>,
@@ -110,10 +103,6 @@ pub struct RevisionLease {
     stale: bool,
 }
 
-pub enum NamedQuery<T> {
-    Analysis(RevisionLease),
-    Files(T, blobs::BlobPins),
-}
 impl RevisionLease {
     fn new(revision: Revision, pin: RevisionPin) -> Self {
         Self {
@@ -197,13 +186,15 @@ pub fn test_fault(home: &Path, point: &str) -> Result<()> {
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
         std::fs::create_dir_all(home)?;
-        for p in ["revisions", "candidates", "blobs", "reports", "pages"] {
+        for p in ["worktrees", "candidates", "blobs", "reports", "pages"] {
             std::fs::create_dir_all(home.join(p))?;
         }
         let s = Self {
             home: home.to_owned(),
             coord: Arc::default(),
+            readers_drained: Arc::default(),
             blob_io: Arc::default(),
+            blob_compression: true,
             reaper: Arc::default(),
             file_reaper: Arc::default(),
             replay_readers: Arc::default(),
@@ -212,7 +203,7 @@ impl Store {
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(schema, 0 | 5),
+            matches!(schema, 0 | 7),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::UnsupportedCatalogSchema,
                 "rebuild the index in a new app home"
@@ -220,24 +211,16 @@ impl Store {
         );
         c.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS project_paths(path TEXT PRIMARY KEY,project TEXT NOT NULL,checkout TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS revisions(id TEXT PRIMARY KEY,target TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS heads(target TEXT PRIMARY KEY,revision TEXT NOT NULL,stale INTEGER NOT NULL DEFAULT 0,evidence TEXT NOT NULL DEFAULT '{}');
- CREATE INDEX IF NOT EXISTS heads_revision ON heads(revision);
- CREATE TABLE IF NOT EXISTS revision_sources(revision TEXT PRIMARY KEY,body TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS retired_indexes(target TEXT NOT NULL,revision TEXT PRIMARY KEY);
- CREATE INDEX IF NOT EXISTS retired_target ON retired_indexes(target);
+ CREATE TABLE IF NOT EXISTS worktree_indexes(target TEXT PRIMARY KEY,stale_revision TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,
    expires INTEGER,retained_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,project,id));
  CREATE UNIQUE INDEX IF NOT EXISTS page_id ON objects(id) WHERE kind='page';
  CREATE INDEX IF NOT EXISTS object_expiration ON objects(expires) WHERE expires IS NOT NULL;
- CREATE TABLE IF NOT EXISTS refs(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,revision TEXT NOT NULL,PRIMARY KEY(kind,project,id,revision));
- CREATE INDEX IF NOT EXISTS reverse_refs ON refs(revision);
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,request_hash TEXT NOT NULL,request TEXT NOT NULL,
-   state TEXT NOT NULL,result TEXT,created INTEGER NOT NULL,finished INTEGER,retained_bytes INTEGER NOT NULL,reserved INTEGER NOT NULL);
+   state TEXT NOT NULL,result TEXT,created INTEGER NOT NULL,finished INTEGER,retained_bytes INTEGER NOT NULL,reserved INTEGER NOT NULL,index_target TEXT);
  CREATE INDEX IF NOT EXISTS task_expiration ON tasks(finished) WHERE finished IS NOT NULL;
  CREATE TABLE IF NOT EXISTS events(task TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(task,seq));
- CREATE TABLE IF NOT EXISTS commits(task TEXT PRIMARY KEY,revision TEXT NOT NULL);
- CREATE INDEX IF NOT EXISTS commits_revision ON commits(revision);
+ CREATE INDEX IF NOT EXISTS pending_index_tasks ON tasks(index_target) WHERE finished IS NULL;
  CREATE TABLE IF NOT EXISTS cleanup_pending(kind TEXT NOT NULL,id TEXT NOT NULL,created INTEGER NOT NULL,
    attempts INTEGER NOT NULL DEFAULT 0,retry_at INTEGER NOT NULL DEFAULT 0,retained_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,id));
  CREATE INDEX IF NOT EXISTS cleanup_created ON cleanup_pending(created,id);
@@ -245,11 +228,17 @@ impl Store {
  INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
  CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
    revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
- PRAGMA user_version=5; COMMIT;")?;
+ PRAGMA user_version=7; COMMIT;")?;
+        s.recover_heads(&c)?;
         Ok(s)
     }
     pub fn with_query_readers(mut self, capacity: usize) -> Self {
         self.query_readers = Some(Arc::new(QueryReaders::new(capacity)));
+        self
+    }
+
+    pub fn with_blob_compression(mut self, enabled: bool) -> Self {
+        self.blob_compression = enabled;
         self
     }
 
@@ -321,86 +310,92 @@ impl Store {
 
     pub fn head(&self, target: &str) -> Result<String> {
         Ok(self
-            .catalog()?
-            .query_row("SELECT revision FROM heads WHERE target=?", [target], |r| {
-                r.get(0)
-            })
-            .optional()?
-            .unwrap_or_default())
-    }
-    fn worktree_head(&self, project: &str, checkout: &str) -> Result<(String, bool)> {
-        let target = worktree_target(project, checkout);
-        self.catalog()?
-            .query_row(
-                "SELECT revision,stale FROM heads WHERE target=?",
-                [target],
-                |row| Ok((row.get(0)?, row.get(1)?)),
-            )
-            .optional()?
-            .context(DomainError::new(ErrorCode::NoIndex, ""))
+            .coord
+            .lock()
+            .unwrap()
+            .heads
+            .get(target)
+            .map_or_else(String::new, |head| head.revision.clone()))
     }
 
     pub fn latest(&self, project: &str, checkout: &str) -> Result<String> {
-        Ok(self.worktree_head(project, checkout)?.0)
+        let target = worktree_target(project, checkout);
+        let state = self.coord.lock().unwrap();
+        Self::check_read(&state, &target)?;
+        Ok(state
+            .heads
+            .get(&target)
+            .context(DomainError::new(ErrorCode::NoIndex, ""))?
+            .revision
+            .clone())
     }
 
     pub fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {
-        self.catalog()?.execute(
-            "UPDATE heads SET stale=? WHERE target=? AND revision=? AND stale!=?",
-            params![stale, target, revision, stale],
-        )?;
+        let mut state = self.coord.lock().unwrap();
+        if let Some(head) = state.heads.get_mut(target)
+            && head.revision == revision
+            && head.stale != stale
+        {
+            self.catalog()?.execute(
+                "UPDATE worktree_indexes SET stale_revision=? WHERE target=?",
+                params![if stale { revision } else { "" }, target],
+            )?;
+            head.stale = stale;
+        }
         Ok(())
     }
 
     pub fn index_source(&self, id: &str) -> Result<IndexSource> {
-        let raw: Option<String> = self
-            .catalog()?
-            .query_row(
-                "SELECT body FROM revision_sources WHERE revision=?",
-                [id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        raw.map(|body| serde_json::from_str(&body).map_err(Into::into))
-            .unwrap_or_else(|| Ok(IndexSource::default()))
-    }
-
-    pub fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {
-        let raw: String = self.catalog()?.query_row(
-            "SELECT evidence FROM heads WHERE target=? AND revision=?",
-            params![target, revision],
+        let state = self.coord.lock().unwrap();
+        let target = Self::target_for(&state, id)?;
+        let raw: String = self.open_live(target)?.query_row(
+            "SELECT source FROM live_index WHERE revision=?",
+            [id],
             |row| row.get(0),
         )?;
         Ok(serde_json::from_str(&raw)?)
     }
 
-    pub fn has_retired_index(&self, target: &str) -> Result<bool> {
-        Ok(self.catalog()?.query_row(
-            "SELECT EXISTS(SELECT 1 FROM retired_indexes WHERE target=?)",
-            [target],
+    pub fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {
+        let state = self.coord.lock().unwrap();
+        Self::check_read(&state, target)?;
+        let raw: String = self.open_live(target)?.query_row(
+            "SELECT evidence FROM live_index WHERE revision=?",
+            [revision],
             |row| row.get(0),
-        )?)
+        )?;
+        Ok(serde_json::from_str(&raw)?)
     }
 
-    /// Metadata-only access permits an explicit full rebuild of an older graph schema.
     pub fn revision_metadata(&self, id: &str) -> Result<Revision> {
-        self.revision_metered(id, None)
+        let state = self.coord.lock().unwrap();
+        let target = Self::target_for(&state, id)?;
+        self.revision_metered(target, id, None)
     }
-    fn revision_metered(&self, id: &str, budget: Option<&ResourceBudget>) -> Result<Revision> {
-        self.revision_admitted(id, |bytes| {
+
+    fn revision_metered(
+        &self,
+        target: &str,
+        id: &str,
+        budget: Option<&ResourceBudget>,
+    ) -> Result<Revision> {
+        self.revision_with_bytes(target, id, |bytes| {
             if let Some(b) = budget {
                 b.charge(1, bytes as u64)?;
             }
             Ok(())
         })
+        .map(|(revision, _)| revision)
     }
+
     pub fn pin_revision(
         &self,
         id: &str,
         budget: Option<&AnalysisContext>,
     ) -> Result<(Revision, RevisionPin)> {
-        let mut coordination = self.coord.lock().unwrap();
-        let revision = self.revision_admitted(id, |bytes| {
+        let mut state = self.coord.lock().unwrap();
+        let target = Self::target_for(&state, id)?;
+        let (revision, _) = self.revision_with_bytes(target, id, |bytes| {
             if let Some(budget) = budget {
                 budget
                     .charge(1, 1, (bytes as u64).saturating_mul(8))
@@ -408,43 +403,34 @@ impl Store {
             }
             Ok(())
         })?;
-        *coordination.readers.entry(id.into()).or_default() += 1;
-        Ok((
-            revision,
-            RevisionPin {
-                id: id.into(),
-                coord: self.coord.clone(),
-            },
-        ))
-    }
-    fn revision_admitted(
-        &self,
-        id: &str,
-        admit: impl FnOnce(usize) -> Result<()>,
-    ) -> Result<Revision> {
-        self.revision_with_bytes(id, admit)
-            .map(|(revision, _)| revision)
+        Ok((revision, self.add_pin(&mut state, id)))
     }
 
     fn revision_with_bytes(
         &self,
+        target: &str,
         id: &str,
         admit: impl FnOnce(usize) -> Result<()>,
     ) -> Result<(Revision, u64)> {
         let reading = diagnostics::detailed().then(Clock::sync);
-        let connection = self.catalog()?;
-        let mut statement = connection.prepare("SELECT body FROM revisions WHERE id=?")?;
+        let connection = self.open_live(target)?;
+        let mut statement = connection.prepare("SELECT body FROM live_index WHERE revision=?")?;
         let mut rows = statement.query([id])?;
         let row = rows
             .next()?
             .context(DomainError::new(ErrorCode::RevisionNotFound, ""))?;
         let body = row.get_ref(0)?.as_str()?;
         if let Some(reading) = reading {
-            diagnostics::current().phase("revision_catalog", reading);
+            diagnostics::current().phase("revision_metadata", reading);
         }
         admit(body.len())?;
         diagnostics::measure("revision_decode", || {
-            Ok((serde_json::from_str(body)?, body.len() as u64))
+            let revision: Revision = serde_json::from_str(body)?;
+            ensure!(
+                revision.id == id && revision.target == target,
+                DomainError::new(ErrorCode::GraphIdentityMismatch, "")
+            );
+            Ok((revision, body.len() as u64))
         })
     }
     /// The pinned baseline reader borrows the task's cancellation scope.
@@ -458,10 +444,8 @@ impl Store {
         scope.with_reader(self, id, read)
     }
     pub fn read(&self, id: &str) -> Result<ReadContext> {
-        self.read_metered(id, None, None)
-    }
-    pub fn read_budgeted(&self, id: &str, budget: ResourceBudget) -> Result<ReadContext> {
-        self.read_metered(id, Some(budget), None)
+        let (revision, pin) = self.pin_revision(id, None)?;
+        self.open_lease(RevisionLease::new(revision, pin), None)
     }
     pub fn pin_query_revision(
         &self,
@@ -471,22 +455,14 @@ impl Store {
         budget: &ResourceBudget,
     ) -> Result<RevisionLease> {
         self.coordinated("coord_wait", "coord_hold", |lock| -> Result<_> {
-            let id;
-            let stale;
-            if let Some(name) = requested.strip_prefix("snapshot:") {
-                let c = self.catalog()?;
-                id = c.query_row(
-                    "SELECT json_extract(body,'$.revision') FROM objects WHERE kind='snapshot' AND id=? AND project=?",
-                    params![name, project],
-                    |row| row.get::<_, String>(0),
-                ).optional()?.context(DomainError::new(ErrorCode::ObjectNotFound, ""))?;
-                ensure!(!id.is_empty(), DomainError::new(ErrorCode::AnalysisSnapshotRequired, ""));
-                stale = false;
-            } else {
-                (id, stale) = diagnostics::measure("select_head", || self.worktree_head(project, checkout))?;
-                ensure!(requested.is_empty() || requested == id, DomainError::revision_changed(requested, &id));
-            }
-            self.query_lease(lock, project, &id, stale, budget)
+            let target = worktree_target(project, checkout);
+            Self::check_read(lock, &target)?;
+            let head = diagnostics::measure("select_head", || lock.heads.get(&target))
+                .context(DomainError::new(ErrorCode::NoIndex, ""))?;
+            let id = head.revision.clone();
+            let stale = head.stale;
+            ensure!(requested.is_empty() || requested == id, DomainError::revision_changed(requested, &id));
+            self.query_lease(lock, &target, project, &id, stale, budget)
         })
         .inspect_err(|error| {
             if let Some(change) = error.downcast_ref::<DomainError>()
@@ -502,43 +478,17 @@ impl Store {
         })
     }
 
-    pub fn pin_named_query<T: DeserializeOwned>(
-        &self,
-        project: &str,
-        name: &str,
-        budget: &ResourceBudget,
-        describe: impl FnOnce(&T) -> (&str, &Manifest),
-    ) -> Result<NamedQuery<T>> {
-        self.coordinated("coord_wait", "coord_hold", |lock| {
-            let snapshot = self.object_budgeted("snapshot", name, project, budget)?;
-            let (revision, manifest) = describe(&snapshot);
-            if !revision.is_empty() {
-                return Ok(NamedQuery::Analysis(
-                    self.query_lease(lock, project, revision, false, budget)?,
-                ));
-            }
-            let hashes = manifest
-                .files
-                .iter()
-                .map(|source| source.hash.clone())
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect();
-            let pin = self.register_blob_pins(lock, hashes);
-            Ok(NamedQuery::Files(snapshot, pin))
-        })
-    }
-
     fn query_lease(
         &self,
         lock: &mut Coordination,
+        target: &str,
         project: &str,
         id: &str,
         stale: bool,
         budget: &ResourceBudget,
     ) -> Result<RevisionLease> {
         let Some(pool) = &self.query_readers else {
-            let revision = self.revision_metered(id, Some(budget))?;
+            let revision = self.revision_metered(target, id, Some(budget))?;
             ensure!(
                 revision.project == project,
                 DomainError::new(ErrorCode::ProjectMismatch, "")
@@ -552,7 +502,7 @@ impl Store {
             budget.charge(1, cached.catalog_bytes)?;
             cached
         } else {
-            let (revision, bytes) = self.revision_with_bytes(id, |bytes| {
+            let (revision, bytes) = self.revision_with_bytes(target, id, |bytes| {
                 budget.charge(1, bytes as u64)?;
                 Ok(())
             })?;
@@ -588,7 +538,7 @@ impl Store {
         );
         let (Some(pool), Some(metadata)) = (&self.query_readers, &lease.query_metadata) else {
             return Ok(self
-                .open_lease(lease, Some(budget), None)?
+                .open_lease(lease, Some(budget))?
                 .with_cancellation(check));
         };
         let index = diagnostics::measure("reader_metadata", || metadata.index(&budget))?;
@@ -610,7 +560,6 @@ impl Store {
             budget: Some(budget),
             sources,
             connection,
-            home: self.home.clone(),
             revision,
             _pin: pin,
         }
@@ -622,56 +571,21 @@ impl Store {
         RevisionPin {
             id: id.into(),
             coord: self.coord.clone(),
+            drained: self.readers_drained.clone(),
         }
-    }
-
-    fn read_metered(
-        &self,
-        id: &str,
-        budget: Option<ResourceBudget>,
-        analysis: Option<AnalysisContext>,
-    ) -> Result<ReadContext> {
-        let lease = if let Some(host) = &analysis {
-            // This immutable connection validates identity and serves backup pages.
-            host.charge(1, 0, (6 << 20) + (512 << 10))
-                .map_err(DomainError::analysis)?;
-            let (revision, pin) = self.pin_revision(id, analysis.as_ref())?;
-            RevisionLease::new(revision, pin)
-        } else {
-            self.coordinated("coord_wait", "coord_hold", |lock| -> Result<_> {
-                let revision = self.revision_metered(id, budget.as_ref())?;
-                Ok(RevisionLease::new(revision, self.add_pin(lock, id)))
-            })?
-        };
-        self.open_lease(lease, budget, analysis)
     }
 
     fn open_lease(
         &self,
         lease: RevisionLease,
         budget: Option<ResourceBudget>,
-        analysis: Option<AnalysisContext>,
     ) -> Result<ReadContext> {
         let c = self.open_graph_db(&lease.revision)?;
-        if let Some(host) = &analysis {
-            let host = host.clone();
-            c.progress_handler(128, Some(move || host.charge(1, 0, 0).is_err()))?;
-            c.execute_batch("PRAGMA main.cache_size=-1024; PRAGMA mmap_size=0; PRAGMA threads=0;")?;
-        }
-        self.reader_from_connection(lease, c, budget, analysis)
+        self.reader_from_connection(lease, c, budget, None)
     }
 
     fn open_graph_db(&self, revision: &Revision) -> Result<Connection> {
-        diagnostics::measure("sqlite_open", || {
-            Connection::open_with_flags(
-                self.home
-                    .join("revisions")
-                    .join(&revision.id)
-                    .join("facts.db"),
-                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
-            )
-        })
-        .map_err(anyhow::Error::from)
+        diagnostics::measure("sqlite_open", || self.open_live(&revision.target))
     }
 
     fn reader_from_connection(
@@ -715,7 +629,6 @@ impl Store {
             budget,
             sources: Arc::new(sources),
             connection: GraphConnection::unpooled(c),
-            home: self.home.clone(),
             revision: r,
             _pin: pin,
         })
@@ -727,7 +640,7 @@ impl Store {
             DomainError::new(
                 ErrorCode::GraphSchemaRebuildRequired,
                 format!(
-                    "expected={} actual={schema_version}; run index --full",
+                    "expected={} actual={schema_version}; rebuild in a new app home",
                     graph_store::SCHEMA_VERSION
                 )
             )
@@ -796,6 +709,7 @@ mod tests {
         let stale = pin("").unwrap();
         assert!(!before.stale());
         assert!(stale.stale());
+        drop((before, stale));
         let second = store
             .publish(proposed.clone(), &result(), &first.id, "second")
             .unwrap();
@@ -820,14 +734,8 @@ mod tests {
         store.set_stale(&proposed.target, &first.id, false).unwrap();
         assert!(pin("").unwrap().stale());
         assert!(!active.stale());
-        assert!(store.has_retired_index(&proposed.target).unwrap());
-        store.reclaim_ready().unwrap();
-        assert!(store.home.join("revisions").join(&first.id).is_dir());
-        drop(before);
-        drop(stale);
-        store.reclaim_ready().unwrap();
-        assert!(!store.has_retired_index(&proposed.target).unwrap());
-        assert!(!store.home.join("revisions").join(&first.id).exists());
+        assert!(store.read(&first.id).is_err());
+        assert!(store.graph_path(&proposed.target).is_file());
     }
 
     #[test]
@@ -943,7 +851,7 @@ mod tests {
     }
 
     #[test]
-    fn published_file_dependencies_page_by_world_and_keep_the_old_revision() {
+    fn published_file_dependencies_page_by_world_after_in_place_replacement() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let mut rev = revision();
@@ -1048,6 +956,14 @@ mod tests {
             .filter(|f| f.source == "A.java" && f.kind != FactKind::Reference)
             .cloned()
             .collect();
+        assert_eq!(
+            baseline
+                .reverse_file_dependencies(&keys, None, "", 1024)
+                .unwrap()
+                .len(),
+            2
+        );
+        drop(baseline);
         let second = store
             .publish(rev, &delta, &first.id, "file-dependency-delete")
             .unwrap();
@@ -1064,13 +980,7 @@ mod tests {
                 .unwrap(),
             test_rows
         );
-        assert_eq!(
-            baseline
-                .reverse_file_dependencies(&keys, None, "", 1024)
-                .unwrap()
-                .len(),
-            2
-        );
+        assert!(store.read(&first.id).is_err());
     }
 
     #[test]
@@ -1152,6 +1062,20 @@ mod tests {
         delta.manifest = rev.manifest.id();
         delta.replacements = vec![a.owner, b.owner.clone()];
         delta.facts = vec![b, missing];
+        assert_eq!(
+            baseline
+                .reverse_dependencies(&["b".into()], &scoped, "", 1024)
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            baseline
+                .unresolved_consumers(&["A.read".into()], &scoped, "", 1024)
+                .unwrap()
+                .is_empty()
+        );
+        drop(baseline);
         let second = store
             .publish(rev, &delta, &first.id, "dependency-deletion")
             .unwrap();
@@ -1188,23 +1112,11 @@ mod tests {
                 .source,
             "Test.java"
         );
-        assert_eq!(
-            baseline
-                .reverse_dependencies(&["b".into()], &scoped, "", 1024)
-                .unwrap()
-                .len(),
-            2
-        );
-        assert!(
-            baseline
-                .unresolved_consumers(&["A.read".into()], &scoped, "", 1024)
-                .unwrap()
-                .is_empty()
-        );
+        assert!(store.read(&first.id).is_err());
     }
 
     #[test]
-    fn page_spool_survives_revision_removal_and_cleans_up_on_expiry() {
+    fn page_spool_survives_in_place_updates_and_cleans_up_on_expiry() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
         let first = store.publish(revision(), &result(), "", "first").unwrap();
@@ -1284,61 +1196,6 @@ mod tests {
         assert!(!directory.path().join("pages/page_orphan.db").exists());
     }
 
-    #[test]
-    fn named_files_query_pins_the_captured_blob_through_removal_and_sweep() {
-        #[derive(Serialize, serde::Deserialize)]
-        struct NamedFiles {
-            revision: String,
-            manifest: Manifest,
-        }
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(directory.path()).unwrap();
-        let text = b"int sample;";
-        let content = hash(text);
-        store
-            .put_blobs(&BTreeMap::from([(content.clone(), text.to_vec())]))
-            .unwrap();
-        let mut manifest = revision().manifest;
-        manifest.files = vec![SourceUnit {
-            path: "A.java".into(),
-            hash: content.clone(),
-            size: text.len() as u64,
-            module: "app".into(),
-            world: "main".into(),
-            scope: "MAIN".into(),
-            language: "java".into(),
-            auxiliary: false,
-        }];
-        let snapshot = NamedFiles {
-            revision: String::new(),
-            manifest,
-        };
-        store
-            .put_object("snapshot", "A", "p", &snapshot, &[])
-            .unwrap();
-        let read = store
-            .pin_named_query(
-                "p",
-                "A",
-                &ResourceBudget::new(Default::default()),
-                |object: &NamedFiles| (&object.revision, &object.manifest),
-            )
-            .unwrap();
-        let NamedQuery::Files(captured, pins) = read else {
-            panic!("file-only snapshot")
-        };
-        store.delete_object("snapshot", "A", "p").unwrap();
-        store.sweep_blobs().unwrap();
-        let file = store
-            .home
-            .join("blobs")
-            .join(&captured.manifest.files[0].hash);
-        assert_eq!(std::fs::read(&file).unwrap(), text);
-        drop(pins);
-        store.sweep_blobs().unwrap();
-        assert!(!file.exists());
-    }
-
     use super::*;
 
     #[test]
@@ -1395,6 +1252,7 @@ mod tests {
     }
     pub(super) fn revision() -> Revision {
         Revision {
+            archive: Default::default(),
             unit_ownership: None,
             id: String::new(),
             target: "t".into(),
@@ -1407,88 +1265,48 @@ mod tests {
         }
     }
     #[test]
-    fn gc_evicts_idle_readers_but_preserves_the_revisions_of_active_leases() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(directory.path()).unwrap().with_query_readers(2);
-        let mut worktree = revision();
-        worktree.target = worktree_target("p", "c");
-        let first = store
-            .publish(worktree.clone(), &result(), "", "first")
-            .unwrap();
-        let budget = ResourceBudget::new(ResourceLimits::default());
-        let lease = store
-            .pin_query_revision("p", "c", &first.id, &budget)
-            .unwrap();
-        let active = store
-            .read_query_lease(lease.clone(), budget.clone(), Arc::new(|| false))
-            .unwrap();
-        let idle = store
-            .read_query_lease(lease, budget, Arc::new(|| false))
-            .unwrap();
-        drop(idle);
-        let second = store
-            .publish(worktree.clone(), &result(), &first.id, "second")
-            .unwrap();
-        let facts = store
-            .home
-            .join("revisions")
-            .join(&first.id)
-            .join("facts.db");
-        store.gc(true).unwrap();
-        assert!(facts.is_file());
-        assert!(
-            store
-                .query_readers
-                .as_ref()
-                .unwrap()
-                .metadata(&first.id)
-                .is_some()
-        );
-        drop(active);
-        store.gc(true).unwrap();
-        assert!(!facts.exists());
-        assert!(
-            store
-                .query_readers
-                .as_ref()
-                .unwrap()
-                .metadata(&first.id)
-                .is_none()
-        );
-        assert_eq!(store.head(&worktree.target).unwrap(), second.id);
-    }
-    #[test]
-    fn metadata_pin_survives_head_change_and_gc_without_opening_an_old_graph_schema() {
-        let directory = tempfile::tempdir().unwrap();
-        let store = Store::open(directory.path()).unwrap();
-        let first = store.publish(revision(), &result(), "", "first").unwrap();
-        let (metadata, pin) = store.pin_revision(&first.id, None).unwrap();
-        assert_eq!(metadata.id, first.id);
-        let second = store
-            .publish(revision(), &result(), &first.id, "second")
-            .unwrap();
-        let gc = store.clone();
-        std::thread::spawn(move || gc.gc(true).unwrap())
-            .join()
-            .unwrap();
-        assert!(store.home.join("revisions").join(&first.id).is_dir());
-        let graph = Connection::open(
-            store
-                .home
-                .join("revisions")
-                .join(&first.id)
-                .join("facts.db"),
-        )
-        .unwrap();
-        graph.pragma_update(None, "user_version", 0).unwrap();
-        drop(graph);
-        assert!(store.read(&first.id).is_err());
-        let (_, another_pin) = store.pin_revision(&first.id, None).unwrap();
-        drop(another_pin);
-        drop(pin);
-        store.gc(true).unwrap();
-        assert!(!store.home.join("revisions").join(&first.id).exists());
-        assert_eq!(store.head("t").unwrap(), second.id);
+    fn live_archive_reclaims_unreferenced_dependency_bodies() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let source = "line 😀\r\n".repeat(1500).into_bytes();
+        let stub = "external declaration\n".repeat(1500).into_bytes();
+        let (source_hash, stub_hash) = (hash(&source), hash(&stub));
+        let captured = |path: &str, digest: &str, size: usize, auxiliary: bool| SourceUnit {
+            path: path.into(),
+            hash: digest.into(),
+            size: size as u64,
+            auxiliary,
+            module: String::new(),
+            world: String::new(),
+            scope: "RESOURCE".into(),
+            language: String::new(),
+        };
+        let mut revision = revision();
+        revision.manifest.files = vec![
+            captured("src.py", &source_hash, source.len(), false),
+            captured("same.py", &source_hash, source.len(), true),
+            captured("dep.pyi", &stub_hash, stub.len(), true),
+        ];
+        for unit in revision.manifest.files.iter().filter(|unit| unit.auxiliary) {
+            revision.archive.omit(unit);
+        }
+        let mut analysis = result();
+        analysis.manifest = revision.manifest.id();
+        store.put_blobs(&BTreeMap::from([(source_hash.clone(), source.clone())]))?;
+        let live = store.publish(revision, &analysis, "", "selective")?;
+        let stats = live.archive.stats(&live.manifest);
+        assert_eq!(stats.archived_instances, 1);
+        assert_eq!(stats.omitted_instances, 2);
+        assert_eq!(stats.omitted_input_bytes, stub.len() as u64);
+        assert!(!store.blob_paths(&stub_hash)[1].exists());
+        assert_eq!(store.blob(&source_hash)?, source);
+        let stub_path = &store.blob_paths(&stub_hash)[1];
+        store.put_blobs(&BTreeMap::from([(stub_hash.clone(), stub.clone())]))?;
+        store.coord.lock().unwrap().staged_blobs.clear();
+        assert!(store.gc(true)?.blobs.contains(&stub_hash));
+        assert!(!stub_path.exists());
+        assert_eq!(store.blob(&source_hash)?, source);
+        Ok(())
     }
     #[test]
     fn denied_metadata_admission_does_not_leave_a_revision_pin() {
@@ -1555,14 +1373,14 @@ mod tests {
     fn recovery_retries_recorded_cleanup() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
-        let id = "rev_pending";
-        let folder = dir.path().join("revisions").join(id);
-        std::fs::create_dir(&folder).unwrap();
+        let id = "page_pending";
+        let folder = store.page_path(id).unwrap();
+        std::fs::write(&folder, b"records").unwrap();
         store
             .catalog()
             .unwrap()
             .execute(
-                "INSERT INTO cleanup_pending(kind,id,created) VALUES('revision',?,0)",
+                "INSERT INTO cleanup_pending(kind,id,created) VALUES('page',?,0)",
                 [id],
             )
             .unwrap();
@@ -1608,44 +1426,105 @@ mod tests {
         assert_eq!(store.head("t").unwrap(), graph.id);
     }
     #[test]
-    fn publish_cas_reader_and_gc() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let r = s.publish(revision(), &result(), "", "task1").unwrap();
-        let reader = s.read(&r.id).unwrap();
-        assert!(s.publish(revision(), &result(), "", "task2").is_err());
-        let next = s.publish(revision(), &result(), &r.id, "task3").unwrap();
-        s.gc(true).unwrap();
-        assert!(s.read(&r.id).is_ok());
+    fn publish_closes_old_admission_and_drains_active_readers() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?.with_query_readers(2);
+        let mut first_revision = revision();
+        first_revision.target = worktree_target("p", "c");
+        store.register_task(
+            "first",
+            &Request {
+                operation: Operation::Index,
+                request_id: "first".into(),
+                ..Default::default()
+            },
+        )?;
+        let first = store.publish(first_revision.clone(), &result(), "", "first")?;
+        let path = store.graph_path(&first.target);
+        let budget = ResourceBudget::new(ResourceLimits::default());
+        let lease = store.pin_query_revision("p", "c", "", &budget)?;
+        let reader = store.read_query_lease(lease, budget.clone(), Arc::new(|| false))?;
+        let other = store.publish(revision(), &result(), "", "other")?;
+        let writer = store.clone();
+        let expected = first.id.clone();
+        let next = std::thread::spawn(move || {
+            writer.publish(first_revision, &result(), &expected, "next")
+        });
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            if let Err(error) = store.pin_query_revision("p", "c", "", &budget) {
+                assert_eq!(
+                    error.downcast_ref::<DomainError>().unwrap().code,
+                    ErrorCode::IndexUpdating
+                );
+                break;
+            }
+            assert!(std::time::Instant::now() < until);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(store.read(&other.id).is_ok());
+        let error = store.gc(false).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::IndexUpdating
+        );
+        store.sweep_blobs()?;
+        assert_eq!(reader.revision().id, first.id);
+        assert!(reader.select(&FactFilter::default()).is_ok());
         drop(reader);
-        s.gc(true).unwrap();
-        assert!(s.read(&r.id).is_err());
-        assert_eq!(s.head("t").unwrap(), next.id);
+        let next = next.join().unwrap()?;
+        assert!(
+            store
+                .query_readers
+                .as_ref()
+                .unwrap()
+                .metadata(&first.id)
+                .is_none()
+        );
+        assert!(store.read(&first.id).is_err());
+        assert_eq!(store.graph_path(&next.target), path);
+        let reopened = Store::open(home.path())?;
+        assert_eq!(reopened.head(&next.target)?, next.id);
+        assert_eq!(
+            reopened.committed("first")?,
+            Some(IndexCommit::from(&first))
+        );
+        Ok(())
     }
     #[test]
-    fn concurrent_gc_cannot_delete_an_active_reader() {
-        use std::sync::{Arc, Barrier};
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let first = s.publish(revision(), &result(), "", "first").unwrap();
-        let reader = s.read(&first.id).unwrap();
-        let next = s.publish(revision(), &result(), &first.id, "next").unwrap();
-        let gate = Arc::new(Barrier::new(2));
-        let worker_store = s.clone();
-        let worker_gate = gate.clone();
-        let gc = std::thread::spawn(move || {
-            worker_gate.wait();
-            worker_store.gc(true).unwrap();
-        });
-        gate.wait();
-        assert!(reader.select(&FactFilter::default()).is_ok());
-        gc.join().unwrap();
-        assert!(reader.select(&FactFilter::default()).is_ok());
-        assert!(s.read(&first.id).is_ok());
-        drop(reader);
-        s.gc(true).unwrap();
-        assert!(s.read(&first.id).is_err());
-        assert_eq!(s.head("t").unwrap(), next.id);
+    fn recovery_ignores_interrupted_first_updates_without_a_committed_graph() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        for checkout in ["before-file", "empty-file"] {
+            store.register_task(
+                checkout,
+                &Request {
+                    operation: Operation::Index,
+                    request_id: checkout.into(),
+                    ..Default::default()
+                },
+            )?;
+            let target = worktree_target("p", checkout);
+            store.record_task_target(checkout, &target)?;
+            if checkout == "empty-file" {
+                let path = store.graph_path(&target);
+                std::fs::create_dir(path.parent().unwrap())?;
+                Connection::open(path)?;
+            }
+        }
+        drop(store);
+        let store = Store::open(home.path())?;
+        let tasks = store.unfinished()?;
+        assert_eq!(tasks.len(), 2);
+        for (checkout, receipt) in tasks {
+            assert!(receipt.is_none());
+            let error = store.latest("p", &checkout).unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<DomainError>().unwrap().code,
+                ErrorCode::NoIndex
+            );
+        }
+        Ok(())
     }
     #[test]
     fn aggregate_replacement_is_rejected_without_changing_head() {
@@ -1672,23 +1551,23 @@ mod tests {
         assert_eq!(store.head("t").unwrap(), first.id);
     }
     #[test]
-    fn catalog_failure_leaves_head_and_recovers_orphan() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let first = s.publish(revision(), &result(), "", "a").unwrap();
-        s.catalog().unwrap().execute_batch("CREATE TRIGGER fail_publish BEFORE INSERT ON heads BEGIN SELECT RAISE(ABORT,'injected catalog failure'); END;").unwrap();
-        assert!(s.publish(revision(), &result(), &first.id, "b").is_err());
-        assert_eq!(s.head("t").unwrap(), first.id);
-        let preview = serde_json::to_value(s.recover(false).unwrap()).unwrap();
-        assert_eq!(preview["orphans"].as_array().unwrap().len(), 1);
-        s.recover(true).unwrap();
-        assert!(
-            serde_json::to_value(s.recover(false).unwrap()).unwrap()["orphans"]
-                .as_array()
-                .unwrap()
-                .is_empty()
-        );
-        assert!(s.read(&first.id).is_ok());
+    fn failed_receipt_write_rolls_back_facts_and_leaves_no_scratch() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let first = store.publish(revision(), &result(), "", "first")?;
+        Connection::open(store.graph_path(&first.target))?.execute_batch(
+            "CREATE TRIGGER fail_publish BEFORE INSERT ON index_commits
+             BEGIN SELECT RAISE(ABORT,'injected receipt failure'); END;",
+        )?;
+        let error = store
+            .publish(revision(), &result(), &first.id, "second")
+            .unwrap_err();
+        assert!(error.to_string().contains("injected receipt failure"));
+        assert_eq!(store.head(&first.target)?, first.id);
+        assert!(store.recover(false)?.orphans.is_empty());
+        assert!(store.read(&first.id).is_ok());
+        assert_eq!(Store::open(home.path())?.head(&first.target)?, first.id);
+        Ok(())
     }
     #[test]
     fn hostile_selector_is_bound_as_data() {
@@ -1717,48 +1596,21 @@ mod tests {
         assert!(Store::open(d.path()).is_err());
     }
     #[test]
-    fn project_gc_preserves_active_readers_and_other_projects() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let first = s.publish(revision(), &result(), "", "a").unwrap();
-        let second = s.publish(revision(), &result(), &first.id, "b").unwrap();
+    fn project_gc_preserves_active_graphs_in_other_projects() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let first = store.publish(revision(), &result(), "", "first")?;
         let mut other = revision();
         other.project = "other".into();
         other.target = "other".into();
-        let other = s.publish(other, &result(), "", "c").unwrap();
-        let read = s.read(&first.id).unwrap();
-        s.gc_project(true, Some("p")).unwrap();
-        assert!(s.read(&first.id).is_ok());
-        drop(read);
-        s.gc_project(true, Some("p")).unwrap();
-        assert!(s.read(&first.id).is_err());
-        assert!(s.read(&second.id).is_ok());
-        assert!(s.read(&other.id).is_ok());
-    }
-    #[test]
-    fn expired_pages_release_revision_refs() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        let first = s.publish(revision(), &result(), "", "a").unwrap();
-        s.freeze_page(
-            "expired",
-            "p",
-            &serde_json::json!({"created":0}),
-            s.page_spool().unwrap(),
-        )
-        .unwrap();
-        s.catalog()
-            .unwrap()
-            .execute(
-                "INSERT INTO refs VALUES('page','expired','p',?)",
-                [&first.id],
-            )
-            .unwrap();
-        s.publish(revision(), &result(), &first.id, "b").unwrap();
-        let preview = serde_json::to_value(s.gc_project(false, Some("p")).unwrap()).unwrap();
-        assert_eq!(preview["expired_objects"].as_array().unwrap().len(), 1);
-        assert!(s.read(&first.id).is_ok());
-        s.gc_project(true, Some("p")).unwrap();
-        assert!(s.read(&first.id).is_err());
+        let other = store.publish(other, &result(), "", "other")?;
+        let reader = store.read(&first.id)?;
+        assert_eq!(
+            store.gc_project(true, Some("p"))?.protected,
+            BTreeSet::from([first.id.clone()])
+        );
+        assert!(reader.select(&FactFilter::default()).is_ok());
+        assert!(store.read(&other.id).is_ok());
+        Ok(())
     }
 }

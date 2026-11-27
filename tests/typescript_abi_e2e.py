@@ -84,13 +84,19 @@ def main():
         assert 'SDK_DEVELOPMENT_FIXTURE_REJECTED' in log.read_text()
         # SDK verification precedes runtime loading. Each negative uses a new
         # isolated SDK; the original bundle and executable remain untouched.
-        for name in ('sdk-digest','sdk-abi','sdk-missing'):
+        for name in ('sdk-digest','sdk-abi','sdk-analysis','sdk-missing'):
             changed=output/name;shutil.copytree(sdk,changed)
             if name=='sdk-digest':
                 with (changed/'libcodeana_typescript.dylib').open('ab') as file:file.write(b'corrupt')
                 expected='SDK_HASH_MISMATCH'
-            elif name=='sdk-abi':
-                path=changed/'manifest.json';manifest=json.loads(path.read_text());manifest['backend']['abi']=99;path.write_text(json.dumps(manifest))
+            elif name in ('sdk-abi', 'sdk-analysis'):
+                path=changed/'manifest.json';manifest=json.loads(path.read_text())
+                backend=manifest['backend']
+                if name=='sdk-abi':
+                    backend['abi']=99
+                else:
+                    backend['analysis_request']-=1
+                path.write_text(json.dumps(manifest))
                 expected='SDK_TYPESCRIPT_PROTOCOL_MISMATCH'
             else:
                 (changed/'codeana_ts.h').unlink();expected='No such file'
@@ -98,8 +104,9 @@ def main():
             assert expected in log.read_text(),log.read_text()
         after=identities(paths);report['artifact_drift']=[name for name in sorted(before.keys()|after.keys()) if before.get(name)!=after.get(name)]
         assert not report['artifact_drift']
-        report.update(status='passed',expected_count=12,executed_count=len(report['cases']),abi_check_count=20)
+        report.update(expected_count=12,executed_count=len(report['cases']),abi_check_count=20)
         assert report['executed_count']==report['expected_count']
+        report['status']='passed'
     except Exception as failure:
         report.update(failure=str(failure),failure_type=type(failure).__name__)
         raise

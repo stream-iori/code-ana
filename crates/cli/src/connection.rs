@@ -44,7 +44,7 @@ impl Connection {
                 (
                     matches!(
                         req.operation,
-                        Operation::Calls | Operation::Pipeline | Operation::Diff | Operation::Trace
+                        Operation::Calls | Operation::Pipeline | Operation::Trace
                     ),
                     "call-recursion-v1",
                 ),
@@ -286,6 +286,5 @@ fn codeana_query_operation(operation: Operation) -> bool {
             | Operation::Overview
             | Operation::SearchText
             | Operation::Pipeline
-            | Operation::Diff
     )
 }

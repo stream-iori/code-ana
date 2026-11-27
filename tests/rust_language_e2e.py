@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Real rust-analyzer -> isolated worker -> shared graph store -> CLI regression."""
+from product_support import active_graph, revision_metadata
 import contextlib
+import hashlib
 import importlib.machinery
 import importlib.util
 import os
@@ -128,7 +130,7 @@ class RustHarness(ProductHarness):
         self.record_time('setup', start)
 
     def db(self, revision):
-        return contextlib.closing(sqlite3.connect(self.home/'revisions'/revision/'facts.db'))
+        return contextlib.closing(sqlite3.connect(active_graph(self.home, revision)))
 
     def canonical(self, revision):
         with self.db(revision) as db:
@@ -141,6 +143,36 @@ class RustHarness(ProductHarness):
 
 class RustLanguage(RustHarness):
     capture_timings = True
+
+    def test_borrowed_crate_binds_one_hop_without_archiving_its_sources(self):
+        config = self.project/'.code-ana/config.toml'
+        config.write_text(config.read_text().replace('["MAIN","TEST"]','["MAIN"]')
+                          +'\n[[modules]]\nid="app"\nlanguage="rust"\nroot="app"\n')
+        dependency = self.project/'core/src/api.rs'
+        dependency.write_text(dependency.read_text()
+                              +'\npub type Count = u32;\npub enum State { Ready }\npub const LIMIT: Count = 4;\n')
+        caller = self.project/'app/src/main.rs'
+        caller.write_text(caller.read_text()
+                          +'\nfn read_dep() { let _: renamed::api::Count = renamed::api::LIMIT;'
+                          +' let _: renamed::api::State = renamed::api::State::Ready; }\n')
+        inputs = exporter.export(self.project,self.project/'.code-ana/rust-inputs.json')
+        self.assertTrue(any(c['name']=='fixture_core' and not c['publish'] for c in inputs['crates']))
+        rows, result = self.cli('index', '--full', timeout=90)
+        digest = hashlib.sha256((self.project/'core/src/api.rs').read_bytes()).hexdigest()
+        self.assertGreater(rows[0]['source_archive']['omitted_instances'],0)
+        self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
+        bindings = self.cli('calls', 'main', '--revision', result['revision'])[0]
+        bound = next(row for row in bindings if row['to']=='external:api::answer')
+        self.assertEqual(bound['target_kind'],'function')
+        self.assertEqual(bound['target_origin'],dict(kind='crate',identity='fixture_core'))
+        with self.db(result['revision']) as db:
+            kinds = {kind for (kind,) in db.execute(
+                "SELECT json_extract(external_evidence,'$.target_kind') FROM edges "
+                "WHERE json_extract(external_evidence,'$.target_origin.identity')='fixture_core'")}
+        self.assertTrue({'type', 'enum', 'field', 'variable'} <= kinds, kinds)
+        _, text = self.cli('search-text','answer','--path','core/src/**','--revision',result['revision'])
+        self.assertFalse(text['evidence']['enumeration'])
+        self.assertIn('body_not_archived', text['evidence']['reasons'])
 
     def test_real_parser_worlds_queries_incremental_and_strict(self):
         rows,terminal=self.cli('index',timeout=90)
@@ -159,7 +191,7 @@ class RustLanguage(RustHarness):
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_update rust reuse%'").fetchone()[0],0)
         first=unchanged['revision']
         with self.db(first) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],18)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
             self.assertEqual(db.execute("SELECT count(*) FROM rust_source_states WHERE json_type(state,'$.dependencies') IS NOT NULL").fetchone()[0],0)
             self.assertGreater(db.execute('SELECT count(*) FROM graph_rust_analysis_dependencies').fetchone()[0],0)
         with self.db(first) as db:
@@ -244,7 +276,7 @@ class RustDependencies(RustHarness):
         with self.db(first) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE label IN ('excluded_project_marker','excluded_dependency_marker','transitive','deep')").fetchone()[0], 0)
             self.assertGreater(db.execute("SELECT count(*) FROM call_site_targets WHERE external_target_fqn LIKE '%direct'").fetchone()[0], 0)
-        revision = json.loads((self.home/'revisions'/first/'revision.json').read_text())
+        revision = revision_metadata(self.home, first)
         sources = [f['path'] for f in revision['manifest']['files'] if f['language']=='rust']
         self.assertFalse(any('ignored/' in p or 'hidden/' in p or '/tests/' in p for p in sources))
         self.assertEqual(len(sources), 2)

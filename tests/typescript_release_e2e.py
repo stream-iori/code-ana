@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Actual packaged JS/TS runtime with hidden development paths and empty PATH."""
+from product_support import active_graph
 import argparse
 import contextlib
 import hashlib
@@ -186,34 +187,30 @@ def main():
                     assert run('incoming-calls','calls',target['id'],'--direction','in')[0]
                     assert run('outgoing-calls','calls','sell','--direction','out')[0]
                     assert run('call-sites','call-sites','sell')[0]
-                    with sqlite3.connect(home/'revisions'/first/'facts.db') as db:
+                    with sqlite3.connect(active_graph(home, first)) as db:
                         assert db.execute('SELECT count(*) FROM call_site_targets WHERE target_id=?',(target['id'],)).fetchone()[0]==2
                         assert {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}=={'javascript','typescript'}
                     page=run('comment-page','search-comments','发布','--max-records','1')
                     assert len(page[0])==1 and page[1]['cursor']
                     repeated=run('prepare-reuse','index','--prepare')[1]['revision']
                     assert canonical_graph(check,repeated)==initial
-                    archived=run('snapshot-before','snapshot','before','--kind','analysis')[1]['revision']
                     retained=run('head-before-edit','overview')[1]['revision']
                     a.write_text('/** 更新发布库存 */\nexport function sale(value: number) { return value + 2; }\n')
                     stale=run('stale-input','index',code=1)[1]
                     assert 'TYPESCRIPT_INPUT_STALE' in stale['message']
                     assert run('head-after-stale','overview')[1]['revision']==retained
                     changed=run('changed-full','index','--prepare')[1]['revision']
-                    run('snapshot-after','snapshot','after','--kind','analysis')
-                    assert run('diff','diff','--base','before','--target','after')[0]
                     assert run('frozen-comments','search-comments','--cursor',page[1]['cursor'],'--max-records','100')[0]
-                    assert canonical_graph(check,archived)==initial
                     changed_graph=canonical_graph(check,changed)
                     full=run('forced-full','index','--full')[1]['revision']
                     assert canonical_graph(check,full)==changed_graph
                     run('strict-reject','index','--full','--strict',code=3)
                     assert run('head-after-strict','overview')[1]['revision']==full
+                    assert run('archived-js-source','source',js_target['id'],'--revision',full)[0]
                     b.unlink()
                     deleted=run('deleted-js','index','--prepare')[1]['revision']
-                    with sqlite3.connect(home/'revisions'/deleted/'facts.db') as db:
+                    with sqlite3.connect(active_graph(home, deleted)) as db:
                         assert db.execute('SELECT count(*) FROM nodes WHERE source_file="b.js"').fetchone()[0]==0
-                    assert run('historical-js-source','source',js_target['id'],'--revision','snapshot:before')[0]
                     assert run('doctor','doctor')[0][0]['typescript_worker']['binary_present']
                     stop(cli,home)
                     for mode, expected in REJECTIONS.items():

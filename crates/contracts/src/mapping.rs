@@ -513,15 +513,6 @@ mod tests {
         result.output.delivery.projection_version = m::PUBLIC_PROJECTION_VERSION;
         result.output.delivery.context.format = m::OutputFormat::Json;
         result.output.delivery.context.stale = true;
-        result.output.delivery.context.comparison = Some(m::ComparisonContext {
-            section: "files".into(),
-            base: "before".into(),
-            target: "after".into(),
-            base_kind: "files".into(),
-            target_kind: "analysis".into(),
-            base_identity: "hash".into(),
-            target_identity: "revision".into(),
-        });
         let restored = crate::task_result(&crate::terminal(&result)).unwrap();
         assert_eq!(restored.output.delivery, result.output.delivery);
         assert_eq!(restored.publication, result.publication);

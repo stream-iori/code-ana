@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """JDK-free product checks for the typed Anatomist graph contract."""
+from product_support import active_graph
 import contextlib,hashlib,json,os,sqlite3,subprocess,time,unittest
 from product_support import BIN,FIX
 import product_support
@@ -7,25 +8,38 @@ from graph_product_support import canonical_graph
 
 class GraphProduct(product_support.MockProductHarness):
     canonical=canonical_graph
-    def test_typed_graph_delta_history_and_pagination(self):
-        first=self.cli('index')[1]['revision'];before=self.canonical(first)
-        with contextlib.closing(sqlite3.connect(self.home/'revisions'/first/'facts.db')) as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM call_sites').fetchone()[0],2)
-            self.assertEqual(db.execute('SELECT count(*) FROM call_site_targets').fetchone()[0],2)
-        self.assertTrue(self.cli('structure','app')[0]);self.assertTrue(self.cli('annotations','app')[0])
-        archived=self.cli('snapshot','before','--kind','analysis')[1]['revision']
-        self.state('edited');delta=self.cli('index')[1]['revision'];changed=self.canonical(delta)
-        full=self.cli('index','--full')[1]['revision'];self.assertEqual(changed,self.canonical(full));self.assertEqual(before,self.canonical(archived))
-        self.cli('snapshot','after','--kind','analysis');self.assertTrue(self.cli('diff','--base','before','--target','after')[0])
-        self.assertTrue(self.cli('calls','main')[0])
+    def test_typed_graph_delta_and_full_update_the_same_file(self):
+        first = self.cli('index')[1]['revision']
+        before = self.canonical(first)
+        graph = active_graph(self.home, first)
+        inode = graph.stat().st_ino
+        with contextlib.closing(sqlite3.connect(graph)) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM call_sites').fetchone()[0], 2)
+            self.assertEqual(db.execute('SELECT count(*) FROM call_site_targets').fetchone()[0], 2)
+            self.assertEqual(db.execute('PRAGMA journal_mode').fetchone()[0], 'delete')
+            self.assertEqual(db.execute('PRAGMA auto_vacuum').fetchone()[0], 2)
+        self.assertTrue(self.cli('structure', 'app')[0])
+        self.assertTrue(self.cli('annotations', 'app')[0])
+        self.state('edited')
+        delta = self.cli('index')[1]['revision']
+        changed = self.canonical(delta)
+        self.assertNotEqual(changed, before)
+        full = self.cli('index', '--full')[1]['revision']
+        self.assertEqual(changed, self.canonical(full))
+        self.assertEqual(active_graph(self.home, full), graph)
+        self.assertEqual(graph.stat().st_ino, inode)
+        self.assertEqual(list(self.home.glob('worktrees/*/facts.db')), [graph])
+        self.assertFalse(graph.with_name('facts.db-journal').exists())
+        self.assertTrue(self.cli('calls', 'main')[0])
+
     def test_business_annotations_are_removed(self):
         self.assertNotIn('annotate', self.cli('--help', raw=True).split())
         self.cli('annotate', code=2, raw=True)
         self.cli('index', '--text', 'obsolete note', code=2, raw=True)
         revision = self.cli('index')[1]['revision']
         self.assertFalse((self.home / 'annotations.db').exists())
-        with sqlite3.connect(self.home / 'revisions' / revision / 'facts.db') as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 18)
+        with sqlite3.connect(active_graph(self.home, revision)) as db:
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name LIKE '%semantic_annotations%'").fetchall(), [])
         self.assertTrue(self.cli('annotations', 'app')[0])
 
@@ -70,9 +84,8 @@ class GraphProduct(product_support.MockProductHarness):
         self.state('base')
         self.assertTrue(self.cli('index')[1]['revision'])
 
-    def test_historical_text_search_is_independent_of_active_workspace(self):
+    def test_active_revision_text_search_reads_archived_bytes(self):
         revision = self.cli('index')[1]['revision']
-        snapshot_revision = self.cli('snapshot', 'before', '--kind', 'analysis')[1]['revision']
         args = ['search-text', 'hello', '--path', 'src/App.java']
         frozen, terminal = self.cli(*args, '--revision', revision)
         self.assertTrue(frozen)
@@ -82,14 +95,10 @@ class GraphProduct(product_support.MockProductHarness):
         config.write_text('[invalid TOML\n')
         (self.project / 'src/App.java').write_text('active workspace changed\n')
         self.cli(*args, '--revision', revision, code=1)
-        historical, terminal = self.cli(*args, '--revision', 'snapshot:before')
-        self.assertEqual(historical, frozen)
-        self.assertEqual(terminal['revision'], snapshot_revision)
         config.unlink()  # missing current configuration uses user/default execution limits
-        for selector, expected_revision in ((revision, revision), ('snapshot:before', snapshot_revision)):
-            rows, terminal = self.cli(*args, '--revision', selector)
-            self.assertEqual(rows, frozen)
-            self.assertEqual(terminal['revision'], expected_revision)
+        rows, terminal = self.cli(*args, '--revision', revision)
+        self.assertEqual(rows, frozen)
+        self.assertEqual(terminal['revision'], revision)
         self.cli(*args, code=1)
         config.write_bytes(original_config)
         rows, _ = self.cli('search-text', 'active workspace changed', '--path', 'src/App.java')
@@ -123,12 +132,13 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual(terminal['revision'], revision)
         self.assertNotIn('resource_usage', terminal['evidence'])
 
-    def test_old_schema_requires_full_rebuild(self):
-        first=self.cli('index')[1]['revision'];path=self.home/'revisions'/first/'facts.db'
-        with sqlite3.connect(path) as db:db.execute('PRAGMA user_version=5')
-        self.assertIn('GRAPH_SCHEMA_REBUILD_REQUIRED',self.cli('overview','--revision',first,code=1)[1]['message'])
-        self.assertIn('GRAPH_SCHEMA_REBUILD_REQUIRED',self.cli('index',code=1)[1]['message'])
-        second=self.cli('index','--full')[1]['revision'];self.assertNotEqual(first,second);self.canonical(second)
+    def test_old_catalog_requires_new_home(self):
+        self.cli('index')
+        self.stop()
+        with sqlite3.connect(self.home/'catalog.db') as db:
+            db.execute('PRAGMA user_version=6')
+        with self.assertRaisesRegex(RuntimeError, 'UNSUPPORTED_CATALOG_SCHEMA'):
+            self.start()
 
     def test_regex_case_path_context_and_frozen_pages(self):
         source = self.project / 'src/Case.java'
@@ -276,16 +286,16 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual(self.cli('overview')[1]['revision'], head)
 
     def test_cancel_before_commit_retains_head(self):
-        self.assert_cancel_publication('candidate_synced', False)
+        self.assert_cancel_publication('before_graph_commit', False)
 
     def test_timeout_before_commit_retains_head(self):
-        self.assert_cancel_publication('candidate_synced', False, timeout=True)
+        self.assert_cancel_publication('before_apply', False, timeout=True)
 
     def test_cancel_during_commit_reports_publication(self):
-        self.assert_cancel_publication('before_catalog_commit', True)
+        self.assert_cancel_publication('graph_commit_admitted', True)
 
     def test_cancel_after_commit_reports_publication(self):
-        self.assert_cancel_publication('catalog_committed', True)
+        self.assert_cancel_publication('graph_committed', True)
 
     def test_duplicate_can_cancel_a_capture_before_first_submit_returns(self):
         self.require_debug_faults()
@@ -350,16 +360,16 @@ class GraphProduct(product_support.MockProductHarness):
             for task in tasks:
                 self.cli('task', 'cancel', task, raw=True)
 
-    def test_candidate_sync_crash(self):
-        self.assert_crash_boundary('candidate_synced', False)
+    def test_staging_crash(self):
+        self.assert_crash_boundary('before_apply', False)
 
 
-    def test_revision_rename_crash(self):
-        self.assert_crash_boundary('revision_renamed', False)
+    def test_graph_transaction_crash(self):
+        self.assert_crash_boundary('before_graph_commit', False, kill=True)
 
 
-    def test_catalog_commit_crash(self):
-        self.assert_crash_boundary('catalog_committed', True)
+    def test_graph_commit_crash(self):
+        self.assert_crash_boundary('graph_committed', True)
 
 
     def test_report_write_failure_after_publication(self):
@@ -380,7 +390,7 @@ class GraphProduct(product_support.MockProductHarness):
         baseline = self.cli('index')[1]
         self.stop()
         self.state('edited')
-        self.start('error:catalog_committed')
+        self.start('error:graph_committed')
         records, terminal = self.cli('index', '--full', code=1)
         self.assertFalse(records)
         self.assertEqual(terminal['publication'], 'published')

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read-only batch behavior through the normal CLI and authenticated gRPC service."""
+from product_support import active_graph
 import json
 import os
 import shutil
@@ -101,34 +102,20 @@ class QueryBatch(MockProductHarness):
                         self.assertEqual(child.returncode, 0, stderr)
                         self.assertEqual(json.loads(stdout)['revision'], revision)
 
-    def test_index_deadline_includes_retired_reader_wait(self):
+    def test_index_deadline_includes_reader_drain(self):
         old = self.cli('index')[1]['revision']
-        with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root / 'timings')):
-            process = self.batch_in_progress(self.resolve_plan(revision=old))
+        process = self.batch_in_progress(self.resolve_plan(revision=old))
         self.state('edited')
-        published = self.cli('index', '--full')[1]['revision']
-        self.state('hang')
-        task = self.cli_record('index', '--full', '--background', '--deadline-seconds', '3',
-                               '--request-id', 'index-root-deadline')['task']
+        task = self.cli_record('index', '--full', '--background', '--deadline-seconds', '2')['task']
         try:
-            self.assertEqual(self.task(task)['state'], 'queued')
-            time.sleep(1.2)
+            _, terminal = self.cli('task', 'watch', task, code=124)
+            self.assertEqual((terminal['code'], terminal['publication']), ('TIMEOUT', 'retained'))
         finally:
             (self.home / 'test-fault-release').touch()
         _, stderr = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 0, stderr)
-        self.cli('gc', '--execute')
-        _, terminal = self.cli('task', 'watch', task, code=124)
-        self.assertEqual((terminal['code'], terminal['publication']), ('TIMEOUT', 'retained'))
-        self.assertEqual(self.cli('overview')[1]['revision'], published)
-
-        def events(kind):
-            return [e for e in self.diagnostic_events() if e['event'] == kind and e.get('task_id') == task]
-
-        self.wait_until(lambda: events('task_deadline'), 'deadline phase recorded')
-        start, = events('request_start')
-        deadline, = events('task_deadline')
-        self.assertLess((deadline['end_ns'] - start['start_ns']) / 1e9, 3.8)
+        self.assertEqual(self.cli('overview')[1]['revision'], old)
+        self.assertNotEqual(self.cli('index', '--full')[1]['revision'], old)
 
     def test_batch_orders_branches_joins_sites_and_leaves_no_tasks_or_pages(self):
         first = self.cli('index')[1]['revision']
@@ -256,22 +243,38 @@ class QueryBatch(MockProductHarness):
         self.assertIn('capture', {e.get('phase') for e in events})
         self.assertNotIn('greet', json.dumps(batch))
 
-    def test_runtime_uses_pinned_revision_across_publication_and_gc(self):
+    def test_writer_waits_for_pinned_batch_and_rejects_new_graph_queries(self):
         old = self.cli('index')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan())
         self.state('edited')
-        new = self.cli('index', '--full')[1]['revision']
-        self.assertNotEqual(old, new)
-        self.cli('gc', '--execute')
-        self.assertTrue((self.home / 'revisions' / old / 'facts.db').is_file())
-        (self.home / 'test-fault-release').write_text('release')
+        task = self.cli_record('index', '--full', '--background')['task']
+        try:
+            def updating():
+                attempt = subprocess.run(
+                    [str(BIN/'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
+                     'resolve', 'greet', '--format', 'json'], capture_output=True, text=True, timeout=4)
+                result = json.loads(attempt.stdout)
+                if result['result']['code'] == 'INDEX_UPDATING':
+                    self.assertFalse(result['records'])
+                    return True
+                self.assertEqual(result['result']['revision'], old, result)
+                return False
+            self.wait_until(updating, 'writer waits with graph admission closed')
+            pending = self.batch(self.resolve_plan(), code=1)
+            self.assertEqual(pending['result']['code'], 'INDEX_UPDATING')
+            self.assertTrue(self.cli('search-text', 'class App')[0])
+        finally:
+            (self.home / 'test-fault-release').touch()
         stdout, stderr = process.communicate(timeout=12)
         self.assertEqual(process.returncode, 0, stderr)
         result = json.loads(stdout)
         self.assertEqual(result['revision'], old)
         self.assertTrue(all(branch['result']['revision'] == old for branch in result['branches']))
         self.assertIn('hello', result['branches'][1]['records'][0]['text'])
-        self.assertEqual(self.batch(self.resolve_plan())['revision'], new)
+        terminal = self.wait_task(task, 'terminal')['terminal']
+        self.assertEqual(terminal['publication'], 'published')
+        self.assertNotEqual(terminal['revision'], old)
+        self.assertEqual(self.batch(self.resolve_plan())['revision'], terminal['revision'])
 
     def test_expired_batch_records_timeout_for_each_unstarted_branch(self):
         old = self.cli('index')[1]['revision']

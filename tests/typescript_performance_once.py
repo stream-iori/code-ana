@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """One fixed JS/TS fixture, empty application state, one index and one query."""
+from product_support import active_graph
 import argparse
 import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import sqlite3
 import struct
@@ -24,9 +26,11 @@ def main():
     args=parser.parse_args();package=args.package.resolve();output=args.evidence.resolve()
     # A repository-wide sentinel prevents accidental retries or picking a best run.
     manifest=json.loads((package/'manifest.json').read_text())
-    if manifest['typescript']['runtime']['analysis_request']!=4:
-        parser.error('analysis 4 package required')
-    sentinel=ROOT/'target/typescript-c-abi/performance-once-analysis4.json'
+    analysis = int(re.search(r'pub const ANALYSIS_VERSION: u32 = (\d+)',
+                             (ROOT/'crates/model/src/typescript.rs').read_text())[1])
+    if manifest['typescript']['runtime']['analysis_request'] != analysis:
+        parser.error(f'analysis {analysis} package required')
+    sentinel = ROOT/f'target/typescript-c-abi/performance-once-analysis{analysis}.json'
     with sentinel.open('x') as stream:json.dump({'evidence':str(output),'started_utc':time.time()},stream)
     output.mkdir(parents=True,exist_ok=False);project=output/'project';project.mkdir();home=output/'home';home.mkdir(mode=0o700)
     subprocess.run(['git','init','--quiet'],cwd=project,check=True)
@@ -58,7 +62,7 @@ def main():
                             selected.add(int(row[0]));changed=True
                 members=[{'pid':int(r[0]),'ppid':int(r[1]),'rss_bytes':int(r[2])*1024,'command':r[3]} for r in values if len(r)==4 and int(r[0]) in selected]
                 samples.append({'seconds':time.monotonic(),'rss_bytes':sum(r['rss_bytes'] for r in members),'processes':members})
-                if archive is None and list((home/'candidates').glob('*/facts.db')):
+                if archive is None and any((home/'candidates').glob('*/stage.db')):
                     for path in home.glob('analysis-index-*/u*/engine/facts.rows'):
                         try:
                             data=path.read_bytes()
@@ -94,7 +98,7 @@ def main():
         revision=indexed['result']['revision'];assert indexed['result']['publication']=='published'
         queried,query_seconds=run('query',['calls','exercise','--direction','out','--max-records','2000','--max-output-bytes','8388608'])
         assert queried['records']
-        database=home/'revisions'/revision/'facts.db'
+        database=active_graph(home, revision)
         with sqlite3.connect(database) as db:
             calls=db.execute('SELECT count(*) FROM call_sites').fetchone()[0]
             assert calls==1001,calls

@@ -4,19 +4,34 @@ use codeana_model::{AnalysisUnitId, DomainError, ErrorCode, Revision, UnitAvaila
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn setup<'a>(
-    db: &Connection,
+    baseline: Option<&Connection>,
     stage: &Connection,
     revision: &'a Revision,
     active: bool,
 ) -> Result<BTreeMap<&'a AnalysisUnitId, i64>> {
+    if let Some(db) = baseline {
+        let mut statement =
+            db.prepare("SELECT unit_pk,unit_id,backend FROM unit_catalog ORDER BY unit_pk")?;
+        let mut rows = statement.query([])?;
+        while let Some(row) = rows.next()? {
+            stage.execute(
+                "INSERT OR REPLACE INTO unit_catalog VALUES(?,?,?)",
+                params![
+                    row.get::<_, i64>(0)?,
+                    row.get_ref(1)?.as_str()?,
+                    row.get_ref(2)?.as_str()?
+                ],
+            )?;
+        }
+    }
     let mut units = BTreeMap::new();
     if let Some(ledger) = &revision.unit_ownership {
         for unit in &ledger.units {
-            db.execute(
+            stage.execute(
                 "INSERT OR IGNORE INTO unit_catalog(unit_id,backend) VALUES(?,?)",
                 params![unit.unit.as_str(), unit.backend.as_str()],
             )?;
-            let (pk, backend): (i64, String) = db.query_row(
+            let (pk, backend): (i64, String) = stage.query_row(
                 "SELECT unit_pk,backend FROM unit_catalog WHERE unit_id=?",
                 [unit.unit.as_str()],
                 |r| Ok((r.get(0)?, r.get(1)?)),
@@ -33,19 +48,6 @@ pub(crate) fn setup<'a>(
     }
     if active {
         stage.execute("INSERT INTO stage_active_units VALUES(0)", [])?;
-    }
-    let mut statement =
-        db.prepare("SELECT unit_pk,unit_id,backend FROM unit_catalog ORDER BY unit_pk")?;
-    let mut rows = statement.query([])?;
-    while let Some(row) = rows.next()? {
-        stage.execute(
-            "INSERT OR REPLACE INTO unit_catalog VALUES(?,?,?)",
-            params![
-                row.get::<_, i64>(0)?,
-                row.get_ref(1)?.as_str()?,
-                row.get_ref(2)?.as_str()?
-            ],
-        )?;
     }
     Ok(units)
 }

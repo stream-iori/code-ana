@@ -189,13 +189,15 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/ClassFileSource.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/asmsolver/ClassFileSource.java",
       "sha256": "18983c11f4c54482259e20746aac25326790137a85fa727c3888dd12f9666f10",
-      "migrated_sha256": "18983c11f4c54482259e20746aac25326790137a85fa727c3888dd12f9666f10"
+      "migrated_sha256": "20ca96871d8a5948118b7be73c6086c89344d5d17da14bf0ab578b1d60af553d",
+      "adaptation": "Expose the selected binary location for referenced types."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/ClasspathClassFileSource.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/asmsolver/ClasspathClassFileSource.java",
       "sha256": "674683c0288dd951a69c08fcf9f39a3d695b40258a603111956b513c3174cf3e",
-      "migrated_sha256": "674683c0288dd951a69c08fcf9f39a3d695b40258a603111956b513c3174cf3e"
+      "migrated_sha256": "a53341e4f0f6768e93dff5302ff491dbe84ea7d788b7afbca90815fd8a9f27b7",
+      "adaptation": "Return the selected ordered classpath archive for a referenced binary name."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/FqnUtil.java",
@@ -225,13 +227,15 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/JavaBinaryRepository.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/asmsolver/JavaBinaryRepository.java",
       "sha256": "cabcd28395674cee52f198c54139708d0c1663c54395a4337c823d465891ef7e",
-      "migrated_sha256": "cabcd28395674cee52f198c54139708d0c1663c54395a4337c823d465891ef7e"
+      "migrated_sha256": "290f3b27e3e99ea4402bdbd3ac2758af24998790cc5666cc1396bcc4afeecbd3",
+      "adaptation": "Expose one-hop class-file origin evidence to Java fact extraction."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/JavaBinarySources.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/asmsolver/JavaBinarySources.java",
       "sha256": "18f98d345437806e31ac9832eb6b0f50ea07e199f96a8d2faf01d738ed052c14",
-      "migrated_sha256": "18f98d345437806e31ac9832eb6b0f50ea07e199f96a8d2faf01d738ed052c14"
+      "migrated_sha256": "333d3ac93d53d63cbc92b9daad244313eff74fc147a7b53f8c66ca8889a93396",
+      "adaptation": "Resolve origins from the frozen classpath and selected JDK, preserving uncertainty when both contain a declaration."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/JavaBinaryTypes.java",
@@ -257,7 +261,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/JdkClassFileSource.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/asmsolver/JdkClassFileSource.java",
       "sha256": "456980332992f8d3842be03542f0d072a10a66f97ae7306fb8fee010ecf16263",
-      "migrated_sha256": "456980332992f8d3842be03542f0d072a10a66f97ae7306fb8fee010ecf16263"
+      "migrated_sha256": "39f792f26942aa0e4550797e3da9e08dc65a09857c079ccfb4ce177bb72a1214",
+      "adaptation": "Identify the selected JDK as the source of located platform classes."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/asmsolver/PackedClasspathIndex.java",
@@ -652,8 +657,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "sha256": "4b96b2e4fa92c663a86b3dbb21e92cb23329e264e20db0dd56cd0f4745cae5b8",
-      "migrated_sha256": "c8600b4d02483809c76d6fe74f7de7b0e974d4da4cb6ef2c5cb1d1433c27dbf0",
-      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。"
+      "migrated_sha256": "dcf7bebf6533fd0669830a878838efb08967c3676d23b3067062e61a3376871c",
+      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external call targets."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaDeclarationFacts.java",
@@ -666,15 +671,15 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaFieldFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaFieldFacts.java",
       "sha256": "4138c49021b0c8c6633ed53f96918e0fcaa1c50a8810bf70b9ed682bec69aba7",
-      "migrated_sha256": "50696ab45df76e8984cccdf7845bbeca2ff127a16615b50a55cd99b6caf74330",
-      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。"
+      "migrated_sha256": "036bbd95fadaac87972c6adeedaf8f561b409a5e0c957517df06ff7a6ad28a14",
+      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external field targets."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModelExtractor.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaModelExtractor.java",
       "sha256": "8ccba92ad5cb745c10ba613d2ab686e55098d36a7cb82f7def5a6e9cce09cdee",
-      "migrated_sha256": "7076fd8807d0840a3497d0d3aaf12b0ad88546a7b5e66c19a4769d702561c864",
-      "adaptation": "Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured binary provider and unreadable-entry evidence uses the same ordered content identity as the compiler classpath; physical paths remain execution inputs. Standalone provider paths are unchanged.; Explicit shared task ledger in model/extension fact retention and semantic lookup. Task-owned admission before signature/declaration projections, ASM emission and semantic JSON/coverage; SOFA SAX input/metadata uses the shared XML/task ledger; legacy diagnostic overloads remain explicit. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
+      "migrated_sha256": "c54e22fbecc4a6611f2fc56e6efa14e8ccdc744c6555d6c67a6a956eb79a784b",
+      "adaptation": "Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured binary provider and unreadable-entry evidence uses the same ordered content identity as the compiler classpath; physical paths remain execution inputs. Standalone provider paths are unchanged.; Explicit shared task ledger in model/extension fact retention and semantic lookup. Task-owned admission before signature/declaration projections, ASM emission and semantic JSON/coverage; SOFA SAX input/metadata uses the shared XML/task ledger; legacy diagnostic overloads remain explicit. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. Attach typed external target evidence before sealing source facts."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
@@ -687,8 +692,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaOverrideFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaOverrideFacts.java",
       "sha256": "a765b20e80802b13450356140016277866695a82fe01f4f7b6eab1c52e9901c7",
-      "migrated_sha256": "71fd5789f25fbfa72740c15c94518b39cc399f32516c1cd698300ce0992e9e26",
-      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。"
+      "migrated_sha256": "278d0db3864006f07fa21da340a1567f252c4a92c8282aee649d01669043f70a",
+      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner of external overridden methods."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaReflectionFacts.java",
@@ -713,8 +718,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaTypeFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaTypeFacts.java",
       "sha256": "10b1d2374547fd3906d05a336e7a15dcac139b61d375e5035d41ceb55534bb3c",
-      "migrated_sha256": "f00b27dbe02a813564a013673f0ef3e0543e8a1d5f63b378a7b4ce11ef61c7fb",
-      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。"
+      "migrated_sha256": "10da992f3d04683637a2cd6f65037dd65344408498a74f1d2c4e430a4e39c335",
+      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the binary name of referenced external type declarations."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/framework/DefaultProjectFactView.java",
@@ -956,7 +961,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/model/Edge.java",
       "destination": "analysis-core/src/main/java/com/anatomist/model/Edge.java",
       "sha256": "7e081945d506ccdaf74bbc1af75ee24086261886a22d9ff00104d76e57c315b7",
-      "migrated_sha256": "7e081945d506ccdaf74bbc1af75ee24086261886a22d9ff00104d76e57c315b7"
+      "migrated_sha256": "31eddd23625598ef62ce0eb77c5227a0777f6286bd0bdc1b1f195dc6fea11010",
+      "adaptation": "Keep source-bound external evidence until graph metadata is sealed."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/model/EdgeTarget.java",
@@ -3616,9 +3622,9 @@
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisSession.java",
-      "migrated_sha256": "0e927172dff3d3f4b5d25ecd87a8256112ac05183b6d4056db543c1f9d3532cf",
+      "migrated_sha256": "3a787f8274a010d809017c052776b4be73026dec6da3b3b9263b2227c3746bcb",
       "origin": "codeana",
-      "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Advance adapter identity to graph7 for shared graph model 7 / logical schema 37; Java analysis 13 and ABI 4 unchanged. Order resource-resolution inputs by source identity across parallel javac completions."
+      "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Advance adapter identity to graph7 for shared graph model 7 / logical schema 37; Java analysis 13 and ABI 4 unchanged. Order resource-resolution inputs by source identity across parallel javac completions. Java analysis 16 delivers typed external target evidence."
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnatomistRows.java",
@@ -3679,6 +3685,12 @@
       "origin": "codeana",
       "reason": "Self-built Java 17 model and comment navigation acceptance fixture",
       "migrated_sha256": "a8aae51724135a904dbfb749563c95213d244c76be75aa78f8e94d26d5df2e60"
+    },
+    {
+      "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaExternalTargets.java",
+      "migrated_sha256": "e2f06ece999adc5cea93cf8932c6b985686f94090756a4cadb80423a2be8a9f4",
+      "origin": "codeana",
+      "reason": "Seal one-hop external target types and origins from the selected compiler classpath and platform."
     }
   ],
   "supplemental_references": [

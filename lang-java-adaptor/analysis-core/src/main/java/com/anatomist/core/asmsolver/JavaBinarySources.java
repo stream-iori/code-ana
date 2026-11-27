@@ -131,6 +131,21 @@ public final class JavaBinarySources {
         }
 
         @Override
+        public Optional<BinaryOrigin> binaryOrigin(String name) {
+            checkOpen();
+            dependencies();
+            var dependency = dependencies.binaryOrigin(name);
+            if (dependency.isEmpty() && sharedDependencies != null)
+                dependency = sharedDependencies.binaryOrigin(name);
+            platform();
+            var jdk = platform.binaryOrigin(name);
+            // Without a compiler file handle, competing platform and classpath
+            // declarations do not establish one origin.
+            if (dependency.isPresent() && jdk.isPresent()) return Optional.empty();
+            return dependency.or(() -> jdk);
+        }
+
+        @Override
         public List<Path> providers(String binaryName) {
             checkOpen();
             dependencies();

@@ -19,8 +19,7 @@ use capture::source_ownership;
 pub use capture::{
     CaptureCancellation, CapturedBlob, DeclaredLink, EntryKind, FileIdentity, FrozenUnitView,
     ObservationSet, ResolutionObservation, capture, capture_controlled, capture_index,
-    capture_query, git_staging_policy, identity, inputs_changed, python_inventory_changed,
-    require_java,
+    capture_query, identity, inputs_changed, python_inventory_changed, require_java,
 };
 use capture::{CaptureManifest, register_captured};
 pub use capture::{CaptureReader as InputCaptureReader, SealedCapture as SealedInputs};
@@ -220,7 +219,6 @@ impl std::ops::DerefMut for Effective {
 #[derive(Debug, Clone)]
 pub struct Capture {
     pub automatically_prepared: bool,
-    pub source_tree: Option<std::sync::Arc<tempfile::TempDir>>,
     pub index_source: codeana_model::IndexSource,
     pub scope: CaptureScope,
     pub root: PathBuf,
@@ -229,6 +227,7 @@ pub struct Capture {
     pub target: String,
     pub effective: Effective,
     pub manifest: Manifest,
+    pub archive: codeana_model::SourceArchive,
     pub blobs: BTreeMap<String, CapturedBlob>,
     pub observations: ObservationSet,
     pub unit_views: BTreeMap<AnalysisUnitId, FrozenUnitView>,
@@ -389,8 +388,7 @@ mod tests {
         let files = capture(
             root,
             &Request {
-                operation: codeana_model::Operation::Snapshot,
-                name: "files".into(),
+                operation: codeana_model::Operation::SearchText,
                 ..Default::default()
             },
         )

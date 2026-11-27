@@ -169,7 +169,6 @@ impl Store {
             })?;
         Retained::Task.charge(catalog, bytes, 0)?;
         catalog.execute("DELETE FROM events WHERE task=?", [id])?;
-        catalog.execute("DELETE FROM commits WHERE task=?", [id])?;
         catalog.execute("DELETE FROM tasks WHERE id=?", [id])?;
         Ok(())
     }
@@ -228,10 +227,6 @@ impl Store {
             } else {
                 Retained::Report.charge(&tx, *bytes, 0)?;
             }
-            tx.execute(
-                "DELETE FROM refs WHERE kind=? AND id=? AND project=?",
-                params![kind, id, project],
-            )?;
             tx.execute(
                 "DELETE FROM objects WHERE kind=? AND id=? AND project=?",
                 params![kind, id, project],
@@ -302,7 +297,7 @@ mod tests {
     }
 
     #[test]
-    fn retention_preserves_admitted_replay_and_then_releases_receipt_and_commit() {
+    fn retention_preserves_admitted_replay_and_then_releases_receipt() {
         let (_root, store) = store();
         store.register_task("task", &Request::default()).unwrap();
         store.event("task", &"progress").unwrap();
@@ -331,11 +326,6 @@ mod tests {
         assert_eq!(store.task("task").unwrap().0, "expired");
         assert!(usage(&store, "task") < saved);
         assert!(store.pin_replay("task").is_err());
-        store
-            .catalog()
-            .unwrap()
-            .execute("INSERT INTO commits VALUES('task','rev_receipt')", [])
-            .unwrap();
         assert_eq!(
             store
                 .prune_tasks(now() + RECEIPT_TTL, RETENTION_BATCH)
@@ -343,7 +333,7 @@ mod tests {
             1
         );
         assert!(store.task("task").is_err());
-        assert_eq!(store.committed("task").unwrap(), None);
+        assert!(store.committed("task").unwrap().is_none());
         assert_eq!(usage(&store, "task"), 0);
     }
 
@@ -351,9 +341,7 @@ mod tests {
     fn retained_reports_have_a_byte_limit_and_expire_without_a_new_graph() {
         let (_root, store) = store();
         let old = serde_json::json!({"created":0});
-        store
-            .put_object("report", "old", "project", &old, &[])
-            .unwrap();
+        store.put_object("report", "old", "project", &old).unwrap();
         assert!(
             store
                 .object::<serde_json::Value>("report", "old", "project")
@@ -374,8 +362,7 @@ mod tests {
                     "report",
                     "new",
                     "project",
-                    &serde_json::json!({"created":now()}),
-                    &[]
+                    &serde_json::json!({"created":now()})
                 )
                 .is_err()
         );
@@ -407,39 +394,5 @@ mod tests {
         assert_eq!(store.events::<String>("task", 0).unwrap().len(), 1);
         store.finish("task", &result, &"compact").unwrap();
         assert_eq!(store.events::<String>("task", 0).unwrap().len(), 2);
-    }
-
-    #[test]
-    fn one_failed_directory_removal_does_not_block_another() {
-        let (root, store) = store();
-        let revisions = root.path().join("revisions");
-        std::fs::write(revisions.join("rev_blocked"), b"not a revision directory").unwrap();
-        std::fs::create_dir(revisions.join("rev_ready")).unwrap();
-        let c = store.catalog().unwrap();
-        c.execute(
-            "INSERT INTO retired_indexes VALUES('blocked','rev_blocked'),('ready','rev_ready')",
-            [],
-        )
-        .unwrap();
-        assert!(store.reclaim_ready().is_err());
-        assert!(store.has_retired_index("blocked").unwrap());
-        assert!(!store.has_retired_index("ready").unwrap());
-        assert!(!revisions.join("rev_ready").exists());
-        let attempts: i64 = c
-            .query_row(
-                "SELECT attempts FROM cleanup_pending WHERE id='rev_blocked'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(attempts, 1);
-        std::fs::remove_file(revisions.join("rev_blocked")).unwrap();
-        c.execute(
-            "UPDATE cleanup_pending SET retry_at=0 WHERE id='rev_blocked'",
-            [],
-        )
-        .unwrap();
-        store.reclaim_ready().unwrap();
-        assert!(!store.has_retired_index("blocked").unwrap());
     }
 }

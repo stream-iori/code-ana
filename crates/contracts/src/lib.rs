@@ -54,23 +54,7 @@ pub fn terminal(r: &m::TaskResult) -> v1::Terminal {
             detail: r.output.delivery.context.detail,
             operation: r.output.delivery.context.operation.to_string(),
             max_output_bytes: r.output.delivery.context.max_output_bytes,
-            historical: r.output.delivery.context.historical,
             stale: r.output.delivery.context.stale,
-            comparison: r
-                .output
-                .delivery
-                .context
-                .comparison
-                .as_ref()
-                .map(|context| v1::ComparisonContext {
-                    section: context.section.clone(),
-                    base: context.base.clone(),
-                    target: context.target.clone(),
-                    base_kind: context.base_kind.clone(),
-                    target_kind: context.target_kind.clone(),
-                    base_identity: context.base_identity.clone(),
-                    target_identity: context.target_identity.clone(),
-                }),
             state: match r.output.delivery.state {
                 m::DeliveryState::Complete => "complete",
                 m::DeliveryState::Page => "page",
@@ -144,19 +128,7 @@ pub fn task_result(value: &v1::Terminal) -> Result<m::TaskResult> {
                         detail: delivery.detail,
                         operation: delivery.operation.parse()?,
                         max_output_bytes: delivery.max_output_bytes,
-                        historical: delivery.historical,
                         stale: delivery.stale,
-                        comparison: delivery.comparison.as_ref().map(|context| {
-                            m::ComparisonContext {
-                                section: context.section.clone(),
-                                base: context.base.clone(),
-                                target: context.target.clone(),
-                                base_kind: context.base_kind.clone(),
-                                target_kind: context.target_kind.clone(),
-                                base_identity: context.base_identity.clone(),
-                                target_identity: context.target_identity.clone(),
-                            }
-                        }),
                     },
                     state: match delivery.state.as_str() {
                         "complete" => m::DeliveryState::Complete,

@@ -1,4 +1,5 @@
 """Shared real-worker input preparation fixture; no test cases are imported."""
+from product_support import active_graph, revision_metadata
 import contextlib
 import json
 import os
@@ -69,13 +70,13 @@ root="common"
         return path.read_text(errors='replace')[-12000:] if path.exists() else ''
 
     def db(self, revision):
-        return contextlib.closing(sqlite3.connect(self.home/'revisions'/revision/'facts.db'))
+        return contextlib.closing(sqlite3.connect(active_graph(self.home, revision)))
 
     def catalog(self):
         return json.loads((self.project/'.code-ana/inputs.json').read_text())
 
     def ownership(self, revision):
-        return json.loads((self.home/'revisions'/revision/'revision.json').read_text())['unit_ownership']
+        return revision_metadata(self.home, revision)['unit_ownership']
 
     def add_python_comment_inputs(self):
         for relative in ('app-a/main_a.py','app-b/main_b.py'):

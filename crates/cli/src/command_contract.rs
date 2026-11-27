@@ -13,7 +13,7 @@ fn guidance(name: &str) -> Option<String> {
         }
         "source" => "On stale evidence, read the full declaration in the worktree.",
         "search-text" => {
-            "Search the current worktree by default. Use --revision snapshot:NAME for captured text."
+            "Search the current worktree by default. Use --revision REVISION for archived text from the current index."
         }
         "query-batch" => {
             "On stale evidence, refresh for current relations and use the returned revision in the plan. Rerun dependent queries on REVISION_CHANGED."
@@ -89,12 +89,13 @@ pub fn command() -> clap::Command {
                         match id.as_str() {
                             "selector" if name == "pipeline" => a.value_name("FILE"),
                             "selector" => a,
-                            "scope" | "world" | "module" | "revision" | "expected_revision" =>
-                                a.help_heading("Scope and version"),
-                            "format" | "detail" | "cursor" | "max_records" | "max_output_bytes" | "export" =>
-                                a.help_heading("Delivery"),
-                            "strict" | "background" | "deadline_seconds" | "request_id" | "execute" =>
-                                a.help_heading("Execution"),
+                            "scope" | "world" | "module" | "revision" | "expected_revision" => {
+                                a.help_heading("Scope and version")
+                            }
+                            "format" | "detail" | "cursor" | "max_records" | "max_output_bytes"
+                            | "export" => a.help_heading("Delivery"),
+                            "strict" | "background" | "deadline_seconds" | "request_id"
+                            | "execute" => a.help_heading("Execution"),
                             _ => a.help_heading("Query"),
                         }
                     });
@@ -110,22 +111,7 @@ pub fn command() -> clap::Command {
                 });
             }
             if allowed.contains(&"revision") {
-                sub = sub.mut_arg("revision", |a| a.help("Expected active revision ID or a named snapshot:NAME"));
-            }
-            if name == "diff" {
-                sub = sub.mut_arg("depth", |arg| arg.help("Incoming-call depth for impact only"))
-                    .after_help("Impact follows incoming calls from changed relation endpoints; it is not a complete source/data-flow impact analysis.");
-                sub = sub.mut_arg("section", |a| {
-                    a.value_parser(["files", "declarations", "relations", "impact"])
-                        .default_value("files")
-                });
-            }
-            if name == "snapshot" {
-                sub = sub.mut_arg("entity_kind", |a| {
-                    a.value_parser(["files", "analysis"])
-                        .default_value("files")
-                        .help("Snapshot content")
-                });
+                sub = sub.mut_arg("revision", |a| a.help("Expected active revision ID"));
             }
             if allowed.contains(&"format") && name != "report" {
                 sub = sub.mut_arg("format", |a| a.value_parser(["text", "json"]));
@@ -182,14 +168,6 @@ fn description(name: &str) -> &'static str {
             "Run a text file of typed query stages; one stage per line, --from selects an endpoint"
         }
         "query-batch" => "Run independent queries against one revision and combine their evidence",
-        "snapshot" => {
-            "Save a project-scoped snapshot; --target accepts a Git ref or commit and --kind files captures files only"
-        }
-        "snapshot-list" => "List this project's saved snapshots",
-        "snapshot-remove" => "Remove one named snapshot while retaining referenced assets",
-        "diff" => {
-            "Compare two named snapshots; --section selects files/declarations/relations/impact"
-        }
         "report" => "Read a stored report; Markdown requires --format markdown --export NEWPATH",
         "gc" => "Preview unreferenced project assets; --execute performs collection",
         "recover" => {
@@ -313,8 +291,6 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
             "runtime-implementations",
             "dispatch",
             "trace",
-            "snapshot",
-            "snapshot-remove",
             "report",
         ]
         .contains(&name)
@@ -326,13 +302,6 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         }
         if name == "trace" && sub.get_one::<String>("target").is_none_or(String::is_empty) {
             return Err(invalid("trace requires --target"));
-        }
-        if name == "diff"
-            && ["base", "target"]
-                .iter()
-                .any(|key| sub.get_one::<String>(key).is_none_or(String::is_empty))
-        {
-            return Err(invalid("diff requires --base and --target"));
         }
     }
     let background = *sub.get_one::<bool>("background").unwrap_or(&false);
@@ -397,10 +366,6 @@ pub fn query_mut(command: &mut Command) -> Option<&mut QueryArgs> {
         | Command::Overview(a)
         | Command::SearchText(a)
         | Command::Pipeline(a)
-        | Command::Snapshot(a)
-        | Command::SnapshotList(a)
-        | Command::SnapshotRemove(a)
-        | Command::Diff(a)
         | Command::Gc(a)
         | Command::Recover(a) => Some(a),
         _ => None,
@@ -459,22 +424,10 @@ mod tests {
         );
     }
     #[test]
-    fn renamed_modes_and_cursor_contract() {
-        assert!(
-            parse_from([
-                "codeana-cli",
-                "diff",
-                "--section",
-                "impact",
-                "--base",
-                "a",
-                "--target",
-                "b"
-            ])
-            .is_ok()
-        );
-        assert!(parse_from(["codeana-cli", "snapshot", "before", "--kind", "files"]).is_ok());
-        assert!(parse_from(["codeana-cli", "diff", "--name", "files"]).is_err());
+    fn cursor_contract_and_removed_history_commands() {
+        for command in ["snapshot", "snapshot-list", "snapshot-remove", "diff"] {
+            assert!(parse_from(["codeana-cli", command]).is_err());
+        }
         assert!(parse_from(["codeana-cli", "search-code", "--cursor", "page:1"]).is_ok());
         assert!(parse_from(["codeana-cli", "search-code", "foo", "--cursor", "page:1"]).is_err());
     }

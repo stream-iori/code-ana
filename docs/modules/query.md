@@ -8,11 +8,11 @@
 
 当前 query 经 `GraphAccess` 等窄接口读取 Anatomist 逻辑投影；CLI/pipeline 使用本项目输出契约。类型/方法关系与 CHA 已有固定图回归，不在查询时重跑 javac。
 
-`QueryRequest` 与 `Record` 是核心参数/结果；pipeline 使用枚举端点取输入，转移上阶段记录集，不复制完整向量或按 JSON 键取字段。`Record` 区分事实、调用、派发、路径、源码、文本和聚合。稳定属性由 `FactAttributes` 表达，Map 保留索引/分组用途；历史页兼容见 [公共契约](../contracts.md)。
+`QueryRequest` 与 `Record` 是核心参数/结果；pipeline 使用枚举端点取输入，转移上阶段记录集，不复制完整向量或按 JSON 键取字段。`Record` 区分事实、调用、派发、路径、源码、文本和聚合。稳定属性由 `FactAttributes` 表达，Map 保留索引/分组用途；冻结页契约见 [公共契约](../contracts.md)。
 
 读能力分为 `SourceContext`、`GraphAccess`、`AnnotationReader`、`OverviewReader` 和 `DependencyReader`。CommentReader、类型化注释事实、上下文归一化及存储/CLI/RPC/pipeline 路由已在 C1 源码接入，当前产品验收状态见文末和当前实现。扫描方法必须显式实现，生产读取使用有界 SQL；FILES 文本/源码只需 `SourceContext`，不实现语义图能力。
 
-C1 的共享内核位于 `crates/comment-search`，固定 jieba-rs 0.11.0、内置词典 SHA-256 和规则摘要；索引用 search、查询用 default，HMM 开启。英文标识符保留全词并拆分驼峰、缩写、下划线及数字，统一 Unicode 小写；查询词去重且全部匹配，空词查询明确报错。调用方必须接入既有账本/取消回调，在分词临时分配前准入，不另建账户。正文复核使用原 UTF-8 字节位置；body_map 校验完整、顺序与字符边界，转义段整体映射，去除标记的间隙不高亮。公开行列从捕获源码一次顺序扫描计算 UTF-16 坐标。词典是进程内只读固定状态，无运行时替换入口；具体来源见该 crate 的 `provenance.json`。三语言生产查询、独立注释表/FTS、CLI/RPC/pipeline、历史与冻结分页已接通；C4 证据见当前实现。
+C1 的共享内核位于 `crates/comment-search`，固定 jieba-rs 0.11.0、内置词典 SHA-256 和规则摘要；索引用 search、查询用 default，HMM 开启。英文标识符保留全词并拆分驼峰、缩写、下划线及数字，统一 Unicode 小写；查询词去重且全部匹配，空词查询明确报错。调用方必须接入既有账本/取消回调，在分词临时分配前准入，不另建账户。正文复核使用原 UTF-8 字节位置；body_map 校验完整、顺序与字符边界，转义段整体映射，去除标记的间隙不高亮。公开行列从捕获源码一次顺序扫描计算 UTF-16 坐标。词典是进程内只读固定状态，无运行时替换入口；具体来源见该 crate 的 `provenance.json`。三语言生产查询、独立注释表/FTS、CLI/RPC/pipeline 和冻结分页已接通；C4 证据见当前实现。
 
 ## 语言策略
 
@@ -27,7 +27,7 @@ C1 的共享内核位于 `crates/comment-search`，固定 jieba-rs 0.11.0、内�
 
 resolve、源码、注释检索和已记录关系的遍历继续使用公共事实与窄读端口，不要求 Java 策略。Rust 旧派发误入 Java CHA 是单独修正的既有缺陷，不能把该行为变化说成纯文件移动。公共层继续负责批量读取、预算、分页与证据传播；查询不调用编译器补结果。
 
-`stale` 确认实际读取的图与工作区输入有差异，变更范围未知。标记省略表示目前没有已确认的过期信号。过期图上的空匹配仅说明当前索引中无匹配。理解当前实现时读工作区的完整声明，用 `rg` 或 `search-text` 定位。判断变更范围时，即使省略 `stale`，也要核对 Git 状态、两类 diff、项目扫描范围和 prepared 输入。验证当前调用、引用或实现关系时，用本次索引 `published` 或 `unchanged` 回执的 revision 守卫重查。`unchanged` 后核对同一 revision 已省略标记。字段位置和续页行为见 [公共契约](../contracts.md#6-输出证据与历史)，具体取证步骤见 [code-ana skill](../skills/code-ana/SKILL.md)。
+`stale` 确认实际读取的图与工作区输入有差异，变更范围未知。标记省略表示目前没有已确认的过期信号。过期图上的空匹配仅说明当前索引中无匹配。理解当前实现时读工作区的完整声明，用 `rg` 或 `search-text` 定位。判断变更范围时，即使省略 `stale`，也要核对 Git 状态、两类 diff、项目扫描范围和 prepared 输入。验证当前调用、引用或实现关系时，用本次索引 `published` 或 `unchanged` 回执的 revision 守卫重查。`unchanged` 后核对同一 revision 已省略标记。字段位置和续页行为见 [公共契约](../contracts.md#6-输出证据与续页)，具体取证步骤见 [code-ana skill](../skills/code-ana/SKILL.md)。
 
 已绑定图库的默认文本回执在头部显示一次 `revision`。跨命令组合证据时，把首条响应的版本传给后续的 `--revision`。发生 `REVISION_CHANGED` 时，响应给出期望和当前活动版本，重新执行有依赖的查询。一个批次或 pipeline 可以直接固定所有查询的版本。见 [设计原则](../principles.md#已发布证据版本与新鲜度)。
 
@@ -38,7 +38,7 @@ TaskRequest / pipeline spec
           |
       类型与能力预检
           |
-      ReadContext（固定 revision / snapshot / profile / world）
+      ReadContext（固定 revision / profile / world）
           |
       selector -> query plan -> 定向存储读取
                         |
@@ -53,13 +53,13 @@ TaskRequest / pipeline spec
 
 | ReadContext 字段 | 作用 |
 |---|---|
-| project / revision / snapshot / profile / world / scope | 隔离事实身份与选择范围 |
+| project / revision / profile / world / scope | 隔离事实身份与选择范围 |
 | read handle / reader reference | 固定数据库和源码清单，生命周期内保护对象 |
 | query/stage/subject/page identity | 分页与阶段证据归属 |
 | deadline / work / output budgets | 有界计算与输出，耗尽原因互相独立 |
 | capability registry / policy version | 确定操作是否可用、语言派发如何解释 |
 
-跨请求续页固定原 page 对象、revision 和查询参数；活动入口变化不切换版本。过期明确失败，不自动重算。单条 pipeline 内只选择一次身份；diff 的上下文含两个固定端点。
+跨请求续页固定原 page 对象、revision 和查询参数；活动入口变化不切换版本。过期明确失败，不自动重算。单条 pipeline 固定一次活动图。落盘期间该 worktree 的新图查询返回 `INDEX_UPDATING`，续页继续读取已保存结果。
 
 ## 2. 模块与端口
 
@@ -105,7 +105,6 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 }
 ```
 
-运行 `codeana-cli --project . query-batch plan.json`。也可在计划中填 `project`。使用裸 `revision` 守卫当前活动版本，使用 `snapshot:NAME` 读取命名分析快照。省略时在批次开始只读一次 head。有多个分析 world 时，在计划里指定 `world`，也可以用共享 `scope`、`module` 缩小到唯一 world。
 
 | 项目 | 约束 |
 |---|---|
@@ -150,7 +149,7 @@ calls -------- call_relation -> resolve       导航到另一端方法
 
 Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一基 UTF-16 行列。查询使用同一换行规则处理 LF、CRLF 和裸 CR。
 
-非流式结果使用 `Record::query_cmp` 比较各记录族的业务键，不使用展示 JSON 排序。具体键和历史页 `order_policy` 兼容见 [公共契约](../contracts.md#6-输出证据与历史)。实体身份与 world 使用不同 newtype；producer 未知状态原样保留，不按未知字符串猜测已解析。
+非流式结果使用 `Record::query_cmp` 比较各记录族的业务键，不使用展示 JSON 排序。具体键和冻结页 `order_policy` 见 [公共契约](../contracts.md#6-输出证据与续页)。实体身份与 world 使用不同 newtype；producer 未知状态原样保留，不按未知字符串猜测已解析。
 
 当枚举完成、语义充分、计算和输出未限制且操作允许时，空结果才支持所选静态模型内的否定结论。不能将其升级为运行时行为不存在。
 
@@ -173,11 +172,15 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 `search-text PATTERN --regex --ignore-case --path GLOB --context N` 在捕获 UTF-8 字节上匹配，默认仍为区分大小写的字面量；正则采用 Rust regex 语法，模式最多 16 KiB、上下文最多 100 行。匹配和取消按有界批次执行，结果流入 SQLite 固定页；续页不重新捕获工作区。字面量至少 3 个字符时可使用内容校验的 FTS5 trigram 派生缓存，随后逐行复核捕获字节；短词、正则、忽略大小写及超过 16 MiB 的捕获走扫描路径。缓存最多占用现有派生缓存的 256 MiB 磁盘配额，任务内索引上限约 128 MiB；缓存不可用不会改变匹配语义，取消与源码 hash 漂移仍拒绝。无效 UTF-8 文件始终保留在候选中，避免丢失编码缺口。
 
+使用 `--revision` 时，`source` 对未归档正文返回 `SOURCE_UNAVAILABLE`。带 revision 守卫的 `search-text` 扫描归档正文。请求范围包含未归档文件时返回 `enumeration=false` 和 `body_not_archived`。
+
+外部符号使用稳定的 `external:` ID。`resolve`、调用关系、调用点的目标，以及普通关系在有外部目标时返回 `target_kind` 和 `target_origin`。来源包括 Java 的 JAR 和 JDK、Rust crate、Python 模块和桩、JS/TS 包和声明。Java JAR 来源带原始 SHA-256，有唯一 Maven 坐标时也返回坐标。限定 world 或 module 时，解析汇总该范围内的证据。证据缺失或互相冲突的字段返回 `unknown`。
+
 `overview --section modules|packages|dependencies` 从 SQL 投影聚合；默认 project 保持原摘要。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 按冻结定义只合并 type/reads/writes/config；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
 
 `references` 默认读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 接受与 overview 相同的关系名和分组。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
 
-Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类型，可按名字/签名定位、search-code、structure 和 source 读取。语法、绑定、类型辅助 facet 不参与实体发现或结构树。配置节点的选择范围和属性从当前 Anatomist 逻辑投影读取；旧物理 schema 不兼容时明确要求 index --full。raw type/binding/syntax 图查询不支持。
+Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类型，可按名字/签名定位、search-code、structure 和 source 读取。语法、绑定、类型辅助 facet 不参与实体发现或结构树。配置节点的选择范围和属性从当前 Anatomist 逻辑投影读取；旧物理 schema 需要空 home 重建。raw type/binding/syntax 图查询不支持。
 
 `annotations ENTITY --meta` 在直接注解 occurrence 上展开元注解，保留 `direct`、`meta_depth` 和 `via`。同一 occurrence 的不同路径分别返回；路径内防环，固定最多 16 层，达到深度或工作预算明确披露枚举缺口。元注解先由直接 occurrence 的公开 hash/ordinal 定位主机记录的分析单元，再在该单元内按 annotation/meta 对合并跨 producer 重复记录；缓存按单元/world/producer 隔离，不按全项目同名 FQN 借用定义。直接注解未精确绑定时保留 possible 现场，不按名字扩展；任一元注解路径经过不确定边，后续精确边也不能恢复完整证据。属性值为 null，来源位置仍是直接注解现场。pipeline 对应 stage 设置 `meta: true`；其他操作设置 meta 拒绝。gRPC TaskRequest 字段 43、Stage 字段 8，以及 `annotations-meta-v1` 能力检查确保选项被传递。
 
@@ -205,7 +208,7 @@ Python 导航/结构/调用使用已发布声明、包含、引用和直接继�
 
 ## 累计资源与直接递归
 
-生产查询使用根操作持有的 `ResourceBudget`，子查询、pipeline 与 diff 共用。扫描提供 `BoundedRead`，区分完整读取、已解码记录和资源停止；计费、配置及退出语义见配置文档“查询累计预算”。聚合在读取未完成时不返回中间计数，selector 不能从受限候选断言唯一，diff 不把未读端点视为空集。受限结果可冻结，但每页保留原 `resource_usage`，不重新读取配置或恢复计算。
+生产查询使用根操作持有的 `ResourceBudget`，子查询和 pipeline 共用。扫描提供 `BoundedRead`，区分完整读取、已解码记录和资源停止；计费、配置及退出语义见配置文档“查询累计预算”。聚合在读取未完成时不返回中间计数，selector 需要读取完整候选集才能断言唯一。受限结果可冻结，但每页保留原 `resource_usage`，不重新读取配置或恢复计算。
 
 新生成的调用关系（含 trace/pipeline/impact）在完整非空 caller/callee 方法 ID 相同时携带可选 `recursion: "direct"`。关系身份、排序和导航不变；旧页缺字段仍可读。该字段只表示静态直接自调用，不证明运行时执行或退出条件；字段缺失不能排除间接递归。
 
@@ -221,7 +224,7 @@ search-code 默认 names，沿用公开 ID 顺序和流式冻结；comments 路�
 
 CommentReader 只负责当前 revision 的有界事实/关联读取；源码读取继续校验 manifest hash。[query.comments] 与注释专用上下文参数已删除；旧配置／参数明确拒绝。按 symbol 和同一 revision 使用 source 按需读取完整声明，长声明需读取全部分块。旧注释分页游标拒绝并提示重新查询。pipeline 的 search-comments 可作为首阶段，以语言提供的声明链接进入后续阶段，不能给孤立注释猜测声明。COMMENTS 覆盖独立于绑定覆盖；Java/Rust/Python/JS/TS 均已接入。
 
-prepared 输入降为 files_only 时，纯注释查询也必须披露 `comment_inputs_unavailable:模块:scope`。CommentReader 从当前 revision 的 `inputs.unit.*` 元数据读取冻结 roots，再结合 `codeana-inputs/AGGREGATE` 回执判断所选路径、模块、scope 与 world；不读取现行 inputs.json，不把模块名猜成目录。健康子目录保持完整，失败目录的零命中不能宣称语义穷尽；恢复输入不改变历史 revision 的缺口。读取/解码/比较接续原预算及取消。
+prepared 输入降为 files_only 时，纯注释查询也必须披露 `comment_inputs_unavailable:模块:scope`。CommentReader 从当前 revision 的 `inputs.unit.*` 元数据读取冻结 roots，再结合 `codeana-inputs/AGGREGATE` 回执判断所选路径、模块、scope 与 world；不读取现行 inputs.json，不把模块名猜成目录。健康子目录保持完整，失败目录的零命中不能宣称语义穷尽；已保存的查询页保留原来的缺口。读取/解码/比较接续原预算及取消。
 
 ## CLI 投影 v2
 
@@ -230,7 +233,7 @@ prepared 输入降为 files_only 时，纯注释查询也必须披露 `comment_i
 查询批量补充调用现场的源码范围。`calls` 和返回调用关系的 pipeline 在 text 页中为连续且同 caller、同文件的关系共享文件头。混合文件或位置缺失时按关系展开。现场 ID、次序、次数、坐标和递归标记随记录保留。call-sites 附带同 world 的既有绑定事实，未知不猜目标，不额外执行 CHA。原文按 UTF-8 边界分块，公开范围为 UTF-16 行列，text 合并连续块。最终编码计量完整页，每条关系整体交付，过大的单条关系可用 call-sites 查询现场。枚举状态随原始计算结果冻结。
 
 
-`source` 在一次读取中完成原文哈希校验、位置换算和片段输出。当前工作区先校验路径边界，历史 revision、快照和批次读取冻结源码。单次查询或单个批次分支可复用最近一份已校验源码及位置表，原文缓存最多 8 MiB。旧 revision 的位置检查点缺失或损坏时，查询按预算扫描原文。命中缓存也要检查来源和取消状态，并为位置查找和输出计费。
+`source` 在一次读取中完成原文哈希校验、位置换算和片段输出。当前工作区先校验路径边界，指定当前 revision 的请求及批次读取归档源码。单次查询或单个批次分支可复用最近一份已校验源码及位置表，原文缓存最多 8 MiB。坐标检查点缺失或损坏时，查询按预算扫描原文。命中缓存也要检查来源和取消状态，并为位置查找和输出计费。
 
 
-JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/实现、calls 的 in/out 方向、逐次 call-sites、源码、注释与历史查询。实现、声明、外部和 unknown 保留各自证据；JS↔TS 关系不按标签裁掉。JSX 组件引用不表示运行时调用，CHA/runtime implementations 明确不支持；质量按单元实际 coverage 披露。
+JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/实现、calls 的 in/out 方向、逐次 call-sites、源码和注释。实现、声明、外部和 unknown 保留各自证据；JS↔TS 关系不按标签裁掉。JSX 组件引用不表示运行时调用，CHA/runtime implementations 明确不支持；质量按单元实际 coverage 披露。

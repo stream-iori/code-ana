@@ -11,13 +11,18 @@ FROM (
 )
 WHERE source_file IS NOT NULL;
 
+INSERT OR IGNORE INTO external_evidence_values(value)
+SELECT DISTINCT external_evidence FROM staged.stage_edges
+WHERE relation <> 'CALLS' AND external_evidence IS NOT NULL;
+
 INSERT OR IGNORE INTO external_targets(
     external_target_fqn, external_target_symbol,
-    external_target_language, external_target_provider_id
+    external_target_language, external_target_provider_id, evidence_pk
 )
 SELECT DISTINCT external_target_fqn, external_target_symbol,
-                external_target_language, external_target_provider_id
+                external_target_language, external_target_provider_id, ev.evidence_pk
 FROM staged.stage_edges
+LEFT JOIN external_evidence_values ev ON ev.value=external_evidence
 WHERE relation <> 'CALLS'
   AND (external_target_fqn IS NOT NULL OR external_target_symbol IS NOT NULL
        OR external_target_language IS NOT NULL OR external_target_provider_id IS NOT NULL);
@@ -66,6 +71,7 @@ FROM staged.stage_edges s
 LEFT JOIN graph_nodes src ON src.id = s.resolved_source
 LEFT JOIN graph_nodes dst ON dst.id = s.resolved_target
 LEFT JOIN source_files f ON f.path = s.source_file
+LEFT JOIN external_evidence_values ev ON ev.value=s.external_evidence
 LEFT JOIN external_targets x
     ON (x.external_target_fqn IS NULL) = (s.external_target_fqn IS NULL)
    AND coalesce(x.external_target_fqn, '') = coalesce(s.external_target_fqn, '')
@@ -75,6 +81,7 @@ LEFT JOIN external_targets x
    AND coalesce(x.external_target_language, '') = coalesce(s.external_target_language, '')
    AND (x.external_target_provider_id IS NULL) = (s.external_target_provider_id IS NULL)
    AND coalesce(x.external_target_provider_id, '') = coalesce(s.external_target_provider_id, '')
+   AND coalesce(x.evidence_pk,0) = coalesce(ev.evidence_pk,0)
 WHERE s.relation <> 'CALLS'
 ORDER BY s.seq;
 

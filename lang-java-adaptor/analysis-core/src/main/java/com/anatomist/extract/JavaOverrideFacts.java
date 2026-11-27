@@ -78,6 +78,9 @@ public final class JavaOverrideFacts {
                                     target.symbol(),
                                     target.binaryOwner());
                     edge.externalTargetFqn = targetId;
+                    edge.externalBinaryOwner =
+                            target.binaryOwner().isEmpty() ? target.symbol().owner() : target.binaryOwner();
+                    edge.externalKind = "method";
                     edge.isExternal = true;
                     edge.resolution = GraphConstants.Resolution.CLASSPATH;
                 }

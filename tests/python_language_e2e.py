@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Real Pyrefly worker, frozen inputs, publication and query regressions."""
+from product_support import active_graph, revision_metadata
 import contextlib
+import hashlib
 import json
 import pathlib
 import os
@@ -20,6 +22,36 @@ from python_product_support import PythonHarness
 
 
 class PythonLanguage(PythonHarness):
+    def test_analysis_only_stub_has_binding_evidence_and_no_live_blob(self):
+        dependency = self.root/'dependency'
+        dependency.mkdir()
+        stub = dependency/'dep_api.pyi'
+        stub.write_text('def fetch(value: int) -> int: ...\n')
+        source = self.project/'main.py'
+        source.write_text(source.read_text()+'\nfrom dep_api import fetch\ndef use_stub(): return fetch(1)\n')
+        script = BIN/'codeana-export-python-inputs'
+        if not script.exists() and 'CODEANA_TEST_BIN' not in os.environ:
+            script = ROOT/'scripts/export-python-inputs.py'
+        subprocess.run(['python3', str(script), '--project', str(self.project), '--source-root', '.',
+                        '--python-version', '3.12', '--platform', 'darwin', '--dependency-root',
+                        str(dependency)], check=True, capture_output=True)
+        rows, result = self.cli('index', '--full', timeout=90)
+        digest = hashlib.sha256(stub.read_bytes()).hexdigest()
+        self.assertGreaterEqual(rows[0]['source_archive']['omitted_instances'], 1)
+        self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
+        call = next(c for c in self.cli('calls', 'use_stub', '--revision', result['revision'])[0]
+                    if c['to'] == 'external:dep_api.fetch')
+        self.assertEqual(call['target_kind'], 'function')
+        self.assertEqual(call['target_origin'], dict(kind='python_stub', identity='dep_api', sha256=digest))
+        revision = revision_metadata(self.home, result['revision'])
+        path = next(f['path'] for f in revision['manifest']['files'] if f['hash'] == digest)
+        _, unavailable = self.cli('source', path, '--revision', result['revision'], code=1)
+        self.assertEqual(unavailable['code'], 'SOURCE_UNAVAILABLE')
+        self.assertIn('body not archived', unavailable['message'])
+        _, text = self.cli('search-text', 'fetch', '--path', '**/*.pyi', '--revision', result['revision'])
+        self.assertFalse(text['evidence']['enumeration'])
+        self.assertIn('body_not_archived', text['evidence']['reasons'])
+
     def test_inference_queries_reuse_strict_and_stale_inputs(self):
         _, terminal = self.cli('index', timeout=90)
         first = terminal['revision']
@@ -57,7 +89,7 @@ class PythonLanguage(PythonHarness):
     def test_nine_frozen_probes_and_python_dispatch(self):
         first = self.cli('index', timeout=90)[1]['revision']
         cases = json.loads((self.project/'probe-expected.json').read_text())
-        results = audit_calls(self.home/'revisions'/first/'facts.db', cases)
+        results = audit_calls(active_graph(self.home, first), cases)
         self.assertEqual(len(results), 9)
         self.assertTrue(all(r['passed'] for r in results), results)
         direct = next(r for r in results if r['id'] == 'direct')
@@ -111,7 +143,7 @@ class PythonLanguage(PythonHarness):
         first = self.cli('index', timeout=90)[1]
         self.assertFalse(first['evidence']['semantic'])
         report = self.cli('report', first['report'])[0][0]
-        self.assertEqual(report['schema_version'], 6)
+        self.assertEqual(report['schema_version'], 7)
         self.assertEqual({c['details']['backend'] for c in report['contexts']}, {'python'})
         with self.db(first['revision']) as db:
             groups = dict(db.execute('SELECT code,sum(occurrence_count) FROM index_diagnostics GROUP BY code'))
@@ -134,8 +166,9 @@ class PythonLanguage(PythonHarness):
         with self.db(deleted) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM call_sites').fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE source_file='missing.py'").fetchone()[0], 0)
+        deleted_graph = self.canonical(deleted)
         full = self.cli('index', '--full', timeout=90)[1]['revision']
-        self.assertEqual(self.canonical(deleted), self.canonical(full))
+        self.assertEqual(deleted_graph, self.canonical(full))
         source.unlink()
         self.export()
         empty = self.cli('index', timeout=90)[1]['revision']
@@ -163,9 +196,9 @@ class PythonLanguage(PythonHarness):
                 self.assertIsNotNone(worker, self.daemon_log())
                 # A private candidate is created only after the validated Begin.
                 until = time.monotonic()+20
-                while time.monotonic() < until and not list((self.home/'candidates').glob('*/facts.db')):
+                while time.monotonic() < until and not list((self.home/'candidates').glob('*/stage.db')):
                     time.sleep(.02)
-                self.assertTrue(list((self.home/'candidates').glob('*/facts.db')), 'Begin was not observed')
+                self.assertTrue(list((self.home/'candidates').glob('*/stage.db')), 'Begin was not observed')
                 if action == 'cancel':
                     self.cli('task', 'cancel', task, raw=True)
                 else:

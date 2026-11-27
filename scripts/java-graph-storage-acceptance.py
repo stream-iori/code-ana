@@ -4,6 +4,7 @@ import argparse, hashlib, json, os, pathlib, sqlite3, subprocess, time
 ROOT=pathlib.Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT / 'scripts'))
+from active_graph import active_graph
 from cli_response import decode_response
 TABLES=('nodes','edges','annotations','annotation_meta_relations',
         'file_dependencies','symbol_dependencies','analysis_coverage','index_diagnostics','index_providers')
@@ -69,7 +70,7 @@ def main():
             result=subprocess.run(cmd+['index','--full','--deadline-seconds','86400', '--format', 'json', '--detail'],stdout=out,stderr=err,timeout=86430)
         terminals=[decode_response((a.evidence/'index.stdout').read_text())[1]]
         if result.returncode or len(terminals)!=1 or terminals[0]['publication']!='published':raise RuntimeError('GRAPH_INDEX_NOT_PUBLISHED: '+str(terminals))
-        db=home/'revisions'/terminals[0]['revision']/'facts.db'
+        db=active_graph(home, terminals[0]['revision'])
         receipt.update(database=str(db),database_bytes=db.stat().st_size,terminal=terminals[0],graph=graph(db),reference_graph=graph(a.reference))
         receipt['differences']=[t for t in receipt['graph'] if receipt['graph'][t]!=receipt['reference_graph'][t]]
         receipt['status']='passed' if not receipt['differences'] else 'different'

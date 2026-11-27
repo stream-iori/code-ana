@@ -200,19 +200,18 @@ pub(super) fn run(
     req: &Request,
     session: &mut SourceSession<'_>,
 ) -> Result<Vec<Record>> {
-    let mut files = r
-        .manifest()
-        .files
-        .iter()
-        .filter(|s| s.path == req.selector)
-        .peekable();
-    let sources = if files.peek().is_some() {
-        let unit = files
-            .find(|s| {
+    let files = || r.manifest().files.iter().filter(|s| s.path == req.selector);
+    let sources = if files().next().is_some() {
+        let selected = || {
+            files().filter(|s| {
                 (req.world.is_empty() || req.world == s.world)
                     && (req.module.is_empty() || req.module == s.module)
                     && (req.scope.is_empty() || req.scope == "ALL" || req.scope == s.scope)
             })
+        };
+        let unit = selected()
+            .find(|s| r.revision().archive.contains(s))
+            .or_else(|| selected().next())
             .ok_or_else(|| DomainError::new(ErrorCode::SourceUnavailable, ""))?;
         vec![(unit.clone(), Range::Whole)]
     } else {

@@ -159,6 +159,59 @@ pub(crate) fn validate_references(db: &Connection) -> Result<()> {
     }
     Ok(())
 }
+pub(crate) fn validate_retained_references(db: &Connection) -> Result<()> {
+    for (observations, node_key, where_clause, source) in [
+        (
+            "baseline.graph_edges o",
+            "o.source_id",
+            "o.host_derived=0 AND o.is_external=0",
+            true,
+        ),
+        (
+            "baseline.graph_edges o",
+            "o.target_id",
+            "o.host_derived=0 AND o.is_external=0",
+            false,
+        ),
+        ("baseline.graph_annotations o", "o.node_id", "1", true),
+        (
+            "baseline.graph_call_site_owners o",
+            "o.caller_id",
+            "1",
+            true,
+        ),
+        (
+            "baseline.graph_call_site_owners o JOIN baseline.graph_call_sites s USING(owner_pk)
+            JOIN baseline.graph_call_site_targets t ON t.call_site_pk=s.site_pk",
+            "t.target_id",
+            "1",
+            false,
+        ),
+    ] {
+        let access = if source {
+            owns("n", "o.unit_pk")
+        } else {
+            visible("n", "o.unit_pk")
+        };
+        let sql = format!("SELECT 1 FROM {observations}
+            JOIN baseline.graph_nodes physical ON physical.node_pk={node_key}
+            JOIN stage_nodes n ON n.id=physical.id
+            LEFT JOIN baseline.source_files f ON f.file_pk=o.source_file
+            WHERE o.unit_pk<>0 AND {where_clause}
+              AND (coalesce(f.path,'')<>'' OR o.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units))
+              AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=f.path AND r.world=o.world)
+              AND NOT {access} LIMIT 1");
+        ensure!(
+            !db.prepare(&sql)?.exists([])?,
+            DomainError::new(
+                ErrorCode::AnalysisUnitScope,
+                "retained reference is outside declared unit bindings"
+            )
+        );
+    }
+    Ok(())
+}
+
 pub(crate) fn seed(stage: &Connection) -> Result<()> {
     stage.execute_batch("INSERT INTO stage_node_units(unit_pk,node_id,node_key,node_hash,declaration_hash,arity_key)
       SELECT m.unit_pk,n.id,zeroblob(32),m.node_hash,m.declaration_hash,m.arity_key FROM baseline.node_units m JOIN baseline.nodes n ON n.id=(SELECT id FROM baseline.graph_nodes WHERE node_pk=m.node_pk)
@@ -174,7 +227,9 @@ pub(crate) fn promote(db: &Connection, full: bool) -> Result<()> {
     db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS graph_replaced(source_file TEXT,world TEXT,PRIMARY KEY(source_file,world));
       DELETE FROM node_units WHERE unit_pk IN(SELECT unit_pk FROM staged.stage_active_units) AND node_pk IN(SELECT n.node_pk FROM graph_nodes n LEFT JOIN source_files f ON f.file_pk=n.source_file WHERE coalesce(f.path,'')='' OR EXISTS(SELECT 1 FROM temp.graph_replaced r WHERE r.source_file=f.path AND r.world=n.world));
       INSERT INTO node_units(unit_pk,node_pk,node_hash,declaration_hash,arity_key) SELECT m.unit_pk,n.node_pk,m.node_hash,m.declaration_hash,m.arity_key FROM staged.stage_node_units m JOIN graph_nodes n ON n.id=m.node_id WHERE 1
-      ON CONFLICT(unit_pk,node_pk) DO UPDATE SET node_hash=excluded.node_hash,declaration_hash=excluded.declaration_hash,arity_key=excluded.arity_key;
+      ON CONFLICT(unit_pk,node_pk) DO UPDATE SET node_hash=excluded.node_hash,declaration_hash=excluded.declaration_hash,arity_key=excluded.arity_key
+      WHERE node_units.node_hash IS NOT excluded.node_hash OR node_units.declaration_hash IS NOT excluded.declaration_hash
+         OR node_units.arity_key IS NOT excluded.arity_key;
       DELETE FROM graph_nodes WHERE NOT EXISTS(SELECT 1 FROM node_units m WHERE m.node_pk=graph_nodes.node_pk);")?;
     if full {
         return Ok(());
@@ -185,8 +240,8 @@ pub(crate) fn promote(db: &Connection, full: bool) -> Result<()> {
                      AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world)
       WHERE EXISTS(SELECT 1 FROM staged.stage_edges s
                    WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash
-                     AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world);
-      UPDATE graph_annotations AS a SET unit_pk=(SELECT s.unit_pk FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world) WHERE EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world);")?;
+                     AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world AND s.unit_pk<>e.unit_pk);
+      UPDATE graph_annotations AS a SET unit_pk=(SELECT s.unit_pk FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world) WHERE EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world AND s.unit_pk<>a.unit_pk);")?;
     Ok(())
 }
 

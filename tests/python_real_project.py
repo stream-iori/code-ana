@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """One reproducible product index over the frozen diorama-sdd sample."""
+from product_support import active_graph
 import argparse
 import collections
 import hashlib
@@ -129,7 +130,7 @@ def run(args):
                 prepared = next(a for a in unit['artifacts'] if a['path'].endswith('/inputs.json'))
                 (evidence/'prepared-python-inputs.json').write_bytes((project/prepared['path']).read_bytes())
                 receipt.update(prepared_inputs=True, catalog_sha256=sha(control/'inputs.json'), prepared_input_sha256=prepared['sha256'])
-            database = home/'revisions'/revision/'facts.db'
+            database = active_graph(home, revision)
             with sqlite3.connect(database) as db:
                 receipt['counts'] = {table: db.execute('SELECT count(*) FROM '+table).fetchone()[0]
                                      for table in ('nodes', 'edges', 'call_sites', 'call_site_targets', 'analysis_coverage', 'index_diagnostics')}

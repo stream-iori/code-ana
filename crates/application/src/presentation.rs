@@ -320,27 +320,6 @@ pub fn public_record(record: &Record, detail: bool) -> Result<Value> {
 
 pub fn public_operation_record(request: &Request, record: &Record) -> Result<Value> {
     let mut value = public_record(record, request.delivery.detail())?;
-    if request.operation == Operation::Diff
-        && !request.delivery.detail()
-        && matches!(record, Record::Display(_))
-        && let super::history::DiffRecord::Fact(change) = serde_json::from_value(record.wire()?)?
-        && let Some(Value::Object(fact)) = value.get_mut("fact")
-    {
-        fact.insert(
-            "attributes".into(),
-            declaration_attributes_for(
-                change.fact.kind,
-                &change.fact.signature,
-                &change.fact.attributes,
-            )?,
-        );
-        if !change.fact.signature.is_empty() {
-            fact.remove("name");
-        }
-        if let Some(range) = change.fact.attributes.source_range.as_ref() {
-            fact.insert("range".into(), serde_json::to_value(range)?);
-        }
-    }
     if request.operation == Operation::Report
         && let Some(Value::Array(diagnostics)) = value.get_mut("diagnostics")
     {
@@ -350,28 +329,6 @@ pub fn public_operation_record(request: &Request, record: &Record) -> Result<Val
         }
     }
     Ok(value)
-}
-pub fn comparison_header(context: Option<&ComparisonContext>) -> String {
-    let Some(context) = context else {
-        return String::new();
-    };
-    let endpoint = |label: &str, kind: &str, identity: &str| {
-        if identity.is_empty() {
-            format!("{} (unknown)", scalar(label))
-        } else {
-            format!("{} ({} {})", scalar(label), scalar(kind), scalar(identity))
-        }
-    };
-    format!(
-        "diff: {}\nbase: {}\ntarget: {}\n",
-        scalar(&context.section),
-        endpoint(&context.base, &context.base_kind, &context.base_identity),
-        endpoint(
-            &context.target,
-            &context.target_kind,
-            &context.target_identity
-        )
-    )
 }
 fn primary_extras(kind: FactKind, attributes: &mut Value) -> String {
     let mut extras = String::new();
@@ -392,96 +349,6 @@ fn primary_extras(kind: FactKind, attributes: &mut Value) -> String {
     }
     extras
 }
-fn diff_record_text(
-    out: &mut String,
-    record: &Record,
-    detail: bool,
-    world_group: &mut String,
-) -> Result<()> {
-    use super::history::DiffRecord;
-    let row: DiffRecord = serde_json::from_value(record.wire()?)?;
-    match row {
-        DiffRecord::File(file) => {
-            let _ = writeln!(out, "{} {}", scalar(&file.change), scalar(&file.path));
-            if detail {
-                if let Some(hash) = file.base {
-                    let _ = writeln!(out, "  base-hash: {}", scalar(&hash));
-                }
-                if let Some(hash) = file.target {
-                    let _ = writeln!(out, "  target-hash: {}", scalar(&hash));
-                }
-            }
-        }
-        DiffRecord::Fact(change) => {
-            let f = &change.fact;
-            let signature = if f.signature.is_empty() {
-                &f.name
-            } else {
-                &f.signature
-            };
-            if world_group != f.world.as_str() {
-                *world_group = f.world.to_string();
-                if !world_group.is_empty() {
-                    let _ = writeln!(out, "world: {}", scalar(world_group));
-                }
-            }
-            let mut attrs = if detail {
-                public_value(serde_json::to_value(&f.attributes)?, true)
-            } else {
-                declaration_attributes_for(f.kind, &f.signature, &f.attributes)?
-            };
-            let extras = if detail {
-                String::new()
-            } else {
-                primary_extras(f.kind, &mut attrs)
-            };
-            let _ = writeln!(
-                out,
-                "  {} {}{}{} count:{}→{}",
-                f.kind.name(),
-                scalar(signature),
-                extras,
-                position(f.attributes.source_range.as_ref()),
-                change.base_count,
-                change.target_count
-            );
-            if !f.parent.is_empty() {
-                let _ = writeln!(out, "    parent: {}", scalar(&f.parent));
-            }
-            if !f.target.is_empty() {
-                let _ = writeln!(out, "    target: {}", scalar(&f.target));
-            }
-            if !f.relation.is_empty() {
-                let _ = writeln!(out, "    relation: {}", scalar(&f.relation));
-            }
-            if f.status != FactStatus::Unspecified {
-                let _ = writeln!(out, "    status: {}", f.status);
-            }
-            if !f.evidence_complete {
-                out.push_str("    evidence: partial\n");
-            }
-            if !f.declaration_resolved {
-                out.push_str("    identity: unresolved\n");
-            }
-            value_text(out, &attrs, 4);
-        }
-        DiffRecord::Impact(impact) => {
-            let _ = writeln!(
-                out,
-                "{} changed {}",
-                scalar(&impact.side),
-                scalar(&impact.changed)
-            );
-            let _ = writeln!(out, "  possible: {}", impact.possible);
-            out.push_str(&String::from_utf8(record_text(
-                &Request::default(),
-                Record::Call(impact.edge),
-            )?)?);
-        }
-    }
-    Ok(())
-}
-
 #[derive(Serialize)]
 pub(super) struct ResultFields<'a> {
     execution: ExecutionState,
@@ -579,6 +446,25 @@ fn position(range: Option<&SourceRange>) -> String {
         (Some(l), Some(c), _, _) => format!(" @{l}:{c}"),
         _ => String::new(),
     }
+}
+
+fn external_note(kind: Option<ExternalTargetKind>, origin: Option<&ExternalOrigin>) -> String {
+    let (Some(kind), Some(origin)) = (kind, origin) else {
+        return String::new();
+    };
+    let kind = serde_json::to_value(kind).expect("external kind");
+    let origin_kind = serde_json::to_value(origin.kind).expect("external origin kind");
+    let identity = origin
+        .identity
+        .as_ref()
+        .or(origin.sha256.as_ref())
+        .map(|value| format!(" {}", scalar(value)))
+        .unwrap_or_default();
+    format!(
+        " [external {} · {}{identity}]",
+        atom(&kind),
+        atom(&origin_kind)
+    )
 }
 
 fn shared_call_path(call: &CallRelation) -> Option<&str> {
@@ -721,7 +607,7 @@ fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
         }
     }
     if let Some(Value::Object(capabilities)) = fields.get_mut("capabilities") {
-        let textual = take_fields(capabilities, &["files_snapshot", "search_text"]);
+        let textual = take_fields(capabilities, &["search_text"]);
         value_text(out, &Value::Object(textual), 2);
     }
 }
@@ -738,8 +624,7 @@ fn text(request: &Request, result: &TaskResult) -> Result<String> {
     text_body(request, result, true)
 }
 fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<String> {
-    let mut out = comparison_header(result.output.delivery.context.comparison.as_ref());
-    // Worktree text captures and files-only snapshots have separate ID namespaces.
+    let mut out = String::new();
     let graph_revision = result.revision.starts_with("rev_")
         && codeana_query::OPERATIONS.contains(&request.operation.as_str());
     let show_revision = footer && (graph_revision || result.manifest.is_some());
@@ -813,10 +698,11 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                 };
                 let _ = writeln!(
                     out,
-                    "{indent}{kind} {}{}{}",
+                    "{indent}{kind} {}{}{}{}",
                     scalar(member),
                     extras,
-                    position(f.attributes.source_range.as_ref())
+                    position(f.attributes.source_range.as_ref()),
+                    external_note(f.target_kind, f.target_origin.as_ref())
                 );
                 if signature != f.id.as_str()
                     && (matches!(f.kind, FactKind::CallSite | FactKind::Reference)
@@ -835,9 +721,10 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                     for binding in &row.call_targets {
                         let _ = writeln!(
                             out,
-                            "{indent}  target: {} ({})",
+                            "{indent}  target: {} ({}){}",
                             scalar(&binding.target),
-                            binding.status
+                            binding.status,
+                            external_note(binding.target_kind, binding.target_origin.as_ref())
                         );
                         let mut proof = public_value(
                             serde_json::to_value(&binding.attributes)?,
@@ -934,7 +821,13 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                 }
                 caller_file = path;
                 let indent = if path.is_some() { "    " } else { "  " };
-                let _ = writeln!(out, "{indent}{} {}", scalar(&call.kind), scalar(&call.to));
+                let _ = writeln!(
+                    out,
+                    "{indent}{} {}{}",
+                    scalar(&call.kind),
+                    scalar(&call.to),
+                    external_note(call.target_kind, call.target_origin.as_ref())
+                );
                 if call.recursion.is_some() {
                     let _ = writeln!(out, "{indent}  recursion: direct");
                 }
@@ -948,10 +841,11 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                 for hop in &path.hops {
                     let _ = writeln!(
                         out,
-                        "  {} {} → {}",
+                        "  {} {} → {}{}",
                         scalar(&hop.kind),
                         scalar(&hop.from),
-                        scalar(&hop.to)
+                        scalar(&hop.to),
+                        external_note(hop.target_kind, hop.target_origin.as_ref())
                     );
                     call_sites(&mut out, hop, false);
                 }
@@ -1097,14 +991,6 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                 &public_record(&Record::Group(group.clone()), request.delivery.detail())?,
                 0,
             ),
-            Record::Display(_) if request.operation == Operation::Diff => {
-                diff_record_text(
-                    &mut out,
-                    record,
-                    request.delivery.detail(),
-                    &mut world_group,
-                )?;
-            }
             Record::Display(_) => {
                 let mut value = public_operation_record(request, record)?;
                 if request.operation == Operation::Index
@@ -1128,28 +1014,6 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                     && let Value::Object(fields) = &mut value
                 {
                     match request.operation {
-                        Operation::Snapshot | Operation::SnapshotList => {
-                            if let Some(Value::Object(manifest)) = fields.get("manifest")
-                                && let Some(Value::Array(entries)) = manifest.get("files")
-                            {
-                                let count = entries
-                                    .iter()
-                                    .filter_map(|entry| entry.get("path").and_then(Value::as_str))
-                                    .collect::<std::collections::BTreeSet<_>>()
-                                    .len();
-                                let instances = entries.len();
-                                fields.insert("files".into(), count.into());
-                                if count != instances {
-                                    fields.insert("instances".into(), instances.into());
-                                }
-                            }
-                            if fields.get("revision").and_then(Value::as_str) == Some("") {
-                                fields.remove("revision");
-                            }
-                            for key in ["manifest", "effective", "profile", "project", "created"] {
-                                fields.remove(key);
-                            }
-                        }
                         Operation::Doctor => {
                             doctor_readiness(&mut out, fields);
                             for key in ["generation", "effective", "java_bundle"] {
@@ -1201,7 +1065,6 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
     }
     if matches!(request.operation, Operation::Index)
         || result.publication == PublicationState::Published
-        || request.operation == Operation::Snapshot && request.name == "analysis"
     {
         let _ = writeln!(out, "index: {}", result.publication);
     }
@@ -1343,12 +1206,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn external_text_uses_the_coordinate_then_the_original_digest() {
+        let mut origin = ExternalOrigin {
+            kind: ExternalOriginKind::Jar,
+            identity: Some("fixture:dep:1".into()),
+            sha256: Some("digest".into()),
+        };
+        assert_eq!(
+            external_note(Some(ExternalTargetKind::Method), Some(&origin)),
+            " [external method · jar fixture:dep:1]"
+        );
+        origin.identity = None;
+        assert_eq!(
+            external_note(Some(ExternalTargetKind::Field), Some(&origin)),
+            " [external field · jar digest]"
+        );
+    }
+
+    #[test]
     fn call_groups_keep_site_order_and_restart_at_a_new_file_caller_or_page() {
         fn call(from: &str, to: &str, sites: &[(&str, &str)]) -> Record {
             Record::Call(CallRelation {
                 from: from.into(),
                 to: to.into(),
                 kind: "resolved_call".into(),
+                target_kind: None,
+                target_origin: None,
                 depth: Some(1),
                 recursion: CallRelation::recursion_for(from, to),
                 sites: sites.iter().map(|(id, _)| (*id).into()).collect(),
@@ -1460,7 +1343,7 @@ mod tests {
                 "typescript_enabled": false, "javascript_enabled": true, "binary_present": true,
                 "sdk_error": "TYPESCRIPT_SDK_REQUIRED", "readiness": "requires_index_validation"
             },
-            "capabilities": {"files_snapshot": "available", "search_text": "available"}
+            "capabilities": {"search_text": "available"}
         });
         let mut request = Request {
             operation: Operation::Doctor,

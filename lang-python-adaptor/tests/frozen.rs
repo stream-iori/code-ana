@@ -250,6 +250,7 @@ fn dependency_diagnostics_are_published_without_poisoning_unrelated_files() -> a
         .collect::<anyhow::Result<BTreeMap<_, _>>>()?;
     store.put_blobs(&blobs)?;
     let revision = Revision {
+        archive: Default::default(),
         unit_ownership: None,
         id: String::new(),
         target: "target".into(),
@@ -275,12 +276,16 @@ fn dependency_diagnostics_are_published_without_poisoning_unrelated_files() -> a
     })?;
     let candidate =
         store.stage_graph_records(revision, &header, rows.into_iter(), "", || Ok(()))?;
-    assert!(!candidate.summary.evidence.semantic);
     let revision = store.publish_staged(candidate, "fixture")?;
+    assert!(
+        !store
+            .worktree_evidence(&revision.target, &revision.id)?
+            .semantic
+    );
     let db = rusqlite::Connection::open(
         home.path()
-            .join("revisions")
-            .join(revision.id)
+            .join("worktrees")
+            .join(codeana_model::hash(&revision.target))
             .join("facts.db"),
     )?;
     let count = |sql: &str| db.query_row(sql, [], |r| r.get::<_, i64>(0));

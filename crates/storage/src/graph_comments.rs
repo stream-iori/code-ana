@@ -308,6 +308,7 @@ mod tests {
             .collect(),
         };
         let context = GraphStagingContext {
+            java_coordinates: Default::default(),
             source: Arc::new(move |_, _| Ok(source.as_bytes().to_vec())),
         };
         let mut cache = SourceCache::default();
@@ -447,6 +448,7 @@ mod tests {
         .into_row("main");
         let bytes = source.as_bytes().to_vec();
         let context = GraphStagingContext {
+            java_coordinates: Default::default(),
             source: Arc::new(move |_, _| Ok(bytes.clone())),
         };
         (rev, result.header(), context, comment, link)
@@ -508,6 +510,7 @@ mod tests {
                 || Ok(()),
                 Some(&ctx),
             )
+            .and_then(|candidate| store.publish_staged(candidate, "invalid-link"))
             .err()
             .context("cross-world declaration was accepted")?;
         assert!(
@@ -552,6 +555,7 @@ mod tests {
                 .len(),
             1
         );
+        drop(pinned);
         rev.manifest.files.retain(|s| s.world == "test");
         header.mode = AnalysisMode::Delta;
         header.baseline = first.id.clone();
@@ -583,6 +587,7 @@ mod tests {
             .records;
         assert_eq!(retained.len(), 1);
         assert_eq!(retained[0].world, "test");
+        drop(reader);
         header.mode = AnalysisMode::Full;
         header.replacements.clear();
         header.baseline.clear();
@@ -616,6 +621,7 @@ mod tests {
         let comment_id = std::slice::from_ref(&retained[0].id);
         let full_reader = store.read(&full.id)?;
         let original_links = full_reader.comment_links(comment_id)?;
+        drop(full_reader);
         assert_eq!(original_links.len(), 1);
         let mut moved_link = test_link.clone();
         let moved_start = range(&test_link, 6)?.byte_start + 6;
@@ -652,7 +658,6 @@ mod tests {
             assert_eq!(updated_reader.comment_links(comment_id)?, expected);
             baseline = updated.id;
         }
-        assert_eq!(full_reader.comment_links(comment_id)?, original_links);
         header.baseline = baseline.clone();
         let zero = store.publish_staged(
             store.stage_graph_records_with_context(
@@ -673,13 +678,6 @@ mod tests {
                 .is_empty()
         );
         assert!(empty.comment_links(&[retained[0].id.clone()])?.is_empty());
-        assert_eq!(
-            pinned
-                .scan_comments(&terms, &CommentFilter::default(), None, 10)?
-                .records
-                .len(),
-            2
-        );
         Ok(())
     }
 
@@ -721,13 +719,7 @@ mod tests {
         );
         assert_eq!(store.head("t")?, first.id);
         // Emulate an older tokenizer identity as existing schema-compatibility tests do.
-        let db = Connection::open(
-            store
-                .home
-                .join("revisions")
-                .join(&first.id)
-                .join("facts.db"),
-        )?;
+        let db = Connection::open(store.graph_path(&first.target))?;
         db.execute(
             "UPDATE project_meta SET value='older-tokenizer' WHERE key='codeana.comment_tokenizer'",
             [],
@@ -887,6 +879,7 @@ mod tests {
         )));
         let bytes = source.into_bytes();
         let context = GraphStagingContext {
+            java_coordinates: Default::default(),
             source: Arc::new(move |_, _| Ok(bytes.clone())),
         };
         let published = store.publish_staged(
@@ -950,6 +943,7 @@ mod tests {
                     || Ok(()),
                     Some(&ctx)
                 )
+                .and_then(|candidate| store.publish_staged(candidate, "invalid-comment"))
                 .is_err()
         );
         let mut drift = rev.clone();
@@ -965,6 +959,7 @@ mod tests {
                     || Ok(()),
                     Some(&ctx)
                 )
+                .and_then(|candidate| store.publish_staged(candidate, "invalid-comment"))
                 .is_err()
         );
         let mut auxiliary = rev.clone();
@@ -981,6 +976,7 @@ mod tests {
                     || Ok(()),
                     Some(&ctx)
                 )
+                .and_then(|candidate| store.publish_staged(candidate, "invalid-comment"))
                 .is_err()
         );
         header.manifest = rev.manifest.id();
@@ -996,6 +992,7 @@ mod tests {
                     || Ok(()),
                     Some(&ctx)
                 )
+                .and_then(|candidate| store.publish_staged(candidate, "invalid-comment"))
                 .is_err()
         );
         assert_eq!(store.head("t")?, first.id);
@@ -1216,6 +1213,13 @@ mod tests {
             || Ok(()),
             Some(&ctx),
         )?;
+        assert_eq!(
+            read.scan_comments(&terms, &CommentFilter::default(), None, 10)?
+                .records
+                .len(),
+            1
+        );
+        drop(read);
         let second = store.publish_staged(candidate, "empty")?;
         assert!(
             store
@@ -1223,12 +1227,6 @@ mod tests {
                 .scan_comments(&terms, &CommentFilter::default(), None, 10)?
                 .records
                 .is_empty()
-        );
-        assert_eq!(
-            read.scan_comments(&terms, &CommentFilter::default(), None, 10)?
-                .records
-                .len(),
-            1
         );
         Ok(())
     }

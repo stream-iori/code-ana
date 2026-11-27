@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real frozen Pyrefly/Ruff comments through the public graph and query boundary."""
+from product_support import revision_metadata
 import unittest
 import copy
 import json
@@ -38,10 +39,8 @@ class PythonComments(PythonHarness):
         self.assertIn('\\u5b58',highlighted)
         self.assertTrue(self.canonical_comments(revision)['comments'])
 
-    def test_full_recompute_cleanup_history_and_frozen_page(self):
+    def test_full_recompute_cleanup_and_frozen_page(self):
         source,first=self.prepare()
-        before=self.canonical_comments(first)
-        archived=self.cli('snapshot','before','--kind','analysis',timeout=120)[1]['revision']
         rows,terminal=self.cli('search-comments','库存','--max-records','1')
         self.assertTrue(terminal['cursor'])
         cursor=terminal['cursor']
@@ -58,19 +57,17 @@ class PythonComments(PythonHarness):
         self.export()
         self.cli('index',timeout=120)
         self.assertFalse(self.cli('search-comments','冻结余额')[0])
-        self.assertEqual(before,self.canonical_comments(archived))
-        self.assertTrue(self.cli('search-comments','扣减库存','--revision','snapshot:before')[0])
 
     def test_display_defaults_reuse_the_same_semantic_comments(self):
         _,first=self.prepare()
         before=self.canonical_comments(first)
-        profile=json.loads((self.home/'revisions'/first/'revision.json').read_text())['profile']
+        profile=revision_metadata(self.home, first)['profile']
         shown=self.cli('search-comments','扣减库存')[0]
         config=self.project/'.code-ana/config.toml'
         config.write_text(config.read_text()+'\n# harmless whitespace change\n')
         rows,current=self.cli('index',timeout=120)
         self.assertEqual(rows[0]['mode'],'delta')
-        self.assertEqual(json.loads((self.home/'revisions'/current['revision']/'revision.json').read_text())['profile'],profile)
+        self.assertEqual(revision_metadata(self.home, current['revision'])['profile'],profile)
         self.assertEqual(before,self.canonical_comments(current['revision']))
         after=self.cli('search-comments','扣减库存')[0]
         self.assertTrue(all('source' not in row for row in shown+after))
@@ -98,11 +95,9 @@ class PythonComments(PythonHarness):
             declarations,_=self.cli('search-code','扣减库存','--in','comments','--world',world)
             self.assertEqual(len(declarations),1)
             self.assertEqual(declarations[0]['owner']['world'],world)
-        self.cli('snapshot','multiple-worlds','--kind','analysis',timeout=120)
         manifest.write_text(json.dumps(original))
         self.cli('index',timeout=120)
         self.assertEqual(len(self.cli('search-comments','扣减库存')[0]),3)
-        self.assertEqual(len(self.cli('search-comments','扣减库存','--revision','snapshot:multiple-worlds')[0]),6)
 
 if __name__=='__main__':
     unittest.main()

@@ -1,6 +1,6 @@
 //! Typed persisted report summaries and comparison; no JSON keys drive business decisions.
 use super::*;
-pub(super) const REPORT_SCHEMA_VERSION: u32 = 6;
+pub(super) const REPORT_SCHEMA_VERSION: u32 = 7;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct GlobalReport {
@@ -84,6 +84,8 @@ pub(super) struct ReportSummary {
     pub classpath_status: Option<String>,
     pub facts: u64,
     pub files: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_archive: Option<ArchiveStats>,
     pub counts: BTreeMap<String, u64>,
     pub evidence: Evidence,
     pub profile: String,
@@ -141,7 +143,7 @@ impl ReportService {
                 serde_json::to_vec(&report)?.len() <= 4 * 1024 * 1024,
                 DomainError::new(ErrorCode::ReportBudget, "")
             );
-            store.put_object("report", &report.id, &project, &report, &[])
+            store.put_object("report", &report.id, &project, &report)
         })
         .await?)
     }
@@ -185,6 +187,7 @@ impl ReportService {
                 classpath_status: None,
                 facts: 0,
                 files: global.physical_files,
+                source_archive: None,
                 counts: BTreeMap::new(),
                 evidence: result.output.evidence.clone(),
                 profile,
@@ -220,8 +223,7 @@ impl ReportService {
             serde_json::to_vec(&report)?.len() <= 4 << 20,
             "REPORT_BUDGET"
         );
-        self.store
-            .put_object("report", id, &project, &report, &[])?;
+        self.store.put_object("report", id, &project, &report)?;
         result.report = id.into();
         Ok(())
     }

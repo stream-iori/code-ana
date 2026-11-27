@@ -3,7 +3,7 @@ use crate::facade::AnalyzerFacade;
 use anyhow::{Result, ensure};
 use codeana_contracts::performance::{Metric, Timer, measure};
 use codeana_model::{
-    key,
+    ExternalOrigin, ExternalOriginKind, ExternalTargetEvidence, ExternalTargetKind, key,
     rust::{AnalysisConfig, DeclarationKind, RustRelation, RustResolution, RustVisibility},
 };
 use ra_ap_hir::{Adt, AsAssocItem, ModuleDef, PathResolution, Semantics};
@@ -38,6 +38,7 @@ pub struct Relation {
     pub source: String,
     pub target: Option<String>,
     pub external: Option<String>,
+    pub external_evidence: Option<ExternalTargetEvidence>,
     pub kind: RustRelation,
     pub file: String,
     pub world: String,
@@ -45,6 +46,42 @@ pub struct Relation {
     pub end: usize,
     pub syntax: String,
     pub resolution: RustResolution,
+}
+
+fn external_evidence(
+    db: &dyn ra_ap_hir::db::HirDatabase,
+    def: ModuleDef,
+) -> ExternalTargetEvidence {
+    let target_kind = match def {
+        ModuleDef::Module(_) => ExternalTargetKind::Module,
+        ModuleDef::Function(function) if function.as_assoc_item(db).is_some() => {
+            ExternalTargetKind::Method
+        }
+        ModuleDef::Function(_) => ExternalTargetKind::Function,
+        ModuleDef::Adt(Adt::Enum(_)) => ExternalTargetKind::Enum,
+        ModuleDef::Adt(_) | ModuleDef::TypeAlias(_) | ModuleDef::BuiltinType(_) => {
+            ExternalTargetKind::Type
+        }
+        ModuleDef::EnumVariant(_) => ExternalTargetKind::Field,
+        ModuleDef::Const(_) | ModuleDef::Static(_) => ExternalTargetKind::Variable,
+        ModuleDef::Trait(_) => ExternalTargetKind::Trait,
+        ModuleDef::Macro(_) => ExternalTargetKind::Macro,
+    };
+    let origin = match def {
+        ModuleDef::Module(module) => Some(module),
+        _ => def.module(db),
+    }
+    .map(|module| module.krate(db));
+    ExternalTargetEvidence {
+        target_kind,
+        target_origin: origin
+            .map(|krate| ExternalOrigin {
+                kind: ExternalOriginKind::Crate,
+                identity: krate.display_name(db).map(|name| name.to_string()),
+                sha256: None,
+            })
+            .unwrap_or_default(),
+    }
 }
 
 #[derive(Debug, Default)]
@@ -740,6 +777,9 @@ impl Extraction<'_> {
                         } else {
                             None
                         },
+                        external_evidence: target
+                            .is_none()
+                            .then(|| external_evidence(&analyzer.db, ModuleDef::Trait(trait_))),
                         kind: RustRelation::Implements,
                         file: config.files[*fi].path.clone(),
                         world: input.world.clone(),
@@ -943,6 +983,10 @@ impl Extraction<'_> {
                 output.relations.push(Relation {
                     source: caller,
                     target: bound,
+                    external_evidence: external
+                        .as_ref()
+                        .and(target)
+                        .map(|def| external_evidence(&analyzer.db, def)),
                     external,
                     kind,
                     file: source.path.clone(),

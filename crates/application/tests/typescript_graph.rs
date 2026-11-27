@@ -108,6 +108,7 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
         files: sources.clone(),
     };
     let revision = Revision {
+        archive: Default::default(),
         unit_ownership: Some(UnitOwnershipLedger {
             version: UNIT_OWNERSHIP_VERSION,
             units: vec![UnitOwnership {
@@ -146,6 +147,7 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     let before_count = rows.len();
     let source_store = store.clone();
     let staging = GraphStagingContext {
+        java_coordinates: Default::default(),
         source: Arc::new(move |hash, _| {
             source_store
                 .blob(hash)

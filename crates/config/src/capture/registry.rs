@@ -5,6 +5,7 @@ use super::*;
 pub(crate) struct CaptureManifest {
     by_path: BTreeMap<String, Vec<SourceUnit>>,
     len: usize,
+    pub archive: codeana_model::SourceArchive,
 }
 
 impl CaptureManifest {
@@ -47,14 +48,14 @@ impl CaptureManifest {
 
     /// Unit-local registration has checked role consistency. The workspace publishes a
     /// shared source if any independent unit publishes it.
-    pub fn merge_view(&mut self, unit: &SourceUnit) -> Result<()> {
+    pub fn merge_view(&mut self, unit: &SourceUnit, input_only: bool) -> Result<()> {
         let existing = self.by_path.get_mut(&unit.path).and_then(|units| {
             units
                 .iter_mut()
                 .find(|existing| existing.world == unit.world)
         });
         let Some(previous) = existing else {
-            return self.register(unit.clone());
+            return self.register_role(unit.clone(), input_only);
         };
         same_content(previous, unit)?;
         if !semantic(previous)
@@ -66,6 +67,9 @@ impl CaptureManifest {
             )
         {
             *previous = unit.clone();
+            if input_only {
+                self.archive.omit(unit);
+            }
             return Ok(());
         }
         let mut compared = unit.clone();
@@ -75,7 +79,17 @@ impl CaptureManifest {
             DomainError::new(ErrorCode::CaptureOwnerConflict, &unit.path)
         );
         previous.auxiliary &= unit.auxiliary;
+        if !input_only {
+            self.archive.include(&unit.path, &unit.world);
+        }
         Ok(())
+    }
+
+    pub fn register_role(&mut self, unit: SourceUnit, input_only: bool) -> Result<()> {
+        if input_only {
+            self.archive.omit(&unit);
+        }
+        self.register(unit)
     }
 
     pub fn register(&mut self, unit: SourceUnit) -> Result<()> {
@@ -152,11 +166,11 @@ mod tests {
         control.scope = "CONTROL".into();
         let mut manifest = CaptureManifest::default();
         manifest.register(resource)?;
-        manifest.merge_view(&control)?;
+        manifest.merge_view(&control, false)?;
         assert_eq!(manifest.get(&control.path, "files"), Some(&control));
         let mut incompatible = control;
         incompatible.scope = "PREPARATION".into();
-        assert!(manifest.merge_view(&incompatible).is_err());
+        assert!(manifest.merge_view(&incompatible, false).is_err());
         Ok(())
     }
 
@@ -167,12 +181,12 @@ mod tests {
         local.register(source("shared", true))?;
         assert!(local.register(source("shared", false)).is_err());
         let mut global = CaptureManifest::default();
-        global.merge_view(local.files().next().unwrap())?;
-        global.merge_view(&source("shared", false))?;
-        global.merge_view(&source("shared", true))?;
+        global.merge_view(local.files().next().unwrap(), false)?;
+        global.merge_view(&source("shared", false), false)?;
+        global.merge_view(&source("shared", true), false)?;
         let mut conflict = source("shared", false);
         conflict.module = "different".into();
-        assert!(global.merge_view(&conflict).is_err());
+        assert!(global.merge_view(&conflict, false).is_err());
         assert_eq!(global.finish().files, [source("shared", false)]);
         Ok(())
     }

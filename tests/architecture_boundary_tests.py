@@ -45,7 +45,7 @@ class Boundaries(unittest.TestCase):
     def test_engine_cannot_reacquire_runtime_state_or_be_reexported_by_deref(self):
         self.assertTrue(architecture.rust_violations('lib.rs','pub struct Engine { jobs: Mutex<BTreeMap<TaskId, Job>> }'))
         self.assertFalse(architecture.rust_violations('lib.rs','pub struct Engine { tasks: Arc<TaskService>, execution: TaskExecution, generation: String }'))
-        self.assertTrue(architecture.rust_violations('history.rs','impl Deref for HistoryService { type Target = Engine; }'))
+        self.assertTrue(architecture.rust_violations('paging.rs','impl Deref for PagingService { type Target = Engine; }'))
         self.assertTrue(architecture.rust_violations('reports.rs','impl Engine { fn report(&self) {} }'))
 
     def test_index_and_service_cannot_reach_other_tasks_or_the_raw_store(self):

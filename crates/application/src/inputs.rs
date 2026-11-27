@@ -3,7 +3,7 @@ mod automatic;
 mod typescript;
 use crate::input_process::run;
 use anyhow::{Context, Result, bail, ensure};
-pub(super) use automatic::{cancellation, capture_history, capture_static, preparation_error};
+pub(super) use automatic::{cancellation, capture_static, preparation_error};
 use codeana_config::{Module, ProjectConfig, inputs::*};
 use codeana_model::{SourceLanguage, hash, hash_file, python, rust};
 use std::{

@@ -21,6 +21,7 @@ import threading
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 import sys
 sys.path.insert(0, str(ROOT / 'scripts'))
+from active_graph import active_graph
 from cli_response import decode_response
 from diagnostic_log import daemon_records
 
@@ -191,7 +192,7 @@ def measure(project, evidence, build_messages=None, cargo_configs=(), *, profile
             receipt['rust_worker_memory'] = json.JSONDecoder().raw_decode(message[message.index('{'):])[0]
         if terminal and terminal.get('revision'):
             revision=terminal['revision']
-            database=home/'revisions'/revision/'facts.db'
+            database=active_graph(home, revision)
             receipt['facts_db_bytes']=database.stat().st_size
             receipt['catalog_db_bytes']=(home/'catalog.db').stat().st_size
             blobs=[p for p in (home/'blobs').iterdir() if p.is_file()]

@@ -19,22 +19,6 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
                 "expected_revision",
             ],
             Operation::Doctor => vec!["source_version", "toolchain", "suggestions"],
-            Operation::Snapshot => vec![
-                "selector",
-                "entity_kind",
-                "target",
-                "full",
-                "scope",
-                "module",
-                "world",
-                "source_version",
-                "toolchain",
-                "suggestions",
-                "expected_revision",
-            ],
-            Operation::SnapshotList => vec![],
-            Operation::SnapshotRemove => vec!["selector"],
-            Operation::Diff => vec!["base", "target", "section", "depth"],
             Operation::Report => vec!["selector", "base"],
             Operation::Gc | Operation::Recover => vec!["execute"],
             _ => return None,
@@ -51,9 +35,7 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
         "detail",
         "export",
     ]);
-    if codeana_query::input_contract::input_fields(operation).is_some()
-        || operation == Operation::Diff
-    {
+    if codeana_query::input_contract::input_fields(operation).is_some() {
         fields.push("cursor");
     }
     Some(fields)
@@ -115,20 +97,6 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         request.max_output_bytes == 0 || request.max_output_bytes >= 2048,
         DomainError::new(ErrorCode::OutputBudgetTooSmall, "minimum 2048")
     );
-    if request.operation == Operation::Diff && request.name != "impact" {
-        ensure!(
-            request.depth <= 1
-                && !request
-                    .delivery
-                    .supplied
-                    .iter()
-                    .any(|field| field == "depth"),
-            DomainError::new(
-                ErrorCode::InvalidArgument,
-                "diff --depth requires --section impact"
-            )
-        );
-    }
     if request.operation == Operation::Pipeline && !request.target.is_empty() {
         ensure!(
             request
@@ -138,19 +106,6 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
             DomainError::new(
                 ErrorCode::InvalidArgument,
                 "pipeline --target requires a trace stage"
-            )
-        );
-    }
-    if request.operation == Operation::Snapshot && request.name != "analysis" {
-        ensure!(
-            !request.full
-                && request.source_version.is_none()
-                && request.toolchain.is_none()
-                && request.suggestions.is_none()
-                && request.expected_revision.is_empty(),
-            DomainError::new(
-                ErrorCode::InvalidArgument,
-                "analysis index options require snapshot --kind analysis"
             )
         );
     }

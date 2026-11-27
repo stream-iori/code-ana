@@ -70,6 +70,7 @@ public final class JavaModelExtractor {
         if (!context.analysisFailure().isEmpty())
             throw new IllegalStateException("JAVAC_ANALYZE_FAILED: " + context.analysisFailure());
         try (var model = new JavaModel(context, framework.analysisContext())) {
+            var externalTargets = new JavaExternalTargets(context, binaries, model.analysisContext());
             Map<SourceIdentity, CorePasses> corePasses = new HashMap<>();
             var fields = new JavaFieldFacts(model, project, framework.config(), binaries);
             var types = new JavaTypeFacts(model, project, framework.config());
@@ -208,6 +209,7 @@ public final class JavaModelExtractor {
                                                                 + ((Number) increment)
                                                                         .longValue()));
                 attachDeclarationCoordinates(facts);
+                externalTargets.attach(facts.edges);
                 var extracted =
                         new UnitFacts(path, JavaContract.fingerprint(unit,model.analysisContext()), facts, diagnostics, JavaCommentEvidence.freeze(model, path, facts));
                 if (timings != null) timings.stop("java_model_extract", started);

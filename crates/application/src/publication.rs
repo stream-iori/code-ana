@@ -52,7 +52,7 @@ impl PublicationCoordinator {
         publication: IndexPublication,
         cancel: CancellationToken,
         fence: Arc<PublicationFence>,
-    ) -> Result<Revision> {
+    ) -> Result<IndexPublicationOutcome> {
         let trace = diagnostics::current();
         tokio::task::spawn_blocking(move || {
             trace.sync(|| {

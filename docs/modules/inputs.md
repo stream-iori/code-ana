@@ -155,7 +155,7 @@ Java plain 使用已有显式模块根，不运行 Maven，仍需正确的 Java 
 
 普通索引允许可用入口与明确降级入口一起发布，整体 partial；strict 拒绝 partial、保留旧 head。全部语义不可用时文件/文本仍可发布。入口不可用有持久 coverage；无法解析选择器时返回 SEMANTIC_INPUTS_UNAVAILABLE，不能冒充确定的 SYMBOL_NOT_FOUND。
 
-新模式保守全量或完全相同输入复用；模式切换清除旧语义事实。全部输出通过 VerifiedEnd/候选校验后一次 CAS。恢复依赖后重新 index --prepare，不静默借旧图。
+新模式保守全量或完全相同输入复用；模式切换清除旧语义事实。全部输出通过 VerifiedEnd/候选校验后一次图库提交。恢复依赖后重新 index --prepare，不静默借旧图。
 
 ## 报告与兼容
 
@@ -268,7 +268,7 @@ Java manifest 在解析时绑定捕获字节的 SHA-256，登记阶段沿用同�
 
 普通/prepared 已共用冻结单元视图和公共执行器，分别选择 Full/Delta/Reuse 并一次发布。TS pnpm/references 冻结闭包已有组件验证；来源映射的 TS 产品证明随产品执行接入验证。
 
-普通后端上下文只保留自己的 UnitInput、语言配置和模块，并引用同一 TaskConfig；配置解析期间的原生发现也按后端登记观察，prepared 的现有实例作用域保持。Java 的流式/归档结果先按单元 manifest 核实，私有候选使用完整 revision manifest，FILES 仍保留全项目资源。
+普通后端上下文只保留自己的 UnitInput、语言配置和模块，并引用同一 TaskConfig；配置解析期间的原生发现也按后端登记观察，prepared 的现有实例作用域保持。Java 的流式/归档结果先按单元 manifest 核实，私有候选使用完整 revision manifest。
 
 Java 单元还保留项目根模块的 XML 资源输入规则：启用 Spring XML/SOFA 时，把公共扫描选中的项目 XML 纳入该视图，跳过 pom.xml；原生资源根已有 owner 时保持该 owner，Lombok 控制仍独立捕获。不会因此把 Cargo.toml 等无关控制或其他语言源码交给 Java。根资源目录观察随单元保留，XML 内容变更继续参与增量与资源限制检查。
 

@@ -38,11 +38,12 @@ type SemanticCall struct {
 	Ordinal                                                   uint64
 }
 type SemanticFacts struct {
-	Declarations []SemanticDeclaration
-	Calls        []SemanticCall
-	References   []SemanticReference
-	Comments     []SemanticComment
-	Diagnostics  []SemanticDiagnostic
+	Declarations     []SemanticDeclaration
+	Calls            []SemanticCall
+	References       []SemanticReference
+	Comments         []SemanticComment
+	Diagnostics      []SemanticDiagnostic
+	externalEvidence map[string]*pb.ExternalSymbolFact
 }
 
 type semanticFile struct {
@@ -348,20 +349,73 @@ func (b *semanticBuilder) external(node *ast.Node) string {
 		name = node.Name().Text()
 	}
 	logical := ""
+	evidence := &pb.ExternalSymbolFact{Kind: externalKind(node)}
 	if strings.HasPrefix(file.FileName(), bundled.LibPath()+"/") {
 		logical = "typescript-lib/" + path.Base(file.FileName()) + "@" + RuntimeIdentity().StandardLibraryDigest
+		evidence.OriginKind = "standard_library"
+		evidence.OriginIdentity = path.Base(file.FileName())
+		evidence.Sha256 = RuntimeIdentity().StandardLibraryDigest
 	} else if identity := b.program.files[b.program.frozen.resolve(file.FileName())]; identity != nil {
 		logical = strings.TrimPrefix(identity.Path, b.program.context.Root+"/")
+		evidence.OriginKind = "js_declaration"
+		evidence.Sha256 = identity.Sha256
 		if logical == identity.Path {
 			logical = "dependency/" + identity.Sha256
 		} else {
+			evidence.OriginIdentity = logical
 			logical += "@" + identity.Sha256
+		}
+		if pkg := externalPackage(identity.Path); pkg != "" {
+			evidence.OriginKind = "js_package"
+			evidence.OriginIdentity = pkg
 		}
 	}
 	if logical == "" {
 		return ""
 	}
-	return logical + "#" + name + ":" + strconv.Itoa(scanner.SkipTrivia(file.Text(), node.Pos()))
+	evidence.Id = logical + "#" + name + ":" + strconv.Itoa(scanner.SkipTrivia(file.Text(), node.Pos()))
+	if b.facts.externalEvidence == nil {
+		b.facts.externalEvidence = make(map[string]*pb.ExternalSymbolFact)
+	}
+	b.facts.externalEvidence[evidence.Id] = evidence
+	return evidence.Id
+}
+
+func externalKind(node *ast.Node) string {
+	switch kind := declarationKind(node); kind {
+	case "class", "interface", "function", "method", "constructor", "property", "variable", "enum":
+		return kind
+	case "get_accessor", "set_accessor", "index_signature":
+		return "property"
+	case "type_alias", "type_parameter":
+		return "type"
+	case "call_signature", "function_type":
+		return "function"
+	case "construct_signature":
+		return "constructor"
+	case "namespace":
+		return "module"
+	case "enum_member":
+		return "field"
+	default:
+		return "unknown"
+	}
+}
+
+func externalPackage(file string) string {
+	parts := strings.Split(file, "/")
+	for i := len(parts) - 3; i >= 0; i-- {
+		if parts[i] != "node_modules" || parts[i+1] == "" {
+			continue
+		}
+		name := parts[i+1]
+		if strings.HasPrefix(name, "@") && i+2 < len(parts)-1 {
+			return name + "/" + parts[i+2]
+		} else if !strings.HasPrefix(name, "@") {
+			return name
+		}
+	}
+	return ""
 }
 func (b *semanticBuilder) call(c *checker.Checker, file *semanticFile, node *ast.Node, errors []*ast.Diagnostic, ordinal uint64) (SemanticCall, error) {
 	start, end := scanner.SkipTrivia(file.source.Text(), node.Pos()), node.End()

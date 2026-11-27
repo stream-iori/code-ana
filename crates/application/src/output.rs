@@ -9,25 +9,6 @@ pub(crate) fn prepare(request: &Request, result: &mut TaskResult) {
         operation: request.operation,
         max_output_bytes: request.max_output_bytes,
         stale: result.output.delivery.context.stale,
-        historical: !request.revision.is_empty() || request.operation == Operation::Diff,
-        comparison: result
-            .output
-            .delivery
-            .context
-            .comparison
-            .take()
-            .or_else(|| {
-                (request.operation == Operation::Diff).then(|| ComparisonContext {
-                    section: if request.name.is_empty() {
-                        "files".into()
-                    } else {
-                        request.name.clone()
-                    },
-                    base: request.base.clone(),
-                    target: request.target.clone(),
-                    ..Default::default()
-                })
-            }),
     };
     result.output.delivery.projection_version = PUBLIC_PROJECTION_VERSION;
     result.output.delivery.returned = result.output.records.len();
@@ -146,7 +127,7 @@ mod tests {
     #[test]
     fn nonquery_record_budget_limits_delivery_and_keeps_the_full_persisted_result() {
         let request = Request {
-            operation: Operation::SnapshotList,
+            operation: Operation::Gc,
             max_records: 1,
             ..Default::default()
         };

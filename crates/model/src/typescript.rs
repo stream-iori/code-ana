@@ -12,9 +12,9 @@ pub use frozen::{AnalysisConfig, FROZEN_INPUT_SCHEMA, FrozenFile, FrozenInputs};
 
 pub const INPUT_SCHEMA: u32 = 1;
 /// Minimum bridge semantics, independently of the stable C calling convention.
-pub const ADAPTER_REVISION: u32 = 7;
+pub const ADAPTER_REVISION: u32 = 8;
 pub const ABI_VERSION: u32 = 1;
-pub const ANALYSIS_VERSION: u32 = 5;
+pub const ANALYSIS_VERSION: u32 = 6;
 pub const PRODUCER: &str = "typescript-core";
 
 /// Semantic SDK identity is independent of its installation directory. In

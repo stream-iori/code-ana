@@ -507,13 +507,28 @@ fn allowed(r: &dyn GraphAccess, req: &Request, f: &Fact) -> bool {
 fn values(facts: impl IntoIterator<Item = Fact>) -> Vec<Record> {
     facts.into_iter().map(Record::from).collect()
 }
+#[derive(Default)]
+struct CallLinks {
+    sites: Vec<String>,
+    external: BTreeSet<ExternalTargetEvidence>,
+}
+
+impl CallLinks {
+    fn add(&mut self, site: &Fact, target: &Fact) {
+        self.sites.push(site.id.to_string());
+        if target.target.starts_with("external:") {
+            self.external.insert(target.external_target_evidence());
+        }
+    }
+}
+
 fn call_edges_many(
     r: &dyn GraphAccess,
     ids: &[String],
     incoming: bool,
     evidence: &mut Evidence,
-) -> Result<BTreeMap<(String, String), Vec<String>>> {
-    let mut edges = BTreeMap::<(String, String), Vec<String>>::new();
+) -> Result<BTreeMap<(String, String), CallLinks>> {
+    let mut edges = BTreeMap::<(String, String), CallLinks>::new();
     if incoming {
         let targets = select(
             r,
@@ -549,7 +564,7 @@ fn call_edges_many(
                     edges
                         .entry((s.parent.clone(), t.target.clone()))
                         .or_default()
-                        .push(s.id.to_string());
+                        .add(s, t);
                 } else {
                     evidence.semantic = false;
                     evidence
@@ -595,7 +610,7 @@ fn call_edges_many(
                     edges
                         .entry((s.parent.clone(), t.target.clone()))
                         .or_default()
-                        .push(s.id.to_string());
+                        .add(s, &t);
                 }
             }
             for site in chunk {
@@ -847,67 +862,6 @@ where
 }
 
 /// FILES snapshots expose captured bytes without implementing a semantic graph port.
-pub fn run_files<'a, R>(
-    reader: &dyn SourceContext,
-    request: &'a R,
-    source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
-) -> Result<Output>
-where
-    Request: From<&'a R>,
-{
-    run_files_inner(reader, &Request::from(request), source::Input::Raw(source))
-}
-pub fn run_files_verified<'a, R>(
-    reader: &dyn SourceContext,
-    request: &'a R,
-    source: SourceReader<'_>,
-) -> Result<Output>
-where
-    Request: From<&'a R>,
-{
-    run_files_inner(
-        reader,
-        &Request::from(request),
-        source::Input::Verified(source),
-    )
-}
-fn run_files_inner(
-    reader: &dyn SourceContext,
-    request: &Request,
-    source: source::Input<'_>,
-) -> Result<Output> {
-    preflight_query(request)?;
-    ensure!(
-        request.operation == Operation::Source,
-        DomainError::new(ErrorCode::AnalysisSnapshotRequired, "")
-    );
-    let file = reader
-        .manifest()
-        .files
-        .iter()
-        .find(|s| s.path == request.selector)
-        .ok_or_else(|| DomainError::new(ErrorCode::SourceUnavailable, request.selector.clone()))?;
-    let records = source::snippets(
-        reader,
-        request,
-        vec![(file.clone(), source::Range::Whole)],
-        &mut source::SourceSession::new(source),
-    )?;
-    Ok(Output {
-        delivery: Default::default(),
-        revision: reader.revision().id.to_string(),
-        producer: reader.revision().producer.clone(),
-        records,
-        evidence: {
-            let mut e = selection_evidence(reader, request);
-            if let Some(b) = reader.resource_budget() {
-                b.apply(&mut e);
-            }
-            e
-        },
-        cursor: String::new(),
-    })
-}
 #[cfg(test)]
 mod tests {
     #[test]
@@ -1652,6 +1606,7 @@ mod tests {
         };
         MemoryReader {
             revision: Revision {
+                archive: Default::default(),
                 unit_ownership: None,
                 id: "r".into(),
                 target: "t".into(),
@@ -2084,31 +2039,6 @@ mod tests {
         );
     }
 
-    #[test]
-    fn source_rejects_oversized_read_before_calling_source_port() {
-        let inner = navigation_fixture();
-        let budget = ResourceBudget::new(ResourceLimits {
-            max_work: 100,
-            max_payload_bytes: 1,
-        });
-        let reader = BudgetedSource {
-            inner: &inner,
-            budget: &budget,
-        };
-        let source = inner.manifest().files.first().unwrap();
-        let request = Request {
-            operation: Operation::Source,
-            selector: source.path.clone(),
-            ..Default::default()
-        };
-        let out = run_files(&reader, &request, &|_| {
-            panic!("oversized source must not be read")
-        })
-        .unwrap();
-        assert!(out.records.is_empty());
-        assert!(out.evidence.resource_usage.is_some());
-    }
-
     struct MemoryReader {
         revision: Revision,
         facts: Vec<Fact>,
@@ -2198,6 +2128,7 @@ mod tests {
         })).unwrap()).collect();
         let reader = MemoryReader {
             revision: Revision {
+                archive: Default::default(),
                 unit_ownership: None,
                 id: "r".into(),
                 target: "t".into(),
@@ -2257,6 +2188,7 @@ mod tests {
         })).unwrap();
         let reader = MemoryReader {
             revision: Revision {
+                archive: Default::default(),
                 unit_ownership: None,
                 id: "rev".into(),
                 target: "t".into(),
@@ -2369,6 +2301,7 @@ mod tests {
         };
         let reader = MemoryReader {
             revision: Revision {
+                archive: Default::default(),
                 unit_ownership: None,
                 id: "rev".into(),
                 target: "t".into(),
@@ -2420,6 +2353,7 @@ mod tests {
         };
         let mut reader = MemoryReader {
             revision: Revision {
+                archive: Default::default(),
                 unit_ownership: None,
                 id: "rev".into(),
                 target: "t".into(),
@@ -2536,6 +2470,7 @@ mod tests {
             fact
         };
         let revision = Revision {
+            archive: Default::default(),
             unit_ownership: None,
             id: "rev".into(),
             target: "t".into(),

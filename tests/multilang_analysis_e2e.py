@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real per-unit execution and one publication; no target compilation or mocks."""
+from product_support import active_revisions, revision_metadata
 import contextlib
 import argparse
 import itertools
@@ -63,7 +64,6 @@ class MultilangAnalysis(PreparedHarness):
         self.write_config()
         first = self.cli('index', '--prepare', timeout=180)[1]['revision']
         historical = self.canonical(first)
-        self.cli('snapshot', 'five-modes-before', '--kind', 'analysis')
 
         source = self.project/'app-a/main_a.py'
         source.write_text(source.read_text()+'\n# changed Python input\n')
@@ -76,13 +76,12 @@ class MultilangAnalysis(PreparedHarness):
         (unavailable/'missing.py').write_text('"""准备库存文档"""\nvalue = 1\n')
         self.config += '\n[[inputs.entries]]\nid="unavailable"\nlanguage="python"\nroot="unavailable"\n'
         self.write_config()
-        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
-            before = {row[0] for row in db.execute('SELECT id FROM revisions')}
+        before = set(active_revisions(self.home))
         result = self.cli('index', '--prepare', timeout=180)[1]
         mixed = result['revision']
         self.assertFalse(result['evidence']['semantic'])
+        after = set(active_revisions(self.home))
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
-            after = {row[0] for row in db.execute('SELECT id FROM revisions')}
             events = [row[0] for row in db.execute('SELECT body FROM events WHERE task=? ORDER BY seq',
                                                   (result['report'],))]
         self.assertEqual(after-before, {mixed}, 'all units publish exactly one revision')
@@ -129,7 +128,7 @@ class OrdinaryMatrix(PythonHarness):
         historical = canonical_graph(self, first)
         with self.db(first) as db:
             self.assertEqual({r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}, set(backends))
-        ownership = json.loads((self.home/'revisions'/first/'revision.json').read_text())['unit_ownership']
+        ownership = revision_metadata(self.home, first)['unit_ownership']
         self.assertEqual({u['unit'] for u in ownership['units']}, set(backends))
         reused = self.cli('index', timeout=180)[1]
         self.assertEqual(reused['revision'], first)
@@ -199,13 +198,11 @@ class OrdinaryMatrix(PythonHarness):
         os.replace(output,self.project/'.code-ana/typescript-inputs.json')
 
     def publish_once(self, *args, **kwargs):
-        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
-            before = {row[0] for row in db.execute('SELECT id FROM revisions')}
+        before = set(active_revisions(self.home))
         response = self.cli(*args, **kwargs)
         result = response[1]
         self.assertEqual(result['publication'], 'published')
-        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
-            after = {row[0] for row in db.execute('SELECT id FROM revisions')}
+        after = set(active_revisions(self.home))
         self.assertEqual(after-before, {result['revision']}, 'one task must publish exactly one candidate')
         return response
 
@@ -250,10 +247,10 @@ class PreparedTypeScriptMatrix(PreparedHarness):
 
         def publish(*flags):
             with self.db_catalog() as db:
-                before = {r[0] for r in db.execute('SELECT id FROM revisions')}
+                before = set(active_revisions(self.home))
             response = self.cli('index',*flags,timeout=180)
             with self.db_catalog() as db:
-                self.assertEqual({r[0] for r in db.execute('SELECT id FROM revisions')}-before,{response[1]['revision']})
+                self.assertEqual(set(active_revisions(self.home))-before,{response[1]['revision']})
             return response[1]
         # Start the isolated daemon and catalog before counting publications.
         self.cli('hello')

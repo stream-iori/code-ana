@@ -153,5 +153,5 @@ O24 维护计划/结果按真实引用保护处置历史与派生资产
 - [QueryRequest/IndexCommand/TaskCommand](../crates/model/src/commands.rs)、[答案记录](../crates/model/src/records.rs)、[读取上下文](../crates/model/src/reader.rs)
 - [任务阶段与窄端口](../crates/application/src/ports.rs)、[任务登记/去重/事件](../crates/storage/src/tasks.rs)、[任务执行](../crates/application/src/task_runner.rs)
 - [worker 失败与期限](../crates/worker-runtime/src/analysis.rs)、[发布屏障](../crates/model/src/publication.rs)、[发布与质量门禁](../crates/application/src/indexing.rs)
-- [快照/比较/分页](../crates/application/src/history.rs)、[对象保存与同名替换](../crates/storage/src/objects.rs)、[资产维护](../crates/storage/src/maintenance.rs)
+- [冻结页](../crates/application/src/paging.rs)、[对象保存与同名替换](../crates/storage/src/objects.rs)、[资产维护](../crates/storage/src/maintenance.rs)
 - [就绪检查](../crates/application/src/doctor.rs)、[报告与可比性](../crates/application/src/reports.rs)

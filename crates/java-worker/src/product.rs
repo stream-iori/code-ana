@@ -11,10 +11,49 @@ use codeana_worker_runtime::{
 };
 
 use std::{
+    collections::BTreeSet,
     os::fd::FromRawFd,
     path::{Path, PathBuf},
 };
 use tokio::net::UnixStream;
+
+fn retain_graph_replacements(
+    config: &w::JavaConfig,
+    manifest: &Manifest,
+    header: &mut AnalysisHeader,
+) {
+    if header.mode != AnalysisMode::Delta {
+        return;
+    }
+    let resource_keys = config
+        .contexts
+        .iter()
+        .flat_map(|context| {
+            context.resources.iter().chain(
+                context
+                    .resource_indices
+                    .iter()
+                    .map(|&slot| &config.input_table[slot as usize]),
+            )
+        })
+        .filter_map(|row| row.unit.as_ref())
+        .map(|source| (source.path.as_str(), source.world.as_str()))
+        .collect::<BTreeSet<_>>();
+    let controls = manifest
+        .files
+        .iter()
+        .filter(|source| publication_language(source).is_none())
+        .map(|source| (source.path.as_str(), source.world.as_str()))
+        .filter(|key| resource_keys.contains(key))
+        .collect::<BTreeSet<_>>();
+    // The Javac engine visits captured resources along with Lombok controls.
+    // Only graph-owned sources can be replaced by the shared delta publisher.
+    header.replacements.retain(|owner| {
+        !(owner.kind == "source"
+            && owner.producer == header.producer
+            && controls.contains(&(owner.id.as_str(), owner.world.as_str())))
+    });
+}
 
 pub async fn serve(library: &Path, fd: i32, backend: Backend) -> Result<()> {
     ensure!(
@@ -424,9 +463,10 @@ impl WorkerSession<'_> {
                     let body = match event.event {
                         codeana_graph_io::stream::GraphStreamEvent::Begin { mode, replacements } => {
                             ensure!(!begun, DomainError::new(ErrorCode::DuplicateResultBegin, "")); begun = true;
-                            let r = AnalysisHeader { mode:mode.parse()?, baseline: a.baseline.clone(), manifest: manifest.id(),
+                            let mut r = AnalysisHeader { mode:mode.parse()?, baseline: a.baseline.clone(), manifest: manifest.id(),
                                 profile: a.profile.clone(), producer: "javac-v3".into(), replacements };
                             r.validate(&manifest).map_err(anyhow::Error::msg)?;
+                            retain_graph_replacements(c, &manifest, &mut r);
                             Body::Begin(w::Begin { mode:r.mode.to_string(), baseline:r.baseline, manifest:r.manifest,
                                 profile:r.profile, producer:r.producer,
                                 replacements:r.replacements.iter().map(map).collect::<Result<_>>()? })
@@ -547,6 +587,80 @@ impl WorkerSession<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delta_replacements_keep_graph_sources_and_filter_only_declared_controls() -> Result<()> {
+        let source = |path: &str, scope: &str| SourceUnit {
+            path: path.into(),
+            hash: hash(path),
+            size: 8,
+            module: "app".into(),
+            world: "world".into(),
+            scope: scope.into(),
+            language: String::new(),
+            auxiliary: false,
+        };
+        let manifest = Manifest {
+            files: vec![
+                source("lombok.config", "JAVA_CONFIG"),
+                source("control.properties", "RESOURCE"),
+                source("beans.xml", "RESOURCE"),
+                source("unregistered.json", "RESOURCE"),
+            ],
+        };
+        let wire = |slot: usize| -> Result<w::JavaSource> {
+            Ok(w::JavaSource {
+                unit: Some(map(&manifest.files[slot])?),
+                input: format!("/fixture/{}", manifest.files[slot].path),
+                ..Default::default()
+            })
+        };
+        let inline = w::JavaConfig {
+            target_java: 8,
+            dependency_mode: w::JavaDependencyMode::Resolved.into(),
+            contexts: vec![w::JavaContext {
+                resources: vec![wire(0)?, wire(1)?, wire(2)?],
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        let mut compact = inline.clone();
+        codeana_contracts::java::compact(&mut compact)?;
+        let mut header = AnalysisHeader {
+            mode: AnalysisMode::Delta,
+            baseline: "baseline".into(),
+            manifest: manifest.id(),
+            profile: "profile".into(),
+            producer: "javac-v3".into(),
+            replacements: manifest
+                .files
+                .iter()
+                .map(|source| Owner {
+                    world: source.world.clone().into(),
+                    producer: "javac-v3".into(),
+                    kind: "source".into(),
+                    id: source.path.clone(),
+                })
+                .collect(),
+        };
+        let mut other_world = header.replacements[0].clone();
+        other_world.world = "other".into();
+        header.replacements.push(other_world.clone());
+        for config in [inline, compact] {
+            let mut result = header.clone();
+            retain_graph_replacements(&config, &manifest, &mut result);
+            assert_eq!(
+                result
+                    .replacements
+                    .iter()
+                    .map(|owner| owner.id.as_str())
+                    .collect::<Vec<_>>(),
+                ["beans.xml", "unregistered.json", "lombok.config"]
+            );
+            assert_eq!(result.replacements.last(), Some(&other_world));
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn java25_discovery_rejects_a_different_bridge_from_the_verified_bundle() -> Result<()> {

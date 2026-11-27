@@ -1,16 +1,14 @@
 //! Stable maintenance and index results, independent of SQLite.
-use crate::{Evidence, Fact};
+use crate::{Evidence, Fact, Revision};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GcResult {
     pub execute: bool,
     pub protected: BTreeSet<String>,
-    pub revisions: Vec<String>,
     pub blobs: Vec<String>,
     pub expired_objects: BTreeSet<(String, String)>,
     pub retained_graph_bytes: u64,
-    pub snapshot_graph_bytes: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryResult {
@@ -35,6 +33,31 @@ pub struct IndexSummary {
     pub analysis_mode: Option<String>,
     pub classpath_status: Option<String>,
 }
+#[derive(Debug, PartialEq, Eq)]
+pub struct IndexCommit {
+    pub revision: String,
+    pub manifest: String,
+    pub producer: String,
+}
+
+impl From<&Revision> for IndexCommit {
+    fn from(revision: &Revision) -> Self {
+        Self {
+            revision: revision.id.clone(),
+            manifest: revision.manifest.id(),
+            producer: revision.producer.clone(),
+        }
+    }
+}
+
+pub enum IndexPublicationOutcome {
+    Committed {
+        revision: Box<Revision>,
+        summary: Box<IndexSummary>,
+    },
+    Rejected(Box<IndexSummary>),
+}
+
 #[derive(Debug, Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct CandidateStatistics {
     pub analyzed_indexes: u64,

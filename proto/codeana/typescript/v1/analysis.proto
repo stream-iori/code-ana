@@ -170,6 +170,13 @@ message DeclarationFact {
   bool parameter_property = 18;
   uint32 depth = 19;
 }
+message ExternalSymbolFact {
+  string id = 1;
+  string kind = 2;
+  string origin_kind = 3;
+  string origin_identity = 4;
+  string sha256 = 5;
+}
 message ReferenceFact {
   string file = 1;
   string id = 2;
@@ -181,6 +188,7 @@ message ReferenceFact {
   repeated string targets = 8;
   repeated string external = 9;
   string name = 10;
+  repeated ExternalSymbolFact external_evidence = 11;
 }
 message CallFact {
   string file = 1;
@@ -194,6 +202,7 @@ message CallFact {
   string reason = 9;
   string external = 10;
   uint64 ordinal = 11;
+  ExternalSymbolFact external_evidence = 12;
 }
 message CommentSegment {
   uint64 body_start = 1;

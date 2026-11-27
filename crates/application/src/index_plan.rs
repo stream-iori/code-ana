@@ -193,7 +193,6 @@ mod tests {
     fn capture() -> Capture {
         Capture {
             automatically_prepared: false,
-            source_tree: None,
             index_source: Default::default(),
             scope: codeana_config::CaptureScope::Task,
             root: PathBuf::new(),
@@ -201,6 +200,7 @@ mod tests {
             checkout: String::new(),
             target: String::new(),
             manifest: Manifest::default(),
+            archive: Default::default(),
             blobs: BTreeMap::new(),
             observations: Default::default(),
             unit_views: Default::default(),

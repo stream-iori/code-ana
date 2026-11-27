@@ -470,7 +470,13 @@ pub(super) fn capture(
                     }),
                 auxiliary: !selected && file.role != FileRole::Control,
             };
-            manifest.register(owner)?;
+            let dependency = file.role == FileRole::Auxiliary
+                && (!path.starts_with(project)
+                    || path
+                        .components()
+                        .any(|part| part.as_os_str() == "node_modules")
+                    || dependencies.iter().any(|root| path.starts_with(root)));
+            manifest.register_role(owner, dependency)?;
         }
     }
     Ok(())

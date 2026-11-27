@@ -222,7 +222,7 @@ task: <实际任务ID>
 | 旧基线：错误码可能重复拼接 | code 一次、原因一次；保留明确的错误身份 |
 | 旧 text-v1、冻结页和任务结果已有解析消费者 | 实现时明确新格式/重放/测试导出契约，不能靠更名旧输出冒充通过 |
 
-证据：[SQL 投影](../crates/storage/src/graph_query.rs)、[Record](../crates/model/src/records.rs)、[当前 renderer](../crates/application/src/output.rs)、[CLI watch](../crates/cli/src/main.rs)、[分页](../crates/application/src/history.rs)、[源码](../crates/query/src/source.rs)。前轮原始产物路径为 target/cli-output-audit-20261108/，可能清理，不能作为唯一依据。
+证据：[SQL 投影](../crates/storage/src/graph_query.rs)、[Record](../crates/model/src/records.rs)、[当前 renderer](../crates/application/src/output.rs)、[CLI watch](../crates/cli/src/main.rs)、[分页](../crates/application/src/paging.rs)、[源码](../crates/query/src/source.rs)。前轮原始产物路径为 target/cli-output-audit-20261108/，可能清理，不能作为唯一依据。
 
 产品场景六格、支撑能力及命令映射：[场景文档](cli-application-scenarios.md)；已确认产品需求与六格目录，逐变体的 text/help 与实际 agent 效果仍待验收。实现顺序见 [实施计划](../todo/cli-implementation-plan.md)。本轮只更新文档，没有重跑 Native/性能或实现新 text。
 

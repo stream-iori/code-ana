@@ -88,7 +88,6 @@ pub struct IndexResources {
 pub struct QueryResources {
     pub max_work: Option<u64>,
     pub max_payload_bytes: Option<u64>,
-    pub diff_spill_bytes: Option<u64>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -263,8 +262,21 @@ pub struct UserConfig {
     pub schema_version: u32,
     pub kind: String,
     pub daemon: DaemonPolicy,
+    pub storage: UserStorage,
     pub limits: Limits,
     pub toolchains: BTreeMap<String, Toolchain>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct UserStorage {
+    pub blob_compression: BlobCompression,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BlobCompression {
+    #[default]
+    Auto,
+    Off,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]

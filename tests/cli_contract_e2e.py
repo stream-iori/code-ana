@@ -16,8 +16,7 @@ COMMANDS = ['hello', 'daemon status', 'daemon drain', 'daemon stop', 'daemon res
             'index', 'doctor', 'resolve', 'search-code', 'search-comments', 'structure',
             'calls', 'call-sites', 'references', 'source', 'annotations', 'type-relations',
             'callable-relations', 'runtime-implementations', 'dispatch', 'trace', 'overview',
-            'search-text', 'pipeline', 'query-batch', 'snapshot', 'snapshot-list', 'snapshot-remove',
-            'diff', 'report', 'gc', 'recover']
+            'search-text', 'pipeline', 'query-batch', 'report', 'gc', 'recover']
 
 
 class CliContract(MockProductHarness):
@@ -32,7 +31,7 @@ class CliContract(MockProductHarness):
             'calls': (b'Query:', b'Scope and version:', b'Delivery:', b'Execution:',
                       b'guard with the returned --revision', b'Stage options: --direction'),
             'source': (b'read the full declaration in the worktree',),
-            'search-text': (b'Search the current worktree', b'--revision snapshot:NAME'),
+            'search-text': (b'Search the current worktree', b'--revision REVISION'),
             'search-code': (b'read the current worktree',),
             'pipeline': (b'[FILE]', b'resolve main --unique', b'source --from entity',
                          b'Put --revision, scope, --target for trace, and page limits on the outer command',
@@ -227,7 +226,7 @@ class CliContract(MockProductHarness):
         self.assertEqual(terminal['revision'], revision)
         self.assertEqual(terminal['data']['code'], 'OK')
         self.assertTrue({e.get('phase') for e in related} >= {
-            'queue', 'coord_wait', 'coord_hold', 'revision_catalog', 'revision_decode',
+            'queue', 'coord_wait', 'coord_hold', 'revision_metadata', 'revision_decode',
             'sqlite_open', 'sqlite_validate', 'reader_metadata', 'graph_scan', 'query_execute',
             'encode', 'delivery_encode',
         })
@@ -313,10 +312,6 @@ class CliContract(MockProductHarness):
 
     def test_asset_and_readiness_commands_keep_preview_reference_and_execution_distinct(self):
         revision = self.cli('index')[1]['revision']
-        self.cli('snapshot', 'retained', '--kind', 'files')
-        snapshots = self.cli('snapshot-list')[0]
-        self.assertEqual([row['id'] for row in snapshots], ['retained'])
-        self.assertEqual(snapshots[0]['kind'], 'files')
         readiness = self.invoke('doctor')
         self.assertEqual(readiness.returncode, 0, readiness.stderr)
         self.assertIn(b'mock_fixture_only', readiness.stdout)
@@ -328,8 +323,6 @@ class CliContract(MockProductHarness):
         executed = self.cli_record('gc', '--execute')
         self.assertTrue(executed['execute'])
         self.assertEqual(self.cli('overview')[1]['revision'], revision)
-        self.cli('snapshot-remove', 'retained')
-        self.assertEqual(self.cli('snapshot-list')[0], [])
         self.assertFalse(self.cli_record('recover')['execute'])
         self.assertTrue(self.cli_record('recover', '--execute')['execute'])
         self.assertEqual(self.cli('overview')[1]['revision'], revision)
@@ -355,9 +348,8 @@ class CliContract(MockProductHarness):
     def test_source_chunks_preserve_bytes_at_the_minimum_json_budget(self):
         body = ('````\r\nend\n\\"\t中😀' * 25).encode()
         (self.project / 'raw.txt').write_bytes(body)
-        saved = self.invoke('snapshot', 'raw', '--kind', 'files')
-        self.assertEqual(saved.returncode, 0, saved.stderr)
-        first = self.invoke('source', 'raw.txt', '--revision', 'snapshot:raw', '--format', 'json', '--max-output-bytes', '2048')
+        revision = self.cli('index', '--full')[1]['revision']
+        first = self.invoke('source', 'raw.txt', '--revision', revision, '--format', 'json', '--max-output-bytes', '2048')
         self.assertEqual(first.returncode, 0, first.stderr)
         text = ''
         current = first
@@ -408,37 +400,12 @@ class CliContract(MockProductHarness):
             records += page['records']
         self.assertEqual(records, expected['records'])
 
-    def test_diff_projections_and_cursor_keep_the_original_snapshot_identities(self):
-        self.cli('index')
-        before = self.cli('snapshot', 'before', '--kind', 'analysis')[1]['revision']
-        self.state('edited')
-        self.cli('index')
-        after = self.cli('snapshot', 'after', '--kind', 'analysis')[1]['revision']
-        for section in ('files', 'declarations', 'relations', 'impact'):
-            result = self.invoke('diff', '--base', 'before', '--target', 'after', '--section', section)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            text = result.stdout.decode()
-            self.assertIn('diff: ' + section, text)
-            self.assertIn('base: before (analysis ' + before + ')', text)
-            self.assertIn('target: after (analysis ' + after + ')', text)
-            self.assertNotIn('display_', text)
-            self.assertNotIn('metadata:', text)
-            self.assertNotIn('status: \n', text)
-            if section == 'declarations':
-                self.assertEqual(text.count('world:'), 1)
-            self.assertTrue(text.endswith('end\n'))
-        first = self.invoke('diff', '--base', 'before', '--target', 'after', '--section', 'declarations', '--max-records', '1')
-        import re
-        cursor = re.search(rb'^cursor: (\S+)', first.stdout, re.M).group(1).decode()
-        # Same-named snapshots are mutable; a page must retain the compared state.
-        self.cli('snapshot', 'before', '--kind', 'analysis')
-        resumed = self.invoke('diff', '--cursor', cursor, '--max-records', '100')
-        self.assertEqual(resumed.returncode, 0, resumed.stderr)
-        self.assertIn(('base: before (analysis ' + before + ')').encode(), resumed.stdout)
-        task = self.cli_record('diff', '--base', 'before', '--target', 'after', '--section', 'files', '--background')['task']
-        observed = self.invoke('task', 'watch', task, project=False)
-        self.assertEqual(observed.returncode, 0, observed.stderr)
-        self.assertEqual(observed.stdout.count(b'diff: files'), 1)
+    def test_removed_history_commands_are_rejected_locally(self):
+        self.stop()
+        for command in ('snapshot', 'snapshot-list', 'snapshot-remove', 'diff'):
+            response = self.invoke(command)
+            self.assertEqual(response.returncode, 2, response.stdout)
+        self.assertIsNone(self.daemon)
 
     def test_event_gaps_are_not_mistaken_for_a_complete_task_body(self):
         task = self.cli_record('index', '--background')['task']

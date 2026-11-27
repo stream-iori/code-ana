@@ -86,10 +86,10 @@ package-rust:
   ./scripts/package-rust.sh
 
 # Installed Native Java 8/17, Python and JS/TS SDKs are required.
-test-git-history:
+test-git-worktree:
   cargo build --workspace --locked
   ./scripts/build-python.sh
-  CODEANA_JAVA_BACKEND=native python3 tests/git_history_e2e.py
+  CODEANA_JAVA_BACKEND=native python3 tests/git_worktree_e2e.py
 
 # Java bridge and model checks use SDKMAN Java 8 and the pinned GraalVM 25.
 test-java:
@@ -291,7 +291,7 @@ test-typescript-handoff sdk evidence:
     cargo build -p codeana-typescript-worker --locked
     python3 tests/typescript_inputs_e2e.py --sdk '{{sdk}}' --evidence '{{evidence}}' --handoff
 
-# Actual CLI graph/history/update checks; SDK must already be built.
+# Actual CLI graph/worktree/update checks; SDK must already be built.
 test-typescript-product sdk evidence:
   cargo build -p codeana-cli -p codeana-daemon -p codeana-typescript-worker --locked
   CODEANA_TYPESCRIPT_SDK='{{sdk}}' python3 tests/typescript_product_e2e.py --evidence '{{evidence}}'

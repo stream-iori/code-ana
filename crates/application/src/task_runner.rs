@@ -115,14 +115,14 @@ impl TaskRunner {
         };
         let registration = runtime.scheduler.admit_submission()?;
         let submit = runtime.clone();
-        let history = execution.history.clone();
+        let paging = execution.paging.clone();
         let binding = trace.clone();
         let registered = tokio::task::spawn_blocking(move || {
             let _registration = registration;
             binding.clone().sync(|| {
                 Self::register(
                     &submit,
-                    history.restore_request(&req)?,
+                    paging.restore_request(&req)?,
                     binding,
                     started,
                     activity,
@@ -175,9 +175,7 @@ impl TaskRunner {
         let refresh = worktree
             .then(|| runtime.scheduler.try_refresh(&submission.request.project))
             .flatten();
-        let eager = !worktree
-            || refresh.is_some()
-                && Self::retired(&runtime, &submission).is_ok_and(|retired| !retired);
+        let eager = !worktree || refresh.is_some();
         // The runner owns eager capture even if its Submit RPC disconnects.
         let (accepted, ready) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
@@ -249,9 +247,6 @@ impl TaskRunner {
             let target = worktree_target(&project, &checkout);
             if runtime.store.head(&target)?.is_empty() {
                 return Ok(Registration::Skipped("unindexed", target));
-            }
-            if runtime.store.has_retired_index(&target)? {
-                return Ok(Registration::Skipped("retired_pending", target));
             }
         }
         runtime.touch();
@@ -367,15 +362,6 @@ impl TaskRunner {
         })))
     }
 
-    fn retired(runtime: &TaskService, submission: &Submission) -> Result<bool> {
-        runtime.store.has_retired_index(
-            submission
-                .worktree
-                .as_deref()
-                .expect("worktree refresh target"),
-        )
-    }
-
     async fn await_refresh(
         runtime: &TaskService,
         submission: &Submission,
@@ -394,12 +380,6 @@ impl TaskRunner {
                         .await?
                 }
             };
-            while Self::retired(runtime, submission)? {
-                tokio::select! {
-                    _ = cancel.cancelled() => return Err(DomainError::new(ErrorCode::Cancelled, "").into()),
-                    _ = tokio::time::sleep(Duration::from_millis(100)) => {}
-                }
-            }
             control.check()?;
             Ok(permit)
         };
@@ -422,11 +402,11 @@ impl TaskRunner {
         let req = &submission.request;
         let control = &submission.job.control;
         let cancel = &control.token;
-        let capture = matches!(req.operation, Operation::Index | Operation::Snapshot)
+        let capture = req.operation == Operation::Index
             || req.operation == Operation::SearchText
                 && req.revision.is_empty()
                 && req.cursor.is_empty();
-        if !capture || (!req.target.is_empty() && req.target != "WORKTREE") {
+        if !capture {
             return None;
         }
         let waiting = Clock::start();
@@ -529,19 +509,18 @@ impl TaskRunner {
         } = submission;
         let mut result = result.unwrap_or_else(task_failure);
         // An interrupted report cannot revoke an already durable publication.
-        if matches!(req.operation, Operation::Index | Operation::Snapshot)
+        if req.operation == Operation::Index
             && result.publication != PublicationState::Published
-            && let Ok(Some(revision)) = runtime.tasks.committed(&task)
-            && let Ok(metadata) = runtime.store.revision_metadata(&revision)
+            && let Ok(Some(receipt)) = runtime.tasks.committed(&task)
         {
-            job.trace.clone().revision(&metadata.id).event(
+            job.trace.clone().revision(&receipt.revision).event(
                 "post_publication_interrupted",
                 None,
                 Clock::start(),
                 serde_json::json!({"cause": diagnostics::safe_id(result.code.as_str())}),
             );
             result = recovered_publication(
-                &metadata,
+                &receipt,
                 ErrorCode::PostPublicationInterrupted,
                 result.message,
             );
@@ -671,7 +650,7 @@ impl TaskRunner {
         } = submission;
         runtime.tasks.event(id, &Event::Progress("queued".into()))?;
         job.events.send_replace(false);
-        let lock_key = if matches!(req.operation, Operation::Index | Operation::Snapshot) {
+        let lock_key = if req.operation == Operation::Index {
             capture
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
@@ -706,9 +685,7 @@ impl TaskRunner {
             let mut result = if let Some(budget) = &job.query_budget
                 && budget.exhausted()
             {
-                execution
-                    .history
-                    .resource_page(req, project, None, budget)?
+                execution.paging.resource_page(req, project, None, budget)?
             } else {
                 let capture = capture.transpose()?;
                 match req.operation {
@@ -721,17 +698,6 @@ impl TaskRunner {
                                     codeana_model::ErrorCode::CaptureRequired,
                                     "",
                                 ))?,
-                                None,
-                                &job.control.token,
-                            )
-                            .await?
-                    }
-                    Operation::Snapshot => {
-                        execution
-                            .snapshot(
-                                TaskContext::new(id.clone(), job, runtime.tasks.clone()),
-                                req,
-                                capture,
                                 &job.control.token,
                             )
                             .await?
@@ -742,7 +708,7 @@ impl TaskRunner {
                             "",
                         ))?;
                         let request = req.clone();
-                        let history = execution.history.clone();
+                        let paging = execution.paging.clone();
                         let cancellation = job.control.token.clone();
                         let budget = job
                             .query_budget
@@ -756,7 +722,7 @@ impl TaskRunner {
                                     ""
                                 )
                             );
-                            execute_live_text(&history, &request, c, &budget, &cancellation)
+                            execute_live_text(&paging, &request, c, &budget, &cancellation)
                         })
                         .await??
                     }
@@ -899,16 +865,16 @@ fn finish_retained_task(
 }
 
 fn recovered_publication(
-    revision: &Revision,
+    receipt: &IndexCommit,
     code: ErrorCode,
     message: impl Into<String>,
 ) -> TaskResult {
     let mut result = TaskResult::failure(code.as_str(), message, 1);
-    result.revision = revision.id.clone();
+    result.revision = receipt.revision.clone();
     result.output.revision.clone_from(&result.revision);
-    result.producer = revision.producer.clone();
+    result.producer = receipt.producer.clone();
     result.output.producer.clone_from(&result.producer);
-    result.manifest = Some(revision.manifest.id());
+    result.manifest = Some(receipt.manifest.clone());
     result.publication = PublicationState::Published;
     result.gate = GateState::Unknown;
     result.report = ReportState::Unknown;
@@ -933,7 +899,7 @@ fn enforce_strict(req: &Request, result: &mut TaskResult) {
 }
 
 fn execute_live_text(
-    history: &history::HistoryService,
+    paging: &paging::PagingService,
     req: &Request,
     c: Capture,
     budget: &ResourceBudget,
@@ -944,6 +910,7 @@ fn execute_live_text(
         &c.effective.config.search.text.include,
     ));
     let reader = FilesReader(Revision {
+        archive: Default::default(),
         unit_ownership: None,
         id: key("worktree_text", &[&c.manifest.id(), &profile]),
         target: c.target,
@@ -958,7 +925,7 @@ fn execute_live_text(
         inner: &reader,
         budget,
     };
-    history.text_page(
+    paging.text_page(
         req,
         &reader,
         &|s| {
@@ -1006,11 +973,11 @@ pub(super) async fn direct_query(
     let class = QueryClass::of(&req);
     let _admission = runtime.scheduler.admit(&command, class)?;
     let prepare = runtime.clone();
-    let history = execution.history.clone();
+    let paging = execution.paging.clone();
     let binding_trace = trace.clone();
     let (request, root, project) = tokio::task::spawn_blocking(move || {
         binding_trace.sync(|| {
-            let mut request = history.restore_request(&req)?;
+            let mut request = paging.restore_request(&req)?;
             let (root, project) = bind_request(&prepare, &mut request)?;
             Ok::<_, anyhow::Error>((request, root, project))
         })
@@ -1026,7 +993,7 @@ pub(super) async fn direct_query(
         let _permit = runtime.scheduler.query(class, &cancel).await?;
         trace.phase("queue", queued);
         let operations = execution.operations.clone();
-        let history = execution.history.clone();
+        let paging = execution.paging.clone();
         let active = runtime.active();
         let worker_request = request.clone();
         let check = cancel.clone();
@@ -1058,10 +1025,10 @@ pub(super) async fn direct_query(
                     });
                     return match capture {
                         Ok(capture) => {
-                            execute_live_text(&history, &worker_request, capture, &budget, &check)
+                            execute_live_text(&paging, &worker_request, capture, &budget, &check)
                         }
                         Err(_error) if budget.exhausted() => {
-                            history.resource_page(&worker_request, &project, None, &budget)
+                            paging.resource_page(&worker_request, &project, None, &budget)
                         }
                         Err(error) => Err(error),
                     };
@@ -1183,7 +1150,7 @@ fn capture_worktree(
     }
     if preparation_needed && periodic {
         let prepared = diagnostics::measure("index_refresh_prepare", || {
-            crate::inputs::capture_static(root, &store.home, request, token, deadline, false)
+            crate::inputs::capture_static(root, &store.home, request, token, deadline)
         })?;
         if let Some(capture) = prepared {
             ensure!(
@@ -1276,7 +1243,6 @@ pub(super) struct TaskService {
     jobs: Mutex<BTreeMap<TaskId, Arc<Job>>>,
     submissions: Mutex<()>,
     pub(super) scheduler: scheduler::Scheduler,
-    pub(super) history_limits: ResourceLimits,
     lifecycle: Arc<Mutex<Lifecycle>>,
     work_cancel: CancellationToken,
     shutdown: CancellationToken,
@@ -1293,7 +1259,6 @@ impl TaskService {
                 user.limits.max_workers.unwrap_or(1),
                 user.limits.max_query_tasks.unwrap_or(2),
             ),
-            history_limits: codeana_config::user_query_limits(user)?,
             lifecycle: Arc::new(Mutex::new(Lifecycle {
                 last_activity: Instant::now(),
                 active: 0,
@@ -1311,14 +1276,17 @@ impl TaskService {
     pub(super) fn recover_unfinished(&self) -> Result<()> {
         for (id, published) in self.tasks.unfinished()? {
             let mut result = if let Some(rev) = published {
-                Trace::default().task(id.as_str()).revision(&rev).event(
-                    "post_publication_interrupted",
-                    Some("recovery"),
-                    Clock::start(),
-                    serde_json::json!({"cause": ErrorCode::DaemonRestarted.as_str()}),
-                );
+                Trace::default()
+                    .task(id.as_str())
+                    .revision(&rev.revision)
+                    .event(
+                        "post_publication_interrupted",
+                        Some("recovery"),
+                        Clock::start(),
+                        serde_json::json!({"cause": ErrorCode::DaemonRestarted.as_str()}),
+                    );
                 recovered_publication(
-                    &self.store.revision_metadata(&rev)?,
+                    &rev,
                     ErrorCode::DaemonRestarted,
                     "Recovered durable publication; output was not delivered",
                 )
@@ -1330,7 +1298,11 @@ impl TaskService {
             self.tasks
                 .finish(&id, &result, &[], &Event::result(&result))?;
         }
-        if let Err(error) = self.store.recover(true) {
+        if let Err(error) = self
+            .store
+            .recover(true)
+            .and_then(|_| self.store.reclaim_abandoned_index_scratch())
+        {
             Trace::default().event(
                 "recovery_cleanup_failed",
                 None,

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check an identical SDK at another location using the same project/history."""
+"""Check an identical SDK at another location using the same worktree."""
 import argparse
 import hashlib
 import json
@@ -56,7 +56,7 @@ def main():
         _, first = case.cli('index', '--full', timeout=180)
         graph = case.canonical(first['revision'])
         def profile(revision):
-            return json.loads((case.home/'revisions'/revision/'revision.json').read_text())['profile']
+            return product_support.revision_metadata(case.home, revision)['profile']
         identity = profile(first['revision'])
         case.stop()
         product_support.BIN = binary
@@ -71,7 +71,7 @@ def main():
         case.assertEqual(profile(rebuilt['revision']), identity)
         case.assertEqual(case.canonical(rebuilt['revision']), graph)
         receipt.update(status='passed',
-            scope='Native SDK relocation with same project/history: Reused then actual full analysis',
+            scope='Native SDK relocation with same worktree: Reused then actual full analysis',
             semantic_profile=identity, reused_revision=reused['revision'], full_revision=rebuilt['revision'])
         print('identical SDK relocated: same profile, Reused receipt and full graph')
     except Exception:

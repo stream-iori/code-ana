@@ -31,7 +31,7 @@
 |---|---|---|
 | DiagnosticCollector | producer 诊断事件 | 总量、分组、样例、被省略数量 |
 | HealthEvaluator | 原始质量事实、policy | assessment + gate，质量本身不变 |
-| DoctorService | revision/snapshot、检查范围 | 配置、就绪性、能力、完整性和恢复动作；配置明细按语言/module/world 返回 EffectiveConfig、字段来源与生效 generation |
+| DoctorService | revision、检查范围 | 配置、就绪性、能力、完整性和恢复动作；配置明细按语言/module/world 返回 EffectiveConfig、字段来源与生效 generation |
 | ReportStore | 提交身份、阶段状态、计时、诊断 | 版本化全局摘要，不保存文件级诊断明细 |
 | ReportReader / compare | 保存的报告 ID | 有界阅读和可比性结果，不重新执行索引 |
 
@@ -96,7 +96,7 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 | 图库与源码 | `connection_pool` 记录命中、打开、归还或关闭。`source_metrics` 记录应用读取字节、SHA-256 次数、位置表准备和缓存命中。 |
 | 后台工作 | 捕获、分析、候选、`publication` 及 `gc` 的时间区间。详细模式的 `index_unit_prepare` 记录每个就绪 unit 的输入准备与 worker 握手。发布记录另含协调锁与提交点。`worker_attempt` 记录后端、尝试编号和采样进程组 RSS。 |
 | 索引与定时刷新 | `index_refresh_submitted` 关联任务，`index_refresh_skipped` 给出跳过原因，`index_refresh_prepare` 记录准备耗时。详情中的 `index_capture` 记录捕获清单和触发来源。任务终态的 `trigger` 区分 `periodic` 和 `manual`，已提交或验证未变时包含清单摘要。 |
-| 索引写入 | `index_capture_timing`、`index_blob_install` 和 `index_blob_wait` 分别记录冻结输入、内容安装和候选完成后等待安装的时间。详细模式的 `blob-install-detail` 有文件同步次数和字节数，候选库阶段记录 FTS、调用、装配和索引重建。 |
+| 索引写入 | `index_capture_timing`、`index_blob_install` 和 `index_blob_wait` 分别记录冻结输入、内容安装和候选完成后等待安装的时间。详细模式的 `blob-install-detail` 有文件同步次数和字节数，暂存和图库提交阶段记录 FTS、调用、装配和索引重建。 |
 | 新鲜度与版本守卫 | `index_input_changed` 关联已确认落后的 revision，`evidence` 给出捕获输入、分析上下文或已保存的输入观察证据。 `revision_changed` 记录期望和活动版本。 |
 | 查询容量 | `query_admission` 记录短查或重查的准入和占用，`query_execution` 记录执行槽中的短查、重查数量及本次排队耗时。详细模式记录成功准入和执行，默认也记录准入拒绝。 |
 | 截止时间和回执 | `task_deadline` 记录耗尽阶段，`post_publication_interrupted` 记录已提交的版本和中断原因，`task_replay_budget` 记录终态缩减。 |
@@ -133,6 +133,6 @@ python3 scripts/summarize-diagnostics.py "$APP_HOME" /tmp/codeana-cli.jsonl \
 
 `python3 tests/query_latency_once.py --evidence NEW_DIR` 保存单轮基线。改造后在同机和相同 SDK 上用新的证据目录加 `--baseline BASELINE/receipt.json`，比较两并发短查询的固定 fixture P95 与建库重叠增幅。命令沿用 `target/debug/codeana-*`，每轮使用独立 home，失败也保存回执。
 
-多后端单轮入口为 `python3 tests/query_latency_once.py --matrix FIXTURES --evidence BASELINE`。改造后复用同一个 `FIXTURES` 绝对路径，另设 `--evidence CANDIDATE --baseline BASELINE/receipt.json`。按 Java Native/G1（JDK 17）、Rust、Python、四后端混合顺序执行，使用同一机器、SDK 和预算。每组从独立空 home 首次发布后，固定该 revision 查询。每类至少取得 25 条全程处于实际建库区间的短查询，按提交顺序取每类前 25 条和独跑对应样本。重叠 P95 增幅上限为 20%。批次、重查询和发布瞬间记录各自的真实重叠样本。
+多后端单轮入口为 `python3 tests/query_latency_once.py --matrix FIXTURES --evidence BASELINE`。改造后复用同一个 `FIXTURES` 绝对路径，另设 `--evidence CANDIDATE --baseline BASELINE/receipt.json`。按 Java Native/G1（JDK 17）、Rust、Python、四后端混合顺序执行，使用同一机器、SDK 和预算。每组从独立空 home 首次发布后查询活动图。记录落盘期间的 `INDEX_UPDATING` 停读，延迟只统计成功的查询。每类至少取得 25 条全程处于写入准入前的建库区间的短查询，按提交顺序取每类前 25 条和独跑对应样本。重叠 P95 增幅上限为 20%。批次、重查询和发布瞬间记录各自的真实重叠样本。
 
 回执保留每条查询的 CLI 和 daemon 时间、公开结果摘要、实际重叠样本、连接及源码计数和原始日志。涉及 worker 宿主改造时，候选命令用 `--allow-worker-host-changes` 明确记录宿主二进制差异，并校验前台直返及各后端的关联上报。SDK 和 fixture 继续按摘要比较。见 [本机单轮回执](../current-state.md#前台查询直返与-worker-诊断2026-11-19)。

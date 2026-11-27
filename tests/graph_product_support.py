@@ -1,4 +1,5 @@
 """Compare logical graph values without importing another unittest class."""
+from product_support import active_graph
 import contextlib
 import json
 import sqlite3
@@ -15,11 +16,11 @@ def graph_json(graph, **options):
 
 
 def canonical_graph(self,revision):
-    with contextlib.closing(sqlite3.connect(self.home/'revisions'/revision/'facts.db')) as db:
+    with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db:
         self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
         self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
         self.assertEqual(db.execute('PRAGMA page_size').fetchone()[0],4096)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0],18)
+        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE '%semantic_annotations%'").fetchall())
         self.assertEqual(db.execute("SELECT value FROM project_meta WHERE key='schema_version'").fetchone()[0],'37')
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='facts'").fetchall())

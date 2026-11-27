@@ -22,7 +22,7 @@ class TypeScriptResources(TypeScriptHarness):
         self.config=self.prepared_config
         self.write_config()
         _,failed=self.index('--prepare','--full',code=1)
-        self.assertEqual(failed['code'],'CAPTURE_FILE_BUDGET',failed)
+        self.assertEqual(failed['code'],'INPUT_BYTE_BUDGET',failed)
         self.assertEqual(self.cli('overview')[1]['revision'],old)
 
     def test_single_graph_row_limit_is_independent_of_total_archive_limit(self):

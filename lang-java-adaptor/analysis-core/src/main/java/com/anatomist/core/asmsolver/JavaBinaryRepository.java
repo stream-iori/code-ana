@@ -60,6 +60,11 @@ public final class JavaBinaryRepository implements AutoCloseable {
         return source.artifactAttribute(binaryName, name);
     }
 
+    public Optional<ClassFileSource.BinaryOrigin> binaryOrigin(String binaryName) {
+        if (closed) throw new IllegalStateException("binary repository is closed");
+        return source.binaryOrigin(binaryName);
+    }
+
     public List<Path> providers(String binaryName) {
         if (closed) throw new IllegalStateException("binary repository is closed");
         if (binaryName == null || binaryName.isBlank()) return List.of();

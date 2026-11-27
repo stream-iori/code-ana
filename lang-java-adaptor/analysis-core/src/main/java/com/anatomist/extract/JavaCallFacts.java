@@ -310,6 +310,9 @@ public final class JavaCallFacts {
             edge.externalTargetFqn =
                     JavaTypeNames.binaryCallableId(
                             unit.types(), binding.symbol(), binding.binaryOwner());
+            edge.externalBinaryOwner =
+                    binding.binaryOwner().isEmpty() ? binding.owner() : binding.binaryOwner();
+            edge.externalKind = binding.kind().equals("CONSTRUCTOR") ? "constructor" : "method";
             edge.resolution = GraphConstants.Resolution.CLASSPATH;
         }
         if (!binding.evidenceComplete()

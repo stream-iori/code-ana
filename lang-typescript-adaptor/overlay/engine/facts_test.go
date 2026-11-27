@@ -44,6 +44,44 @@ func readFactRows(t *testing.T, root string, archive *pb.Archive) []*pb.Fact {
 	}
 	return rows
 }
+func TestSealedExternalReferencesAndCallsCarryTheSameDeclarationEvidence(t *testing.T) {
+	program, _ := semanticFixture(t, map[string]string{
+		"entry.ts":     "const saved = fetchValue; fetchValue();",
+		"library.d.ts": "declare function fetchValue(): number;",
+	}, map[string]bool{"library.d.ts": true})
+	facts, err := program.Semantics(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	writer, root := archiveFixture(t)
+	if err := writeFacts(facts, writer); err != nil {
+		t.Fatal(err)
+	}
+	archive, err := writer.Seal()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reference, call *pb.ExternalSymbolFact
+	for _, row := range readFactRows(t, root, archive) {
+		if r := row.GetReference(); r != nil && len(r.External) == 1 && len(r.ExternalEvidence) == 1 {
+			reference = r.ExternalEvidence[0]
+			if reference.Id != r.External[0] {
+				t.Fatal("reference identity", r)
+			}
+		}
+		if c := row.GetCall(); c != nil && c.External != "" {
+			call = c.ExternalEvidence
+			if call == nil || call.Id != c.External {
+				t.Fatal("call identity", c)
+			}
+		}
+	}
+	if call == nil || !proto.Equal(call, reference) || call.Kind != "function" ||
+		call.OriginKind != "js_declaration" || call.OriginIdentity != "library.d.ts" || len(call.Sha256) != 64 {
+		t.Fatal("sealed external declaration evidence", call, reference)
+	}
+}
+
 func TestFactArchiveContainsDeclarationsAndExactCrossTagCallEndpoints(t *testing.T) {
 	program, execution := semanticFixture(t, map[string]string{"a.ts": "export function greet(value: number) { return value + 1; }", "b.js": "import {greet} from './a'; greet(1); greet(2);"}, nil)
 	facts, err := program.Semantics(context.Background())

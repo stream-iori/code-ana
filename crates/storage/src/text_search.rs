@@ -15,17 +15,26 @@ impl Store {
         read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<Option<TextCandidates>> {
-        self.text_candidates_budgeted(manifest, pattern, read_source, check, None)
+        self.text_candidates_budgeted(
+            manifest,
+            &SourceArchive::default(),
+            pattern,
+            read_source,
+            check,
+            None,
+        )
     }
     pub fn text_candidates_budgeted(
         &self,
         manifest: &Manifest,
+        archive: &SourceArchive,
         pattern: &str,
         read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
         check: &dyn Fn() -> Result<()>,
         budget: Option<&ResourceBudget>,
     ) -> Result<Option<TextCandidates>> {
-        for source in &manifest.files {
+        let files = || archive.files(manifest);
+        for source in files() {
             if let Some(b) = budget {
                 b.charge(
                     1,
@@ -36,9 +45,7 @@ impl Store {
         check()?;
         if pattern.chars().count() < 3
             || pattern.contains('\0')
-            || manifest
-                .files
-                .iter()
+            || files()
                 .try_fold(0u64, |sum, s| sum.checked_add(s.size))
                 .is_none_or(|size| size > MAX_CAPTURE)
         {
@@ -51,7 +58,7 @@ impl Store {
             &[NAMESPACE],
             DerivedCacheLimits::default(),
         )?;
-        let key = digest(&(NAMESPACE, manifest));
+        let key = digest(&(NAMESPACE, manifest, archive));
         let entry = cache.namespace_path(NAMESPACE)?.join(&key);
         let path = entry.join("text.db");
         if !path.is_file() {
@@ -60,7 +67,7 @@ impl Store {
             db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768; CREATE TABLE identity(manifest TEXT NOT NULL); CREATE TABLE sources(id INTEGER PRIMARY KEY,world TEXT,path TEXT,invalid INTEGER); CREATE VIRTUAL TABLE text_fts USING fts5(body,tokenize='trigram case_sensitive 1');")?;
             let transaction = db.transaction()?;
             transaction.execute("INSERT INTO identity VALUES(?)", [&key])?;
-            for (index, source) in manifest.files.iter().enumerate() {
+            for (index, source) in files().enumerate() {
                 check()?;
                 let bytes = read_source(source)?;
                 ensure!(
@@ -211,7 +218,7 @@ mod tests {
             .path()
             .join("derived-cache")
             .join(NAMESPACE)
-            .join(digest(&(NAMESPACE, &manifest)))
+            .join(digest(&(NAMESPACE, &manifest, SourceArchive::default())))
             .join("payload/text.db");
         std::fs::write(corrupt, b"corrupt cache").unwrap();
         assert_eq!(

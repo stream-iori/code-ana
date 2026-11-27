@@ -20,10 +20,10 @@ class BackendGates(unittest.TestCase):
         tests = list(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(prepared.PreparedInputs)))
         selected, excluded = select_cases(tests, {'rust','python'})
         self.assertEqual(len(excluded),4)
-        self.assertEqual(len(selected),15)
+        self.assertEqual(len(selected),12)
         self.assertTrue(all('java' not in required_backends(test) for test in selected))
         all_cases, excluded = select_cases(tests, {'java','rust','python'})
-        self.assertEqual(len(all_cases),19);self.assertFalse(excluded)
+        self.assertEqual(len(all_cases),16);self.assertFalse(excluded)
         for test in all_cases:
             self.assertFalse(getattr(getattr(test,test._testMethodName),'__unittest_skip__',False),test.id())
 

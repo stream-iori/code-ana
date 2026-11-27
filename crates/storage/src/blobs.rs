@@ -1,7 +1,30 @@
 //! File I/O is bounded independently of the short GC/catalog coordination lock.
 use super::*;
+use sha2::{Digest, Sha256};
+use std::io::{Read, Write};
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+const COMPRESSED_SUFFIX: &str = ".zst";
+const MAX_TEXT_BLOB: u64 = 32 << 20;
+
+pub(super) fn archive_hash(name: &str) -> Option<&str> {
+    let hash = name.strip_suffix(COMPRESSED_SUFFIX).unwrap_or(name);
+    (hash.len() == 64 && hash.bytes().all(|byte| byte.is_ascii_hexdigit())).then_some(hash)
+}
+
+fn compress_text(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
+    // Objects that fit in one file-system block keep the raw representation.
+    if bytes.len() <= 4096
+        || bytes.len() as u64 > MAX_TEXT_BLOB
+        || std::str::from_utf8(bytes).is_err()
+        || bytes.contains(&0)
+    {
+        return Ok(None);
+    }
+    let compressed = zstd::bulk::compress(bytes, 3)?;
+    Ok((compressed.len().div_ceil(4096) < bytes.len().div_ceil(4096)).then_some(compressed))
+}
 #[derive(Default)]
 pub(super) struct IoLimit {
     active: Mutex<usize>,
@@ -92,14 +115,14 @@ impl Store {
                 hash(b) == *h,
                 DomainError::new(ErrorCode::BlobHashMismatch, "")
             );
-            let p = self.home.join("blobs").join(h);
-            if p.exists() {
-                ensure!(
-                    hash_file(&p)? == *h,
-                    DomainError::new(ErrorCode::CorruptBlob, "")
-                );
+            if self.archived_path(h)?.is_some() {
+                self.verify_archived_blob(h, b.len() as u64, &|| Ok(()))?;
+            } else if self.blob_compression
+                && let Some(encoded) = compress_text(b)?
+            {
+                durable_write(&self.blob_paths(h)[1], &encoded)?;
             } else {
-                durable_write(&p, b)?;
+                durable_write(&self.blob_paths(h)[0], b)?;
             }
         }
         if !blobs.is_empty() {
@@ -128,11 +151,13 @@ impl Store {
     ) -> Result<InstalledBlobs> {
         check()?;
         let pins = self.pin_blobs(blobs.keys());
-        self.coord
-            .lock()
-            .unwrap()
-            .staged_blobs
-            .extend(blobs.keys().cloned().map(|h| (h, now())));
+        if !captured {
+            self.coord
+                .lock()
+                .unwrap()
+                .staged_blobs
+                .extend(blobs.keys().cloned().map(|h| (h, now())));
+        }
         let entries = blobs.iter().collect::<Vec<_>>();
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
@@ -154,7 +179,7 @@ impl Store {
                                     break;
                                 }
                                 check()?;
-                                self.put_blob_file(hash, source.as_ref(), captured)?;
+                                self.put_blob_file(hash, source.as_ref(), captured, check)?;
                             }
                             Ok(())
                         });
@@ -188,15 +213,22 @@ impl Store {
         }
         Ok(InstalledBlobs(pins))
     }
-    fn put_blob_file(&self, expected: &str, source: &Path, captured: bool) -> Result<()> {
+    fn put_blob_file(
+        &self,
+        expected: &str,
+        source: &Path,
+        captured: bool,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
         use codeana_contracts::performance::{Metric, measure};
         ensure!(
             expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
             DomainError::new(ErrorCode::InvalidBlobId, "")
         );
-        let destination = self.home.join("blobs").join(expected);
+        let [destination, compressed] = self.blob_paths(expected);
+        let metadata = std::fs::symlink_metadata(source)?;
+        let size = metadata.len();
         if captured {
-            let metadata = std::fs::symlink_metadata(source)?;
             ensure!(
                 metadata.is_file()
                     && metadata.permissions().readonly()
@@ -208,18 +240,11 @@ impl Store {
             );
         }
         let verify_existing = || -> Result<()> {
-            ensure!(
-                measure(
-                    Metric::BlobHash,
-                    std::fs::metadata(&destination)?.len(),
-                    false,
-                    || hash_file(&destination)
-                )? == expected,
-                DomainError::new(ErrorCode::CorruptBlob, "")
-            );
-            Ok(())
+            measure(Metric::BlobHash, size, false, || {
+                self.verify_archived_blob(expected, size, check)
+            })
         };
-        if destination.try_exists()? {
+        if self.archived_path(expected)?.is_some() {
             verify_existing()?;
             if !captured {
                 ensure!(
@@ -228,6 +253,23 @@ impl Store {
                 );
             }
             return Ok(());
+        }
+        if self.blob_compression && size > 4096 && size <= MAX_TEXT_BLOB {
+            let mut bytes = Vec::new();
+            std::fs::File::open(source)?
+                .take(size + 1)
+                .read_to_end(&mut bytes)?;
+            if let Some(encoded) = compress_text(&bytes)? {
+                ensure!(
+                    bytes.len() as u64 == size && (captured || hash(&bytes) == expected),
+                    DomainError::new(ErrorCode::BlobHashMismatch, "")
+                );
+                check()?;
+                measure(Metric::BlobFileSync, encoded.len() as u64, false, || {
+                    durable_write(&compressed, &encoded)
+                })?;
+                return Ok(());
+            }
         }
         if captured {
             measure(
@@ -246,8 +288,6 @@ impl Store {
         }
         let temporary = destination.with_file_name(new_id("write"));
         let result = (|| -> Result<()> {
-            use sha2::{Digest, Sha256};
-            use std::io::{Read, Write};
             let mut input = std::fs::File::open(source)?;
             let mut output = std::fs::OpenOptions::new()
                 .create_new(true)
@@ -261,6 +301,7 @@ impl Store {
                     let mut digest = Sha256::new();
                     let mut buffer = [0u8; 65536];
                     loop {
+                        check()?;
                         let n = input.read(&mut buffer)?;
                         if n == 0 {
                             break;
@@ -294,21 +335,81 @@ impl Store {
     pub fn blob_bounded(&self, h: &str, limit: u64) -> Result<Vec<u8>> {
         Ok(self.verified_blob_bounded(h, limit)?.into_bytes())
     }
-    pub fn verified_blob_bounded(&self, h: &str, limit: u64) -> Result<VerifiedSource> {
+
+    pub(super) fn blob_paths(&self, hash: &str) -> [PathBuf; 2] {
+        let directory = self.home.join("blobs");
+        [
+            directory.join(hash),
+            directory.join(format!("{hash}{COMPRESSED_SUFFIX}")),
+        ]
+    }
+
+    fn archived_path(&self, hash: &str) -> Result<Option<(PathBuf, bool)>> {
+        let [raw, compressed] = self.blob_paths(hash);
+        if raw.try_exists()? {
+            return Ok(Some((raw, false)));
+        }
+        Ok(compressed.try_exists()?.then_some((compressed, true)))
+    }
+
+    fn open_blob(&self, h: &str, limit: u64) -> Result<(impl Read, u64)> {
         ensure!(
             h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()),
             DomainError::new(ErrorCode::InvalidBlobId, "")
         );
-        let path = self.home.join("blobs").join(h);
+        let (path, compressed) = self
+            .archived_path(h)?
+            .ok_or_else(|| DomainError::new(ErrorCode::CorruptBlob, "archived body missing"))?;
+        let file = std::fs::File::open(path)?;
         ensure!(
-            std::fs::metadata(&path)?.len() <= limit,
+            file.metadata()?.len() <= limit,
             DomainError::new(ErrorCode::SourceHashMismatch, "blob read limit")
         );
-        use std::io::Read;
+        let (stream, limit): (Box<dyn Read>, u64) = if compressed {
+            let mut decoder = zstd::stream::read::Decoder::new(file)
+                .map_err(|error| DomainError::new(ErrorCode::CorruptBlob, error.to_string()))?;
+            decoder.window_log_max(25)?;
+            (Box::new(decoder), limit.min(MAX_TEXT_BLOB))
+        } else {
+            (Box::new(file), limit)
+        };
+        Ok((stream.take(limit.saturating_add(1)), limit))
+    }
+
+    pub(super) fn verify_archived_blob(
+        &self,
+        hash: &str,
+        size: u64,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        let (mut input, limit) = self.open_blob(hash, size)?;
+        let mut digest = Sha256::new();
+        let mut length = 0;
+        let mut buffer = [0u8; 65536];
+        loop {
+            check()?;
+            let count = input
+                .read(&mut buffer)
+                .map_err(|error| DomainError::new(ErrorCode::CorruptBlob, error.to_string()))?;
+            if count == 0 {
+                break;
+            }
+            length += count as u64;
+            digest.update(&buffer[..count]);
+        }
+        ensure!(
+            length <= limit && length == size && format!("{:x}", digest.finalize()) == hash,
+            DomainError::new(ErrorCode::CorruptBlob, "")
+        );
+        Ok(())
+    }
+
+    pub fn verified_blob_bounded(&self, h: &str, limit: u64) -> Result<VerifiedSource> {
         let mut b = Vec::new();
-        std::fs::File::open(path)?
-            .take(limit.saturating_add(1))
-            .read_to_end(&mut b)?;
+        let (mut input, limit) = self.open_blob(h, limit)?;
+        input
+            .read_to_end(&mut b)
+            .map_err(|error| DomainError::new(ErrorCode::CorruptBlob, error.to_string()))?;
         ensure!(
             b.len() as u64 <= limit,
             DomainError::new(ErrorCode::SourceHashMismatch, "blob read limit")
@@ -319,6 +420,184 @@ impl Store {
             h,
             DomainError::new(ErrorCode::CorruptBlob, ""),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod codec_tests {
+    use super::*;
+
+    #[test]
+    fn raw_and_compressed_blobs_use_the_original_identity_and_read_limit() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let text = "源😀\r\n".repeat(2048).into_bytes();
+        let binary = vec![0; 16384];
+        let text_hash = hash(&text);
+        let binary_hash = hash(&binary);
+        let paths = BTreeMap::from([
+            (text_hash.clone(), text.clone()),
+            (binary_hash.clone(), binary),
+        ]);
+        store.put_blobs(&paths)?;
+        store.put_blobs(&paths)?;
+        let [raw, compressed] = store.blob_paths(&text_hash);
+        assert!(!raw.exists());
+        assert!(compressed.metadata()?.len() < text.len() as u64);
+        assert!(store.blob_paths(&binary_hash)[0].exists());
+        assert_eq!(store.blob_bounded(&text_hash, text.len() as u64)?, text);
+        assert_eq!(
+            store
+                .blob_bounded(&text_hash, 4096)
+                .unwrap_err()
+                .downcast::<DomainError>()?
+                .code,
+            ErrorCode::SourceHashMismatch
+        );
+        std::fs::write(compressed, b"invalid compressed frame")?;
+        let store = Store::open(home.path())?.with_blob_compression(false);
+        assert_eq!(
+            store
+                .blob(&text_hash)
+                .unwrap_err()
+                .downcast::<DomainError>()?
+                .code,
+            ErrorCode::CorruptBlob
+        );
+        assert_eq!(
+            store
+                .put_blobs(&paths)
+                .unwrap_err()
+                .downcast::<DomainError>()?
+                .code,
+            ErrorCode::CorruptBlob
+        );
+        assert!(!raw.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn auto_skips_small_binary_and_low_savings_bodies() -> Result<()> {
+        let mut state = 173_u32;
+        let noisy: Vec<_> = (0..8192)
+            .map(|_| {
+                state ^= state << 13;
+                state ^= state >> 17;
+                state ^= state << 5;
+                32 + (state % 95) as u8
+            })
+            .collect();
+        for raw in [vec![b'a'; 4096], vec![0; 8192], vec![255; 8192], noisy] {
+            assert!(compress_text(&raw)?.is_none());
+        }
+        assert!(compress_text(&vec![b'a'; 4097])?.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn blob_writers_follow_the_policy_for_new_hashes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let inputs = ["memory", "file archive", "indexed source"].map(|label| {
+            let bytes = format!("{label} 源😀\r\n").repeat(1024).into_bytes();
+            (hash(&bytes), bytes)
+        });
+        let [
+            (memory_hash, bytes),
+            (file_hash, file),
+            (captured_hash, captured),
+        ] = &inputs;
+        let path = temp.path().join("input.txt");
+        std::fs::write(&path, file)?;
+        let captured_path = temp.path().join(captured_hash);
+        std::fs::write(&captured_path, captured)?;
+        let mut permissions = captured_path.metadata()?.permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&captured_path, permissions)?;
+        for enabled in [true, false] {
+            let home = tempfile::tempdir()?;
+            let store = Store::open(home.path())?.with_blob_compression(enabled);
+            store.put_blobs(&BTreeMap::from([(memory_hash.clone(), bytes.clone())]))?;
+            store.put_blob_files(&BTreeMap::from([(file_hash.clone(), &path)]))?;
+            store.install_captured_blobs(
+                &BTreeMap::from([(captured_hash.clone(), &captured_path)]),
+                &|| Ok(()),
+            )?;
+            for (digest, original) in &inputs {
+                let [raw, compressed] = store.blob_paths(digest);
+                assert_eq!(raw.is_file(), !enabled);
+                assert_eq!(compressed.is_file(), enabled);
+                assert_eq!(&store.blob(digest)?, original);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn mode_changes_reuse_hashes_and_preserve_graph_archives() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let compressed = "original text\n".repeat(1024).into_bytes();
+        let raw = "new text\r\n".repeat(1024).into_bytes();
+        let compressed_hash = hash(&compressed);
+        let raw_hash = hash(&raw);
+        let store = Store::open(home.path())?;
+        store.put_blobs(&BTreeMap::from([(
+            compressed_hash.clone(),
+            compressed.clone(),
+        )]))?;
+        drop(store);
+
+        let store = Store::open(home.path())?.with_blob_compression(false);
+        let files = BTreeMap::from([
+            (compressed_hash.clone(), compressed),
+            (raw_hash.clone(), raw),
+        ]);
+        store.put_blobs(&files)?;
+        let manifest = Manifest {
+            files: files
+                .iter()
+                .enumerate()
+                .map(|(index, (digest, bytes))| SourceUnit {
+                    path: format!("{index}.txt"),
+                    hash: digest.clone(),
+                    size: bytes.len() as u64,
+                    module: String::new(),
+                    world: "files".into(),
+                    scope: "RESOURCE".into(),
+                    language: String::new(),
+                    auxiliary: false,
+                })
+                .collect(),
+        };
+        let mut revision = crate::tests::revision();
+        revision.manifest = manifest;
+        let mut analysis = crate::tests::result();
+        analysis.manifest = revision.manifest.id();
+        let first = store.publish(revision, &analysis, "", "archived")?;
+        drop(store);
+
+        let store = Store::open(home.path())?;
+        store.put_blobs(&files)?;
+        let [first_raw, first_compressed] = store.blob_paths(&compressed_hash);
+        let [second_raw, second_compressed] = store.blob_paths(&raw_hash);
+        store.coord.lock().unwrap().staged_blobs.clear();
+        assert!(store.gc(true)?.blobs.is_empty());
+        assert!(first_compressed.is_file() && second_raw.is_file());
+        assert!(!first_raw.exists() && !second_compressed.exists());
+        for (digest, bytes) in &files {
+            assert_eq!(&store.blob(digest)?, bytes);
+        }
+        store.publish(
+            crate::tests::revision(),
+            &crate::tests::result(),
+            &first.id,
+            "empty",
+        )?;
+        assert_eq!(
+            store.gc(true)?.blobs,
+            files.keys().cloned().collect::<Vec<_>>()
+        );
+        assert!(!first_compressed.exists() && !second_raw.exists());
+        Ok(())
     }
 }
 

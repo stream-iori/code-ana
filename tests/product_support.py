@@ -8,7 +8,6 @@ import os
 import pathlib
 import re
 import shutil
-import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -22,6 +21,10 @@ JDK = pathlib.Path(os.environ.get('CODEANA_JAVA8_HOME',
     pathlib.Path.home() / '.sdkman/candidates/java/8.0.492-zulu')).resolve()
 MAVEN = pathlib.Path(os.environ.get('CODEANA_TEST_MAVEN',
     shutil.which('mvn') or pathlib.Path.home() / '.sdkman/candidates/maven/current/bin/mvn')).resolve()
+
+
+sys.path.insert(0, str(ROOT / 'scripts'))
+from active_graph import active_graph, active_revisions, revision_metadata
 
 
 class ProductHarness(unittest.TestCase):
@@ -101,7 +104,7 @@ class ProductHarness(unittest.TestCase):
         try:
             p = subprocess.run(command, capture_output=True, text=True, timeout=timeout)
         finally:
-            self.record_time('index' if args[0] in ('index', 'snapshot') else 'cli', start)
+            self.record_time('index' if args[0] == 'index' else 'cli', start)
         if os.environ.get('CODEANA_TEST_FAILURE_EVIDENCE'):
             evidence = getattr(self, '_cli_evidence', [])[-19:]
             evidence.append(dict(argv=command, exit_code=p.returncode,
@@ -128,7 +131,7 @@ class ProductHarness(unittest.TestCase):
 
     def assert_reclaimed(self, revision):
         self.cli('gc', '--execute')
-        self.assertFalse((self.home / 'revisions' / revision).exists(), revision)
+        self.assertNotIn(revision, active_revisions(self.home))
 
 
     def markdown(self, report):
@@ -224,14 +227,18 @@ class MockProductHarness(ProductHarness):
             self.skipTest('fault points exist only in debug mock binary')
 
 
-    def assert_crash_boundary(self, point, committed):
+    def assert_crash_boundary(self, point, committed, kill=False):
         self.require_debug_faults()
         old = self.cli('index')[1]['revision']
         self.stop()
         self.state('edited')
-        self.start(f'crash:{point}')
+        self.start(f'{"pause" if kill else "crash"}:{point}')
         task_id = self.cli_record('index', '--background')['task']
-        self.assertEqual(self.daemon.wait(timeout=10), 75, self.daemon_log())
+        if kill:
+            self.wait_until((self.home/'test-fault-reached').exists, 'SQLite transaction reached kill point')
+            self.assertTrue(active_graph(self.home).with_name('facts.db-journal').is_file())
+            self.daemon.kill()
+        self.assertEqual(self.daemon.wait(timeout=10), -9 if kill else 75, self.daemon_log())
         self.stop()
         self.start()
         head = self.cli('overview')[1]['revision']
@@ -249,7 +256,9 @@ class MockProductHarness(ProductHarness):
             self.assertEqual(status['terminal']['code'], 'DAEMON_RESTARTED')
             self.assertIsNone(status['terminal'].get('manifest'))
         self.assertFalse(list((self.home / 'candidates').iterdir()))
-        self.assertEqual(len(list((self.home / 'revisions').iterdir())), 2 if committed else 1)
+        self.assertFalse(list(self.home.glob('codeana-capture-*')))
+        self.assertFalse(list(self.home.glob('analysis-index-*')))
+        self.assertEqual(len(active_revisions(self.home)), 1)
 
 
 

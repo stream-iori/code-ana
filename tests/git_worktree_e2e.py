@@ -1,19 +1,19 @@
 #!/usr/bin/env python3
-"""Fixed Git endpoints and automatic preparation with the installed workers."""
+"""Detached Git worktrees and periodic preparation with the installed workers."""
 import argparse
 import json
 import sqlite3
 import subprocess
 import time
 import unittest
-from contextlib import closing
+from contextlib import closing, contextmanager
 
 import java17_e2e
 import multilang_analysis_e2e
 import python_product_support
 import rust_language_e2e
 import typescript_product_support
-from product_support import BIN, JavaProductHarness
+from product_support import BIN, JavaProductHarness, active_graph
 
 
 def git(root, *args):
@@ -30,44 +30,58 @@ def commit(root, message):
     return git(root, 'rev-parse', 'HEAD')
 
 
-class History:
+class Worktree:
+    prepare_flags = ()
+
+    @contextmanager
+    def detached(self, label, commit_sha):
+        original = self.project
+        checkout = self.root / label
+        git(original, 'worktree', 'add', '--detach', checkout, commit_sha)
+        self.project = checkout
+        try:
+            self.assertEqual(git(checkout, 'rev-parse', 'HEAD'), commit_sha)
+            yield checkout
+        finally:
+            self.project = original
+            git(original, 'worktree', 'remove', '--force', checkout)
+
     def compare_versions(self, path, first, second, unpublished, marker='history_new'):
         git(self.project, 'init')
+        relative = path.relative_to(self.project)
         path.write_text(first)
         a = commit(self.project, 'before')
-        git(self.project, 'branch', 'baseline')
         path.write_text(second)
         b = commit(self.project, 'after')
         path.write_text(second + unpublished)
-        roots = {}
-        for name, ref, sha in [('before', 'baseline', a), ('after', b, b), ('again', b, b)]:
-            rows, result = self.cli('snapshot', name, '--target', ref, '--kind', 'analysis', timeout=120)
-            self.assertEqual(rows[0]['selector'], sha)
-            self.assertEqual(result['publication'], 'published')
-            roots[name] = result['revision']
-            with closing(sqlite3.connect(self.home/'revisions'/roots[name]/'facts.db')) as db:
-                self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
-                values = ' '.join(str(value) for row in db.execute(
-                    'SELECT label,qualified_name,symbol_id FROM nodes'
-                ) for value in row)
-                self.assertEqual(marker in values, name != 'before')
-                self.assertNotIn('history_dirty', values)
-        self.assertEqual(len(set(roots.values())), 3)
-        git(self.project, 'branch', '-f', 'baseline', b)
+        self.assertIn(marker, git(self.project, 'diff', a, b, '--', relative))
+        graphs = {}
+        for label, sha in [('before', a), ('after', b)]:
+            with self.detached(label, sha):
+                if isinstance(self, rust_language_e2e.RustHarness):
+                    rust_language_e2e.exporter.export(self.project, self.project/'.code-ana/rust-inputs.json')
+                _, result = self.cli('index', '--full', *self.prepare_flags, timeout=150)
+                revision = result['revision']
+                self.assertEqual(result['publication'], 'published')
+                self.assertEqual(self.cli('overview')[1]['revision'], revision)
+                graph = graphs[label] = active_graph(self.home, revision)
+                with closing(sqlite3.connect(graph)) as db:
+                    self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
+                    source = json.loads(db.execute('SELECT source FROM live_index').fetchone()[0])
+                    self.assertEqual(source['git_commit'], sha)
+                    names = ' '.join(str(value) for row in db.execute(
+                        'SELECT label,qualified_name,symbol_id FROM nodes'
+                    ) for value in row)
+                    self.assertEqual(marker in names, label == 'after')
+                    self.assertNotIn('history_dirty', names)
+                rows, _ = self.cli('source', str(relative), '--revision', revision)
+                self.assertEqual(marker in ''.join(row['text'] for row in rows), label == 'after')
+        self.assertNotEqual(graphs['before'], graphs['after'])
         self.cli('overview', code=1)
-        self.cli('gc', '--execute')
-        for section in ('files', 'declarations', 'relations', 'impact'):
-            rows, _ = self.cli('diff', '--base', 'before', '--target', 'after', '--section', section)
-            self.assertTrue(rows, section)
-        for section in ('files', 'declarations', 'relations'):
-            rows, terminal = self.cli('diff', '--base', 'after', '--target', 'again', '--section', section)
-            self.assertEqual(rows, [], section)
-            self.assertNotIn('semantic_profile_changed', terminal['evidence']['reasons'])
-        rows, _ = self.cli('source', str(path.relative_to(self.project)), '--revision', 'snapshot:after')
-        self.assertIn(marker, ''.join(row['text'] for row in rows))
+        self.assertTrue(path.read_text().endswith(unpublished))
 
 
-class JavaHistory(History, JavaProductHarness):
+class JavaWorktree(Worktree, JavaProductHarness):
     def test_pair(self):
         file = self.project/'src/p/History.java'
         first = 'package p; class History { static int history_old(){return 1;}'
@@ -78,7 +92,7 @@ class JavaHistory(History, JavaProductHarness):
         )
 
 
-class Java17History(History, java17_e2e.Java17):
+class Java17Worktree(Worktree, java17_e2e.Java17):
     def test_pair(self):
         file = self.source.with_name('History.java')
         first = 'package fixture.modern; class History { record Value(int n){}'
@@ -89,7 +103,7 @@ class Java17History(History, java17_e2e.Java17):
         )
 
 
-class RustHistory(History, rust_language_e2e.RustHarness):
+class RustWorktree(Worktree, rust_language_e2e.RustHarness):
     def test_pair(self):
         file = self.project/'app/src/main.rs'
         prefix = file.read_text() + '\nfn history_old() -> i32 {1}\n'
@@ -157,7 +171,9 @@ class Periodic:
         return published['revision']
 
 
-class PythonHistory(History, Periodic, python_product_support.PythonHarness):
+class PythonWorktree(Worktree, Periodic, python_product_support.PythonHarness):
+    prepare_flags = ('--prepare',)
+
     def declarative(self):
         config = self.project/'.code-ana/config.toml'
         config.write_text('schema_version=1\nkind="project"\n[languages.python]\nenabled=true\n'
@@ -228,7 +244,9 @@ class PythonHistory(History, Periodic, python_product_support.PythonHarness):
         self.assertTrue(value['delivery']['context']['stale'])
 
 
-class TypeScriptHistory(History, Periodic, typescript_product_support.TypeScriptHarness):
+class TypeScriptWorktree(Worktree, Periodic, typescript_product_support.TypeScriptHarness):
+    prepare_flags = ('--prepare',)
+
     def test_pair(self):
         prefix = self.a.read_text() + '\nexport function history_old() { return 1; }'
         self.compare_versions(
@@ -242,8 +260,8 @@ class TypeScriptHistory(History, Periodic, typescript_product_support.TypeScript
                              'periodic_added')
 
 
-class MixedHistory(multilang_analysis_e2e.PreparedTypeScriptMatrix):
-    def test_prepared_external_and_static_backends_share_each_snapshot(self):
+class MixedWorktree(Worktree, multilang_analysis_e2e.PreparedTypeScriptMatrix):
+    def test_mixed_units_rebuild_in_detached_checkout(self):
         js = self.prepare_fixture()
         self.config = self.config.replace('[languages.java.analysis]',
                                           '[languages.java.discovery]\nbuild_system="plain"\n'
@@ -251,24 +269,20 @@ class MixedHistory(multilang_analysis_e2e.PreparedTypeScriptMatrix):
         self.config += ('[[modules]]\nid="java"\nlanguage="java"\nroot="java"\n'
                         'source_roots=[{path="src/main/java",scope="MAIN"}]\n')
         self.write_config()
-        missing = commit(self.project, 'without build inputs')
-        _, failure = self.cli('snapshot', 'before', '--kind', 'analysis', '--target', missing, code=1)
-        self.assertEqual(failure['code'], 'BUILD_INPUT_REQUIRED')
-        self.assertIn(missing, failure['message'])
-        self.assertIn('rust', failure['message'])
-
+        git(self.project, 'init')
+        before = commit(self.project, 'before script edit')
         active = self.cli('index', '--prepare', '--full', timeout=150)[1]['revision']
-        before = commit(self.project, 'with frozen Rust inputs')
-        js.write_text('import {stock} from "./a"; export function history_new() { return stock(3); }\n')
+        js.write_text('import {stock} from "./a"; export function checkoutNew() { return stock(3); }\n')
         after = commit(self.project, 'updated script')
         for label, endpoint in [('before', before), ('after', after)]:
-            _, result = self.cli('snapshot', label, '--kind', 'analysis', '--target', endpoint, timeout=150)
-            with self.db(result['revision']) as db:
-                languages = {row[0] for row in db.execute('SELECT DISTINCT language FROM nodes')}
-                self.assertTrue({'java', 'rust', 'python', 'javascript', 'typescript'} <= languages)
+            with self.detached(label, endpoint):
+                _, result = self.cli('index', '--prepare', '--full', timeout=150)
+                with self.db(result['revision']) as db:
+                    languages = {row[0] for row in db.execute('SELECT DISTINCT language FROM nodes')}
+                    self.assertTrue({'java', 'rust', 'python', 'javascript', 'typescript'} <= languages)
+                    names = {row[0] for row in db.execute('SELECT label FROM nodes')}
+                    self.assertEqual('checkoutNew' in names, label == 'after')
             self.assertEqual(self.cli('overview')[1]['revision'], active)
-        rows, _ = self.cli('diff', '--base', 'before', '--target', 'after', '--section', 'relations')
-        self.assertTrue(rows)
 
 
 if __name__ == '__main__':
@@ -282,6 +296,6 @@ if __name__ == '__main__':
     backends = args.backends.split(',')
     if set(backends) - BACKENDS or len(set(backends)) != len(backends):
         parser.error('declare distinct supported backends')
-    rows = [row for row in scenarios() if row.selector.startswith('git_history_e2e.')]
+    rows = [row for row in scenarios() if row.selector.startswith('git_worktree_e2e.')]
     chosen, excluded = group_cases(rows, {'smoke', 'full'}, backends)
     raise SystemExit(run_cases(registered_cases(chosen), backends, excluded, args.evidence))

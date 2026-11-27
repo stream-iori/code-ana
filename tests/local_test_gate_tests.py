@@ -73,7 +73,7 @@ class SelectionTests(unittest.TestCase):
         with patch.dict(os.environ, CODEANA_TEST_JOBS='1'):
             self.assertEqual(product_jobs(), 1)
 
-    def test_history_smoke_runs_serial_even_with_two_jobs_requested(self):
+    def test_git_worktree_smoke_runs_serial_even_with_two_jobs_requested(self):
         def passed_cases(_output, groups, **_options):
             cases = [dict(id=case, status='passed') for group, _lane in groups for case in group]
             return {'status': 'passed', 'cases': cases, 'executed_count': len(cases)}
@@ -128,12 +128,12 @@ class SelectionTests(unittest.TestCase):
 
     def test_full_contains_all_product_cases(self):
         tests, _, _ = selected_suite('full', BACKENDS)
-        self.assertEqual(len(tests), 133)
+        self.assertEqual(len(tests), 134)
         self.assertEqual(len({test.id() for test in tests}), len(tests))
         smoke, _, _ = selected_suite('smoke', BACKENDS)
-        self.assertEqual(len(smoke), 7)
+        self.assertEqual(len(smoke), 11)
         fast, _, _ = selected_suite('fast', {'rust'})
-        self.assertEqual(len(fast), 103)
+        self.assertEqual(len(fast), 97)
         self.assertFalse(set(PRODUCT_LANES) - {test.id() for test in fast + smoke + tests})
 
     def test_scheduler_never_overlaps_exclusive_or_two_heavy_shards(self):
@@ -351,8 +351,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(backend_scope(['lang-python-adaptor/worker/src/main.rs']), {'python'})
         self.assertEqual(backend_scope(['docs/delivery.md']), set())
         cases, excluded = group_cases(scenarios(), {'smoke'}, {'typescript'})
-        self.assertEqual([case.id for case in cases], ['backend-js-ts'])
-        self.assertIn('backend-mixed-history', excluded)
+        self.assertEqual([case.id for case in cases], ['backend-js-ts', 'archive-typescript-package'])
+        self.assertIn('backend-mixed-worktree', excluded)
 
     def test_coverage_counts_exact_boundaries_per_module(self):
         with TemporaryDirectory() as directory:

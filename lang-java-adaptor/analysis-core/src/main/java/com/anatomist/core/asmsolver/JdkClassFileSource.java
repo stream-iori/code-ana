@@ -106,6 +106,14 @@ public final class JdkClassFileSource implements ClassFileSource {
     }
 
     @Override
+    public Optional<BinaryOrigin> binaryOrigin(String binaryName) {
+        if (closed) throw new IllegalStateException("JDK class-file source is closed");
+        var location = classes.get(binaryName);
+        return location == null ? Optional.empty()
+                : Optional.of(new BinaryOrigin(location.archive(), true));
+    }
+
+    @Override
     public void close() {
         closed = true;
         classes = Map.of();

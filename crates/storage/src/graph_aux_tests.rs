@@ -176,6 +176,7 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
         kind: "source".into(),
         id: "left.java".into(),
     });
+    drop(first_reader);
     let mixed = store.publish_staged(
         store.stage_mixed_graph_records_with_context(
             revision.clone(),
@@ -203,6 +204,8 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
     let full_rows = observations("left", 2, false, &source.hash)
         .into_iter()
         .chain(observations("right", 1, true, &source.hash));
+    let expected = canonical(&mixed_reader.connection)?;
+    drop(mixed_reader);
     let full = store.publish_staged(
         store.stage_owned_graph_records_with_context(
             revision.clone(),
@@ -214,10 +217,7 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
         )?,
         "aux-full-control",
     )?;
-    assert_eq!(
-        canonical(&mixed_reader.connection)?,
-        canonical(&store.read(&full.id)?.connection)?
-    );
+    assert_eq!(expected, canonical(&store.read(&full.id)?.connection)?);
     revision.unit_ownership.as_mut().unwrap().units.remove(0);
     revision.manifest.files.retain(|s| s.path != "left.java");
     let removed = store.publish_staged(
@@ -235,8 +235,6 @@ fn auxiliary_snapshots_refresh_one_unit_preserve_reuse_and_match_full_without_se
         "aux-remove-left",
     )?;
     assert_eq!(counts(&store.read(&removed.id)?.connection)?, [1, 2, 2, 1]);
-    assert_eq!(counts(&first_reader.connection)?, [2, 4, 4, 2]);
-    assert_eq!(counts(&mixed_reader.connection)?, [2, 3, 3, 2]);
     Ok(())
 }
 
@@ -357,14 +355,20 @@ fn regenerating_scoped_dependencies_preserves_explicit_observations_and_reuse() 
         .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     assert_eq!(dependencies, [("left.java".into(), "right.java".into())]);
+    let expected = canonical(&reader.connection)?;
+    assert_eq!(
+        reader
+            .connection
+            .query_row("SELECT count(*) FROM call_sites", [], |r| r
+                .get::<_, i64>(0))?,
+        1
+    );
+    drop(reader);
     let reused = store.publish_staged(
         store.stage_reused_graph_with_context(revision.clone(), &first.id, || Ok(()), None)?,
         "deps-reused",
     )?;
-    assert_eq!(
-        canonical(&reader.connection)?,
-        canonical(&store.read(&reused.id)?.connection)?
-    );
+    assert_eq!(expected, canonical(&store.read(&reused.id)?.connection)?);
     let mixed = store.publish_staged(
         store.stage_mixed_graph_records_with_context(
             revision.clone(),
@@ -389,6 +393,8 @@ fn regenerating_scoped_dependencies_preserves_explicit_observations_and_reuse() 
         producer: revision.producer.clone(),
         replacements: vec![],
     };
+    let expected = canonical(&mixed_reader.connection)?;
+    drop(mixed_reader);
     let full = store.publish_staged(
         store.stage_owned_graph_records_with_context(
             revision,
@@ -400,17 +406,7 @@ fn regenerating_scoped_dependencies_preserves_explicit_observations_and_reuse() 
         )?,
         "deps-empty-full-control",
     )?;
-    assert_eq!(
-        canonical(&mixed_reader.connection)?,
-        canonical(&store.read(&full.id)?.connection)?
-    );
-    assert_eq!(
-        reader
-            .connection
-            .query_row("SELECT count(*) FROM call_sites", [], |r| r
-                .get::<_, i64>(0))?,
-        1
-    );
+    assert_eq!(expected, canonical(&store.read(&full.id)?.connection)?);
     Ok(())
 }
 
@@ -438,6 +434,7 @@ fn explicit_file_dependencies_cannot_select_a_peer_target_outside_their_bindings
             || Ok(()),
             None,
         )
+        .and_then(|candidate| store.publish_staged(candidate, "invalid-file-dependency"))
         .err()
         .context("file dependency borrowed undeclared peer")?;
     assert_eq!(
@@ -743,10 +740,5 @@ fn mixed_reuse_preserves_global_occurrence_ids_and_their_meta_paths() -> Result<
         "full-global-occurrences",
     )?;
     assert_eq!(snapshot(&full)?, expected);
-    assert_eq!(
-        snapshot(&first)?,
-        expected,
-        "historical reader remains stable"
-    );
     Ok(())
 }

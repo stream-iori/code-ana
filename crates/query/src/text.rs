@@ -173,6 +173,17 @@ fn stream_text_candidates_query(
         {
             continue;
         }
+        if !reader.revision().archive.contains(source) {
+            evidence.enumeration = false;
+            if !evidence
+                .reasons
+                .iter()
+                .any(|reason| reason == "body_not_archived")
+            {
+                evidence.reasons.push("body_not_archived".into());
+            }
+            continue;
+        }
         if candidates.is_some_and(|set| !set.contains(&(source.world.clone(), source.path.clone())))
         {
             continue;

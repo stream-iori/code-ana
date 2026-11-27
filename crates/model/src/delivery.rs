@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
-pub const PUBLIC_PROJECTION_VERSION: u32 = 4;
+pub const PUBLIC_PROJECTION_VERSION: u32 = 6;
 pub const DEFAULT_MAX_RECORDS: u32 = 100;
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 32 * 1024;
 
@@ -94,21 +94,8 @@ pub struct DeliveryContext {
     pub detail: bool,
     pub operation: crate::Operation,
     pub max_output_bytes: u64,
-    pub historical: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub stale: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub comparison: Option<ComparisonContext>,
-}
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ComparisonContext {
-    pub section: String,
-    pub base: String,
-    pub target: String,
-    pub base_kind: String,
-    pub target_kind: String,
-    pub base_identity: String,
-    pub target_identity: String,
 }
 impl DeliveryStatus {
     pub fn is_default(&self) -> bool {
