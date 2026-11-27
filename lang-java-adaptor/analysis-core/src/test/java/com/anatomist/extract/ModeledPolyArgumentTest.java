@@ -94,6 +94,24 @@ class ModeledPolyArgumentTest {
         }
     }
 
+    @Test
+    void binaryParentCacheEvictsOldEntriesAndKeepsRecentEvidence() {
+        var context = new JavaAnalysisContext("fixture", SourceScope.MAIN,
+                List.of(), Set.of(), List.of(), "");
+        try (var model = new JavaModel(context)) {
+            var recovery = new JavaModeledCallRecovery(model, null);
+            var candidates = recovery.modeledCandidates;
+            for (int i = 0; i <= 4096; i++) {
+                assertFalse(candidates.binaryHasSourceParent("fixture.Parent" + i));
+            }
+            while (recovery.chargeWork()) {
+                // Exhaust work so an uncached parent lookup returns the conservative answer.
+            }
+            assertFalse(candidates.binaryHasSourceParent("fixture.Parent1"));
+            assertTrue(candidates.binaryHasSourceParent("fixture.Parent0"));
+        }
+    }
+
     private static JavaModeledCallRecovery.Use withComponent(
             JavaType.Kind kind, String elementName, int lowerBound, int component) {
         var element = ModeledTypeOps.namedType(elementName).type();

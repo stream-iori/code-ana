@@ -12,6 +12,7 @@ import java.util.*;
 /** Task-local ModeledSelection; shared state remains owned by JavaModeledCallRecovery. */
 final class ModeledSelection {
     private final JavaModeledCallRecovery context;
+    private final Map<String, Boolean> externalPolyReturns = new LinkedHashMap<>();
 
     ModeledSelection(JavaModeledCallRecovery context) {
         this.context = context;
@@ -46,7 +47,7 @@ final class ModeledSelection {
             List<Integer> arguments = new ArrayList<>();
             Map<String, Integer> references = new HashMap<>();
             for (int i = 0; i < shape.types().entries().size(); i++) {
-                if (++context.work > 100_000) return new TypeProjection(null, Match.UNKNOWN);
+                if (!context.chargeWork()) return new TypeProjection(null, Match.UNKNOWN);
                 var type = shape.types().get(i);
                 if (type.kind() == JavaType.Kind.TYPEVAR) references.putIfAbsent(type.name(), i);
             }
@@ -170,9 +171,9 @@ final class ModeledSelection {
 
     Applicability applicability(List<Use> actual, List<Use> parameters, boolean variadic) {
         if (actual.size() == parameters.size()) {
-            Match strict = context.modeledSelection.arguments(actual, parameters, true);
+            Match strict = arguments(actual, parameters, true);
             if (strict != Match.NO) return new Applicability(strict, 0, parameters);
-            Match loose = context.modeledSelection.arguments(actual, parameters, false);
+            Match loose = arguments(actual, parameters, false);
             if (loose != Match.NO) return new Applicability(loose, 1, parameters);
         }
         if (!variadic || !ModeledSelection.arity(parameters.size(), actual.size(), true))
@@ -182,7 +183,7 @@ final class ModeledSelection {
             return new Applicability(Match.UNKNOWN, 2, parameters);
         List<Use> expanded = new ArrayList<>(parameters.subList(0, parameters.size() - 1));
         while (expanded.size() < actual.size()) expanded.add(array.child(array.type().component()));
-        Match match = context.modeledSelection.arguments(actual, expanded, false);
+        Match match = arguments(actual, expanded, false);
         // Zero trailing arguments still compare component types for most-specific selection.
         if (expanded.size() == parameters.size() - 1)
             expanded.add(array.child(array.type().component()));
@@ -212,16 +213,16 @@ final class ModeledSelection {
             boolean specific = true;
             for (Candidate other : candidates) {
                 if (candidate == other) continue;
-                if (context.modeledSelection.arguments(
+                if (arguments(
                                 candidate.parameters(), other.parameters(), true)
                         != Match.YES) {
                     specific = false;
                     break;
                 }
-                if (context.modeledSelection.arguments(
+                if (arguments(
                                         other.parameters(), candidate.parameters(), true)
                                 == Match.YES
-                        && !context.modeledSelection.overrides(candidate, other)) {
+                        && !overrides(candidate, other)) {
                     specific = false;
                     break;
                 }
@@ -262,9 +263,9 @@ final class ModeledSelection {
                 && !ModeledCandidates.packageName(declaration.symbol().owner())
                         .equals(ModeledCandidates.packageName(target.symbol().owner())))
             return false;
-        return context.modeledSelection.arguments(first.parameters(), second.parameters(), true)
+        return arguments(first.parameters(), second.parameters(), true)
                         == Match.YES
-                && context.modeledSelection.arguments(second.parameters(), first.parameters(), true)
+                && arguments(second.parameters(), first.parameters(), true)
                         == Match.YES
                 && context.modeledTypeOps.sourceHierarchy(
                                 ModeledTypeOps.namedType(declaration.symbol().owner()),
@@ -288,9 +289,9 @@ final class ModeledSelection {
     }
 
     Match overrideSignature(List<Use> own, Use returns, List<Use> parent, Use parentReturns) {
-        if (context.modeledSelection.overrideParameters(own, parent) != Match.YES)
+        if (overrideParameters(own, parent) != Match.YES)
             return Match.UNKNOWN;
-        return context.modeledSelection.overrideReturns(returns, parentReturns);
+        return overrideReturns(returns, parentReturns);
     }
 
     Match overrideParameters(List<Use> own, List<Use> parent) {
@@ -334,7 +335,7 @@ final class ModeledSelection {
                                 || parent.contains("protected")
                                 || pathPackages.stream().allMatch(parentPackage::equals));
         var parameters =
-                context.modeledSelection.overrideParameters(ownParameters, parentParameters);
+                overrideParameters(ownParameters, parentParameters);
         boolean erasureClash =
                 parameters == Match.NO && ownParameters.size() == parentParameters.size();
         for (int i = 0; erasureClash && i < ownParameters.size(); i++)
@@ -346,7 +347,7 @@ final class ModeledSelection {
                                         || parent.contains("static")
                                         || ModeledCandidates.visibility(own)
                                                 < ModeledCandidates.visibility(parent)
-                                        || context.modeledSelection.overrideReturns(
+                                        || overrideReturns(
                                                         ownReturns, parentReturns)
                                                 == Match.NO));
     }
@@ -371,7 +372,7 @@ final class ModeledSelection {
                 && candidates.isEmpty()
                 && !site.kind().equals("MEMBER_REFERENCE")) {
             Result confirmed =
-                    context.modeledSelection.confirmedBinary(site, receiver, constructor);
+                    confirmedBinary(site, receiver, constructor);
             if (confirmed != null) return confirmed;
         }
         int phase =
@@ -388,14 +389,14 @@ final class ModeledSelection {
             boolean specific = true;
             for (var other : best) {
                 if (candidate == other) continue;
-                if (context.modeledSelection.binaryOverrides(candidate, other)) continue;
-                if (context.modeledSelection.arguments(
+                if (binaryOverrides(candidate, other)) continue;
+                if (arguments(
                                         candidate.parameters(), other.parameters(), true)
                                 != Match.YES
-                        || context.modeledSelection.arguments(
+                        || arguments(
                                                 other.parameters(), candidate.parameters(), true)
                                         == Match.YES
-                                && !context.modeledSelection.binaryOverrides(candidate, other)) {
+                                && !binaryOverrides(candidate, other)) {
                     specific = false;
                     break;
                 }
@@ -421,12 +422,12 @@ final class ModeledSelection {
         for (MixedCandidate candidate : best) {
             boolean specific = true;
             for (MixedCandidate other : best) {
-                if (candidate == other || context.modeledSelection.mixedOverrides(candidate, other))
+                if (candidate == other || mixedOverrides(candidate, other))
                     continue;
-                if (context.modeledSelection.arguments(
+                if (arguments(
                                         candidate.parameters(), other.parameters(), true)
                                 != Match.YES
-                        || context.modeledSelection.arguments(
+                        || arguments(
                                         other.parameters(), candidate.parameters(), true)
                                 == Match.YES) {
                     specific = false;
@@ -446,7 +447,7 @@ final class ModeledSelection {
     boolean mixedOverrides(MixedCandidate first, MixedCandidate second) {
         if (first.selected() instanceof Selected source
                 && second.selected() instanceof Selected parent)
-            return context.modeledSelection.overrides(
+            return overrides(
                     new Candidate(
                             source.declaration(),
                             source.returns(),
@@ -461,7 +462,7 @@ final class ModeledSelection {
                             second.phase()));
         if (first.selected() instanceof ExternalSelected binary
                 && second.selected() instanceof ExternalSelected parent)
-            return context.modeledSelection.binaryOverrides(
+            return binaryOverrides(
                     new BinaryCandidate(
                             binary,
                             first.parameters(),
@@ -483,10 +484,10 @@ final class ModeledSelection {
                     || !declaration.symbol().modifiers().contains("public")
                     || declaration.symbol().modifiers().contains("final")
                     || !binary.callKind().equals(parent.callKind())
-                    || context.modeledSelection.arguments(
+                    || arguments(
                                     first.parameters(), second.parameters(), true)
                             != Match.YES
-                    || context.modeledSelection.arguments(
+                    || arguments(
                                     second.parameters(), first.parameters(), true)
                             != Match.YES
                     || context.modeledTypeOps.sourceHierarchy(
@@ -520,9 +521,9 @@ final class ModeledSelection {
                 && declaration.symbol().modifiers().contains("public")
                 && (second.access() & Opcodes.ACC_FINAL) == 0
                 && source.callKind().equals(parent.callKind())
-                && context.modeledSelection.arguments(first.parameters(), second.parameters(), true)
+                && arguments(first.parameters(), second.parameters(), true)
                         == Match.YES
-                && context.modeledSelection.arguments(second.parameters(), first.parameters(), true)
+                && arguments(second.parameters(), first.parameters(), true)
                         == Match.YES
                 && context.modeledTypeOps.sourceHierarchy(
                                 ModeledTypeOps.namedType(declaration.symbol().owner()),
@@ -552,10 +553,10 @@ final class ModeledSelection {
             if (!firstName.equals(secondName)
                     || context.binaries == null
                     || second.descriptor().isEmpty()
-                    || context.modeledSelection.arguments(
+                    || arguments(
                                     first.parameters(), second.parameters(), true)
                             != Match.YES
-                    || context.modeledSelection.arguments(
+                    || arguments(
                                     second.parameters(), first.parameters(), true)
                             != Match.YES) return false;
             var type = context.binaries.find(firstOwner);
@@ -653,7 +654,7 @@ final class ModeledSelection {
             }
         }
         for (int i = 0; i < arguments.size(); i++) {
-            if (++context.work > 100_000) return new Unavailable("recovery-budget");
+            if (!context.chargeWork()) return new Unavailable("recovery-budget");
             Use argument = context.expression(arguments.get(i));
             if (argument == null)
                 continue; // Missing local evidence does not disprove a selected declaration.
@@ -712,7 +713,7 @@ final class ModeledSelection {
         if (!context.modeledInference.siteArgument(site)
                 || !site.trees("getTypeArguments").isEmpty()) return false;
         if (context.modeledInference.genericInvocation(site) != null) return true;
-        Boolean cached = context.externalPolyReturns.get(selected.target());
+        Boolean cached = externalPolyReturns.get(selected.target());
         if (cached != null) return cached;
         int separator = selected.target().indexOf('#');
         if (separator < 0 || context.binaries == null) return false;
@@ -723,7 +724,7 @@ final class ModeledSelection {
                 selected.target()
                         .substring(separator + 1, selected.target().indexOf('(', separator));
         for (var method : owner.get().methods()) {
-            if (++context.work > 100_000) return false;
+            if (!context.chargeWork()) return false;
             if (!method.name().equals(name)
                     || method.signature() == null
                     || (method.access() & (Opcodes.ACC_BRIDGE | Opcodes.ACC_SYNTHETIC)) != 0)
@@ -752,10 +753,10 @@ final class ModeledSelection {
                 return false;
             }
         }
-        if (context.externalPolyReturns.size() >= 4096)
-            context.externalPolyReturns.remove(
-                    context.externalPolyReturns.keySet().iterator().next());
-        context.externalPolyReturns.put(selected.target(), poly);
+        if (externalPolyReturns.size() >= 4096)
+            externalPolyReturns.remove(
+                    externalPolyReturns.keySet().iterator().next());
+        externalPolyReturns.put(selected.target(), poly);
         return poly;
     }
 }

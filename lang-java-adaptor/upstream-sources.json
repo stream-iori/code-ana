@@ -685,8 +685,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "sha256": "f74c0be602afc6ae639fe0c1c7ffaf0035733a106f3d669eeb479820f88e8a15",
-      "migrated_sha256": "84d006307cddd8c2e962af96152415c29ad5cf423e7b5ccf55158060aa2d21da",
-      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged"
+      "migrated_sha256": "a9cf512ab13562c9a81f8b7622f4f793bc73e01a2711f7fcaa85cb2954d35a72",
+      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged Centralize work accounting for modeled calls and give shared-lifetime caches to their sole consumers."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaOverrideFacts.java",
@@ -3397,8 +3397,8 @@
     {
       "destination": "analysis-core/src/test/java/com/anatomist/extract/ModeledPolyArgumentTest.java",
       "origin": "codeana",
-      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal.",
-      "migrated_sha256": "60d262fff01a50e8d3b63f6d53024a9550126e4657d369e2e491fc220b4280a3"
+      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal. Verify FIFO parent cache eviction after the shared work budget is exhausted.",
+      "migrated_sha256": "8a77e4e2265181caa3f84e4ea35db87bd3aafb4eb8bd3e48b63fa65d80da62d3"
     },
     {
       "destination": "java-bridge/src/test/java/com/anatomist/extract/AnnotationMetaCacheTest.java",
@@ -3430,29 +3430,29 @@
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledCandidates.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage.",
-      "migrated_sha256": "ebc7e4cf0286c2408c657542e1dd15b20f648c1cb7ad5ed6c793f698902a3a95",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Own candidate lookup caches and use the shared modeled-call work counter.",
+      "migrated_sha256": "09bc23b82b412c46fcfe0b22ad35b491a75dd3209f9b3e09cd54227eb407e829",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledInference.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence.",
-      "migrated_sha256": "405e7f0ead768cd8970549deefde5895e05bcb6aa87e458bd20fe1552915c2ee",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence. Use the shared modeled-call work counter and direct same-class calls.",
+      "migrated_sha256": "178960f5daa90852ef57dbcb192f3e45abe89ef59ee629e77878182b8281f2b0",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledSelection.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage.",
-      "migrated_sha256": "4db09a5124d192f04f672d3bda0bc9b62d8862bb628398837466c31c905300be",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Own the external poly-return lookup cache and use the shared modeled-call work counter.",
+      "migrated_sha256": "25ac73e3482eda9c589efce5f325eb8da4109dfc96c34d8af5ac500c8365a549",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledTypeOps.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage.",
-      "migrated_sha256": "b4b148b7d42df9338ecae643b786c26396c017153d255198047e0d1bc8dfa344",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Use the shared modeled-call work counter.",
+      "migrated_sha256": "c894878c456daccae569fbcc6ced0b86e44e77a696c4031dd2f763224db3c0ff",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {

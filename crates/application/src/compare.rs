@@ -42,9 +42,14 @@ struct Page {
     project: String,
 }
 impl Page {
-    fn open(repo: &Repo, req: &Request, project: String, check: &dyn Fn() -> bool) -> Result<Self> {
-        let cmd = Command::try_from(req)?;
-        if req.cursor.is_empty() {
+    fn open(
+        repo: &Repo,
+        cmd: &Command,
+        cursor: &str,
+        project: String,
+        check: &dyn Fn() -> bool,
+    ) -> Result<Self> {
+        if cursor.is_empty() {
             return Ok(Self {
                 commits: Commits {
                     before: repo.pin(&cmd.before, check)?,
@@ -56,7 +61,7 @@ impl Page {
                 project,
             });
         }
-        let parts = req.cursor.split(':').collect::<Vec<_>>();
+        let parts = cursor.split(':').collect::<Vec<_>>();
         let ["compare1", owner, before, after, offset, patch, revision] = parts.as_slice() else {
             bail!(DomainError::new(
                 ErrorCode::InvalidCursor,
@@ -115,6 +120,7 @@ struct Comparison {
     page: Page,
     changes: Vec<source::FileChange>,
     graph: live::Graph,
+    budget: Option<ResourceBudget>,
 }
 
 #[derive(Serialize)]
@@ -139,7 +145,7 @@ struct FileRecord<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     patch_state: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    declarations: Option<syntax::Delta>,
+    declarations: Option<codeana_syntax::Delta>,
     #[serde(skip_serializing_if = "Option::is_none")]
     current: Option<live::Observations>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -159,14 +165,15 @@ struct Verified {
 impl Comparison {
     fn open(
         root: &Path,
-        req: &Request,
+        cmd: &Command,
+        cursor: &str,
         project: String,
-        store: Option<&Store>,
+        graph_read: Option<(&Store, &ResourceBudget)>,
         cancel: &CancellationToken,
     ) -> Result<(Self, Option<live::Live>)> {
         let check = || cancel.is_cancelled();
         let repo = Repo::open(root, &check).context("GIT_PROJECT_REQUIRED")?;
-        let page = Page::open(&repo, req, project.clone(), &check)?;
+        let page = Page::open(&repo, cmd, cursor, project.clone(), &check)?;
         let changes = source::changes(&repo, &page.commits, &check)?;
         ensure!(
             page.offset <= changes.len(),
@@ -175,13 +182,14 @@ impl Comparison {
                 "comparison cursor outside file list"
             )
         );
-        let (graph, live) = live::pin(store, &project, &page, cancel);
+        let (graph, live) = live::pin(graph_read, &project, &page, cancel);
         Ok((
             Self {
                 repo,
                 page,
                 changes,
                 graph,
+                budget: graph_read.map(|(_, budget)| budget.clone()),
             },
             live,
         ))
@@ -195,7 +203,7 @@ impl Comparison {
         } else {
             Some("use_git_diff_for_patch_or_verify_a_call_or_reference")
         };
-        let mut result = TaskResult::success(Output {
+        let mut output = Output {
             revision: self.graph.revision.clone().unwrap_or_default(),
             producer: "git-compare-v1".into(),
             evidence: Evidence {
@@ -213,9 +221,16 @@ impl Comparison {
                 follow_up,
             })?],
             ..Default::default()
-        });
-        result.output.delivery.context.stale = self.graph.stale;
-        Ok(result)
+        };
+        output.delivery.context.stale = self.graph.stale;
+        if let Some(budget) = &self.budget {
+            budget.apply(&mut output.evidence);
+        }
+        Ok(TaskResult::success(output))
+    }
+
+    fn graph_budget_exhausted(&self) -> bool {
+        self.budget.as_ref().is_some_and(ResourceBudget::exhausted)
     }
 
     fn render_files(
@@ -224,7 +239,6 @@ impl Comparison {
         live: Option<live::Live>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
-        let mut result = self.result(false)?;
         let max = max_records(req).saturating_sub(1);
         let files = &self.changes[self.page.offset..];
         let mut observations = live.map(|live| {
@@ -232,10 +246,15 @@ impl Comparison {
             files
                 .iter()
                 .take(max)
-                .take_while(|_| !cancel.is_cancelled() && Instant::now() < limit)
-                .map(|file| live.observe(file))
+                .take_while(|_| {
+                    !cancel.is_cancelled()
+                        && !self.graph_budget_exhausted()
+                        && Instant::now() < limit
+                })
+                .map(|file| (live.observe(file), self.graph_budget_exhausted()))
                 .collect::<Vec<_>>()
         });
+        let mut result = self.result(false)?;
         let mut end = self.page.offset;
         for (index, file) in files.iter().take(max).enumerate() {
             ensure!(
@@ -264,7 +283,16 @@ impl Comparison {
             }
             if let Some(observations) = &mut observations {
                 match observations.get_mut(index) {
-                    Some(Ok(observed)) => record.current = observed.take(),
+                    Some((Ok(observed), exhausted)) => {
+                        record.current = observed.take();
+                        if *exhausted {
+                            record.evidence_limit = Some("computation_limit");
+                        }
+                    }
+                    Some((Err(_), true)) => record.evidence_limit = Some("computation_limit"),
+                    None if self.graph_budget_exhausted() => {
+                        record.evidence_limit = Some("computation_limit");
+                    }
                     _ => record.evidence_limit = Some("graph_observation_unavailable"),
                 }
             }
@@ -436,10 +464,10 @@ fn byte_limit(req: &Request) -> usize {
 }
 
 pub fn source_only(root: &Path, req: &Request, cancel: &CancellationToken) -> Result<TaskResult> {
-    validate(req)?;
+    let command = validate(req)?;
     let project = codeana_config::identity(root).0;
-    let (comparison, _) = Comparison::open(root, req, project, None, cancel)?;
-    if let Some(verify) = req.comparison.as_ref().and_then(|o| o.verify.as_ref()) {
+    let (comparison, _) = Comparison::open(root, &command, &req.cursor, project, None, cancel)?;
+    if let Some(verify) = command.options.verify.as_ref() {
         let (before, after, correspondence) = comparison.anchors(verify, &|| cancel.is_cancelled());
         return with_verification(
             &comparison,
@@ -452,8 +480,8 @@ pub fn source_only(root: &Path, req: &Request, cancel: &CancellationToken) -> Re
     comparison.render_files(req, None, cancel)
 }
 
-pub(super) fn validate(req: &Request) -> Result<()> {
-    let _ = Command::try_from(req)?;
+pub(super) fn validate(req: &Request) -> Result<Command> {
+    let command = Command::try_from(req)?;
     ensure!(
         max_records(req) >= 2
             && max_records(req) <= 1024
@@ -463,15 +491,17 @@ pub(super) fn validate(req: &Request) -> Result<()> {
             "compare requires 2–1024 records and 2048–8388608 output bytes"
         )
     );
-    Ok(())
+    Ok(command)
 }
 
 pub(super) struct Execution<'a> {
     pub root: PathBuf,
     pub project: String,
     pub req: Request,
+    pub command: Command,
     pub store: Store,
     pub workers: &'a WorkerService,
+    pub limits: ResourceLimits,
     pub cancel: &'a CancellationToken,
     pub deadline: Instant,
 }
@@ -482,20 +512,30 @@ impl Execution<'_> {
             root,
             project,
             req,
+            command,
             store,
             workers,
+            limits,
             cancel,
             deadline,
         } = self;
-        validate(&req)?;
         let token = cancel.clone();
-        let worker_req = req.clone();
+        let cursor = req.cursor.clone();
+        let verify = command.options.verify.clone();
         let home = store.home.clone();
+        let budget = ResourceBudget::new(limits);
         let (comparison, live) = tokio::task::spawn_blocking(move || {
-            Comparison::open(&root, &worker_req, project, Some(&store), &token)
+            Comparison::open(
+                &root,
+                &command,
+                &cursor,
+                project,
+                Some((&store, &budget)),
+                &token,
+            )
         })
         .await??;
-        let Some(verify) = req.comparison.as_ref().and_then(|o| o.verify.as_ref()) else {
+        let Some(verify) = verify.as_ref() else {
             let token = cancel.clone();
             return tokio::task::spawn_blocking(move || {
                 comparison.render_files(&req, live, &token)
@@ -522,12 +562,27 @@ impl Execution<'_> {
                             Some(&anchor),
                         ));
                     }
+                    if comparison.graph_budget_exhausted() {
+                        return Site::Done(binding::Check::missing(
+                            "computation_limit",
+                            Some(&anchor),
+                        ));
+                    }
                     if let Some(live) = &live
                         && comparison.graph.matched_endpoints.contains(&endpoint)
                     {
-                        return Site::Done(live.verify(&anchor, kind).unwrap_or_else(|_| {
-                            binding::Check::missing("graph_verification_unavailable", Some(&anchor))
-                        }));
+                        let checked = live.verify(&anchor, kind);
+                        let checked = if comparison.graph_budget_exhausted() {
+                            binding::Check::missing("computation_limit", Some(&anchor))
+                        } else {
+                            checked.unwrap_or_else(|_| {
+                                binding::Check::missing(
+                                    "graph_verification_unavailable",
+                                    Some(&anchor),
+                                )
+                            })
+                        };
+                        return Site::Done(checked);
                     }
                     Site::Analyze(anchor)
                 };
@@ -548,8 +603,12 @@ impl Execution<'_> {
             (Endpoint::After, &mut after),
         ] {
             if let Site::Analyze(anchor) = site {
-                let sha = comparison.page.commits.at(endpoint);
-                *site = Site::Done(evidence.verify(&comparison.repo, sha, anchor).await);
+                *site = Site::Done(if comparison.graph_budget_exhausted() {
+                    binding::Check::missing("computation_limit", Some(anchor))
+                } else {
+                    let sha = comparison.page.commits.at(endpoint);
+                    evidence.verify(&comparison.repo, sha, anchor).await
+                });
             }
         }
         ensure!(

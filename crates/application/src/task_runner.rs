@@ -309,10 +309,7 @@ impl TaskRunner {
                 return Err(error);
             }
         };
-        let query_budget = if req.operation == Operation::SearchText
-            && req.revision.is_empty()
-            && req.cursor.is_empty()
-        {
+        let query_budget = if query_service::uses_live_text(&command, &req) {
             Some(ResourceBudget::new(codeana_config::query_limits(
                 &root,
                 &runtime.store.home,
@@ -409,10 +406,8 @@ impl TaskRunner {
         let req = &submission.request;
         let control = &submission.job.control;
         let cancel = &control.token;
-        let capture = req.operation == Operation::Index
-            || req.operation == Operation::SearchText
-                && req.revision.is_empty()
-                && req.cursor.is_empty();
+        let is_index = submission.command.requires_analysis();
+        let capture = is_index || query_service::uses_live_text(&submission.command, req);
         if !capture {
             return None;
         }
@@ -441,7 +436,7 @@ impl TaskRunner {
         let job = submission.job.clone();
         let periodic = submission.periodic;
         let deadline = control.deadline().into_std();
-        if submission.command.requires_analysis() {
+        if is_index {
             job.control.phase(&job.trace, Some("capture"));
         }
         let capture = tokio::task::spawn_blocking(move || {
@@ -451,7 +446,7 @@ impl TaskRunner {
                     codeana_storage::test_fault(&home, "before_capture")?;
                     let token = job.control.token.clone();
                     job.control.check()?;
-                    if req.operation == Operation::Index {
+                    if is_index {
                         let started = Clock::start();
                         let capture =
                             capture_worktree(&store, &root, &req, &token, deadline, periodic)?;
@@ -657,7 +652,7 @@ impl TaskRunner {
         } = submission;
         runtime.tasks.event(id, &Event::Progress("queued".into()))?;
         job.events.send_replace(false);
-        let lock_key = if req.operation == Operation::Index {
+        let lock_key = if command.requires_analysis() {
             capture
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
@@ -695,12 +690,12 @@ impl TaskRunner {
                 execution.paging.resource_page(req, project, None, budget)?
             } else {
                 let capture = capture.transpose()?;
-                match req.operation {
-                    Operation::Index => {
+                match command {
+                    TaskCommand::Index(command) => {
                         execution
                             .index(
                                 TaskContext::new(id.clone(), job, runtime.tasks.clone()),
-                                &IndexCommand::from(req),
+                                command,
                                 capture.context(codeana_model::DomainError::new(
                                     codeana_model::ErrorCode::CaptureRequired,
                                     "",
@@ -709,7 +704,7 @@ impl TaskRunner {
                             )
                             .await?
                     }
-                    Operation::SearchText if req.revision.is_empty() && req.cursor.is_empty() => {
+                    command if query_service::uses_live_text(command, req) => {
                         let c = capture.context(codeana_model::DomainError::new(
                             codeana_model::ErrorCode::CaptureRequired,
                             "",
@@ -729,11 +724,18 @@ impl TaskRunner {
                                     ""
                                 )
                             );
-                            execute_live_text(&paging, &request, c, &budget, &cancellation)
+                            query_service::execute_live_text(
+                                &paging,
+                                &request,
+                                c,
+                                &budget,
+                                &cancellation,
+                            )
                         })
                         .await??
                     }
                     _ => {
+                        let command = command.clone();
                         let request = req.clone();
                         let runtime = runtime.clone();
                         let operations = execution.operations.clone();
@@ -743,7 +745,12 @@ impl TaskRunner {
                         tokio::task::spawn_blocking(move || {
                             trace.phase("blocking_wait", blocking);
                             timings::source_scope(trace, || {
-                                operations.execute(&request, &cancellation, runtime.active())
+                                operations.execute(
+                                    &command,
+                                    &request,
+                                    &cancellation,
+                                    runtime.active(),
+                                )
                             })
                         })
                         .await??
@@ -770,7 +777,7 @@ impl TaskRunner {
     }
 }
 
-fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(PathBuf, String)> {
+pub(super) fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(PathBuf, String)> {
     ensure!(
         req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
         codeana_model::DomainError::new(codeana_model::ErrorCode::DeadlineBudget, "")
@@ -898,7 +905,7 @@ fn recovered_publication(
     result
 }
 
-fn enforce_strict(req: &Request, result: &mut TaskResult) {
+pub(super) fn enforce_strict(req: &Request, result: &mut TaskResult) {
     if req.strict && (!result.output.evidence.semantic || !result.output.evidence.enumeration) {
         result.gate = codeana_model::GateState::Rejected;
         result.exit_code = 3;
@@ -907,222 +914,6 @@ fn enforce_strict(req: &Request, result: &mut TaskResult) {
             result.message = "Result does not satisfy --strict analysis requirements".into();
         }
     }
-}
-
-fn execute_live_text(
-    paging: &paging::PagingService,
-    req: &Request,
-    c: Capture,
-    budget: &ResourceBudget,
-    cancel: &CancellationToken,
-) -> Result<TaskResult> {
-    let profile = digest(&(
-        c.effective.capture_digest.clone(),
-        &c.effective.config.search.text.include,
-    ));
-    let reader = FilesReader(Revision {
-        archive: Default::default(),
-        unit_ownership: None,
-        id: key("worktree_text", &[&c.manifest.id(), &profile]),
-        target: c.target,
-        project: c.project.clone(),
-        checkout: c.checkout,
-        manifest: c.manifest,
-        profile,
-        producer: "rust-text-v1".into(),
-        created: now(),
-    });
-    let reader = BudgetedSource {
-        inner: &reader,
-        budget,
-    };
-    paging.text_page(
-        req,
-        &reader,
-        &|s| {
-            ensure!(
-                !cancel.is_cancelled(),
-                codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-            );
-            c.blobs
-                .get(&s.hash)
-                .context(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::CaptureBlobMissing,
-                    "",
-                ))?
-                .read(MAX_FRAME)
-        },
-        cancel,
-        false,
-    )
-}
-
-pub(super) async fn direct_query(
-    runtime: &Arc<TaskService>,
-    execution: &crate::task_execution::TaskExecution,
-    req: Request,
-    cancel: CancellationToken,
-) -> Result<crate::DirectQuery> {
-    ensure!(
-        !req.background
-            && (req.operation == Operation::Compare
-                || codeana_query::OPERATIONS.contains(&req.operation.as_str())),
-        DomainError::new(ErrorCode::UnsupportedOperation, "foreground query required")
-    );
-    ensure!(
-        req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
-        DomainError::new(ErrorCode::DeadlineBudget, "")
-    );
-    let started = Clock::start();
-    let deadline = tokio::time::Instant::now() + task_duration(&req);
-    let mut trace = diagnostics::current();
-    if trace.trace_id.is_none() {
-        trace = Trace::incoming(None, &req.operation.to_string(), req.request_id.as_str());
-    }
-    let _activity = runtime
-        .begin_activity()
-        .ok_or_else(|| DomainError::new(ErrorCode::DaemonDraining, ""))?;
-    let command = TaskCommand::try_from(&req)?;
-    let class = QueryClass::of(&req);
-    let _admission = runtime.scheduler.admit(&command, class)?;
-    let prepare = runtime.clone();
-    let paging = execution.paging.clone();
-    let binding_trace = trace.clone();
-    let (request, root, project) = tokio::task::spawn_blocking(move || {
-        binding_trace.sync(|| {
-            let mut request = if req.operation == Operation::Compare {
-                req
-            } else {
-                paging.restore_request(&req)?
-            };
-            let (root, project) = bind_request(&prepare, &mut request)?;
-            Ok::<_, anyhow::Error>((request, root, project))
-        })
-    })
-    .await??;
-    let trace = trace.project(&project);
-    trace.phase("admission", started);
-    if diagnostics::detailed() {
-        trace.event("request_start", None, started, serde_json::Value::Null);
-    }
-    let work = async {
-        let queued = Clock::start();
-        let _permit = runtime.scheduler.query(class, &cancel).await?;
-        trace.phase("queue", queued);
-        if request.operation == Operation::Compare {
-            let _analysis = if request
-                .comparison
-                .as_ref()
-                .is_some_and(|c| c.verify.is_some())
-            {
-                Some(runtime.scheduler.analysis(project.clone(), &cancel).await?)
-            } else {
-                None
-            };
-            return crate::compare::Execution {
-                root,
-                project,
-                req: request.clone(),
-                store: runtime.store.clone(),
-                workers: &execution.workers,
-                cancel: &cancel,
-                deadline: deadline.into_std(),
-            }
-            .run()
-            .await;
-        }
-        let operations = execution.operations.clone();
-        let paging = execution.paging.clone();
-        let active = runtime.active();
-        let worker_request = request.clone();
-        let check = cancel.clone();
-        let worker_trace = trace.clone();
-        let home = runtime.store.home.clone();
-        let live_text = request.operation == Operation::SearchText
-            && request.revision.is_empty()
-            && request.cursor.is_empty();
-        let capture_permit = if live_text {
-            Some(runtime.scheduler.capture(&cancel).await?)
-        } else {
-            None
-        };
-        let blocking = Clock::start();
-        let mut result = tokio::task::spawn_blocking(move || {
-            worker_trace.phase("blocking_wait", blocking);
-            timings::source_scope(worker_trace, || {
-                if let Some(_capture_permit) = capture_permit {
-                    let budget = ResourceBudget::new(codeana_config::query_limits(&root, &home)?);
-                    let token = check.clone();
-                    let capture = diagnostics::measure("capture_work", || {
-                        codeana_storage::test_fault(&home, "before_capture")?;
-                        codeana_config::capture_controlled(
-                            &root,
-                            &worker_request,
-                            Some(&budget),
-                            Arc::new(move || token.is_cancelled()),
-                        )
-                    });
-                    return match capture {
-                        Ok(capture) => {
-                            execute_live_text(&paging, &worker_request, capture, &budget, &check)
-                        }
-                        Err(_error) if budget.exhausted() => {
-                            paging.resource_page(&worker_request, &project, None, &budget)
-                        }
-                        Err(error) => Err(error),
-                    };
-                }
-                operations.execute(&worker_request, &check, active)
-            })
-        })
-        .await??;
-        enforce_strict(&request, &mut result);
-        Ok::<_, anyhow::Error>(result)
-    };
-    tokio::pin!(work);
-    let mut result = tokio::select! {
-        biased;
-        result = &mut work => result,
-        _ = tokio::time::sleep_until(deadline) => {
-            cancel.cancel();
-            let _ = work.await;
-            Err(DomainError::new(ErrorCode::Timeout, "").into())
-        }
-        _ = cancel.cancelled() => {
-            let _ = work.await;
-            Err(DomainError::new(ErrorCode::Cancelled, "").into())
-        }
-    }
-    .unwrap_or_else(task_failure);
-    let world = request.world.clone();
-    let output_request = request.clone();
-    let encoding_trace = trace.clone();
-    let (result, records) = tokio::task::spawn_blocking(move || {
-        let encoding = Clock::sync();
-        let records = delivery_events(&output_request, &mut result)?;
-        encoding_trace.phase("delivery_encode", encoding);
-        Ok::<_, anyhow::Error>((result, records))
-    })
-    .await??;
-    let outcome = match result.exit_code {
-        0 => "ok",
-        124 => "timeout",
-        130 => "cancelled",
-        _ => "failed",
-    };
-    trace.clone().revision(&result.output.revision).world(&world).event(
-        "request_end", None, started, serde_json::json!({
-            "outcome": outcome, "code": diagnostics::safe_id(result.code.as_str()),
-            "result": {"transport":"direct", "exit_code":result.exit_code,
-                "limits":result.output.evidence.limits,"enumeration":result.output.evidence.enumeration},
-        })
-    );
-    Ok(crate::DirectQuery {
-        result,
-        records,
-        _activity,
-        _admission,
-    })
 }
 
 fn capture_worktree(
@@ -1221,7 +1012,7 @@ fn capture_worktree(
     Err(crate::inputs::preparation_error(error))
 }
 
-fn task_duration(req: &Request) -> Duration {
+pub(super) fn task_duration(req: &Request) -> Duration {
     Duration::from_secs(if req.deadline_seconds == 0 {
         120
     } else {
@@ -1229,7 +1020,7 @@ fn task_duration(req: &Request) -> Duration {
     })
 }
 
-fn delivery_events(req: &Request, result: &mut TaskResult) -> Result<Vec<Event>> {
+pub(super) fn delivery_events(req: &Request, result: &mut TaskResult) -> Result<Vec<Event>> {
     // Validate the initial delivery using its codec, while retaining typed
     // records so an observer can select a format without parsing stdout.
     let _ = output::render(req, result)?;
@@ -1447,7 +1238,7 @@ impl TaskService {
     pub fn active(&self) -> usize {
         self.lifecycle.lock().unwrap().active
     }
-    fn begin_activity(&self) -> Option<Activity> {
+    pub(super) fn begin_activity(&self) -> Option<Activity> {
         let mut state = self.lifecycle.lock().unwrap();
         if state.reason.is_some() {
             return None;

@@ -176,6 +176,12 @@ def dependency_violations(graph):
         'codeana-python-worker': {'codeana-java-worker', 'codeana-rust-adaptor'},
     }
     constraints['codeana-input-io'] = {'codeana-model', 'codeana-contracts', 'codeana-config', 'codeana-storage', 'codeana-application', 'codeana-query', 'codeana-graph-io', 'codeana-worker-runtime', 'libloading'} | compilers
+    constraints['codeana-syntax'] = set(graph) - {'codeana-syntax'}
+    grammars = {name for dependencies in graph.values() for name in dependencies
+                if name.startswith(('tree-sitter', 'tree_sitter'))}
+    for name, dependencies in graph.items():
+        if name != 'codeana-syntax' and dependencies & grammars:
+            failures.append(f'{name}: tree-sitter dependencies belong in codeana-syntax')
     if 'codeana-worker-runtime' in graph:
         constraints['codeana-worker-runtime'] = {'codeana-application', 'codeana-storage', 'libloading'} | compilers
     for missing in sorted(constraints.keys()-graph.keys()):

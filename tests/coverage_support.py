@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 RUST_CRATES = frozenset({
     'application', 'cli', 'config', 'contracts', 'derived-cache', 'graph-io', 'input-io',
     'java-worker', 'model', 'query', 'rust-worker', 'storage', 'typescript-worker',
-    'worker-runtime', 'comment-search',
+    'worker-runtime', 'comment-search', 'syntax',
 })
 JAVA_MODULES = ('analysis-core', 'framework-lombok', 'framework-spring', 'framework-sofa',
                 'java-bridge', 'jvm-runner')

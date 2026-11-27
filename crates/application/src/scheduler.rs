@@ -265,7 +265,11 @@ impl Scheduler {
     }
 
     pub(super) fn admit_batch(&self) -> Result<Admission> {
-        self.admit_lane(Lane::Query, QueryClass::Heavy)
+        self.admit_query(QueryClass::Heavy)
+    }
+
+    pub(super) fn admit_query(&self, class: QueryClass) -> Result<Admission> {
+        self.admit_lane(Lane::Query, class)
     }
 
     pub(super) fn admit_submission(&self) -> Result<OwnedSemaphorePermit> {

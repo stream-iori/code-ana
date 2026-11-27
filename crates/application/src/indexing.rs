@@ -7,7 +7,7 @@ use crate::reports::{
 };
 use crate::{
     Event,
-    ports::{IndexRepository, IndexService, storage::IndexAdapter},
+    ports::{IndexRepository, IndexService, IndexWorktree, storage::IndexAdapter},
     reports,
     task_runner::TaskContext,
     worker_service::WorkerService,
@@ -71,6 +71,7 @@ pub(super) enum CandidateOutcome {
 
 pub(super) struct IndexTask {
     pub index: IndexService<IndexAdapter>,
+    pub worktree: Arc<dyn IndexWorktree>,
     pub task: TaskContext,
     pub workers: Arc<WorkerService>,
     pub reports: reports::ReportService,
@@ -78,7 +79,7 @@ pub(super) struct IndexTask {
 
 impl IndexTask {
     fn mark_stale(&self, target: &str, revision: &str, evidence: &'static str) -> Result<()> {
-        self.index.set_stale(target, revision, true)?;
+        self.worktree.set_stale(target, revision, true)?;
         self.task.trace.clone().revision(revision).event(
             "index_input_changed",
             None,

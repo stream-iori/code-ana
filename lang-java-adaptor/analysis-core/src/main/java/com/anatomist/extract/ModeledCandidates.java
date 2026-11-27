@@ -12,20 +12,23 @@ import java.util.*;
 /** Task-local ModeledCandidates; shared state remains owned by JavaModeledCallRecovery. */
 final class ModeledCandidates {
     private final JavaModeledCallRecovery context;
+    private final Map<String, Boolean> binarySourceParents = new LinkedHashMap<>();
+    private final Map<CallableName, Boolean> callableNames = new HashMap<>();
+    private final Map<String, List<Use>> importedRoots = new HashMap<>();
 
     ModeledCandidates(JavaModeledCallRecovery context) {
         this.context = context;
     }
 
     boolean binaryHasSourceParent(String root) {
-        Boolean cached = context.binarySourceParents.get(root);
+        Boolean cached = binarySourceParents.get(root);
         if (cached != null) return cached;
         ArrayDeque<String> pending = new ArrayDeque<>();
         Set<String> visited = new HashSet<>();
         pending.add(root);
         boolean found = false;
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || visited.size() >= 256) return true;
+            if (!context.chargeWork() || visited.size() >= 256) return true;
             String name = pending.removeFirst().replace('$', '.');
             if (!visited.add(name)) continue;
             if (!(context.model.type(name) instanceof JavaModel.MissingType)) {
@@ -40,10 +43,10 @@ final class ModeledCandidates {
             if (binary.get().superclass() != null) pending.add(binary.get().superclass());
             pending.addAll(binary.get().interfaces());
         }
-        if (context.binarySourceParents.size() >= 4096)
-            context.binarySourceParents.remove(
-                    context.binarySourceParents.keySet().iterator().next());
-        context.binarySourceParents.put(root, found);
+        if (binarySourceParents.size() >= 4096)
+            binarySourceParents.remove(
+                    binarySourceParents.keySet().iterator().next());
+        binarySourceParents.put(root, found);
         return found;
     }
 
@@ -54,7 +57,7 @@ final class ModeledCandidates {
         Map<String, Use> visited = new HashMap<>();
         boolean incomplete = false;
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || visited.size() >= 256)
+            if (!context.chargeWork() || visited.size() >= 256)
                 return new SourceParents(List.copyOf(owners), true);
             LocatedType located = pending.removeFirst();
             Use current = located.type().resolved();
@@ -67,7 +70,7 @@ final class ModeledCandidates {
             var lookup = context.model.type(current.name());
             if (lookup instanceof JavaModel.FoundType found) {
                 owners.add(
-                        context.modeledCandidates.owner(
+                        owner(
                                 found.declaration(), current, located.depth()));
                 continue;
             }
@@ -111,14 +114,13 @@ final class ModeledCandidates {
         var arguments = actual.type().arguments();
         Map<String, Use> variables = new LinkedHashMap<>();
         if (actual.type().enclosing() >= 0) {
-            if (++context.work > 100_000 || depth >= 64)
+            if (!context.chargeWork() || depth >= 64)
                 throw new IllegalArgumentException("enclosing type substitution exceeds budget");
             variables.putAll(actual.variables());
             Use enclosing = actual.child(actual.type().enclosing()).resolved();
             if (context.model.type(enclosing.name()) instanceof JavaModel.FoundType found)
                 variables.putAll(
-                        context.modeledCandidates
-                                .owner(found.declaration(), enclosing, depth + 1)
+                        owner(found.declaration(), enclosing, depth + 1)
                                 .variables());
         }
         for (int i = 0; i < declared.arguments().size(); i++) {
@@ -141,7 +143,7 @@ final class ModeledCandidates {
             boolean constructor,
             List<Use> arguments,
             List<Use> roots) {
-        return context.modeledCandidates.binaryCandidates(
+        return binaryCandidates(
                 site, receiver, constructor, arguments, roots, Set.of());
     }
 
@@ -164,7 +166,7 @@ final class ModeledCandidates {
         int namedMethods = 0;
         boolean unknown = false;
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || visited.size() >= 256)
+            if (!context.chargeWork() || visited.size() >= 256)
                 return BinarySearch.failed(new Unavailable("recovery-budget"));
             Use current = pending.removeFirst().resolved();
             String owner = current.name();
@@ -188,7 +190,7 @@ final class ModeledCandidates {
             }
             var type = found.get();
             for (var method : type.methods()) {
-                if (++context.work > 100_000)
+                if (!context.chargeWork())
                     return BinarySearch.failed(new Unavailable("recovery-budget"));
                 if (!method.name().equals(name)
                         || (method.access() & Opcodes.ACC_PUBLIC) == 0
@@ -291,7 +293,7 @@ final class ModeledCandidates {
     Receiver receiver(JavaNode site) {
         String constructor = explicitConstructorName(site);
         if (constructor != null) {
-            var enclosing = context.modeledCandidates.enclosingType(site);
+            var enclosing = enclosingType(site);
             if (enclosing == null) return null;
             var owner = context.model.declaration(enclosing);
             int type =
@@ -338,7 +340,7 @@ final class ModeledCandidates {
                                     .contains(binding.kind());
             return type == null ? null : new Receiver(type, qualifier);
         }
-        var type = context.modeledCandidates.enclosingType(site);
+        var type = enclosingType(site);
         if (type == null) return null;
         var declaration = context.model.declaration(type);
         Use enclosing =
@@ -346,10 +348,10 @@ final class ModeledCandidates {
                         context.model.unit(type.source()).types(),
                         declaration.symbol().declaredType());
         String name = JavaModeledCallRecovery.methodName(site);
-        if (!context.modeledCandidates.namedCallable(enclosing, name, false)) {
-            Receiver lexical = context.modeledCandidates.lexicalReceiver(type, name);
+        if (!namedCallable(enclosing, name, false)) {
+            Receiver lexical = lexicalReceiver(type, name);
             if (lexical != null) return lexical;
-            List<Use> imports = context.modeledCandidates.staticImports(name);
+            List<Use> imports = staticImports(name);
             if (!imports.isEmpty()) {
                 Use primary =
                         imports.stream()
@@ -371,7 +373,7 @@ final class ModeledCandidates {
         boolean staticOnly = false;
         var syntax = context.model.syntax(context.unit.path());
         for (int depth = 0; node != null; depth++, node = syntax.parent(node).orElse(null)) {
-            if (++context.work > 100_000 || depth >= 128)
+            if (!context.chargeWork() || depth >= 128)
                 throw new IllegalArgumentException("lexical receiver lookup exceeds budget");
             JavaNode modifiers = node.tree("getModifiers");
             if (modifiers != null
@@ -400,7 +402,7 @@ final class ModeledCandidates {
                                 context.model.declaration(found).symbol().declaredType());
                 // A nearer declaration shadows farther lexical types even when inaccessible
                 // or inapplicable; the normal candidate search checks those constraints.
-                if (context.modeledCandidates.namedCallable(outer, name, false))
+                if (namedCallable(outer, name, false))
                     return new Receiver(outer, staticOnly);
             }
             if (Set.of("INTERFACE", "ENUM", "ANNOTATION_TYPE", "RECORD").contains(node.kind()))
@@ -410,20 +412,20 @@ final class ModeledCandidates {
     }
 
     List<Use> staticImports(String name) {
-        List<Use> cached = context.importedRoots.get(name);
+        List<Use> cached = importedRoots.get(name);
         if (cached != null) return cached;
         Set<String> owners = new LinkedHashSet<>();
         Set<String> singles = new LinkedHashSet<>();
         for (JavaNode imported : context.unit.tree().trees("getImports")) {
             if (!imported.text("isStatic").equals("true")) continue;
             String qualified =
-                    context.modeledCandidates.qualifiedName(
+                    qualifiedName(
                             imported.tree("getQualifiedIdentifier"));
             int dot = qualified.lastIndexOf('.');
             if (dot < 0 || !Set.of(name, "*").contains(qualified.substring(dot + 1))) continue;
             String owner = qualified.substring(0, dot);
             if (qualified.substring(dot + 1).equals(name)) singles.add(owner);
-            else if (context.modeledCandidates.namedCallable(
+            else if (namedCallable(
                     ModeledTypeOps.namedType(owner), name, true)) owners.add(owner);
         }
         // A single static import shadows every on-demand import with that name, including
@@ -431,14 +433,14 @@ final class ModeledCandidates {
         List<Use> roots =
                 (singles.isEmpty() ? owners : singles)
                         .stream().map(JavaModeledCallRecovery::namedType).toList();
-        context.importedRoots.put(name, roots);
+        importedRoots.put(name, roots);
         return roots;
     }
 
     String qualifiedName(JavaNode node) {
         List<String> parts = new ArrayList<>();
         for (int depth = 0; node != null && depth < 64; depth++) {
-            if (++context.work > 100_000)
+            if (!context.chargeWork())
                 throw new IllegalArgumentException("static import lookup exceeds budget");
             if (node.kind().equals("IDENTIFIER")) {
                 parts.addFirst(node.text("getName"));
@@ -453,10 +455,10 @@ final class ModeledCandidates {
 
     boolean namedCallable(Use root, String name, boolean staticOnly) {
         var key = new CallableName(root.name(), name, staticOnly);
-        Boolean cached = context.callableNames.get(key);
+        Boolean cached = callableNames.get(key);
         if (cached != null) return cached;
-        boolean present = context.modeledCandidates.findNamedCallable(root, name, staticOnly);
-        context.callableNames.put(key, present);
+        boolean present = findNamedCallable(root, name, staticOnly);
+        callableNames.put(key, present);
         return present;
     }
 
@@ -465,7 +467,7 @@ final class ModeledCandidates {
         pending.add(root);
         Set<String> visited = new HashSet<>();
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || visited.size() >= 256)
+            if (!context.chargeWork() || visited.size() >= 256)
                 throw new IllegalArgumentException("callable name lookup exceeds budget");
             Use current = pending.removeFirst();
             if (!visited.add(current.name())) continue;
@@ -537,17 +539,17 @@ final class ModeledCandidates {
         if (inheritedDepth > 0
                 && owner.symbol().kind().equals("INTERFACE")
                 && modifiers.contains("static")) return false;
-        var enclosing = context.modeledCandidates.enclosingType(site);
+        var enclosing = enclosingType(site);
         if (enclosing == null) return false;
         var caller = context.model.declaration(enclosing);
         JavaDeclaration accessibleType = owner;
         if (inheritedDepth > 0
                 && context.model.type(receiver.type().name()) instanceof JavaModel.FoundType type)
             accessibleType = context.model.declaration(type.declaration());
-        if (!context.modeledCandidates.typeAccessible(accessibleType, caller, 0)) return false;
+        if (!typeAccessible(accessibleType, caller, 0)) return false;
         if (!constructor
                 && !modifiers.contains("static")
-                && context.modeledCandidates.staticContext(site)) return false;
+                && staticContext(site)) return false;
         if (modifiers.contains("public")) return true;
         if (modifiers.contains("private"))
             return inheritedDepth == 0
@@ -556,7 +558,7 @@ final class ModeledCandidates {
         if (ModeledCandidates.packageName(owner.binaryName())
                 .equals(ModeledCandidates.packageName(caller.binaryName()))) {
             if (!constructor && inheritedDepth > 0 && !modifiers.contains("protected"))
-                return context.modeledCandidates.inheritsPackageMember(
+                return inheritsPackageMember(
                         receiver.type(),
                         owner.canonicalName(),
                         ModeledCandidates.packageName(owner.binaryName()),
@@ -580,7 +582,7 @@ final class ModeledCandidates {
     }
 
     boolean inheritsPackageMember(Use receiver, String owner, String ownerPackage, int depth) {
-        if (++context.work > 100_000
+        if (!context.chargeWork()
                 || depth >= 64
                 || !ModeledCandidates.packageName(receiver.name()).equals(ownerPackage))
             return false;
@@ -590,12 +592,11 @@ final class ModeledCandidates {
             var declaration = context.model.declaration(found.declaration());
             if (declaration.superclass() < 0) return false;
             var source = context.model.unit(found.declaration().source());
-            return context.modeledCandidates.inheritsPackageMember(
+            return inheritsPackageMember(
                     new Use(
                             source.types(),
                             declaration.superclass(),
-                            context.modeledCandidates
-                                    .owner(found.declaration(), receiver, depth)
+                            owner(found.declaration(), receiver, depth)
                                     .variables()),
                     owner,
                     ownerPackage,
@@ -609,7 +610,7 @@ final class ModeledCandidates {
         try {
             var hierarchy = JavaBinaryTypes.hierarchy(binary.get());
             return hierarchy.superclass() >= 0
-                    && context.modeledCandidates.inheritsPackageMember(
+                    && inheritsPackageMember(
                             new Use(
                                     hierarchy.types(),
                                     hierarchy.superclass(),
@@ -623,7 +624,7 @@ final class ModeledCandidates {
     }
 
     boolean typeAccessible(JavaDeclaration owner, JavaDeclaration caller, int depth) {
-        if (++context.work > 100_000 || depth >= 64) return false;
+        if (!context.chargeWork() || depth >= 64) return false;
         boolean sameNest =
                 ModeledCandidates.nest(owner.binaryName())
                         .equals(ModeledCandidates.nest(caller.binaryName()));
@@ -648,7 +649,7 @@ final class ModeledCandidates {
         if (owner.symbol().owner().isEmpty()) return true;
         var parent = context.model.type(owner.symbol().owner());
         return !(parent instanceof JavaModel.FoundType found)
-                || context.modeledCandidates.typeAccessible(
+                || typeAccessible(
                         context.model.declaration(found.declaration()), caller, depth + 1);
     }
 

@@ -2,6 +2,7 @@
 mod analysis_unit;
 mod compare;
 mod doctor;
+mod foreground_query;
 mod index_plan;
 mod indexing;
 mod input_process;
@@ -223,6 +224,7 @@ impl Engine {
         diagnostics: Option<worker_diagnostics::Incoming>,
     ) -> Result<Arc<Self>> {
         let user = codeana_config::load_user(home)?;
+        let comparison_limits = codeana_config::user_query_limits(&user)?;
         let store = Store::open(home)?
             .with_query_readers(user.limits.max_query_tasks.unwrap_or(2))
             .with_blob_compression(
@@ -245,8 +247,11 @@ impl Engine {
             doctor,
             maintenance.clone(),
         );
+        let index = ports::storage::IndexAdapter(store);
         let execution = task_execution::TaskExecution {
-            index: IndexService::new(ports::storage::IndexAdapter(store)),
+            comparison_limits,
+            index: IndexService::new(index.clone()),
+            index_worktree: Arc::new(index),
             workers,
             paging,
             reports,
@@ -330,7 +335,7 @@ impl Engine {
         self.runtime.batch_token()
     }
     pub async fn query(&self, req: Request, cancel: CancellationToken) -> Result<DirectQuery> {
-        task_runner::direct_query(&self.runtime, &self.execution, req, cancel).await
+        foreground_query::direct_query(&self.runtime, &self.execution, req, cancel).await
     }
     pub fn cancel(&self, id: &str) -> Result<()> {
         self.runtime.cancel(id)

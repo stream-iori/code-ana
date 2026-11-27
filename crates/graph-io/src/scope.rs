@@ -1,6 +1,7 @@
 //! Source/publication fencing before a provisional batch reaches a candidate.
 use anyhow::Result;
 use codeana_contracts::graph::{Row, Table, cell};
+use codeana_contracts::graph_rows::{CoverageColumn, EdgeColumn, NodeColumn, UnresolvedCallColumn};
 use codeana_model::{
     AnalysisContext, DomainError, ErrorCode, Manifest, Owner, SourceLanguage, SourceUnit, safe_path,
 };
@@ -17,12 +18,37 @@ pub struct SourceColumns {
 }
 pub fn source_columns(table: Table) -> Option<SourceColumns> {
     let (source, identity, language) = match table {
-        Table::Node => (12, Some((19, 20)), Some(3)),
+        Table::Node => (
+            NodeColumn::source_file as usize,
+            Some((NodeColumn::module as usize, NodeColumn::scope as usize)),
+            Some(NodeColumn::language as usize),
+        ),
         Table::Declaration => (17, Some((23, 24)), Some(2)),
-        Table::Edge => (16, Some((26, 27)), Some(9)),
+        Table::Edge => (
+            EdgeColumn::source_file as usize,
+            Some((
+                EdgeColumn::source_module as usize,
+                EdgeColumn::source_scope as usize,
+            )),
+            Some(EdgeColumn::language as usize),
+        ),
         Table::Annotation => (10, Some((16, 17)), Some(6)),
-        Table::UnresolvedCall => (1, Some((13, 14)), None),
-        Table::Coverage => (0, Some((1, 2)), Some(3)),
+        Table::UnresolvedCall => (
+            UnresolvedCallColumn::source_file as usize,
+            Some((
+                UnresolvedCallColumn::source_module as usize,
+                UnresolvedCallColumn::source_scope as usize,
+            )),
+            None,
+        ),
+        Table::Coverage => (
+            CoverageColumn::source_file as usize,
+            Some((
+                CoverageColumn::module as usize,
+                CoverageColumn::scope as usize,
+            )),
+            Some(CoverageColumn::language as usize),
+        ),
         Table::Diagnostic => (3, Some((4, 5)), Some(7)),
         Table::FileCache => (1, None, None),
         Table::FileDependency => (1, None, None),

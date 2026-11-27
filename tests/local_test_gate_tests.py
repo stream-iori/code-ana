@@ -131,7 +131,7 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual(len(tests), 134)
         self.assertEqual(len({test.id() for test in tests}), len(tests))
         smoke, _, _ = selected_suite('smoke', BACKENDS)
-        self.assertEqual(len(smoke), 13)
+        self.assertEqual(len(smoke), 14)
         fast, _, _ = selected_suite('fast', {'rust'})
         self.assertEqual(len(fast), 101)
         self.assertFalse(set(PRODUCT_LANES) - {test.id() for test in fast + smoke + tests})

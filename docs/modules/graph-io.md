@@ -1,5 +1,7 @@
 # 公共图交付
 
+GRA1 的节点、边、未解析调用和覆盖记录按 `contracts::graph_rows` 中的字段顺序编码。具名只读视图借用原 protobuf 单元格，来源校验与历史核验共享同一列定义。可空值或旧行省略的尾列按缺失读取。
+
 ```text
 Java JSON envelope → Java codec ─→ read_descriptor → 原始 GRA1 EOF/count/SHA
                                                    │ provisional Row

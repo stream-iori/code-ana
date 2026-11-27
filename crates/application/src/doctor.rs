@@ -207,7 +207,7 @@ impl DoctorService {
                 typescript_worker: {
                     let sdk = crate::typescript_inputs::installed_sdk();
                     serde_json::json!({
-                        "binary_present": std::env::current_exe()?.with_file_name("codeana-typescript-worker").is_file(),
+                        "binary_present": std::env::current_exe()?.with_file_name(worker::backend_spec(AnalysisBackend::TypeScript).executable).is_file(),
                         "sdk": sdk.as_ref().ok(),
                         "sdk_error": sdk.as_ref().err().map(|e| format!("{e:#}")),
                         "readiness": "requires_index_validation",
@@ -236,7 +236,7 @@ impl DoctorService {
                 java_toolchain,
                 java_toolchain_error,
                 python_worker: serde_json::json!({
-                    "binary_present": std::env::current_exe()?.with_file_name("codeana-python-worker").is_file(),
+                    "binary_present": std::env::current_exe()?.with_file_name(worker::backend_spec(AnalysisBackend::Python).executable).is_file(),
                     "adapter_version": python::ADAPTER_VERSION,
                     "backend_commit": python::BACKEND_COMMIT,
                     "input_schema": python::INPUT_SCHEMA,

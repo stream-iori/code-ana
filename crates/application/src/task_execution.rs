@@ -2,7 +2,9 @@
 use super::*;
 #[derive(Clone)]
 pub(super) struct TaskExecution {
+    pub comparison_limits: ResourceLimits,
     pub index: IndexService<ports::storage::IndexAdapter>,
+    pub index_worktree: Arc<dyn ports::IndexWorktree>,
     pub workers: Arc<worker_service::WorkerService>,
     pub paging: paging::PagingService,
     pub reports: reports::ReportService,
@@ -18,6 +20,7 @@ impl TaskExecution {
     ) -> Result<TaskResult> {
         IndexTask {
             index: self.index.clone(),
+            worktree: self.index_worktree.clone(),
             task,
             workers: self.workers.clone(),
             reports: self.reports.clone(),

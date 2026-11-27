@@ -30,6 +30,8 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 
 活动图对齐使用索引时冻结的路径、字节和查找证据，与记录的 Git tree 核对。工具链和外部依赖由该图的 profile 约束。仅有 Git HEAD 或 `stale` 省略不足以对齐。目录或输入证明缺失、活动图对应第三个 SHA、写入窗口关闭查询时，图证据为 `unknown`，Git 部分继续返回。首屏没有近期图证据的 cursor 沿用该边界。首屏图版本被替换时，后续页仍可取 Git 记录，并披露版本已变。默认 `compare` 使用 Git 对象和只读图查询，不发起索引或创建历史库。
 
+`compare` 的活动图读取按请求共用一份查询预算，使用 daemon 启动时冻结的用户 `[resources.query]`。配置修改在重启后生效。预算耗尽时交付 `COMPUTATION_LIMIT` 和 `resource_usage`，保留已经取得的图证据和 Git 文件差异。尚未绑定的活动图标为 `unknown`，原因是 `computation_limit`。
+
 ## 定向核验请求
 
 `verify.json` 例子如下。坐标为原始源码中从 1 开始的行和 UTF-16 列。遇到多世界或模块时用 `world`、`module` 缩小范围。
@@ -49,6 +51,8 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 | `outcome` | `same_target`、`target_changed` 或 `unknown`。未知侧的 `reason` 说明缺口。 |
 
 匹配当前活动图的端点使用该图。其他端点只在核验时将固定 Git tree 的普通文件放进私有临时目录。通过已有语言 worker 核实对应单元，再从 GRA1 行里提取目标位置和身份。有适用的声明式配置时可静态准备 Python/JS/TS。Java Maven、Rust 等外部输入由该版本提供，依赖、SDK、生成源码或源树不完整会留下明确缺口。临时树上限 512 MiB，行交付上限 128 MiB / 50 万行。结束或取消后清理临时文件。开放世界、推断目标、外部身份缺摘要、多重匹配或相关覆盖不足时保留未知。Rust 导出内容缺 sysroot 时，受影响的核验会返回 `partial_coverage`。结论覆盖选定的静态位置。
+
+`--verify` 读取活动图时耗尽预算，已确认的端点照常返回，预算内未完成的端点标记 `computation_limit`。当前请求随即停止取证，待启动的历史 worker 跳过。
 
 ## 源码读取
 

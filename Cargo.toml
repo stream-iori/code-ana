@@ -16,6 +16,7 @@ members = [
     "crates/storage",
     "crates/query",
     "crates/application",
+    "crates/syntax",
     "crates/mock-worker",
     "lang-rust-adaptor",
 ]

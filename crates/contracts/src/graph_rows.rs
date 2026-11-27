@@ -1,4 +1,4 @@
-//! Named Rust producers for the frozen GRA1 column contract. Java rows remain raw protobuf.
+//! Named readers and writers for the frozen GRA1 column contract.
 use crate::graph::{Cell, Row, Table, cell};
 pub trait GraphRow {
     fn into_row(self, world: &str) -> Row;
@@ -27,7 +27,53 @@ impl Column for Option<Vec<u8>> {
         }
     }
 }
+
+fn read_text(cell: Option<&Cell>) -> Option<&str> {
+    match cell?.value.as_ref()? {
+        cell::Value::Text(value) => Some(value),
+        _ => None,
+    }
+}
+fn read_integer(cell: Option<&Cell>) -> Option<i64> {
+    match cell?.value.as_ref()? {
+        cell::Value::Integer(value) => Some(*value),
+        _ => None,
+    }
+}
+
+macro_rules! borrowed_type {
+    (String, $life:lifetime) => { &$life str };
+    (i64, $life:lifetime) => { i64 };
+}
+macro_rules! read_column {
+    (String, $cell:expr) => {
+        read_text($cell)
+    };
+    (i64, $cell:expr) => {
+        read_integer($cell)
+    };
+}
+
 macro_rules! graph_row {
+ ($name:ident, $table:ident, {$($field:ident: Option<$ty:ident>),* $(,)?}, $view:ident, $index:ident) => {
+    graph_row!($name, $table, {$($field: Option<$ty>),*});
+    #[allow(non_camel_case_types)]
+    #[repr(usize)]
+    pub enum $index { $($field),* }
+
+    /// Borrows existing protobuf values. Missing and null cells stay absent.
+    pub struct $view<'a> {
+        $(pub $field: Option<borrowed_type!($ty, 'a)>,)*
+    }
+    impl<'a> $view<'a> {
+        #[inline]
+        pub fn read(row: &'a Row) -> Option<Self> {
+            (row.table == Table::$table as i32).then(|| Self {
+                $($field: read_column!($ty, row.cells.get($index::$field as usize)),)*
+            })
+        }
+    }
+ };
  ($name:ident, $table:ident, {$($field:ident: $ty:ty),* $(,)?}) => {
   #[derive(Debug, Clone, Default)]
   pub struct $name {$(pub $field: $ty,)*}
@@ -77,7 +123,7 @@ graph_row!(
         metadata: Option<String>,
         arity_key: Option<String>,
         producer_id: Option<String>,
-    }
+    }, NodeView, NodeColumn
 );
 graph_row!(
     EdgeRow, Edge, {
@@ -115,7 +161,7 @@ graph_row!(
         resolved_target: Option<String>,
         target_arity_key: Option<String>,
         producer_id: Option<String>,
-    }
+    }, EdgeView, EdgeColumn
 );
 graph_row!(
     DeclarationRow, Declaration, {
@@ -194,7 +240,7 @@ graph_row!(
         source_module: Option<String>,
         source_scope: Option<String>,
         resolved_source: Option<String>,
-    }
+    }, UnresolvedCallView, UnresolvedCallColumn
 );
 graph_row!(
     CoverageRow, Coverage, {
@@ -210,7 +256,7 @@ graph_row!(
         codes: Option<String>,
         code_counts: Option<String>,
         details_truncated: Option<i64>,
-    }
+    }, CoverageView, CoverageColumn
 );
 graph_row!(
     DiagnosticRow, Diagnostic, {
@@ -260,13 +306,47 @@ graph_row!(
     ProjectMetaRow, ProjectMeta, {
         key: Option<String>,
         value: Option<String>,
-    }
+    }, ProjectMetaView, ProjectMetaColumn
 );
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use prost::Message;
+
+    #[test]
+    fn edge_view_reads_the_wire_order_and_legacy_missing_columns() {
+        let mut row = EdgeRow {
+            source_ref: Some("caller".into()),
+            target_ref: Some("original".into()),
+            resolved_target: Some("canonical".into()),
+            source_module: Some("test-module".into()),
+            source_scope: Some("TEST".into()),
+            begin_line: Some(42),
+            ..Default::default()
+        }
+        .into_row("world");
+        assert_eq!(row.cells[18], Some(42_i64).into_cell());
+        assert_eq!(row.cells[26], Some("test-module".to_owned()).into_cell());
+        let bytes = row.encode_to_vec();
+        let decoded = Row::decode(bytes.as_slice()).unwrap();
+        let edge = EdgeView::read(&decoded).unwrap();
+        assert_eq!(edge.resolved_target, Some("canonical"));
+        assert_eq!(edge.source_scope, Some("TEST"));
+        assert!(edge.end_column.is_none());
+        assert!(NodeView::read(&decoded).is_none());
+
+        row.cells.truncate(31);
+        let legacy = EdgeView::read(&row).unwrap();
+        assert!(legacy.resolved_target.is_none());
+        assert_eq!(legacy.target_ref, Some("original"));
+
+        row.cells[18] = Some("not an integer".to_owned()).into_cell();
+        row.cells[26] = Some(17_i64).into_cell();
+        let unreadable = EdgeView::read(&row).unwrap();
+        assert!(unreadable.begin_line.is_none());
+        assert!(unreadable.source_module.is_none());
+    }
     use serde_json::{Value, json};
 
     #[test]

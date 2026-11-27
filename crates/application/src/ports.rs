@@ -68,6 +68,11 @@ pub trait IndexBaselineReader: SourceContext {
 pub trait RustBaselineReader: SourceContext {
     fn rust_baseline_summary_for(&self, unit: &AnalysisUnitId) -> Result<BaselineSummary>;
 }
+pub(super) trait IndexWorktree: Send + Sync {
+    fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()>;
+    fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence>;
+    fn verified_commit(&self, target: &str) -> Option<String>;
+}
 pub struct IndexPublication {
     pub source: IndexSource,
     pub strict: bool,
@@ -269,26 +274,24 @@ impl<R: IndexRepository> IndexService<R> {
     }
 }
 
-// Only composition and this adapter know the physical candidate and Store layout.
-impl IndexService<storage::IndexAdapter> {
-    pub fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {
-        self.repository.0.set_stale(target, revision, stale)
-    }
-
-    pub fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {
-        self.repository.0.worktree_evidence(target, revision)
-    }
-
-    pub fn verified_commit(&self, target: &str) -> Option<String> {
-        self.repository.0.verified_commit(target)
-    }
-}
-
 pub(super) mod storage {
     use super::*;
     use codeana_storage::{InstalledBlobs, ReadContext, StagedCandidate, Store};
     #[derive(Clone)]
     pub struct IndexAdapter(pub Store);
+    impl IndexWorktree for IndexAdapter {
+        fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {
+            self.0.set_stale(target, revision, stale)
+        }
+
+        fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {
+            self.0.worktree_evidence(target, revision)
+        }
+
+        fn verified_commit(&self, target: &str) -> Option<String> {
+            self.0.verified_commit(target)
+        }
+    }
     impl IndexRepository for IndexAdapter {
         type Candidate = StagedCandidate;
         type InstalledBlobs = InstalledBlobs;

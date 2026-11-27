@@ -11,6 +11,37 @@ pub enum Language<'a> {
     Python(&'a w::PythonConfig),
     TypeScript(&'a crate::typescript_inputs::TypeScriptInput),
 }
+
+pub(super) struct BackendSpec {
+    producer: &'static str,
+    pub executable: &'static str,
+    pub incremental: bool,
+}
+
+pub(super) fn backend_spec(backend: AnalysisBackend) -> BackendSpec {
+    match backend {
+        AnalysisBackend::Java => BackendSpec {
+            producer: "javac-v3",
+            executable: "codeana-java-worker",
+            incremental: true,
+        },
+        AnalysisBackend::Rust => BackendSpec {
+            producer: codeana_model::rust::PRODUCER,
+            executable: "codeana-rust-worker",
+            incremental: true,
+        },
+        AnalysisBackend::Python => BackendSpec {
+            producer: codeana_model::python::PRODUCER,
+            executable: "codeana-python-worker",
+            incremental: false,
+        },
+        AnalysisBackend::TypeScript => BackendSpec {
+            producer: codeana_model::typescript::PRODUCER,
+            executable: "codeana-typescript-worker",
+            incremental: false,
+        },
+    }
+}
 pub(super) struct LaunchSpec<'a> {
     pub fixtures: Option<&'a Path>,
     pub language: Language<'a>,
@@ -267,15 +298,11 @@ impl Worker {
             Language::Python(_) => AnalysisBackend::Python,
             Language::TypeScript(_) => AnalysisBackend::TypeScript,
         };
+        let backend_spec = backend_spec(backend);
         let expected_producer = if fixtures.is_some() {
             "mock-fixture-v1"
         } else {
-            match backend {
-                AnalysisBackend::Java => "javac-v3",
-                AnalysisBackend::Rust => codeana_model::rust::PRODUCER,
-                AnalysisBackend::Python => codeana_model::python::PRODUCER,
-                AnalysisBackend::TypeScript => codeana_model::typescript::PRODUCER,
-            }
+            backend_spec.producer
         };
         let source_languages = match language {
             Language::TypeScript(input) => input.languages.clone(),
@@ -287,12 +314,7 @@ impl Worker {
         let binary = std::env::current_exe()?.with_file_name(if fixtures.is_some() {
             "codeana-mock-worker"
         } else {
-            match backend {
-                AnalysisBackend::Java => "codeana-java-worker",
-                AnalysisBackend::Rust => "codeana-rust-worker",
-                AnalysisBackend::Python => "codeana-python-worker",
-                AnalysisBackend::TypeScript => "codeana-typescript-worker",
-            }
+            backend_spec.executable
         });
         let mut cmd = Command::new(&binary);
         let diagnostic_pair = diagnostics.and_then(|_| {
@@ -879,6 +901,7 @@ impl Worker {
             codeana_model::DomainError::new(codeana_model::ErrorCode::WarmWorkerExited, "")
         );
         let source_languages = vec![SourceLanguage::Java];
+        let producer = backend_spec(AnalysisBackend::Java).producer;
         let inputs = std::sync::Arc::new(inputs);
         self.child.replace_inputs(inputs)?;
         self.attempt = new_id("attempt");
@@ -898,7 +921,7 @@ impl Worker {
                 ensure!(
                     h.protocol == WORKER_PROTOCOL_VERSION
                         && h.fact_ir == VERSION
-                        && h.producer == "javac-v3",
+                        && h.producer == producer,
                     "WORKER_VERSION_MISMATCH"
                 );
             }
@@ -925,7 +948,7 @@ impl Worker {
             unit,
             AnalysisBackend::Java,
             &source_languages,
-            "javac-v3",
+            producer,
             manifest,
         )?;
         ensure!(
@@ -938,7 +961,7 @@ impl Worker {
 
 fn validate_python_context(context: &BuildContext) -> Result<()> {
     ensure!(
-        context.producer == codeana_model::python::PRODUCER
+        context.producer == backend_spec(AnalysisBackend::Python).producer
             && matches!(&context.details,
         BackendContext::Python {python_version,platform,adapter,backend_commit}
         if python_version == "3.12" && platform == "darwin" && adapter == codeana_model::python::ADAPTER_VERSION && backend_commit == codeana_model::python::BACKEND_COMMIT),

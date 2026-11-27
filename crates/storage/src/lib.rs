@@ -94,6 +94,12 @@ impl ReadContext {
     }
 }
 
+struct QueryAdmission {
+    target: String,
+    pin: RevisionPin,
+    stale: bool,
+}
+
 /// One committed generation and the admission shared by its readers.
 #[derive(Clone)]
 pub struct RevisionLease {
@@ -454,17 +460,8 @@ impl Store {
         requested: &str,
         budget: &ResourceBudget,
     ) -> Result<RevisionLease> {
-        self.coordinated("coord_wait", "coord_hold", |lock| -> Result<_> {
-            let target = project_target(project);
-            Self::check_read(lock, &target)?;
-            let head = diagnostics::measure("select_head", || lock.heads.get(&target))
-                .context(DomainError::new(ErrorCode::NoIndex, ""))?;
-            Self::check_checkout(head, checkout)?;
-            let id = head.revision.clone();
-            let stale = head.stale;
-            ensure!(requested.is_empty() || requested == id, DomainError::revision_changed(requested, &id));
-            self.query_lease(lock, &target, project, &id, stale, budget)
-        })
+        self.admit_query_revision(project, checkout, requested)
+        .and_then(|admission| self.query_lease(admission, project, budget))
         .inspect_err(|error| {
             if let Some(change) = error.downcast_ref::<DomainError>()
                 .and_then(|error| error.revision_change.as_deref())
@@ -479,6 +476,32 @@ impl Store {
         })
     }
 
+    fn admit_query_revision(
+        &self,
+        project: &str,
+        checkout: &str,
+        requested: &str,
+    ) -> Result<QueryAdmission> {
+        let target = project_target(project);
+        self.coordinated("coord_wait", "coord_hold", |state| {
+            Self::check_read(state, &target)?;
+            let head = diagnostics::measure("select_head", || state.heads.get(&target))
+                .context(DomainError::new(ErrorCode::NoIndex, ""))?;
+            Self::check_checkout(head, checkout)?;
+            let id = head.revision.clone();
+            let stale = head.stale;
+            ensure!(
+                requested.is_empty() || requested == id,
+                DomainError::revision_changed(requested, &id)
+            );
+            Ok(QueryAdmission {
+                target,
+                stale,
+                pin: self.add_pin(state, &id),
+            })
+        })
+    }
+
     pub fn pin_comparison_revision(
         &self,
         project: &str,
@@ -486,57 +509,64 @@ impl Store {
         expected: Option<&str>,
         budget: &ResourceBudget,
     ) -> Result<(String, RevisionLease)> {
-        let mut state = self.coord.lock().unwrap();
         let target = project_target(project);
-        Self::check_read(&state, &target)?;
-        let head = state
-            .heads
-            .get(&target)
-            .context(DomainError::new(ErrorCode::NoIndex, ""))?;
-        let id = head.revision.clone();
-        if let Some(expected) = expected {
-            ensure!(expected == id, DomainError::revision_changed(expected, &id));
-        }
-        let commit = head
-            .verified_commit
-            .clone()
-            .context(DomainError::new(ErrorCode::CompareCommitUnverified, ""))?;
-        ensure!(
-            endpoints.contains(&commit.as_str()),
-            DomainError::new(ErrorCode::CompareCommitNotIndexed, "")
-        );
-        let stale = head.stale;
-        Ok((
-            commit,
-            self.query_lease(&mut state, &target, project, &id, stale, budget)?,
-        ))
+        let (commit, admission) =
+            self.coordinated("coord_wait", "coord_hold", |state| -> Result<_> {
+                Self::check_read(state, &target)?;
+                let head = state
+                    .heads
+                    .get(&target)
+                    .context(DomainError::new(ErrorCode::NoIndex, ""))?;
+                let id = head.revision.clone();
+                if let Some(expected) = expected {
+                    ensure!(expected == id, DomainError::revision_changed(expected, &id));
+                }
+                let commit = head
+                    .verified_commit
+                    .clone()
+                    .context(DomainError::new(ErrorCode::CompareCommitUnverified, ""))?;
+                ensure!(
+                    endpoints.contains(&commit.as_str()),
+                    DomainError::new(ErrorCode::CompareCommitNotIndexed, "")
+                );
+                let stale = head.stale;
+                Ok((
+                    commit,
+                    QueryAdmission {
+                        target,
+                        stale,
+                        pin: self.add_pin(state, &id),
+                    },
+                ))
+            })?;
+        Ok((commit, self.query_lease(admission, project, budget)?))
     }
 
+    /// The pin prevents publication while metadata is read, including on a cold cache.
     fn query_lease(
         &self,
-        lock: &mut Coordination,
-        target: &str,
+        admission: QueryAdmission,
         project: &str,
-        id: &str,
-        stale: bool,
         budget: &ResourceBudget,
     ) -> Result<RevisionLease> {
+        let QueryAdmission { target, pin, stale } = admission;
+        let id = pin.id.as_str();
         let Some(pool) = &self.query_readers else {
-            let revision = self.revision_metered(target, id, Some(budget))?;
+            let revision = self.revision_metered(&target, id, Some(budget))?;
             ensure!(
                 revision.project == project,
                 DomainError::new(ErrorCode::ProjectMismatch, "")
             );
             return Ok(RevisionLease {
                 stale,
-                ..RevisionLease::new(revision, self.add_pin(lock, id))
+                ..RevisionLease::new(revision, pin)
             });
         };
         let metadata = if let Some(cached) = pool.metadata(id) {
             budget.charge(1, cached.catalog_bytes)?;
             cached
         } else {
-            let (revision, bytes) = self.revision_with_bytes(target, id, |bytes| {
+            let (revision, bytes) = self.revision_with_bytes(&target, id, |bytes| {
                 budget.charge(1, bytes as u64)?;
                 Ok(())
             })?;
@@ -544,9 +574,7 @@ impl Store {
                 revision.project == project,
                 DomainError::new(ErrorCode::ProjectMismatch, "")
             );
-            let metadata = Arc::new(QueryRevision::new(revision, bytes));
-            pool.remember(&metadata);
-            metadata
+            pool.remember(Arc::new(QueryRevision::new(revision, bytes)))
         };
         ensure!(
             metadata.revision.project == project,
@@ -554,7 +582,7 @@ impl Store {
         );
         Ok(RevisionLease {
             revision: metadata.revision.clone(),
-            pin: Arc::new(self.add_pin(lock, id)),
+            pin: Arc::new(pin),
             query_metadata: Some(metadata),
             stale,
         })
@@ -1360,6 +1388,44 @@ mod tests {
         assert!(!store.coord.lock().unwrap().readers.contains_key(&first.id));
     }
     #[test]
+    fn denied_query_metadata_releases_the_pending_reader() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?.with_query_readers(2);
+        let proposed = Revision {
+            target: project_target("p"),
+            ..revision()
+        };
+        let first = store.publish(proposed, &result(), "", "first")?;
+        let tiny = ResourceLimits {
+            max_payload_bytes: 1,
+            ..Default::default()
+        };
+        for cached in [false, true] {
+            let _warm_lease = cached
+                .then(|| {
+                    store.pin_query_revision(
+                        "p",
+                        "c",
+                        "",
+                        &ResourceBudget::new(ResourceLimits::default()),
+                    )
+                })
+                .transpose()?;
+            let budget = ResourceBudget::new(tiny);
+            let error = store
+                .pin_query_revision("p", "c", "", &budget)
+                .err()
+                .unwrap();
+            assert_eq!(
+                error.downcast_ref::<DomainError>().unwrap().code,
+                ErrorCode::ComputationLimit
+            );
+            let active = store.coord.lock().unwrap().readers.get(&first.id).copied();
+            assert_eq!(active, cached.then_some(1));
+        }
+        Ok(())
+    }
+    #[test]
     fn ownership_is_published_even_for_zero_output_units_and_invalid_ledgers_retain_head() {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
@@ -1476,9 +1542,17 @@ mod tests {
         let first = store.publish(first_revision.clone(), &result(), "", "first")?;
         let path = store.graph_path(&first.target);
         let budget = ResourceBudget::new(ResourceLimits::default());
-        let lease = store.pin_query_revision("p", "c", "", &budget)?;
-        let reader = store.read_query_lease(lease, budget.clone(), Arc::new(|| false))?;
-        let other = store.publish(revision(), &result(), "", "other")?;
+        let admission = store.admit_query_revision("p", "c", "")?;
+        let other = store.publish(
+            Revision {
+                project: "other".into(),
+                target: project_target("other"),
+                ..revision()
+            },
+            &result(),
+            "",
+            "other",
+        )?;
         let writer = store.clone();
         let expected = first.id.clone();
         let next = std::thread::spawn(move || {
@@ -1496,13 +1570,17 @@ mod tests {
             assert!(std::time::Instant::now() < until);
             std::thread::sleep(Duration::from_millis(5));
         }
-        assert!(store.read(&other.id).is_ok());
+        let second_budget = ResourceBudget::new(ResourceLimits::default());
+        let other_lease = store.pin_query_revision("other", "c", "", &second_budget)?;
+        assert_eq!(other_lease.revision().id, other.id);
         let error = store.gc(false).unwrap_err();
         assert_eq!(
             error.downcast_ref::<DomainError>().unwrap().code,
             ErrorCode::IndexUpdating
         );
         store.sweep_blobs()?;
+        let lease = store.query_lease(admission, "p", &budget)?;
+        let reader = store.read_query_lease(lease, budget, Arc::new(|| false))?;
         assert_eq!(reader.revision().id, first.id);
         assert!(reader.select(&FactFilter::default()).is_ok());
         drop(reader);

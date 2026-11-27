@@ -43,6 +43,7 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
 | crates/worker-runtime | IPC 帧、会话状态、终态和 FFI owner/通知 | 依赖 model/contracts/graph-io |
 | crates/config | resolution 解析校验、discovery 输入发现、capture 源码捕获、execution 执行预算 | TaskConfig 共享公共策略；UnitInput 保存类型化后端输入，worker 不重新读配置 |
 | crates/application | 调度、监督、索引、版本和运维编排 | 不解析 AST；不自动执行目标构建 |
+| crates/syntax | 从已读取的源码提取并比较语法声明 | 封装 tree-sitter；不读 Git、文件系统或图库 |
 | crates/storage | catalog、blob、候选/发布、紧凑图与只读投影 | SQL/整数引用封装在存储层 |
 | crates/derived-cache | 有界派生缓存、校验、锁、配额和任务副本 | storage 与 Java worker 共用，不依赖图库 |
 | crates/comment-search | 注释分词、关键词 AND 复核与正文到源码位置映射 | 固定词典；只依赖 model，不依赖 storage/query；Java、Rust、Python、JS/TS 生产链路已接入 |
@@ -60,6 +61,8 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
 | tests、scripts | fixture、故障/产品回归、构建/打包 | 开发可显式编译 fixture，不授予产品自动构建权限 |
 
 Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使用 `IndexCommand` / `QueryRequest`。查询消费按能力拆分的读接口并输出 `Record`；未知语言 metadata 仅透传。索引阶段持有 worker/candidate，任务与发布接入窄端口，提交后的报告/确认不改变发布事实。编码契约见 [公共契约](contracts.md)。
+
+后台调度与执行使用同一个 `TaskCommand`。前台查询单独编排准入、期限与交付，查询服务负责读取已固定的 revision。索引流程通过 `IndexWorktree` 读取活动提交证明和更新过期标记。worker 启动和索引规划共用后端能力声明。
 
 `Engine` 只装配 `TaskService`、`TaskExecution` 和公开入口。状态按服务归属：
 

@@ -98,14 +98,19 @@ impl QueryReaders {
             .and_then(Weak::upgrade)
     }
 
-    pub fn remember(&self, metadata: &Arc<QueryRevision>) {
+    pub fn remember(&self, metadata: Arc<QueryRevision>) -> Arc<QueryRevision> {
         let mut state = self.state.lock().unwrap();
+        let id = metadata.revision.id.as_str();
+        if let Some(shared) = state.metadata.get(id).and_then(Weak::upgrade) {
+            return shared;
+        }
         state
             .metadata
             .retain(|_, cached| cached.strong_count() != 0);
         state
             .metadata
-            .insert(metadata.revision.id.to_string(), Arc::downgrade(metadata));
+            .insert(id.to_owned(), Arc::downgrade(&metadata));
+        metadata
     }
 
     pub fn checkout(
@@ -380,7 +385,7 @@ mod tests {
         let mut source = crate::tests::revision();
         source.id = "old".into();
         let old = Arc::new(QueryRevision::new(source.clone(), 10));
-        pool.remember(&old);
+        assert!(Arc::ptr_eq(&pool.remember(old.clone()), &old));
         drop(
             pool.checkout(old.clone(), &|| false, || Ok(Connection::open_in_memory()?))
                 .unwrap(),

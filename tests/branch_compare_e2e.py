@@ -184,6 +184,70 @@ class GitCompare(unittest.TestCase):
 class JavaCompare(JavaProductHarness):
     required_backends = frozenset({'java'})
 
+    def test_graph_budget_is_frozen_by_the_daemon(self):
+        project_config = self.project/'.code-ana/config.toml'
+        budget_settings = '\n[resources.query]\nmax_payload_bytes=1\n'
+        project_config.write_text(project_config.read_text() + budget_settings)
+        git(self.project, 'init')
+        before = commit(self.project, 'before')
+        source = self.project/'src/p/App.java'
+        source.write_text(source.read_text().replace('"two"', '"updated"'))
+        (self.project/'note.txt').write_text('second changed file\n')
+        after = commit(self.project, 'after')
+        revision = self.cli('index', timeout=90)[1]['revision']
+
+        user_config = self.home/'config.toml'
+        user_config.write_text(user_config.read_text() + budget_settings)
+        _, resolve = self.cli('resolve', 'greet')
+        self.assertIn('COMPUTATION_LIMIT', resolve['evidence']['reasons'])
+        rows, _ = self.cli('compare', before, after)
+        self.assertEqual(rows[0]['graph']['revision'], revision)
+        current = next(row['current'] for row in rows[1:] if row['after_path'] == 'src/p/App.java')
+        self.assertTrue(current['relations'])
+        _, pinned = self.cli('compare', before, after, '--max-records', '2')
+
+        self.stop()
+        self.log = open(self.root/'daemon.log', 'a')
+        self.daemon = subprocess.Popen(
+            [str(BIN/'codeana-daemon'), '--home', str(self.home)],
+            stdout=self.log, stderr=self.log,
+        )
+        self.wait_until((self.home/'endpoint.json').exists, 'daemon restarts with new budget')
+        first, receipt = self.cli('compare', before, after, '--max-records', '2')
+        self.assertEqual(first[0]['graph']['state'], 'unknown')
+        self.assertEqual(first[0]['graph']['reason'], 'computation_limit')
+        self.assertEqual(first[0]['file_count'], 2)
+        self.assertEqual(receipt['code'], 'COMPUTATION_LIMIT')
+        self.assertEqual(receipt['evidence']['resource_usage']['limits']['max_payload_bytes'], 1)
+        self.assertIn('COMPUTATION_LIMIT', receipt['evidence']['reasons'])
+        rest, _ = self.cli('compare', '--cursor', receipt['cursor'])
+        self.assertEqual(rest[0]['commits'], first[0]['commits'])
+        self.assertEqual({first[1]['after_path'], rest[1]['after_path']}, {'note.txt', 'src/p/App.java'})
+        self.assertNotIn('current', rest[1])
+
+        before_text = git(self.project, 'show', f'{before}:src/p/App.java')
+        line, column = next(
+            (number, text.index('greet') + 1)
+            for number, text in enumerate(before_text.splitlines(), 1)
+            if 'service.greet("one")' in text
+        )
+        anchor = {'path': 'src/p/App.java', 'line': line, 'column': column}
+        request = self.root/'verify.json'
+        request.write_text(json.dumps({'before': anchor, 'after': anchor}))
+        rows, receipt = self.cli('compare', before, after, '--verify', request)
+        self.assertIn('COMPUTATION_LIMIT', receipt['evidence']['reasons'])
+        self.assertEqual(rows[1]['outcome'], 'unknown')
+        for side in ('before', 'after'):
+            self.assertEqual(rows[1][side]['reason'], 'computation_limit')
+
+        source.write_text(source.read_text().replace('"updated"', '"later"'))
+        commit(self.project, 'move active graph')
+        newer = self.cli('index', timeout=90)[1]['revision']
+        self.assertNotEqual(newer, revision)
+        rows, _ = self.cli('compare', '--cursor', pinned['cursor'])
+        self.assertEqual(rows[0]['graph']['reason'], 'revision_changed')
+        self.assertEqual(rows[0]['commits'], first[0]['commits'])
+
     def test_unchanged_caller_rebinds_and_history_matches_full_index(self):
         source = self.project/'src/p'
         target = source/'ReviewTarget.java'

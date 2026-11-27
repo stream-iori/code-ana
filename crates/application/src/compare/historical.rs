@@ -1,7 +1,10 @@
 //! Historical verification owns a private source snapshot and a bounded row stream.
 use super::*;
 use binding::{Basis, Check, Range, Target};
-use codeana_contracts::graph::{Row, Table, cell};
+use codeana_contracts::graph::Table;
+use codeana_contracts::graph_rows::{
+    CoverageView, EdgeView, NodeView, ProjectMetaView, UnresolvedCallView,
+};
 use codeana_graph_io::{archive, stream::GraphStream};
 use codeana_model::compare::{Anchor, BindingKind};
 use std::collections::{BTreeMap, BTreeSet};
@@ -170,35 +173,24 @@ impl EvidenceRequest<'_> {
     }
 }
 
-fn text(row: &Row, index: usize) -> Option<&str> {
-    match row.cells.get(index)?.value.as_ref()? {
-        cell::Value::Text(value) => Some(value),
-        _ => None,
-    }
-}
-fn integer(row: &Row, index: usize) -> Option<i64> {
-    match row.cells.get(index)?.value.as_ref()? {
-        cell::Value::Integer(value) => Some(*value),
-        _ => None,
-    }
-}
-
-fn range(row: &Row, start: usize) -> Option<Range> {
-    let coordinate = |column| {
-        u32::try_from(integer(row, column)?)
-            .ok()
-            .filter(|value| *value > 0)
-    };
+fn range(columns: [Option<i64>; 4]) -> Option<Range> {
+    let coordinate = |column: Option<i64>| u32::try_from(column?).ok().filter(|n| *n > 0);
+    let [line, column, end_line, end_column] = columns;
     Some((
-        (coordinate(start)?, coordinate(start + 1)?),
-        (coordinate(start + 2)?, coordinate(start + 3)?),
+        (coordinate(line)?, coordinate(column)?),
+        (coordinate(end_line)?, coordinate(end_column)?),
     ))
 }
 
-fn matches_scope(row: &Row, source: &SourceUnit, module: usize, scope: usize) -> bool {
-    (row.world.is_empty() || row.world == source.world)
-        && text(row, module).is_none_or(|m| m.is_empty() || m == source.module)
-        && text(row, scope).is_none_or(|s| s.is_empty() || s == source.scope)
+fn matches_scope(
+    world: &str,
+    source: &SourceUnit,
+    module: Option<&str>,
+    scope: Option<&str>,
+) -> bool {
+    (world.is_empty() || world == source.world)
+        && module.is_none_or(|m| m.is_empty() || m == source.module)
+        && scope.is_none_or(|s| s.is_empty() || s == source.scope)
 }
 
 #[derive(Clone, Ord, PartialOrd, Eq, PartialEq)]
@@ -206,6 +198,34 @@ enum Candidate {
     Internal(String),
     External(Target),
     Unknown,
+}
+
+fn edge_target(edge: &EdgeView<'_>) -> Candidate {
+    if edge.confidence != Some("EXTRACTED") {
+        return Candidate::Unknown;
+    }
+    if edge.is_external == Some(1) {
+        let metadata: Option<serde_json::Value> = edge
+            .metadata
+            .and_then(|value| serde_json::from_str(value).ok());
+        let evidence: Option<ExternalTargetEvidence> = metadata.and_then(|value| {
+            serde_json::from_value(value.get("external_target_evidence")?.clone()).ok()
+        });
+        edge.external_target_fqn
+            .and_then(|name| {
+                Target::from_parts(
+                    format!("external:{name}"),
+                    evidence.as_ref().map(|e| &e.target_origin),
+                )
+            })
+            .map_or(Candidate::Unknown, Candidate::External)
+    } else {
+        edge.resolved_target
+            .or(edge.target_ref)
+            .map_or(Candidate::Unknown, |target| {
+                Candidate::Internal(target.to_owned())
+            })
+    }
 }
 
 fn scan_rows(
@@ -225,74 +245,92 @@ fn scan_rows(
         );
         let row = row?;
         let table = Table::try_from(row.table)?;
-        if table == Table::Coverage
-            && matches_scope(&row, source, 1, 2)
-            && (matches!(text(&row, 0), None | Some("" | "*"))
-                || text(&row, 0) == Some(&anchor.path))
-            && text(&row, 6) != Some("complete")
-            && binding::binding_coverage(text(&row, 5).unwrap_or_default(), kind)
-        {
-            return missing("partial_coverage");
-        }
-        if table == Table::ProjectMeta
-            && text(&row, 0) == Some("dependency_mode")
-            && text(&row, 1) == Some("source_only_fallback")
-        {
-            return missing("classpath_unavailable");
-        }
-        let (path_col, coordinate, ordinal, module, scope) = match table {
-            Table::Edge
-                if match kind {
-                    BindingKind::Call => text(&row, 6) == Some("CALLS"),
-                    BindingKind::Reference => text(&row, 6)
-                        .is_some_and(|r| binding::is_reference(&r.to_ascii_lowercase())),
-                } =>
-            {
-                (16, 18, 22, 26, 27)
+        let occurrence =
+            |path, module, scope, coordinates, owner: Option<&str>, ordinal: Option<i64>| {
+                if path != Some(anchor.path.as_str())
+                    || !matches_scope(&row.world, source, module, scope)
+                {
+                    return None;
+                }
+                let range = range(coordinates)
+                    .filter(|range| binding::contains(*range, anchor.position()))?;
+                Some((
+                    range,
+                    owner.unwrap_or_default().to_owned(),
+                    ordinal.unwrap_or(0),
+                ))
+            };
+        let (site, target) = match table {
+            Table::Coverage => {
+                let coverage = CoverageView::read(&row).expect("coverage row");
+                if matches_scope(&row.world, source, coverage.module, coverage.scope)
+                    && (matches!(coverage.source_file, None | Some("" | "*"))
+                        || coverage.source_file == Some(anchor.path.as_str()))
+                    && coverage.status != Some("complete")
+                    && binding::binding_coverage(coverage.capability.unwrap_or_default(), kind)
+                {
+                    return missing("partial_coverage");
+                }
+                continue;
             }
-            Table::UnresolvedCall if kind == BindingKind::Call => (1, 2, 6, 13, 14),
+            Table::ProjectMeta => {
+                let meta = ProjectMetaView::read(&row).expect("project metadata row");
+                if meta.key == Some("dependency_mode") && meta.value == Some("source_only_fallback")
+                {
+                    return missing("classpath_unavailable");
+                }
+                continue;
+            }
+            Table::Edge => {
+                let edge = EdgeView::read(&row).expect("edge row");
+                let relevant = match kind {
+                    BindingKind::Call => edge.relation == Some("CALLS"),
+                    BindingKind::Reference => edge
+                        .relation
+                        .is_some_and(|r| binding::is_reference(&r.to_ascii_lowercase())),
+                };
+                if !relevant {
+                    continue;
+                }
+                let Some(site) = occurrence(
+                    edge.source_file,
+                    edge.source_module,
+                    edge.source_scope,
+                    [
+                        edge.begin_line,
+                        edge.begin_column,
+                        edge.end_line,
+                        edge.end_column,
+                    ],
+                    edge.source_ref,
+                    edge.source_ordinal,
+                ) else {
+                    continue;
+                };
+                (site, edge_target(&edge))
+            }
+            Table::UnresolvedCall if kind == BindingKind::Call => {
+                let call = UnresolvedCallView::read(&row).expect("unresolved call row");
+                let Some(site) = occurrence(
+                    call.source_file,
+                    call.source_module,
+                    call.source_scope,
+                    [
+                        call.begin_line,
+                        call.begin_column,
+                        call.end_line,
+                        call.end_column,
+                    ],
+                    call.source_ref,
+                    call.source_ordinal,
+                ) else {
+                    continue;
+                };
+                (site, Candidate::Unknown)
+            }
             _ => continue,
         };
-        if text(&row, path_col) != Some(&anchor.path) || !matches_scope(&row, source, module, scope)
-        {
-            continue;
-        }
-        let Some(range) =
-            range(&row, coordinate).filter(|range| binding::contains(*range, anchor.position()))
-        else {
-            continue;
-        };
-        let target = if table != Table::Edge || text(&row, 12) != Some("EXTRACTED") {
-            Candidate::Unknown
-        } else if integer(&row, 15) == Some(1) {
-            let metadata: Option<serde_json::Value> =
-                text(&row, 25).and_then(|v| serde_json::from_str(v).ok());
-            let evidence: Option<ExternalTargetEvidence> = metadata.and_then(|v| {
-                serde_json::from_value(v.get("external_target_evidence")?.clone()).ok()
-            });
-            text(&row, 2)
-                .and_then(|name| {
-                    Target::from_parts(
-                        format!("external:{name}"),
-                        evidence.as_ref().map(|e| &e.target_origin),
-                    )
-                })
-                .map_or(Candidate::Unknown, Candidate::External)
-        } else {
-            text(&row, 31)
-                .or_else(|| text(&row, 1))
-                .map_or(Candidate::Unknown, |target| {
-                    Candidate::Internal(target.to_owned())
-                })
-        };
-        sites
-            .entry((
-                range,
-                text(&row, 0).unwrap_or_default().to_owned(),
-                integer(&row, ordinal).unwrap_or(0),
-            ))
-            .or_default()
-            .insert(target);
+        sites.entry(site).or_default().insert(target);
         if sites.len() > 32 {
             return missing("occurrence_limit");
         }
@@ -321,21 +359,21 @@ fn scan_rows(
             DomainError::new(ErrorCode::Cancelled, "")
         );
         let row = row?;
-        if row.table != Table::Node as i32 {
+        let Some(node) = NodeView::read(&row) else {
             continue;
-        }
-        if matches_scope(&row, source, 19, 20)
-            && text(&row, 12) == Some(&source.path)
-            && (text(&row, 0) == Some(owner) || text(&row, 1) == Some(owner))
+        };
+        if matches_scope(&row.world, source, node.module, node.scope)
+            && node.source_file == Some(source.path.as_str())
+            && (node.id == Some(owner) || node.symbol_id == Some(owner))
         {
             owner_confirmed = true;
         }
         if let Candidate::Internal(target) = candidate
-            && let Some(id) = text(&row, 0)
+            && let Some(id) = node.id
             && (id == target
                 || source.language == "java"
-                    && text(&row, 3) == Some("java")
-                    && text(&row, 1) == Some(target))
+                    && node.language == Some("java")
+                    && node.symbol_id == Some(target))
         {
             target_ids.insert(id.to_owned());
         }
@@ -362,4 +400,41 @@ fn scan_rows(
         },
         target,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use codeana_contracts::graph_rows::{EdgeRow, GraphRow};
+
+    #[test]
+    fn exact_external_target_requires_artifact_identity() {
+        let digest = "a".repeat(64);
+        let mut edge = EdgeRow {
+            confidence: Some("EXTRACTED".into()),
+            is_external: Some(1),
+            external_target_fqn: Some("fixture.Library#call()".into()),
+            ..Default::default()
+        };
+        let read = |edge: EdgeRow| edge_target(&EdgeView::read(&edge.into_row("main")).unwrap());
+        assert!(matches!(read(edge.clone()), Candidate::Unknown));
+
+        edge.metadata = Some(
+            serde_json::json!({
+                "external_target_evidence": {
+                    "target_kind": "method",
+                    "target_origin": {"kind": "jar", "sha256": digest}
+                }
+            })
+            .to_string(),
+        );
+        let Candidate::External(target) = read(edge.clone()) else {
+            panic!("exact external call must retain artifact identity");
+        };
+        assert_eq!(target.id, "external:fixture.Library#call()");
+        assert_eq!(target.artifact, Some(digest));
+
+        edge.confidence = Some("INFERRED".into());
+        assert!(matches!(read(edge), Candidate::Unknown));
+    }
 }

@@ -10,14 +10,19 @@ impl QueryService {
     pub(super) fn new(store: Store, paging: paging::PagingService) -> Self {
         Self { store, paging }
     }
-    pub(super) fn execute(&self, req: &Request, cancel: &CancellationToken) -> Result<TaskResult> {
+    pub(super) fn execute(
+        &self,
+        query: &QueryRequest,
+        req: &Request,
+        cancel: &CancellationToken,
+    ) -> Result<TaskResult> {
         ensure!(
             !cancel.is_cancelled(),
             DomainError::new(ErrorCode::Cancelled, "")
         );
         ensure!(
-            codeana_query::OPERATIONS.contains(&req.operation.as_str()),
-            DomainError::new(ErrorCode::UnsupportedOperation, req.operation.to_string())
+            codeana_query::OPERATIONS.contains(&query.operation.as_str()),
+            DomainError::new(ErrorCode::UnsupportedOperation, query.operation.to_string())
         );
         let root = Path::new(&req.project);
         let (project, checkout) = self.store.project_path(&req.project)?;
@@ -59,7 +64,7 @@ impl QueryService {
                 }
                 Err(e) => return Err(e),
             };
-            self.read_graph(req, root, &project, stale, &reader, cancel)
+            self.read_graph(query, req, root, &project, stale, &reader, cancel)
                 .or_else(|error| {
                     if resource_error(&error) {
                         return self.paging.resource_page(
@@ -76,8 +81,10 @@ impl QueryService {
                 })
         })
     }
+    #[allow(clippy::too_many_arguments)]
     fn read_graph(
         &self,
+        query: &QueryRequest,
         req: &Request,
         root: &Path,
         project: &str,
@@ -89,8 +96,7 @@ impl QueryService {
             inner: reader,
             cancel,
         };
-        if req.operation == codeana_model::Operation::SearchCode && req.search_in == SearchIn::Names
-        {
+        if query.operation == Operation::SearchCode && query.search_in == SearchIn::Names {
             return self
                 .paging
                 .search_page(req, project, &guarded, cancel, stale);
@@ -105,13 +111,13 @@ impl QueryService {
             },
             read: &|unit, location| read_source(&self.store, unit, location, cancel),
         };
-        if req.operation == codeana_model::Operation::SearchText {
+        if query.operation == Operation::SearchText {
             return self
                 .paging
                 .text_page(req, &guarded, &|unit| source.bytes(unit), cancel, stale);
         }
         let mut out = timings::query_phase("query_execute", || {
-            codeana_query::run_verified(&guarded, req, source)
+            codeana_query::run_verified(&guarded, query, source)
         })?;
         ensure!(
             !cancel.is_cancelled(),
@@ -120,6 +126,60 @@ impl QueryService {
         out.delivery.context.stale = stale;
         self.paging.page(req, project, out)
     }
+}
+
+pub(super) fn uses_live_text(command: &TaskCommand, request: &Request) -> bool {
+    matches!(command, TaskCommand::Query(query) if query.operation == Operation::SearchText)
+        && request.revision.is_empty()
+        && request.cursor.is_empty()
+}
+
+pub(super) fn execute_live_text(
+    paging: &paging::PagingService,
+    req: &Request,
+    c: Capture,
+    budget: &ResourceBudget,
+    cancel: &CancellationToken,
+) -> Result<TaskResult> {
+    let profile = digest(&(
+        c.effective.capture_digest.clone(),
+        &c.effective.config.search.text.include,
+    ));
+    let reader = FilesReader(Revision {
+        archive: Default::default(),
+        unit_ownership: None,
+        id: key("worktree_text", &[&c.manifest.id(), &profile]),
+        target: c.target,
+        project: c.project.clone(),
+        checkout: c.checkout,
+        manifest: c.manifest,
+        profile,
+        producer: "rust-text-v1".into(),
+        created: now(),
+    });
+    let reader = BudgetedSource {
+        inner: &reader,
+        budget,
+    };
+    paging.text_page(
+        req,
+        &reader,
+        &|s| {
+            ensure!(
+                !cancel.is_cancelled(),
+                codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
+            );
+            c.blobs
+                .get(&s.hash)
+                .context(codeana_model::DomainError::new(
+                    codeana_model::ErrorCode::CaptureBlobMissing,
+                    "",
+                ))?
+                .read(MAX_FRAME)
+        },
+        cancel,
+        false,
+    )
 }
 
 pub(super) fn frozen_source(cancel: &CancellationToken) -> Result<SourceLocation> {

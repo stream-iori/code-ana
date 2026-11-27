@@ -298,6 +298,7 @@ dependencies = [
  "codeana-model",
  "codeana-query",
  "codeana-storage",
+ "codeana-syntax",
  "codeana-worker-runtime",
  "libc",
  "prost",
@@ -308,12 +309,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-util",
- "tree-sitter",
- "tree-sitter-java",
- "tree-sitter-javascript",
- "tree-sitter-python",
- "tree-sitter-rust",
- "tree-sitter-typescript",
  "uuid",
  "walkdir",
 ]
@@ -566,6 +561,20 @@ dependencies = [
  "tempfile",
  "uuid",
  "zstd",
+]
+
+[[package]]
+name = "codeana-syntax"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "tree-sitter",
+ "tree-sitter-java",
+ "tree-sitter-javascript",
+ "tree-sitter-python",
+ "tree-sitter-rust",
+ "tree-sitter-typescript",
 ]
 
 [[package]]

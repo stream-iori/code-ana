@@ -80,8 +80,8 @@ impl IndexTask {
             else {
                 let old = baseline.context("unchanged index must have a published baseline")?;
                 self.index.read(&old.id)?;
-                let evidence = self.index.worktree_evidence(&old.target, &old.id)?;
-                self.index.set_stale(&old.target, &old.id, false)?;
+                let evidence = self.worktree.worktree_evidence(&old.target, &old.id)?;
+                self.worktree.set_stale(&old.target, &old.id, false)?;
                 self.acknowledge_units(&mut sessions, &BTreeSet::new(), &old.id)
                     .await?;
                 let mut result = TaskResult::success(codeana_model::Output {
@@ -195,7 +195,8 @@ impl IndexTask {
         let staging_context = Self::staging_context(capture);
         let staging = UnitStagingPlan::select(&revision, baseline, capture, req.full)?;
         let unchanged = staging.unchanged
-            && self.index.verified_commit(&capture.target) == capture.index_source.verified_commit;
+            && self.worktree.verified_commit(&capture.target)
+                == capture.index_source.verified_commit;
         let mut updates = staging.updates;
         let mut additional = availability_rows(capture, plan)?;
         for update in updates.values() {

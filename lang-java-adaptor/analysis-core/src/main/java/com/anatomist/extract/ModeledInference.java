@@ -30,7 +30,7 @@ final class ModeledInference {
                 formalTypes.stream().map(reference -> new Formal(types, reference)).toList();
         Use target =
                 site.kind().equals("METHOD_INVOCATION")
-                        ? context.modeledInference.writtenExpected(site)
+                        ? writtenExpected(site)
                         : null;
         for (Formal formal : formals) variables.remove(formal.name());
         var explicit = site.trees("getTypeArguments");
@@ -46,12 +46,12 @@ final class ModeledInference {
             Use result = new Use(types, returns, variables);
             if (target != null
                     && result.type().kind() == JavaType.Kind.TYPEVAR
-                    && context.modeledInference.formal(result, formals)
-                    && context.modeledInference.returnTargetSeedable(
+                    && formal(result, formals)
+                    && returnTargetSeedable(
                             actual, parameters, types, variables, result, target)
                     && Set.of(JavaType.Kind.DECLARED, JavaType.Kind.ARRAY)
                             .contains(target.resolved().type().kind())
-                    && context.modeledInference.satisfiesBounds(target, result, variables)) {
+                    && satisfiesBounds(target, result, variables)) {
                 variables.put(result.type().name(), target);
                 inputFormals =
                         formals.stream()
@@ -66,7 +66,7 @@ final class ModeledInference {
                         context.modeledTypeOps.projectType(result, target.name(), 0);
                 Map<String, Use> hints = new LinkedHashMap<>(variables);
                 if (projection.match() == Match.YES
-                        && context.modeledInference.seedTarget(
+                        && seedTarget(
                                         target,
                                         projection.type(),
                                         formals,
@@ -94,14 +94,14 @@ final class ModeledInference {
                                 || actual.get(i).resolved().type().kind() != JavaType.Kind.ARRAY))
                     parameter = parameter.child(parameter.type().component());
                 Match constraint =
-                        context.modeledInference.infer(
+                        infer(
                                 actual.get(i), parameter, inputFormals, variables, 0);
                 if (constraint != Match.YES) return constraint;
             }
             if (target != null
-                    && context.modeledInference.formal(result, formals)
+                    && formal(result, formals)
                     && !variables.containsKey(result.type().name())
-                    && context.modeledInference.satisfiesBounds(target, result, variables))
+                    && satisfiesBounds(target, result, variables))
                 variables.put(result.type().name(), target);
         }
         for (int reference : formalTypes) {
@@ -121,7 +121,7 @@ final class ModeledInference {
                             new Use(types, returns, variables), target, 0);
             if (output != Match.YES
                     && !(output == Match.UNKNOWN
-                            && context.modeledInference.unboundTarget(target, 0))) return output;
+                            && unboundTarget(target, 0))) return output;
         }
         return Match.YES;
     }
@@ -142,29 +142,29 @@ final class ModeledInference {
             Map<String, Use> variables,
             int depth,
             boolean wildcardHints) {
-        if (++context.work > 100_000 || depth >= 64) return Match.UNKNOWN;
+        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
         target = target.resolved();
         if (wildcardHints && target.type().kind() == JavaType.Kind.WILDCARD) {
             target = context.modeledTypeOps.ground(target);
-            if (target == null || context.modeledInference.unboundTarget(target, 0))
+            if (target == null || unboundTarget(target, 0))
                 return Match.YES;
         }
         if (target.type().kind() == JavaType.Kind.TYPEVAR
                 || target.type().kind() == JavaType.Kind.WILDCARD) return Match.YES;
         if (pattern.type().kind() == JavaType.Kind.TYPEVAR
-                && context.modeledInference.formal(pattern, formals))
-            return context.modeledInference.infer(target, pattern, formals, variables, depth + 1);
+                && formal(pattern, formals))
+            return infer(target, pattern, formals, variables, depth + 1);
         pattern = pattern.resolved();
         if (pattern.type().kind() == JavaType.Kind.TYPEVAR
-                && context.modeledInference.formal(pattern, formals))
-            return context.modeledInference.infer(target, pattern, formals, variables, depth + 1);
+                && formal(pattern, formals))
+            return infer(target, pattern, formals, variables, depth + 1);
         if (pattern.type().kind() == JavaType.Kind.DECLARED
                 && target.type().kind() == JavaType.Kind.DECLARED
                 && pattern.name().equals(target.name())
                 && pattern.type().arguments().size() == target.type().arguments().size()) {
             for (int i = 0; i < pattern.type().arguments().size(); i++) {
                 Match match =
-                        context.modeledInference.seedTarget(
+                        seedTarget(
                                 target.argument(i),
                                 pattern.argument(i),
                                 formals,
@@ -175,7 +175,7 @@ final class ModeledInference {
             }
         } else if (pattern.type().kind() == JavaType.Kind.ARRAY
                 && target.type().kind() == JavaType.Kind.ARRAY)
-            return context.modeledInference.seedTarget(
+            return seedTarget(
                     target.child(target.type().component()),
                     pattern.child(pattern.type().component()),
                     formals,
@@ -186,21 +186,21 @@ final class ModeledInference {
     }
 
     boolean unboundTarget(Use value, int depth) {
-        if (++context.work > 100_000 || depth >= 64)
+        if (!context.chargeWork() || depth >= 64)
             throw new IllegalArgumentException("target type lookup exceeds budget");
         value = value.resolved();
         if (value.type().kind() == JavaType.Kind.TYPEVAR) return true;
         for (int argument : value.type().arguments())
-            if (context.modeledInference.unboundTarget(value.child(argument), depth + 1))
+            if (unboundTarget(value.child(argument), depth + 1))
                 return true;
         if (value.type().component() >= 0
-                && context.modeledInference.unboundTarget(
+                && unboundTarget(
                         value.child(value.type().component()), depth + 1)) return true;
         if (value.type().lowerBound() >= 0
-                && context.modeledInference.unboundTarget(
+                && unboundTarget(
                         value.child(value.type().lowerBound()), depth + 1)) return true;
         for (int bound : value.type().upperBounds())
-            if (context.modeledInference.unboundTarget(value.child(bound), depth + 1)) return true;
+            if (unboundTarget(value.child(bound), depth + 1)) return true;
         return false;
     }
 
@@ -213,25 +213,25 @@ final class ModeledInference {
             Use target) {
         for (int i = 0; i < parameters.size(); i++) {
             Use parameter = new Use(types, parameters.get(i), variables);
-            if (!context.modeledInference.nestedFormal(parameter, formal, 0)) continue;
+            if (!nestedFormal(parameter, formal, 0)) continue;
             if (i >= actual.size()) return false;
             JavaNode poly = context.polyNodes.get(actual.get(i));
             // A poly factory may infer its own arguments from this target. A prebuilt
             // invariant value, or a factory returning another subtype, must infer first.
             if (poly == null
                     || !poly.kind().equals("METHOD_INVOCATION")
-                    || !context.modeledInference.sameNestedErasure(
+                    || !sameNestedErasure(
                             actual.get(i), parameter, formal, target, 0)) return false;
         }
         return true;
     }
 
     boolean sameNestedErasure(Use actual, Use parameter, Use formal, Use target, int depth) {
-        if (++context.work > 100_000 || depth >= 64) return false;
+        if (!context.chargeWork() || depth >= 64) return false;
         if (parameter.types() == formal.types() && parameter.reference() == formal.reference())
             return actual.resolved().type().kind() == JavaType.Kind.DECLARED
                     && actual.name().equals(target.name());
-        if (!context.modeledInference.containsFormal(
+        if (!containsFormal(
                 parameter, List.of(new Formal(formal.types(), formal.reference())), depth + 1))
             return true;
         parameter = parameter.resolved();
@@ -244,14 +244,14 @@ final class ModeledInference {
             if (actual.type().arguments().size() != parameter.type().arguments().size())
                 return false;
             for (int i = 0; i < parameter.type().arguments().size(); i++)
-                if (!context.modeledInference.sameNestedErasure(
+                if (!sameNestedErasure(
                         actual.argument(i), parameter.argument(i), formal, target, depth + 1))
                     return false;
             return true;
         }
         if (parameter.type().kind() == JavaType.Kind.ARRAY
                 && actual.type().kind() == JavaType.Kind.ARRAY)
-            return context.modeledInference.sameNestedErasure(
+            return sameNestedErasure(
                     actual.child(actual.type().component()),
                     parameter.child(parameter.type().component()),
                     formal,
@@ -261,14 +261,14 @@ final class ModeledInference {
             Use value = context.modeledTypeOps.ground(actual);
             if (value == null) return false;
             if (parameter.type().lowerBound() >= 0)
-                return context.modeledInference.sameNestedErasure(
+                return sameNestedErasure(
                         value,
                         parameter.child(parameter.type().lowerBound()),
                         formal,
                         target,
                         depth + 1);
             if (parameter.type().upperBounds().size() == 1)
-                return context.modeledInference.sameNestedErasure(
+                return sameNestedErasure(
                         value,
                         parameter.child(parameter.type().upperBounds().getFirst()),
                         formal,
@@ -279,12 +279,12 @@ final class ModeledInference {
     }
 
     boolean nestedFormal(Use parameter, Use formal, int depth) {
-        if (++context.work > 100_000 || depth >= 64) return true;
+        if (!context.chargeWork() || depth >= 64) return true;
         if (parameter.type().kind() == JavaType.Kind.ARRAY)
-            return context.modeledInference.nestedFormal(
+            return nestedFormal(
                     parameter.child(parameter.type().component()), formal, depth + 1);
         return parameter.type().kind() == JavaType.Kind.DECLARED
-                && context.modeledInference.containsFormal(
+                && containsFormal(
                         parameter,
                         List.of(new Formal(formal.types(), formal.reference())),
                         depth + 1);
@@ -292,7 +292,7 @@ final class ModeledInference {
 
     boolean formal(Use use, List<Formal> formals) {
         for (Formal formal : formals) {
-            if (++context.work > 100_000)
+            if (!context.chargeWork())
                 throw new EvidenceBudgetExceeded();
             if (formal.types() == use.types() && formal.reference() == use.reference()) return true;
         }
@@ -305,12 +305,12 @@ final class ModeledInference {
 
     private boolean containsFormal(Use value, List<Formal> formals, int depth,
             Map<JavaTypes, IdentityHashMap<Map<String, Use>, Set<Integer>>> visited) {
-        if (++context.work > 100_000) throw new EvidenceBudgetExceeded();
+        if (!context.chargeWork()) throw new EvidenceBudgetExceeded();
         if (value.type().kind() == JavaType.Kind.TYPEVAR
-                && context.modeledInference.formal(value, formals)) return true;
+                && formal(value, formals)) return true;
         value = value.resolved();
         if (value.type().kind() == JavaType.Kind.TYPEVAR)
-            return context.modeledInference.formal(value, formals);
+            return formal(value, formals);
         // Detached compiler graphs can share or cycle through enclosing types and bounds.
         if (!visited.computeIfAbsent(value.types(), key -> new IdentityHashMap<>())
                 .computeIfAbsent(value.variables(), key -> new HashSet<>())
@@ -337,13 +337,13 @@ final class ModeledInference {
             List<Formal> formals,
             Map<String, Use> variables,
             int depth) {
-        if (++context.work > 100_000 || depth >= 64) return Match.UNKNOWN;
-        if (!context.modeledInference.containsFormal(parameter, formals, 0))
+        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
+        if (!containsFormal(parameter, formals, 0))
             return context.modeledTypeOps.assignable(actual, parameter, depth + 1);
         var poly = context.polyNodes.get(actual);
         if (poly != null) {
             if (Set.of("METHOD_INVOCATION", "NEW_CLASS").contains(poly.kind())) {
-                Result result = context.modeledInference.contextualInvocation(poly, parameter);
+                Result result = contextualInvocation(poly, parameter);
                 if (result instanceof Blocked) return Match.NO;
                 Use value =
                         result instanceof Selected source
@@ -353,20 +353,20 @@ final class ModeledInference {
                                         : null;
                 return value == null
                         ? Match.UNKNOWN
-                        : context.modeledInference.infer(
+                        : infer(
                                 value, parameter, formals, variables, depth + 1);
             }
-            return context.modeledInference.inferPoly(
+            return inferPoly(
                     poly, parameter, formals, variables, depth + 1);
         }
         var source = actual.resolved();
         if (parameter.type().kind() != JavaType.Kind.TYPEVAR
-                || !context.modeledInference.formal(parameter, formals))
+                || !formal(parameter, formals))
             parameter = parameter.resolved();
         var target = parameter.type();
         if (source.type().kind() == JavaType.Kind.NULL) return Match.YES;
         if (target.kind() == JavaType.Kind.TYPEVAR
-                && context.modeledInference.formal(parameter, formals)) {
+                && formal(parameter, formals)) {
             if (ModeledTypeOps.primitive(source.name()))
                 source = ModeledTypeOps.namedType(BOXES.get(source.name()));
             boolean boundedVariable =
@@ -384,7 +384,7 @@ final class ModeledInference {
                     : context.modeledTypeOps.same(previous, source, depth + 1);
         }
         if (target.kind() == JavaType.Kind.ARRAY && source.type().kind() == JavaType.Kind.ARRAY)
-            return context.modeledInference.infer(
+            return infer(
                     source.child(source.type().component()),
                     parameter.child(target.component()),
                     formals,
@@ -392,14 +392,14 @@ final class ModeledInference {
                     depth + 1);
         if (target.kind() == JavaType.Kind.WILDCARD) {
             if (target.lowerBound() >= 0)
-                return context.modeledInference.infer(
+                return infer(
                         source,
                         parameter.child(target.lowerBound()),
                         formals,
                         variables,
                         depth + 1);
             if (target.upperBounds().size() == 1)
-                return context.modeledInference.infer(
+                return infer(
                         source,
                         parameter.child(target.upperBounds().getFirst()),
                         formals,
@@ -419,7 +419,7 @@ final class ModeledInference {
             if (source.type().arguments().size() != target.arguments().size()) return Match.UNKNOWN;
             for (int i = 0; i < target.arguments().size(); i++) {
                 Match match =
-                        context.modeledInference.infer(
+                        infer(
                                 source.argument(i),
                                 parameter.argument(i),
                                 formals,
@@ -443,7 +443,7 @@ final class ModeledInference {
     Use genericInvocation(JavaNode site) {
         if (!site.kind().equals("METHOD_INVOCATION")
                 || !site.trees("getTypeArguments").isEmpty()
-                || !context.modeledInference.siteArgument(site)) return null;
+                || !siteArgument(site)) return null;
         var binding = context.unit.bindings().get(site.id());
         if (binding == null || !binding.declarationResolved() || binding.declaredType() < 0)
             return null;
@@ -451,28 +451,28 @@ final class ModeledInference {
         if (executable.kind() != JavaType.Kind.EXECUTABLE || executable.arguments().isEmpty())
             return null;
         Use returns = new Use(context.unit.types(), executable.returns());
-        return context.modeledInference.mentionsFormal(
+        return mentionsFormal(
                         returns, Set.copyOf(executable.arguments()), 0)
                 ? returns
                 : null;
     }
 
     boolean mentionsFormal(Use value, Set<Integer> formals, int depth) {
-        if (++context.work > 100_000 || depth >= 64)
+        if (!context.chargeWork() || depth >= 64)
             throw new IllegalArgumentException("return type lookup exceeds budget");
         if (value.type().kind() == JavaType.Kind.TYPEVAR)
             return formals.contains(value.reference());
         for (int argument : value.type().arguments())
-            if (context.modeledInference.mentionsFormal(value.child(argument), formals, depth + 1))
+            if (mentionsFormal(value.child(argument), formals, depth + 1))
                 return true;
         if (value.type().component() >= 0
-                && context.modeledInference.mentionsFormal(
+                && mentionsFormal(
                         value.child(value.type().component()), formals, depth + 1)) return true;
         if (value.type().lowerBound() >= 0
-                && context.modeledInference.mentionsFormal(
+                && mentionsFormal(
                         value.child(value.type().lowerBound()), formals, depth + 1)) return true;
         for (int bound : value.type().upperBounds())
-            if (context.modeledInference.mentionsFormal(value.child(bound), formals, depth + 1))
+            if (mentionsFormal(value.child(bound), formals, depth + 1))
                 return true;
         return false;
     }
@@ -492,7 +492,7 @@ final class ModeledInference {
     Use expected(JavaNode site) {
         var override = context.expectedOverrides.get(site.id());
         if (override != null) return override;
-        Use written = context.modeledInference.writtenExpected(site);
+        Use written = writtenExpected(site);
         if (written != null) return written;
         var binding = context.unit.bindings().get(site.id());
         return binding == null || binding.expressionType() < 0
@@ -537,13 +537,13 @@ final class ModeledInference {
                 for (JavaNode declaration = syntax.parent(parent).orElse(null);
                         declaration != null;
                         declaration = syntax.parent(declaration).orElse(null)) {
-                    if (++context.work > 100_000) return null;
+                    if (!context.chargeWork()) return null;
                     if (declaration.kind().equals("METHOD"))
                         return context.expression(declaration.tree("getReturnType"));
                     if (declaration.kind().equals("LAMBDA_EXPRESSION")) {
                         Sam descriptor =
-                                context.modeledInference.sam(
-                                        context.modeledInference.expected(declaration));
+                                sam(
+                                        expected(declaration));
                         return descriptor == null ? null : descriptor.returns();
                     }
                     if (Set.of("CLASS", "INTERFACE", "ENUM", "RECORD").contains(declaration.kind()))
@@ -600,7 +600,7 @@ final class ModeledInference {
                         && written.span().present()
                         && !written.text("originalSourceTree").equals("false")) return null;
                 var descriptor =
-                        context.modeledInference.sam(context.modeledInference.expected(parent));
+                        sam(expected(parent));
                 return descriptor == null || i >= descriptor.parameters().size()
                         ? null
                         : descriptor.parameters().get(i);
@@ -615,7 +615,7 @@ final class ModeledInference {
             List<Formal> formals,
             Map<String, Use> variables,
             int depth) {
-        var descriptor = context.modeledInference.sam(parameter);
+        var descriptor = sam(parameter);
         if (descriptor == null) return Match.UNKNOWN;
         if (poly.kind().equals("MEMBER_REFERENCE")
                 && !poly.text("getMode").equals("NEW")
@@ -624,16 +624,16 @@ final class ModeledInference {
             Use input = descriptor.parameters().getFirst();
             if (receiver != null
                     && receiver.typeQualifier()
-                    && context.modeledInference.staticReference(
+                    && staticReference(
                                     receiver.type(),
                                     JavaModeledCallRecovery.methodName(poly),
                                     descriptor.parameters().size(),
                                     descriptor.parameters().getFirst())
                             == Match.NO
-                    && context.modeledInference.containsFormal(input, formals, 0)
-                    && context.modeledInference.unboundTarget(input, 0)) {
+                    && containsFormal(input, formals, 0)
+                    && unboundTarget(input, 0)) {
                 Match constraint =
-                        context.modeledInference.infer(
+                        infer(
                                 receiver.type(), input, formals, variables, depth + 1);
                 if (constraint != Match.YES) return constraint;
             }
@@ -661,7 +661,7 @@ final class ModeledInference {
                     return Match.NO;
                 var body = poly.tree("getBody");
                 if (body != null && body.kind().equals("BLOCK")) {
-                    ReturnSites sites = context.modeledInference.returnSites(body);
+                    ReturnSites sites = returnSites(body);
                     if (!sites.complete()) return Match.UNKNOWN;
                     boolean voidReturn =
                             descriptor.returns().resolved().type().kind() == JavaType.Kind.VOID;
@@ -670,23 +670,23 @@ final class ModeledInference {
                                         .allMatch(node -> node.tree("getExpression") == null)
                                 ? Match.YES
                                 : Match.NO;
-                    Match completion = context.modeledInference.abruptCompletion(body, 0);
+                    Match completion = abruptCompletion(body, 0);
                     if (completion != Match.YES)
                         return completion == Match.NO ? Match.NO : Match.UNKNOWN;
                     if (sites.nodes().isEmpty()) return Match.UNKNOWN;
                     for (JavaNode site : sites.nodes()) {
                         JavaNode returned = site.tree("getExpression");
-                        if (context.modeledInference.invalidConditional(returned)) return Match.NO;
+                        if (invalidConditional(returned)) return Match.NO;
                         Use value = context.expression(returned);
                         if (value == null) return Match.UNKNOWN;
                         Match constraint =
-                                context.modeledInference.infer(
+                                infer(
                                         value, descriptor.returns(), formals, variables, depth + 1);
                         if (constraint != Match.YES) return constraint;
                     }
                     return Match.YES;
                 }
-                if (context.modeledInference.invalidConditional(body)) return Match.NO;
+                if (invalidConditional(body)) return Match.NO;
                 returns = body == null ? null : context.expression(body);
             }
             if (returns != null
@@ -695,7 +695,7 @@ final class ModeledInference {
                 return Match.NO;
             return returns == null
                     ? Match.UNKNOWN
-                    : context.modeledInference.infer(
+                    : infer(
                             returns, descriptor.returns(), formals, variables, depth + 1);
         } finally {
             context.provisionalResults.pop();
@@ -706,7 +706,7 @@ final class ModeledInference {
 
     boolean invalidConditional(JavaNode node) {
         for (int depth = 0; node != null && node.kind().equals("PARENTHESIZED"); depth++) {
-            if (++context.work > 100_000 || depth >= 64) return false;
+            if (!context.chargeWork() || depth >= 64) return false;
             node = node.tree("getExpression");
         }
         if (node == null || !node.kind().equals("CONDITIONAL_EXPRESSION")) return false;
@@ -740,7 +740,7 @@ final class ModeledInference {
         Set<String> concrete = new HashSet<>();
         Map<String, Use> declaringOwners = new HashMap<>();
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || visited.size() >= 256) return null;
+            if (!context.chargeWork() || visited.size() >= 256) return null;
             Use current = pending.removeFirst().resolved();
             if (!visited.add(current.name()) || current.name().equals("java.lang.Object")) continue;
             var currentLookup = context.model.type(current.name());
@@ -763,7 +763,7 @@ final class ModeledInference {
                         continue;
                     }
                     var executable = declaring.types().get(method.symbol().declaredType());
-                    if (!context.modeledInference.samMember(
+                    if (!samMember(
                             descriptors,
                             concrete,
                             declaringOwners,
@@ -796,7 +796,7 @@ final class ModeledInference {
                             if ((method.access() & Opcodes.ACC_ABSTRACT) != 0) return null;
                             continue;
                         }
-                        if (!context.modeledInference.samMember(
+                        if (!samMember(
                                 descriptors,
                                 concrete,
                                 declaringOwners,
@@ -887,7 +887,7 @@ final class ModeledInference {
         pending.add(receiver);
         Set<String> visited = new HashSet<>();
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || visited.size() >= 256) return Match.UNKNOWN;
+            if (!context.chargeWork() || visited.size() >= 256) return Match.UNKNOWN;
             Use current = pending.removeFirst().resolved();
             if (!visited.add(current.name())) continue;
             var lookup = context.model.type(current.name());
@@ -1047,7 +1047,7 @@ final class ModeledInference {
                                     .contains(body.kind())
                             ? Match.YES
                             : Match.NO;
-                if (context.modeledInference.invalidConditional(body)) return Match.NO;
+                if (invalidConditional(body)) return Match.NO;
                 Use returns = context.expression(body);
                 return returns == null
                         ? Match.UNKNOWN
@@ -1055,15 +1055,15 @@ final class ModeledInference {
                                 returns, descriptor.returns(), depth + 1);
             }
             Match match =
-                    voidReturn ? Match.YES : context.modeledInference.abruptCompletion(body, 0);
+                    voidReturn ? Match.YES : abruptCompletion(body, 0);
             if (match != Match.YES) return match;
-            ReturnSites sites = context.modeledInference.returnSites(body);
+            ReturnSites sites = returnSites(body);
             if (!sites.complete()) return Match.UNKNOWN;
             for (JavaNode node : sites.nodes()) {
                 JavaNode value = node.tree("getExpression");
                 if (voidReturn != (value == null)) return Match.NO;
                 if (!voidReturn) {
-                    if (context.modeledInference.invalidConditional(value)) return Match.NO;
+                    if (invalidConditional(value)) return Match.NO;
                     Use returns = context.expression(value);
                     Match compatible =
                             returns == null
@@ -1087,7 +1087,7 @@ final class ModeledInference {
         ArrayDeque<JavaNode> pending = new ArrayDeque<>();
         pending.push(body);
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || pending.size() > 4096)
+            if (!context.chargeWork() || pending.size() > 4096)
                 return new ReturnSites(List.of(), false);
             JavaNode node = pending.pop();
             if (Set.of("LAMBDA_EXPRESSION", "METHOD", "CLASS", "INTERFACE", "ENUM", "RECORD")
@@ -1108,13 +1108,13 @@ final class ModeledInference {
 
     Match abruptCompletion(JavaNode statement, int depth) {
         if (statement == null) return Match.NO;
-        if (++context.work > 100_000 || depth >= 64) return Match.UNKNOWN;
+        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
         return switch (statement.kind()) {
             case "RETURN", "THROW" -> Match.YES;
             case "BLOCK" -> {
                 Match completion = Match.NO;
                 for (JavaNode child : statement.trees("getStatements")) {
-                    Match next = context.modeledInference.abruptCompletion(child, depth + 1);
+                    Match next = abruptCompletion(child, depth + 1);
                     if (next == Match.YES) {
                         completion = Match.YES;
                         break;
@@ -1125,10 +1125,10 @@ final class ModeledInference {
             }
             case "IF" -> {
                 Match thenPart =
-                        context.modeledInference.abruptCompletion(
+                        abruptCompletion(
                                 statement.tree("getThenStatement"), depth + 1);
                 Match elsePart =
-                        context.modeledInference.abruptCompletion(
+                        abruptCompletion(
                                 statement.tree("getElseStatement"), depth + 1);
                 yield thenPart == Match.YES && elsePart == Match.YES
                         ? Match.YES
@@ -1138,15 +1138,15 @@ final class ModeledInference {
             }
             case "TRY" -> {
                 Match cleanup =
-                        context.modeledInference.abruptCompletion(
+                        abruptCompletion(
                                 statement.tree("getFinallyBlock"), depth + 1);
                 if (cleanup == Match.YES || cleanup == Match.UNKNOWN) yield cleanup;
                 Match body =
-                        context.modeledInference.abruptCompletion(
+                        abruptCompletion(
                                 statement.tree("getBlock"), depth + 1);
                 for (JavaNode handler : statement.trees("getCatches")) {
                     Match branch =
-                            context.modeledInference.abruptCompletion(
+                            abruptCompletion(
                                     handler.tree("getBlock"), depth + 1);
                     if (branch == Match.NO) {
                         body = Match.NO;

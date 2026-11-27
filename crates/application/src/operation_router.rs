@@ -26,6 +26,7 @@ impl OperationRouter {
     }
     pub(super) fn execute(
         &self,
+        command: &TaskCommand,
         req: &Request,
         cancel: &CancellationToken,
         active_tasks: usize,
@@ -34,16 +35,16 @@ impl OperationRouter {
             !cancel.is_cancelled(),
             DomainError::new(ErrorCode::Cancelled, "")
         );
-        if codeana_query::OPERATIONS.contains(&req.operation.as_str()) {
-            return self.query.execute(req, cancel);
+        if let TaskCommand::Query(query) = command {
+            return self.query.execute(query, req, cancel);
         }
         let (project, _) = self.store.project_path(&req.project)?;
-        let output = match req.operation {
-            Operation::Doctor => self.doctor.doctor(Path::new(&req.project), req)?,
-            Operation::Gc | Operation::Recover => {
+        let output = match command {
+            TaskCommand::Doctor => self.doctor.doctor(Path::new(&req.project), req)?,
+            TaskCommand::Gc { .. } | TaskCommand::Recover => {
                 self.maintenance.execute(req, &project, active_tasks)?
             }
-            Operation::Report => self.reports.report(req, &project)?,
+            TaskCommand::Report => self.reports.report(req, &project)?,
             _ => bail!(DomainError::new(
                 ErrorCode::UnsupportedOperation,
                 req.operation.to_string()

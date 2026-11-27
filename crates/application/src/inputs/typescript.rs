@@ -152,7 +152,9 @@ pub(super) fn prepare(
     log: &Path,
     cancel: &AtomicBool,
 ) -> Result<codeana_model::typescript::Inputs> {
-    let binary = std::env::current_exe()?.with_file_name("codeana-typescript-worker");
+    let program =
+        crate::worker::backend_spec(codeana_model::AnalysisBackend::TypeScript).executable;
+    let binary = std::env::current_exe()?.with_file_name(program);
     ensure!(binary.is_file(), "TYPESCRIPT_PREPARER_MISSING");
     let sdk = crate::typescript_inputs::installed_sdk()?;
     let root = checked_path(project, &entry.root)?.canonicalize()?;

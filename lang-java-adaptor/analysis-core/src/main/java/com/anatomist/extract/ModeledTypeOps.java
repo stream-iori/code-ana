@@ -51,7 +51,7 @@ final class ModeledTypeOps {
     }
 
     Match assignable(Use argument, Use parameter, int depth) {
-        if (depth > 64 || ++context.work > 100_000) return Match.UNKNOWN;
+        if (depth > 64 || !context.chargeWork()) return Match.UNKNOWN;
         var poly = context.polyNodes.get(argument);
         if (poly != null) return context.modeledInference.polyArgument(poly, parameter, depth);
         Use actual = argument.resolved(), expected = parameter.resolved();
@@ -192,7 +192,7 @@ final class ModeledTypeOps {
     }
 
     int genericArity(String name) {
-        if (++context.work > 100_000) return -1;
+        if (!context.chargeWork()) return -1;
         var source = context.model.type(name);
         if (source instanceof JavaModel.FoundType found) {
             var declaration = context.model.declaration(found.declaration());
@@ -218,7 +218,7 @@ final class ModeledTypeOps {
     }
 
     Match contained(Use actual, Use expected, int depth) {
-        if (++context.work > 100_000 || depth >= 64) return Match.UNKNOWN;
+        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
         var wildcard = expected.resolved();
         var type = wildcard.type();
         if (type.kind() != JavaType.Kind.WILDCARD)
@@ -286,7 +286,7 @@ final class ModeledTypeOps {
         Set<String> visited = new HashSet<>();
         boolean unknown = false;
         while (!pending.isEmpty()) {
-            if (++context.work > 100_000 || depth > 64 || visited.size() >= 256)
+            if (!context.chargeWork() || depth > 64 || visited.size() >= 256)
                 return new TypeProjection(null, Match.UNKNOWN);
             Use current = pending.removeFirst();
             if (!visited.add(current.name())) continue;
@@ -331,7 +331,7 @@ final class ModeledTypeOps {
     }
 
     Match sameSubstitutions(Use first, Use second, int depth) {
-        if (++context.work > 100_000 || depth >= 64) return Match.UNKNOWN;
+        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
         if (first.variables() == second.variables()) return Match.YES;
         if (first.variables().size() != second.variables().size()) return Match.UNKNOWN;
         Match result = Match.YES;
@@ -346,7 +346,7 @@ final class ModeledTypeOps {
     }
 
     Match same(Use first, Use second, int depth) {
-        if (depth > 64 || ++context.work > 100_000) return Match.UNKNOWN;
+        if (depth > 64 || !context.chargeWork()) return Match.UNKNOWN;
         var left = first.resolved();
         var right = second.resolved();
         if (left.type().kind() == JavaType.Kind.TYPEVAR

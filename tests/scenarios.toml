@@ -194,6 +194,13 @@ selector = "branch_compare_e2e.JavaCompare.test_unchanged_caller_rebinds_and_his
 backends = ["java"]
 
 [[scenario]]
+id = "compare-graph-query-budget"
+group = "smoke"
+level = "e2e"
+selector = "branch_compare_e2e.JavaCompare.test_graph_budget_is_frozen_by_the_daemon"
+backends = ["java"]
+
+[[scenario]]
 id = "compare-verify-java-reference"
 group = "smoke"
 level = "e2e"

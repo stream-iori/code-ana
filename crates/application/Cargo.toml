@@ -26,12 +26,7 @@ codeana-storage = { path = "../storage" }
 codeana-query = { path = "../query" }
 
 tempfile.workspace = true
-tree-sitter = "=0.25.10"
-tree-sitter-java = "=0.23.5"
-tree-sitter-rust = "=0.24.2"
-tree-sitter-python = "=0.25.0"
-tree-sitter-javascript = "=0.25.0"
-tree-sitter-typescript = "=0.23.2"
+codeana-syntax = { path = "../syntax" }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }

@@ -2,7 +2,7 @@
 use super::*;
 
 pub(super) fn run(
-    graph: &dyn GraphReader,
+    graph: &dyn GraphAccess,
     req: &Request,
     read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
 ) -> Result<Output> {
@@ -233,7 +233,7 @@ fn unavailable_input_evidence(
 }
 
 pub(super) fn search_code(
-    graph: &dyn GraphReader,
+    graph: &dyn GraphAccess,
     req: &Request,
     read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
 ) -> Result<Output> {

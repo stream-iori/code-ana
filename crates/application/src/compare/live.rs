@@ -26,29 +26,32 @@ pub(super) struct Graph {
 }
 
 pub(super) fn pin(
-    store: Option<&Store>,
+    graph_read: Option<(&Store, &ResourceBudget)>,
     project: &str,
     page: &Page,
     cancel: &CancellationToken,
 ) -> (Graph, Option<Live>) {
     let result = (|| {
-        let store = store.context(DomainError::new(ErrorCode::DaemonUnavailable, ""))?;
+        let (store, budget) =
+            graph_read.context(DomainError::new(ErrorCode::DaemonUnavailable, ""))?;
         if page.previous_revision.as_deref() == Some("-") {
             return Err(DomainError::new(ErrorCode::CompareCommitNotIndexed, "").into());
         }
-        let budget = ResourceBudget::new(ResourceLimits::default());
         let commits = [&page.commits.before[..], &page.commits.after[..]];
         let (commit, lease) = store.pin_comparison_revision(
             project,
             commits,
             page.previous_revision.as_deref(),
-            &budget,
+            budget,
         )?;
         let revision = lease.revision().id.clone();
         let stale = lease.stale();
         let cancel = cancel.clone();
-        let reader =
-            store.read_query_lease(lease, budget, Arc::new(move || cancel.is_cancelled()))?;
+        let reader = store.read_query_lease(
+            lease,
+            budget.clone(),
+            Arc::new(move || cancel.is_cancelled()),
+        )?;
         let matched_endpoints = Endpoint::ALL
             .into_iter()
             .filter(|e| page.commits.at(*e) == commit)
@@ -78,7 +81,7 @@ pub(super) fn pin(
         Err(error) => (
             Graph {
                 state: "unknown",
-                reason: Some(if store.is_none() {
+                reason: Some(if graph_read.is_none() {
                     "no_active_graph".into()
                 } else {
                     codeana_contracts::diagnostics::error_code(&error).to_ascii_lowercase()
@@ -155,7 +158,7 @@ impl Live {
             .map(|f| f.id.to_string())
             .collect::<Vec<_>>();
         let kinds = vec![FactKind::CallTarget, FactKind::Relation];
-        let inbound = if targets.is_empty() {
+        let inbound = if targets.is_empty() || self.reader.resource_exhausted() {
             None
         } else {
             Some(self.reader.scan_bounded(
@@ -168,23 +171,28 @@ impl Live {
                 9,
             )?)
         };
-        let outgoing = self.reader.scan_bounded(
-            &FactFilter {
-                kinds,
-                source: Some(path.into()),
-                ..Default::default()
-            },
-            "",
-            9,
-        )?;
-        let limited =
-            !nodes.complete || inbound.as_ref().is_some_and(|r| !r.complete) || !outgoing.complete;
+        let outgoing = if self.reader.resource_exhausted() {
+            None
+        } else {
+            Some(self.reader.scan_bounded(
+                &FactFilter {
+                    kinds,
+                    source: Some(path.into()),
+                    ..Default::default()
+                },
+                "",
+                9,
+            )?)
+        };
+        let limited = !nodes.complete
+            || inbound.as_ref().is_some_and(|r| !r.complete)
+            || outgoing.as_ref().is_none_or(|r| !r.complete);
         let mut relations = Vec::new();
         let mut seen = BTreeSet::new();
         let mut verify_candidate = None;
         for (direction, facts) in [
             ("incoming", inbound.map_or_else(Vec::new, |r| r.records)),
-            ("outgoing", outgoing.records),
+            ("outgoing", outgoing.map_or_else(Vec::new, |r| r.records)),
         ] {
             for fact in facts.into_iter().take(8) {
                 if !seen.insert(fact.id.clone()) {

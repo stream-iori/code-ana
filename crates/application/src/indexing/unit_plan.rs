@@ -79,12 +79,11 @@ impl UnitStagingPlan {
                     .is_some_and(|l| l.version == UNIT_OWNERSHIP_VERSION)
             })
             .unwrap_or(&empty);
-        let updates = UnitMergePlan::select_updates(
-            before,
-            revision,
-            force_full,
-            &[AnalysisBackend::Java, AnalysisBackend::Rust],
-        )?;
+        let incremental = AnalysisBackend::ALL
+            .into_iter()
+            .filter(|backend| crate::worker::backend_spec(*backend).incremental)
+            .collect::<Vec<_>>();
+        let updates = UnitMergePlan::select_updates(before, revision, force_full, &incremental)?;
         let unchanged = !force_full
             && baseline.is_some_and(|old| {
                 (old.manifest == revision.manifest

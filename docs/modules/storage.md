@@ -74,6 +74,8 @@ metadata 共享保持原始文本，不做 JSON canonicalization。SHA-256 只�
 
 数据库按 revision 借出只读连接。连接池覆盖全 home，容量由 `limits.max_query_tasks` 约束，默认 2。首次打开时校验 schema 与 revision。读句柄及其版本元数据在读请求结束时归还，暂存读连接在落盘前释放。写方在所有旧读者离开后清理旧版本的空闲连接。
 
+普通查询和分支对比在协调锁内核对活动 revision 并登记读者，再在锁外读取和解码版本元数据。登记在元数据读取期间保护原 revision，失败时自动释放。其他项目可以并发取得自己的读者登记。
+
 ## 注释物理布局（C1 已交付）
 
 紧凑图库保留 graph_comments、graph_comment_links 与 comment_terms FTS5；逻辑视图 comments/comment_links 只输出公开身份。暂存层使用冻结源码读取器，验证 hash、字节/UTF-16 范围、body_map、显式 world 及声明引用。所有语言使用同一个分词实现；tokenizer 身份写入保留元数据，查询不匹配时要求全量重建。关联只接受 documents/enclosing_callable，basis 只接受 language_rule。FTS 和图库事实在同一事务提交。失败保留旧 head；C1 Native/JVM 公开查询和 ABI 验证已通过；三语言生命周期与实际分发已由 C2—C4 覆盖，A7 验证最终重构产物。

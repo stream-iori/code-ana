@@ -9,6 +9,15 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_tree_sitter_is_confined_to_the_syntax_component(self):
+        graph, _ = architecture.dependency_graph(architecture.ROOT)
+        graph['codeana-application'].add('tree-sitter-java')
+        violations = architecture.dependency_violations(graph)
+        self.assertIn('codeana-application: tree-sitter dependencies belong in codeana-syntax', violations)
+        graph['codeana-syntax'].add('codeana-config')
+        self.assertTrue(any('codeana-syntax -> codeana-config' in failure
+                            for failure in architecture.dependency_violations(graph)))
+
     def test_candidate_sql_cannot_bypass_its_task_scope_after_a_move_or_alias(self):
         for path in ['crates/storage/src/graph_candidate.rs', 'crates/storage/src/sql_budget.rs',
                      'crates/storage/src/nested/helper.rs',

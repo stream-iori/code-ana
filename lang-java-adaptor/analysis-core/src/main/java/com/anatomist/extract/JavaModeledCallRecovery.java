@@ -103,9 +103,6 @@ final class JavaModeledCallRecovery {
 
     record CallableName(String owner, String name, boolean staticOnly) {}
 
-    final Map<CallableName, Boolean> callableNames = new HashMap<>();
-    final Map<String, List<Use>> importedRoots = new HashMap<>();
-
     record Sam(List<Use> parameters, Use returns) {}
 
     record TypeProjection(Use type, Match match) {}
@@ -115,8 +112,6 @@ final class JavaModeledCallRecovery {
     record LocatedType(Use type, int depth) {}
 
     record SourceParents(List<Owner> owners, boolean incomplete) {}
-
-    final Map<String, Boolean> binarySourceParents = new LinkedHashMap<>();
 
     record Candidate(
             JavaModel.DeclarationRef declaration,
@@ -174,10 +169,14 @@ final class JavaModeledCallRecovery {
     final Map<Integer, Result> results = new HashMap<>();
     final Deque<Map<Integer, Result>> provisionalResults = new ArrayDeque<>();
     final Set<Integer> active = new HashSet<>();
-    int work;
+    private int work;
     final Map<Use, JavaNode> polyNodes = new IdentityHashMap<>();
     final Map<Integer, Use> expectedOverrides = new HashMap<>();
     final Set<Integer> probingReferences = new HashSet<>();
+
+    boolean chargeWork() {
+        return ++work <= 100_000;
+    }
 
     JavaModeledCallRecovery(JavaModel model, JavaUnit unit) {
         this(model, unit, null);
@@ -252,7 +251,7 @@ final class JavaModeledCallRecovery {
         if (!model.hasModeledDeclarations()) return new Unavailable("no-modeled-declarations");
         Result old = resultCache().get(site.id());
         if (old != null) return old;
-        if (++work > 100_000 || active.size() >= 64 || !active.add(site.id()))
+        if (!chargeWork() || active.size() >= 64 || !active.add(site.id()))
             return new Unavailable("recovery-budget");
         try {
             Result result = select(site);
@@ -349,7 +348,7 @@ final class JavaModeledCallRecovery {
         Set<String> visited = new HashSet<>();
         Map<String, Nearest> nearest = new HashMap<>();
         while (!pending.isEmpty()) {
-            if (++work > 100_000 || visited.size() >= 256)
+            if (!chargeWork() || visited.size() >= 256)
                 return new Unavailable("recovery-budget");
             var current = pending.removeFirst();
             var owner = model.declaration(current.declaration);
@@ -357,7 +356,7 @@ final class JavaModeledCallRecovery {
             if (!visited.add(ownerName)) continue;
             JavaUnit declaringUnit = model.unit(current.declaration.source());
             for (var member : model.members(current.declaration)) {
-                if (++work > 100_000) return new Unavailable("recovery-budget");
+                if (!chargeWork()) return new Unavailable("recovery-budget");
                 var declaration = model.declaration(member);
                 if (!declaration.symbol().kind().equals(constructor ? "CONSTRUCTOR" : "METHOD")
                         || !declaration.symbol().name().equals(name)) continue;
@@ -628,7 +627,7 @@ final class JavaModeledCallRecovery {
         var targets = new ArrayList<ModeledOverride>();
         var reasons = new LinkedHashSet<String>();
         while (!pending.isEmpty()) {
-            if (++work > 100_000 || visited.size() >= 256) {
+            if (!chargeWork() || visited.size() >= 256) {
                 reasons.add("modeled-override-budget");
                 break;
             }
@@ -832,7 +831,7 @@ final class JavaModeledCallRecovery {
     }
 
     boolean modeledInputs(JavaNode site, int depth) {
-        if (depth >= 64 || ++work > 100_000) throw new EvidenceBudgetExceeded();
+        if (depth >= 64 || !chargeWork()) throw new EvidenceBudgetExceeded();
         if (site.kind().equals("MEMBER_REFERENCE")) {
             if (expectedOverrides.containsKey(site.id())
                     || modeledReference(site)
@@ -853,7 +852,7 @@ final class JavaModeledCallRecovery {
 
     boolean modeledExpression(JavaNode expression, int depth) {
         if (expression == null) return false;
-        if (++work > 100_000 || depth >= 64) throw new EvidenceBudgetExceeded();
+        if (!chargeWork() || depth >= 64) throw new EvidenceBudgetExceeded();
         return switch (expression.kind()) {
             case "METHOD_INVOCATION" ->
                     resolve(expression) instanceof Selected
@@ -888,7 +887,7 @@ final class JavaModeledCallRecovery {
         ArrayDeque<JavaNode> pending = new ArrayDeque<>();
         pending.add(body);
         while (!pending.isEmpty()) {
-            if (++work > 100_000 || pending.size() >= 4096 || depth >= 64)
+            if (!chargeWork() || pending.size() >= 4096 || depth >= 64)
                 throw new EvidenceBudgetExceeded();
             JavaNode node = pending.removeFirst();
             if (Set.of("METHOD", "CLASS", "INTERFACE", "ENUM", "RECORD", "ANNOTATION_TYPE")
@@ -936,7 +935,7 @@ final class JavaModeledCallRecovery {
         pending.add(receiver.type());
         Set<String> visited = new HashSet<>();
         while (!pending.isEmpty()) {
-            if (++work > 100_000 || visited.size() >= 256) return false;
+            if (!chargeWork() || visited.size() >= 256) return false;
             var current = pending.removeFirst().resolved();
             if (!visited.add(current.name())) continue;
             if (!(model.type(current.name()) instanceof JavaModel.FoundType found)) continue;
@@ -1301,8 +1300,6 @@ final class JavaModeledCallRecovery {
         }
         return null;
     }
-
-    final Map<String, Boolean> externalPolyReturns = new LinkedHashMap<>();
 
     boolean externalPolyInvocation(JavaNode site, ExternalSelected selected) {
         return modeledSelection.externalPolyInvocation(site, selected);
