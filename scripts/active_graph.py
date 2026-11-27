@@ -11,7 +11,7 @@ def connect_graph(path):
 
 def active_revisions(home):
     revisions = {}
-    for path in sorted(Path(home).glob('worktrees/*/facts.db')):
+    for path in sorted(Path(home).glob('projects/*/facts.db')):
         with closing(connect_graph(path)) as db:
             if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='live_index'").fetchone():
                 continue
@@ -23,7 +23,7 @@ def active_revisions(home):
 
 def active_graph(home, revision=None):
     if revision is None:
-        path, = Path(home).glob('worktrees/*/facts.db')
+        path, = Path(home).glob('projects/*/facts.db')
         return path
     return active_revisions(home)[revision]
 

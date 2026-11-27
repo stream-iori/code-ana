@@ -2,6 +2,7 @@
 mod capture;
 mod discovery;
 mod execution;
+pub mod git;
 mod input_reader;
 pub mod inputs;
 pub mod java_inputs;

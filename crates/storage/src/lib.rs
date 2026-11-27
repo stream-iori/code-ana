@@ -186,7 +186,7 @@ pub fn test_fault(home: &Path, point: &str) -> Result<()> {
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
         std::fs::create_dir_all(home)?;
-        for p in ["worktrees", "candidates", "blobs", "reports", "pages"] {
+        for p in ["projects", "candidates", "blobs", "reports", "pages"] {
             std::fs::create_dir_all(home.join(p))?;
         }
         let s = Self {
@@ -203,7 +203,7 @@ impl Store {
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(schema, 0 | 7),
+            matches!(schema, 0 | 8),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::UnsupportedCatalogSchema,
                 "rebuild the index in a new app home"
@@ -211,7 +211,7 @@ impl Store {
         );
         c.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS project_paths(path TEXT PRIMARY KEY,project TEXT NOT NULL,checkout TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS worktree_indexes(target TEXT PRIMARY KEY,stale_revision TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS project_indexes(target TEXT PRIMARY KEY,stale_revision TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,
    expires INTEGER,retained_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,project,id));
  CREATE UNIQUE INDEX IF NOT EXISTS page_id ON objects(id) WHERE kind='page';
@@ -228,7 +228,7 @@ impl Store {
  INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
  CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
    revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
- PRAGMA user_version=7; COMMIT;")?;
+ PRAGMA user_version=8; COMMIT;")?;
         s.recover_heads(&c)?;
         Ok(s)
     }
@@ -319,15 +319,15 @@ impl Store {
     }
 
     pub fn latest(&self, project: &str, checkout: &str) -> Result<String> {
-        let target = worktree_target(project, checkout);
+        let target = project_target(project);
         let state = self.coord.lock().unwrap();
         Self::check_read(&state, &target)?;
-        Ok(state
+        let head = state
             .heads
             .get(&target)
-            .context(DomainError::new(ErrorCode::NoIndex, ""))?
-            .revision
-            .clone())
+            .context(DomainError::new(ErrorCode::NoIndex, ""))?;
+        Self::check_checkout(head, checkout)?;
+        Ok(head.revision.clone())
     }
 
     pub fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {
@@ -337,7 +337,7 @@ impl Store {
             && head.stale != stale
         {
             self.catalog()?.execute(
-                "UPDATE worktree_indexes SET stale_revision=? WHERE target=?",
+                "UPDATE project_indexes SET stale_revision=? WHERE target=?",
                 params![if stale { revision } else { "" }, target],
             )?;
             head.stale = stale;
@@ -455,10 +455,11 @@ impl Store {
         budget: &ResourceBudget,
     ) -> Result<RevisionLease> {
         self.coordinated("coord_wait", "coord_hold", |lock| -> Result<_> {
-            let target = worktree_target(project, checkout);
+            let target = project_target(project);
             Self::check_read(lock, &target)?;
             let head = diagnostics::measure("select_head", || lock.heads.get(&target))
                 .context(DomainError::new(ErrorCode::NoIndex, ""))?;
+            Self::check_checkout(head, checkout)?;
             let id = head.revision.clone();
             let stale = head.stale;
             ensure!(requested.is_empty() || requested == id, DomainError::revision_changed(requested, &id));
@@ -476,6 +477,39 @@ impl Store {
                 );
             }
         })
+    }
+
+    pub fn pin_comparison_revision(
+        &self,
+        project: &str,
+        endpoints: [&str; 2],
+        expected: Option<&str>,
+        budget: &ResourceBudget,
+    ) -> Result<(String, RevisionLease)> {
+        let mut state = self.coord.lock().unwrap();
+        let target = project_target(project);
+        Self::check_read(&state, &target)?;
+        let head = state
+            .heads
+            .get(&target)
+            .context(DomainError::new(ErrorCode::NoIndex, ""))?;
+        let id = head.revision.clone();
+        if let Some(expected) = expected {
+            ensure!(expected == id, DomainError::revision_changed(expected, &id));
+        }
+        let commit = head
+            .verified_commit
+            .clone()
+            .context(DomainError::new(ErrorCode::CompareCommitUnverified, ""))?;
+        ensure!(
+            endpoints.contains(&commit.as_str()),
+            DomainError::new(ErrorCode::CompareCommitNotIndexed, "")
+        );
+        let stale = head.stale;
+        Ok((
+            commit,
+            self.query_lease(&mut state, &target, project, &id, stale, budget)?,
+        ))
     }
 
     fn query_lease(
@@ -687,7 +721,7 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap().with_query_readers(2);
         let mut proposed = revision();
-        proposed.target = worktree_target(&proposed.project, &proposed.checkout);
+        proposed.target = project_target(&proposed.project);
         let budget = ResourceBudget::new(ResourceLimits::default());
         let pin = |requested| {
             store.pin_query_revision(&proposed.project, &proposed.checkout, requested, &budget)
@@ -1430,7 +1464,7 @@ mod tests {
         let home = tempfile::tempdir()?;
         let store = Store::open(home.path())?.with_query_readers(2);
         let mut first_revision = revision();
-        first_revision.target = worktree_target("p", "c");
+        first_revision.target = project_target("p");
         store.register_task(
             "first",
             &Request {
@@ -1504,7 +1538,7 @@ mod tests {
                     ..Default::default()
                 },
             )?;
-            let target = worktree_target("p", checkout);
+            let target = project_target(checkout);
             store.record_task_target(checkout, &target)?;
             if checkout == "empty-file" {
                 let path = store.graph_path(&target);
@@ -1518,7 +1552,7 @@ mod tests {
         assert_eq!(tasks.len(), 2);
         for (checkout, receipt) in tasks {
             assert!(receipt.is_none());
-            let error = store.latest("p", &checkout).unwrap_err();
+            let error = store.latest(&checkout, &checkout).unwrap_err();
             assert_eq!(
                 error.downcast_ref::<DomainError>().unwrap().code,
                 ErrorCode::NoIndex

@@ -1,0 +1,111 @@
+//! Branch comparison needs a daemon only for graph evidence and worker verification.
+use super::*;
+use codeana_model::{DeliveryOptions, Operation, compare::Options};
+
+#[derive(clap::Args)]
+pub(super) struct Args {
+    #[arg(value_name = "BEFORE", required_unless_present = "cursor")]
+    before: Option<String>,
+    #[arg(value_name = "AFTER", required_unless_present = "cursor")]
+    after: Option<String>,
+    #[arg(long, help = "Include bounded Git patches in file rows")]
+    patch: bool,
+    #[arg(
+        long,
+        value_name = "REQUEST.json",
+        help = "Verify one call or reference at before/after UTF-16 anchors"
+    )]
+    verify: Option<PathBuf>,
+    #[arg(long, help = "Continue a comparison with its pinned commits")]
+    cursor: Option<String>,
+    #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_RECORDS, value_parser = clap::value_parser!(u32).range(2..=1024), help = "Maximum rows including the comparison summary")]
+    max_records: u32,
+    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=codeana_model::MAX_TASK_DEADLINE_SECONDS))]
+    deadline_seconds: u64,
+    #[command(flatten)]
+    output: LocalOutputArgs,
+}
+
+pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
+    output_io::preflight(args.output.export.as_deref())?;
+    let verify = args
+        .verify
+        .as_ref()
+        .map(|path| {
+            let bytes = codeana_config::bounded_read(path, 16 << 10)?;
+            serde_json::from_slice(&bytes).context("invalid --verify request")
+        })
+        .transpose()?;
+    let project = codeana_application::project_path(&cli.project)?;
+    let req = Request {
+        operation: Operation::Compare,
+        project: project.to_str().context("NON_UTF8_PROJECT")?.into(),
+        request_id: new_id("compare").into(),
+        base: args.before.clone().unwrap_or_default(),
+        target: args.after.clone().unwrap_or_default(),
+        cursor: args.cursor.clone().unwrap_or_default(),
+        comparison: Some(Options {
+            patch: args.patch,
+            verify,
+        }),
+        delivery: DeliveryOptions {
+            project_explicit: cli.project_explicit,
+            ..args.output.request()?.delivery
+        },
+        max_records: args.max_records,
+        max_output_bytes: args.output.max_output_bytes,
+        deadline_seconds: args.deadline_seconds,
+        ..Default::default()
+    };
+    if let Err(error) = codeana_application::preflight_request(&req) {
+        eprintln!("{error:#}");
+        return Ok(2);
+    }
+    let home = cli.home.clone().map_or_else(default_home, Ok)?;
+    if (args.verify.is_some() || home.join("catalog.db").is_file())
+        && let Ok(home) = private_home(&home)
+        && let Ok(Connection {
+            mut client,
+            endpoint,
+            ..
+        }) = connect(&home, true).await
+    {
+        return direct_query::execute(
+            &mut client,
+            &endpoint,
+            map(&req)?,
+            &req,
+            args.output.export.as_deref(),
+        )
+        .await;
+    }
+    let cancel = tokio_util::sync::CancellationToken::new();
+    let token = cancel.clone();
+    let request = req.clone();
+    let mut work = tokio::task::spawn_blocking(move || {
+        codeana_application::compare_source(&project, &request, &token)
+    });
+    let deadline = tokio::time::sleep(Duration::from_secs(req.deadline_seconds));
+    let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+    let mut result = tokio::select! {
+        result = &mut work => result??,
+        _ = deadline => {
+            cancel.cancel();
+            let _ = work.await;
+            eprintln!("TIMEOUT");
+            return Ok(124);
+        },
+        _ = tokio::signal::ctrl_c() => {
+            cancel.cancel();
+            let _ = work.await;
+            return Ok(130);
+        },
+        _ = term.recv() => {
+            cancel.cancel();
+            let _ = work.await;
+            return Ok(130);
+        }
+    };
+    let bytes = codeana_application::render_response(&req, &mut result)?;
+    output_io::emit(&req, &result, &bytes, args.output.export.as_deref())
+}

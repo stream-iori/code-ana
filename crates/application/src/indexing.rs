@@ -198,7 +198,14 @@ impl IndexTask {
                 self.task.id.clone(),
                 installed_blobs,
                 crate::ports::IndexPublication {
-                    source: capture.index_source.clone(),
+                    source: if self.workers.is_mock() {
+                        codeana_model::IndexSource {
+                            verified_commit: None,
+                            ..capture.index_source.clone()
+                        }
+                    } else {
+                        capture.index_source.clone()
+                    },
                     strict: req.strict,
                 },
                 cancel.clone(),
@@ -241,7 +248,8 @@ impl IndexTask {
         let baseline = (!baseline_head.is_empty())
             .then(|| self.index.baseline_metadata(&baseline_head))
             .transpose()?;
-        if let Some(old) = baseline.as_ref().filter(|_| !self.workers.is_mock()) {
+        let local_baseline = baseline.as_ref().filter(|old| old.checkout == c.checkout);
+        if let Some(old) = local_baseline.filter(|_| !self.workers.is_mock()) {
             match &old.unit_ownership {
                 Some(ledger) if ledger.version == UNIT_OWNERSHIP_VERSION => {
                     ledger.validate(&old.manifest).map_err(anyhow::Error::msg)?
@@ -252,7 +260,7 @@ impl IndexTask {
                 ),
             }
         }
-        if let Some(old) = baseline.as_ref()
+        if let Some(old) = local_baseline
             && !old.manifest.same_captured_inputs(&c.manifest)
         {
             self.mark_stale(&c.target, &old.id, "captured_inputs")?;
@@ -260,15 +268,14 @@ impl IndexTask {
         let mut plan = {
             crate::index_plan::IndexPlan::with_baseline(
                 &c,
-                baseline
-                    .as_ref()
+                local_baseline
                     .and_then(|r| r.unit_ownership.as_ref())
                     .filter(|l| l.version == UNIT_OWNERSHIP_VERSION),
             )?
         };
         plan.baseline = baseline_head;
         if self.workers.is_mock()
-            && let Some(old) = &baseline
+            && let Some(old) = local_baseline
         {
             plan.fixture_sources = old.manifest.files.clone();
         }
@@ -279,7 +286,7 @@ impl IndexTask {
                     .iter()
                     .any(|u| u.availability == UnitAvailability::Ready)
                 || !c.effective.input_units.is_empty()
-                || baseline.is_some(),
+                || local_baseline.is_some(),
             DomainError::new(
                 ErrorCode::NoEnabledLanguage,
                 "semantic indexing requires an enabled language; existing units can be removed without workers"
@@ -295,7 +302,7 @@ impl IndexTask {
         if self.workers.is_mock() {
             return self.index_fixture(req, c, &plan, cancel).await;
         }
-        self.index_units(req, c, &plan, baseline.as_ref(), cancel)
+        self.index_units(req, c, &plan, local_baseline, cancel)
             .await
     }
     pub(super) async fn finish_index(

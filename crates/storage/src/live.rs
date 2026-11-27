@@ -3,6 +3,8 @@ use super::*;
 
 pub(super) struct Head {
     pub revision: String,
+    pub checkout: String,
+    pub verified_commit: Option<String>,
     pub stale: bool,
 }
 
@@ -25,7 +27,7 @@ impl Drop for UpdateGuard<'_> {
 impl Store {
     pub(super) fn graph_path(&self, target: &str) -> PathBuf {
         self.home
-            .join("worktrees")
+            .join("projects")
             .join(hash(target))
             .join("facts.db")
     }
@@ -45,7 +47,7 @@ impl Store {
     }
 
     pub(super) fn recover_heads(&self, catalog: &Connection) -> Result<()> {
-        let mut query = catalog.prepare("SELECT target,stale_revision FROM worktree_indexes")?;
+        let mut query = catalog.prepare("SELECT target,stale_revision FROM project_indexes")?;
         let mut state = self.coord.lock().unwrap();
         for row in query.query_map([], |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
@@ -68,12 +70,25 @@ impl Store {
                     "rebuild in a new app home"
                 )
             );
-            if let Some(revision) = read_head(&db)? {
+            if let Some((body, source)) = db
+                .query_row("SELECT body,source FROM live_index", [], |r| {
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                })
+                .optional()?
+            {
+                let revision: Revision = serde_json::from_str(&body)?;
+                let source: IndexSource = serde_json::from_str(&source)?;
+                ensure!(
+                    revision.target == target,
+                    DomainError::new(ErrorCode::GraphIdentityMismatch, "")
+                );
                 state.heads.insert(
                     target,
                     Head {
-                        stale: revision == stale,
-                        revision,
+                        stale: revision.id == stale,
+                        revision: revision.id,
+                        checkout: revision.checkout,
+                        verified_commit: source.verified_commit,
                     },
                 );
             }
@@ -87,6 +102,35 @@ impl Store {
             DomainError::new(
                 ErrorCode::IndexUpdating,
                 "retry the graph query after indexing"
+            )
+        );
+        Ok(())
+    }
+
+    pub fn active_checkout(&self, target: &str) -> Option<String> {
+        self.coord
+            .lock()
+            .unwrap()
+            .heads
+            .get(target)
+            .map(|h| h.checkout.clone())
+    }
+
+    pub fn verified_commit(&self, target: &str) -> Option<String> {
+        self.coord
+            .lock()
+            .unwrap()
+            .heads
+            .get(target)
+            .and_then(|h| h.verified_commit.clone())
+    }
+
+    pub(super) fn check_checkout(head: &Head, checkout: &str) -> Result<()> {
+        ensure!(
+            head.checkout == checkout,
+            DomainError::new(
+                ErrorCode::InactiveCheckout,
+                "use the active checkout or run index --activate"
             )
         );
         Ok(())
@@ -152,7 +196,7 @@ impl Store {
         let mut catalog = self.catalog()?;
         let tx = catalog.transaction()?;
         tx.execute(
-            "INSERT OR IGNORE INTO worktree_indexes(target) VALUES(?)",
+            "INSERT OR IGNORE INTO project_indexes(target) VALUES(?)",
             [target],
         )?;
         tx.execute(

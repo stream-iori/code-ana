@@ -52,7 +52,8 @@ cli=./target/debug/codeana-cli
 
 | 命令 | 示例 / 行为 |
 |---|---|
-| index | `index --full`；默认兼容 profile 才走 delta；`--strict` 拒绝 partial coverage 发布 |
+| index | `index --full` 强制全量，`--activate` 转移活动工作区，`--strict` 要求完整证据 |
+| compare | `compare BEFORE AFTER --format json` 查看文件、声明和可用的单侧图证据。用 `--verify REQUEST.json` 核对指定调用或引用。 |
 | doctor | 输出生效 generation、有效配置、字段来源、模块与当前能力；无语言项目也可运行 |
 | resolve / search-code | 精确身份优先；名称选择；`--unique` 拒绝歧义；search-code 为字面子串 |
 | structure | `structure app --depth 3` |

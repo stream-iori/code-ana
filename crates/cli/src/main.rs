@@ -1,3 +1,4 @@
+mod branch_compare;
 mod command_contract;
 mod connection;
 use connection::{Connection, authenticated, connect};
@@ -60,6 +61,7 @@ enum Command {
         after_seq: u64,
     },
     Index(IndexArgs),
+    Compare(branch_compare::Args),
     Doctor(QueryArgs),
     Resolve(QueryArgs),
     SearchCode(QueryArgs),
@@ -144,6 +146,11 @@ struct ReportArgs {
 struct QueryArgs {
     #[arg(long, value_parser = ["text", "json", "markdown"])]
     format: Option<String>,
+    #[arg(
+        long,
+        help = "Make this checkout active by rebuilding the project's graph in place"
+    )]
+    activate: bool,
     #[arg(long)]
     detail: bool,
     #[arg(skip)]
@@ -471,6 +478,9 @@ async fn run() -> Result<i32> {
         }
     };
     output_io::ensure_open()?;
+    if let Command::Compare(args) = &cli.command {
+        return branch_compare::execute(&cli, args).await;
+    }
     {
         let export = match &cli.command {
             Command::Hello { output, .. }
@@ -762,6 +772,7 @@ async fn run() -> Result<i32> {
             return local_response(&value, &output);
         }
         Command::Index(a) => ("index", a.query),
+        Command::Compare(_) => unreachable!("comparison handled before daemon discovery"),
         Command::Doctor(a) => ("doctor", a),
         Command::Resolve(a) => ("resolve", a),
         Command::SearchCode(a) => ("search-code", a),
@@ -866,6 +877,8 @@ async fn run() -> Result<i32> {
         algorithm: a.algorithm.parse()?,
         analysis_world: a.analysis_world.parse()?,
         full: a.full,
+        activate: a.activate,
+        comparison: None,
         strict: a.strict,
         execute: a.execute,
         background: a.background,

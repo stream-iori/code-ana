@@ -5,9 +5,8 @@ use super::{
 };
 use crate::{
     Event,
-    analysis_unit::{PreparedInput, RunningUnit, RunningUnits},
+    analysis_unit::{PreparedInput, RunningUnit, RunningUnits, validate_java_context},
     index_plan::IndexPlan,
-    java,
     ports::{BaselineRequest, IndexService, RustBaselineReader, storage::IndexAdapter},
     timings::IndexTimings,
 };
@@ -47,46 +46,6 @@ impl IndexTask {
             self.task
                 .diagnostic("worker_cleanup_warning", serde_json::Value::Null);
         }
-    }
-
-    async fn prepare_java_unit(&self, captured: Capture) -> Result<java::PreparedJava> {
-        self.workers
-            .prepare_java(captured.backend_capture(AnalysisBackend::Java)?)
-            .await
-    }
-
-    async fn prepare_analysis_unit(
-        &self,
-        request: crate::analysis_unit::Preparation<'_>,
-    ) -> Result<crate::analysis_unit::PreparedInput> {
-        use crate::analysis_unit::PreparedInput;
-        Ok(match request.language {
-            AnalysisBackend::TypeScript => {
-                let captured = request.capture.clone();
-                let directory = request.directory.to_path_buf();
-                let guard = request.scratch_guard.clone();
-                let input = tokio::task::spawn_blocking(move || {
-                    crate::typescript_inputs::prepare_inputs(&captured, &directory, guard)
-                })
-                .await??;
-                PreparedInput::TypeScript(Box::new(input))
-            }
-            AnalysisBackend::Java => PreparedInput::Java(Box::new(
-                self.prepare_java_unit(request.capture.clone()).await?,
-            )),
-            AnalysisBackend::Rust => {
-                PreparedInput::Rust(Box::new(self.prepare_rust_inputs(request.capture).await?))
-            }
-            AnalysisBackend::Python => {
-                let captured = request.capture.clone();
-                let directory = request.directory.to_path_buf();
-                let input = tokio::task::spawn_blocking(move || {
-                    crate::python_inputs::prepare_inputs(&captured, &directory)
-                })
-                .await??;
-                PreparedInput::Python(input, request.scratch_guard.clone())
-            }
-        })
     }
 
     pub(super) async fn index_units(
@@ -180,21 +139,15 @@ impl IndexTask {
             let child = capture.unit_capture(&unit.id)?;
             let directory = sessions.scratch.path().join(format!("u{index}"));
             std::fs::create_dir(&directory)?;
-            let input = self
-                .prepare_analysis_unit(crate::analysis_unit::Preparation {
-                    language: unit.language,
-                    capture: &child,
-                    directory: &directory,
-                    scratch_guard: sessions.scratch.clone(),
-                })
-                .await?;
-            let manifest = match &input {
-                PreparedInput::Rust(input) => input.manifest.clone(),
-                _ => child.manifest.clone(),
-            };
-            sessions
-                .units
-                .push(RunningUnit::prepared(input, child, manifest)?);
+            let running = RunningUnit::prepare(
+                &self.workers,
+                child,
+                &directory,
+                sessions.scratch.clone(),
+                self.index.home(),
+            )
+            .await?;
+            sessions.units.push(running);
             let running = sessions.units.last_mut().context("ANALYSIS_UNIT_MISSING")?;
             running
                 .start(
@@ -240,10 +193,10 @@ impl IndexTask {
             self.mark_stale(&revision.target, &old.id, "analysis_context")?;
         }
         let staging_context = Self::staging_context(capture);
-        let UnitStagingPlan {
-            mut updates,
-            unchanged,
-        } = UnitStagingPlan::select(&revision, baseline, capture, req.full)?;
+        let staging = UnitStagingPlan::select(&revision, baseline, capture, req.full)?;
+        let unchanged = staging.unchanged
+            && self.index.verified_commit(&capture.target) == capture.index_source.verified_commit;
+        let mut updates = staging.updates;
         let mut additional = availability_rows(capture, plan)?;
         for update in updates.values() {
             self.task.event(&Event::Progress(format!(
@@ -912,35 +865,6 @@ fn stage_outcomes(
             store.stage_unit_records(revision, updates, records, expected, cancellation)?,
         ))
     }
-}
-
-fn validate_java_context(unit: &RunningUnit, fixture: bool) -> Result<()> {
-    if unit.backend() != AnalysisBackend::Java {
-        return Ok(());
-    }
-    let worker = unit.worker()?;
-    for module in &unit.capture().effective.config.modules {
-        if module.language != "java" {
-            continue;
-        }
-        let source = worker
-            .context
-            .java_source_version()
-            .context("JAVA_CONTEXT_REQUIRED")?;
-        if let Some(version) = &module.analysis.source_version {
-            ensure!(
-                version == "auto" || version == source,
-                DomainError::new(ErrorCode::SourceVersionUnsupported, "")
-            );
-        }
-        if fixture && let Some(toolchain) = &module.analysis.toolchain {
-            ensure!(
-                toolchain == "auto" || toolchain == &format!("mock-jdk{source}"),
-                DomainError::new(ErrorCode::MockToolchainUnsupported, "")
-            );
-        }
-    }
-    Ok(())
 }
 
 fn availability_rows(

@@ -273,7 +273,7 @@ class MatrixTrial(Trial):
 
     def graph_bytes(self):
         used = {}
-        for directory in ("worktrees", "candidates"):
+        for directory in ("projects", "candidates"):
             total = 0
             paths = sorted((self.home / directory).glob("*/*.db"))
             paths.extend((self.home / directory).glob("*/*.db-journal"))

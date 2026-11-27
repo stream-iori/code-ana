@@ -28,7 +28,7 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual(changed, self.canonical(full))
         self.assertEqual(active_graph(self.home, full), graph)
         self.assertEqual(graph.stat().st_ino, inode)
-        self.assertEqual(list(self.home.glob('worktrees/*/facts.db')), [graph])
+        self.assertEqual(list(self.home.glob('projects/*/facts.db')), [graph])
         self.assertFalse(graph.with_name('facts.db-journal').exists())
         self.assertTrue(self.cli('calls', 'main')[0])
 

@@ -61,6 +61,8 @@ def main():
         for test in iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(module.PreparedInputs)):
             selected, excluded = select_cases([test], {'rust','python'})
             tests.extend(selected);exclusions.update(excluded)
+    compare = importlib.import_module('branch_compare_e2e')
+    tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(compare.GitCompare)))
     matrix=importlib.import_module('multilang_analysis_e2e')
     selected,excluded=matrix.cases({'rust'} if args.kind=='rust' else {'rust','python'})
     tests.extend(selected);exclusions.update(excluded)

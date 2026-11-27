@@ -106,6 +106,11 @@ impl WorkerService {
     pub(super) fn is_mock(&self) -> bool {
         self.mock.is_some()
     }
+    pub(super) fn isolated(&self) -> Self {
+        let mut service = Self::new(self.home.clone(), self.mock.clone(), self.user.clone());
+        service.diagnostics = self.diagnostics.clone();
+        service
+    }
     pub(super) fn mock_fixtures(&self) -> Option<&Path> {
         self.mock.as_deref()
     }

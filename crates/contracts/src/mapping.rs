@@ -268,6 +268,74 @@ impl TryFrom<&v1::Stage> for m::Stage {
     }
 }
 
+impl From<&m::compare::Anchor> for v1::ComparisonAnchor {
+    fn from(anchor: &m::compare::Anchor) -> Self {
+        Self {
+            path: anchor.path.clone(),
+            line: anchor.line,
+            column: anchor.column,
+            world: anchor.world.clone(),
+            module: anchor.module.clone(),
+        }
+    }
+}
+
+impl From<&v1::ComparisonAnchor> for m::compare::Anchor {
+    fn from(anchor: &v1::ComparisonAnchor) -> Self {
+        Self {
+            path: anchor.path.clone(),
+            line: anchor.line,
+            column: anchor.column,
+            world: anchor.world.clone(),
+            module: anchor.module.clone(),
+        }
+    }
+}
+
+impl From<&m::compare::Options> for v1::ComparisonOptions {
+    fn from(options: &m::compare::Options) -> Self {
+        Self {
+            patch: options.patch,
+            verification: options.verify.as_ref().map(|verify| v1::Verification {
+                kind: verify.kind.as_str().into(),
+                before: verify.before.as_ref().map(Into::into),
+                after: verify.after.as_ref().map(Into::into),
+            }),
+        }
+    }
+}
+
+impl TryFrom<&v1::ComparisonOptions> for m::compare::Options {
+    type Error = m::DomainError;
+    fn try_from(options: &v1::ComparisonOptions) -> Result<Self, Self::Error> {
+        let verify = options
+            .verification
+            .as_ref()
+            .map(|verify| {
+                let kind = match verify.kind.as_str() {
+                    "" | "call" => m::compare::BindingKind::Call,
+                    "reference" => m::compare::BindingKind::Reference,
+                    _ => {
+                        return Err(m::DomainError::new(
+                            m::ErrorCode::InvalidArgument,
+                            "invalid comparison binding kind",
+                        ));
+                    }
+                };
+                Ok(m::compare::Verification {
+                    kind,
+                    before: verify.before.as_ref().map(Into::into),
+                    after: verify.after.as_ref().map(Into::into),
+                })
+            })
+            .transpose()?;
+        Ok(Self {
+            patch: options.patch,
+            verify,
+        })
+    }
+}
+
 impl From<&m::Request> for v1::TaskRequest {
     fn from(value: &m::Request) -> Self {
         Self {
@@ -292,6 +360,8 @@ impl From<&m::Request> for v1::TaskRequest {
             algorithm: value.algorithm.to_string(),
             analysis_world: value.analysis_world.to_string(),
             full: value.full,
+            activate: value.activate,
+            comparison: value.comparison.as_ref().map(Into::into),
             strict: value.strict,
             execute: value.execute,
             background: value.background,
@@ -353,6 +423,12 @@ impl TryFrom<&v1::TaskRequest> for m::Request {
             algorithm: value.algorithm.parse()?,
             analysis_world: value.analysis_world.parse()?,
             full: value.full,
+            activate: value.activate,
+            comparison: value
+                .comparison
+                .as_ref()
+                .map(TryInto::try_into)
+                .transpose()?,
             strict: value.strict,
             execute: value.execute,
             background: value.background,

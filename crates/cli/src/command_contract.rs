@@ -9,7 +9,10 @@ fn guidance(name: &str) -> Option<String> {
     let stage = name.parse().ok().and_then(super::pipeline::stage_options);
     let instructions = match name {
         "index" => {
-            "With --background, wait for the task's terminal result. A published or unchanged result supplies the revision and manifest. After unchanged, check that stale is omitted on the same revision."
+            "Each Git project has one active checkout in this home. Use --activate from another checkout to transfer it after a full rebuild. With --background, wait for the terminal revision and manifest."
+        }
+        "compare" => {
+            "Inspect Git changes and any matched active graph. Review each row's git_diff for a full patch, or use --verify REQUEST.json for a specific call or reference. Continue with --cursor and omit both refs."
         }
         "source" => "On stale evidence, read the full declaration in the worktree.",
         "search-text" => {
@@ -44,6 +47,9 @@ fn guidance(name: &str) -> Option<String> {
 }
 
 pub fn fields(name: &str) -> Option<Vec<&'static str>> {
+    if name == "compare" {
+        return None;
+    }
     codeana_application::command_input_fields(name.parse().ok()?)
 }
 
@@ -135,6 +141,7 @@ fn description(name: &str) -> &'static str {
         "index" => {
             "Generate and atomically publish this project's semantic index; languages must be enabled"
         }
+        "compare" => "Compare Git commits and optionally verify a static binding",
         "doctor" => "Inspect project inputs, installed capabilities and readiness without indexing",
         "resolve" => {
             "Locate exact entities by public ID or canonical selector; multiple matches remain explicit"

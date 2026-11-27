@@ -37,6 +37,7 @@ choice!(
     UnsupportedOperation,
     Unspecified = "",
     Index = "index",
+    Compare = "compare",
     Doctor = "doctor",
     Resolve = "resolve",
     SearchCode = "search-code",

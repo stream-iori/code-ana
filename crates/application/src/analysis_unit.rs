@@ -1,8 +1,8 @@
 //! Common worker terminal transitions. Inputs remain owned by the caller until workers stop.
 use crate::worker::Worker;
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use codeana_config::{Capture, CaptureScope};
-use codeana_model::{AnalysisBackend, AnalysisUnitId, Manifest};
+use codeana_model::{AnalysisBackend, AnalysisUnitId, DomainError, ErrorCode, Manifest};
 use tokio_util::sync::CancellationToken;
 pub(super) fn publication<'a>(
     capture: &Capture,
@@ -128,6 +128,53 @@ pub(super) struct RunningUnit {
     capture: Capture,
 }
 impl RunningUnit {
+    pub async fn prepare(
+        workers: &crate::worker_service::WorkerService,
+        capture: Capture,
+        directory: &std::path::Path,
+        scratch: std::sync::Arc<tempfile::TempDir>,
+        home: &std::path::Path,
+    ) -> Result<Self> {
+        let backend = capture
+            .effective
+            .inputs
+            .first()
+            .context("CAPTURE_UNIT_REQUIRED")?
+            .backend();
+        let input = match backend {
+            AnalysisBackend::Java => {
+                PreparedInput::Java(Box::new(workers.prepare_java(capture.clone()).await?))
+            }
+            AnalysisBackend::Rust => {
+                PreparedInput::Rust(Box::new(crate::rust_inputs::prepare(&capture, home).await?))
+            }
+            AnalysisBackend::Python | AnalysisBackend::TypeScript => {
+                let captured = capture.clone();
+                let directory = directory.to_owned();
+                tokio::task::spawn_blocking(move || -> Result<PreparedInput> {
+                    Ok(match backend {
+                        AnalysisBackend::Python => PreparedInput::Python(
+                            crate::python_inputs::prepare_inputs(&captured, &directory)?,
+                            scratch,
+                        ),
+                        AnalysisBackend::TypeScript => PreparedInput::TypeScript(Box::new(
+                            crate::typescript_inputs::prepare_inputs(
+                                &captured, &directory, scratch,
+                            )?,
+                        )),
+                        _ => unreachable!("script language"),
+                    })
+                })
+                .await??
+            }
+        };
+        let manifest = match &input {
+            PreparedInput::Rust(input) => input.manifest.clone(),
+            _ => capture.manifest.clone(),
+        };
+        Self::prepared(input, capture, manifest)
+    }
+
     pub fn prepared(input: PreparedInput, capture: Capture, manifest: Manifest) -> Result<Self> {
         let CaptureScope::Unit(unit) = &capture.scope else {
             anyhow::bail!("CAPTURE_UNIT_REQUIRED");
@@ -266,12 +313,33 @@ impl RunningUnits {
     }
 }
 
-/// A frozen unit preparation request; each backend retains its scratch allocation policy.
-pub(super) struct Preparation<'a> {
-    pub language: codeana_model::AnalysisBackend,
-    pub capture: &'a codeana_config::Capture,
-    pub directory: &'a std::path::Path,
-    pub scratch_guard: std::sync::Arc<tempfile::TempDir>,
+pub(super) fn validate_java_context(unit: &RunningUnit, fixture: bool) -> Result<()> {
+    if unit.backend() != AnalysisBackend::Java {
+        return Ok(());
+    }
+    let worker = unit.worker()?;
+    for module in &unit.capture().effective.config.modules {
+        if module.language != "java" {
+            continue;
+        }
+        let source = worker
+            .context
+            .java_source_version()
+            .context("JAVA_CONTEXT_REQUIRED")?;
+        if let Some(version) = &module.analysis.source_version {
+            ensure!(
+                version == "auto" || version == source,
+                DomainError::new(ErrorCode::SourceVersionUnsupported, "")
+            );
+        }
+        if fixture && let Some(toolchain) = &module.analysis.toolchain {
+            ensure!(
+                toolchain == "auto" || toolchain == &format!("mock-jdk{source}"),
+                DomainError::new(ErrorCode::MockToolchainUnsupported, "")
+            );
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

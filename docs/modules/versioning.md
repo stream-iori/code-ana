@@ -1,29 +1,55 @@
-# 版本、源码与回收
+# 版本、分支对比与源码
 
-| 操作 | 固定的证据 |
+| 对象 | 生命周期 |
 |---|---|
-| 图查询 | 固定开始时已提交的 revision。跨命令用 `--revision R` 校验当前版本 |
-| 增量索引 | 根据捕获 manifest 与当前归属计算范围，应用到同一 worktree 的活动库 |
-| 源码读取 | 默认校验当前文件的 hash。带当前 revision 守卫时读取归档正文 |
-| 查询续页 | 保留首屏绑定的 revision、结果、证据与顺序，续页使用已保存记录 |
-| 历史 commit | 通过 detached worktree 检出固定提交，准备其分析输入，再用常规全量入口建库 |
+| 活动图库 | 每个应用 home 内，同一 Git 项目只有一个 `projects/<target-hash>/facts.db`。项目身份取 Git common dir 与项目在仓库内的前缀。独立非 Git 目录按规范路径识别。 |
+| 活动检出目录 | 首次成功提交索引时登记。在同一目录切换分支后运行 `index`。要将另一 worktree 设为活动目录，从那里运行 `index --activate`。 |
+| 当前 revision | 同一事务提交事实、归属目录、清单和索引回执。分析、校验、取消或提交前掉电保留上次提交。 |
+| 查询 | 普通图查询从活动目录发起。指定 `--revision` 会校验仍是当前版本。默认 `search-text` 读取请求目录。冻结页和报告各自留存。 |
+| 周期刷新 | 按活动目录配置。手动与周期任务按项目串行。旧目录的定时器在转移后跳过，需更新用户配置才能定期刷新新目录。 |
 
-图记录的引用与归档保护随 SQLite 事务提交。捕获确认变化后，旧图的 `stale` 只表明当前输入有变化。开始落盘时本工作区的图查询返回 `INDEX_UPDATING`。读者排空和失败恢复见 [存储与原子发布](storage.md)。
+其他目录的普通索引或图查询返回 `INACTIVE_CHECKOUT`。在新目录用 `index --activate --expected-revision REVISION` 可确保接替指定版本。转移总是全量重建，在原 SQLite 文件提交。落盘时项目图读者暂停，`INDEX_UPDATING` 后重试。
 
-## 按 commit 重建和对照
+## 对比两个提交
 
 ```sh
-git worktree add --detach "$CHECKOUT_A" "$SHA_A"
-git worktree add --detach "$CHECKOUT_B" "$SHA_B"
-codeana-cli --home "$HOME_A" --project "$CHECKOUT_A" index --full
-codeana-cli --home "$HOME_B" --project "$CHECKOUT_B" index --full
-git diff "$SHA_A" "$SHA_B"
+codeana-cli compare main feature --format json
+codeana-cli compare main feature --patch
+codeana-cli compare --cursor "$CURSOR" --format json
+codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --verify verify.json --format json
 ```
 
-先在各检出目录准备相应提交的语言配置、外部 manifest 和工具链。声明式配置可用 `index --prepare --full`。各临时 home 使用匹配的 SDK。查历史声明或调用时，在相应检出目录使用普通查询命令。Git 固定提交中的源码。可复现的绑定还依赖该版本的构建输入和依赖内容。
+CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，按这两个端点比较。PR 风格对比将 `git merge-base main feature` 的结果作为 BEFORE。续页用首屏的项目与 SHA，不再解析分支名。Git 文件清单按项目子路径比较，提供增删改、检测到的 rename/相似度和模式变化。每个文件的 `git_diff` 是可在 `git_root` 执行的参数数组。`--patch` 将有界补丁放入记录，超限时按参数读取完整补丁。
 
-## 回收
+| 要确认的事 | 输出与下一步 |
+|---|---|
+| 文件、补丁、声明头变化 | `file` 记录给 Git 变化。Java、Rust、Python、JS/TS 支持语法声明差异。只改方法体时声明头可以保持相同。无法解析或超限时看 Git 补丁。 |
+| 一侧有哪些调用或引用 | `graph.state=observed_current` 时，`matched_endpoints` 和 `revision` 指定证据。文件可带改动声明的入边、文件出边及候选核验请求。关系有采样上限，未改文件的调用点也可能出现。 |
+| 一个调用或引用是否换了目标 | 从候选请求或源码取得坐标，再用 `--verify`。两侧均核实后给 `target_changed` 或 `same_target`。 |
+| 两侧都需要任意语义遍历 | 按固定 SHA 逐次在活动目录重建并保存需要的查询结果，或者缩小问题后逐个核验。 |
 
-`gc` 报告本项目的活动图体积及可回收对象。`gc --execute` 分批释放空页、过期结果和活动图已不引用的归档正文。`recover` 检查未使用的任务暂存和待删除结果，`--execute` 清理。daemon 在开始查询前由 SQLite 恢复已登记的图库。
+活动图对齐使用索引时冻结的路径、字节和查找证据，与记录的 Git tree 核对。工具链和外部依赖由该图的 profile 约束。仅有 Git HEAD 或 `stale` 省略不足以对齐。目录或输入证明缺失、活动图对应第三个 SHA、写入窗口关闭查询时，图证据为 `unknown`，Git 部分继续返回。首屏没有近期图证据的 cursor 沿用该边界。首屏图版本被替换时，后续页仍可取 Git 记录，并披露版本已变。默认 `compare` 使用 Git 对象和只读图查询，不发起索引或创建历史库。
 
-真实后端回归入口是 `just test-git-worktree`。旧 catalog 使用新的应用 home 初始化，再运行索引。见 [实施与验收](../delivery.md)。
+## 定向核验请求
+
+`verify.json` 例子如下。坐标为原始源码中从 1 开始的行和 UTF-16 列。遇到多世界或模块时用 `world`、`module` 缩小范围。
+
+```json
+{
+  "kind": "call",
+  "after": {"path": "src/p/ReviewCaller.java", "line": 2, "column": 39}
+}
+```
+
+| 字段 | 用法 |
+|---|---|
+| `kind` | `call` 静态调用目标，或 `reference` 位置明确的引用。 |
+| `before` / `after` | 两侧均可指定。只提供一侧时，路径相同或 Git 匹配的重命名前后须指向同一个 blob。否则补另一侧的坐标。 |
+| `basis` | `active_graph` 带 revision，`historical_worker` 带本次冻结的 profile。两侧都有 world 和 module。 |
+| `outcome` | `same_target`、`target_changed` 或 `unknown`。未知侧的 `reason` 说明缺口。 |
+
+匹配当前活动图的端点使用该图。其他端点只在核验时将固定 Git tree 的普通文件放进私有临时目录。通过已有语言 worker 核实对应单元，再从 GRA1 行里提取目标位置和身份。有适用的声明式配置时可静态准备 Python/JS/TS。Java Maven、Rust 等外部输入由该版本提供，依赖、SDK、生成源码或源树不完整会留下明确缺口。临时树上限 512 MiB，行交付上限 128 MiB / 50 万行。结束或取消后清理临时文件。开放世界、推断目标、外部身份缺摘要、多重匹配或相关覆盖不足时保留未知。Rust 导出内容缺 sysroot 时，受影响的核验会返回 `partial_coverage`。结论覆盖选定的静态位置。
+
+## 源码读取
+
+`source` 从活动目录读取并校验已索引的内容哈希。带当前 `--revision` 时从存档读取，只有实际留存的正文能返回。看到 `stale` 时先用 `rg` 或 `search-text` 找工作区现行定义。配置、回归和分发检查见 [实施与验收](../delivery.md)。

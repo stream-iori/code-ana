@@ -10,6 +10,7 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
             Operation::Index => vec![
                 "prepare",
                 "full",
+                "activate",
                 "scope",
                 "module",
                 "world",
@@ -18,6 +19,22 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
                 "suggestions",
                 "expected_revision",
             ],
+            Operation::Compare => {
+                return Some(vec![
+                    "base",
+                    "target",
+                    "patch",
+                    "verify",
+                    "cursor",
+                    "deadline_seconds",
+                    "request_id",
+                    "max_records",
+                    "max_output_bytes",
+                    "format",
+                    "detail",
+                    "export",
+                ]);
+            }
             Operation::Doctor => vec!["source_version", "toolchain", "suggestions"],
             Operation::Report => vec!["selector", "base"],
             Operation::Gc | Operation::Recover => vec!["execute"],
@@ -58,6 +75,18 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
     }
     for (present, field) in [
         (request.full, "full"),
+        (request.activate, "activate"),
+        (
+            request.comparison.as_ref().is_some_and(|c| c.patch),
+            "patch",
+        ),
+        (
+            request
+                .comparison
+                .as_ref()
+                .is_some_and(|c| c.verify.is_some()),
+            "verify",
+        ),
         (request.execute, "execute"),
         (!request.base.is_empty(), "base"),
         (!request.target.is_empty(), "target"),
@@ -108,6 +137,9 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
                 "pipeline --target requires a trace stage"
             )
         );
+    }
+    if request.operation == Operation::Compare {
+        crate::compare::validate(request)?;
     }
     Ok(())
 }

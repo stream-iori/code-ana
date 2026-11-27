@@ -55,7 +55,12 @@ message TaskRequest {
  string search_in = 48; reserved 49, 50; reserved "context_before", "context_after";
  optional string output_format = 51; optional bool detail = 52;
  repeated string explicit_options = 53; bool project_explicit = 54;
+ bool activate = 55;
+ ComparisonOptions comparison = 56;
 }
+message ComparisonOptions { bool patch = 1; Verification verification = 2; }
+message Verification { string kind = 1; ComparisonAnchor before = 2; ComparisonAnchor after = 3; }
+message ComparisonAnchor { string path = 1; uint32 line = 2; uint32 column = 3; string world = 4; string module = 5; }
 message TaskAccepted { string task_id = 1; }
 message TaskId { string task_id = 1; }
 message WatchRequest { string task_id = 1; uint64 after_seq = 2; }

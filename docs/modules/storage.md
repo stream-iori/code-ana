@@ -1,13 +1,13 @@
 # 存储与原子发布
 
-图库物理 schema 20，逻辑 schema 37，catalog 7。读取端通过逻辑视图查询，SQLite 连接和整数引用留在存储层。见 [公共契约](../contracts.md#现行版本)。
+图库物理 schema 20，逻辑 schema 37，catalog 8。读取端通过逻辑视图查询，SQLite 连接和整数引用留在存储层。见 [公共契约](../contracts.md#现行版本)。
 
 ## 1. 布局
 
 ```text
 <home>/
   catalog.db                    工作区定位、过期观测、任务、续页和报告
-  worktrees/<target-hash>/facts.db   活动图、当前输入和提交回执
+  projects/<target-hash>/facts.db   活动图、当前输入和提交回执
   candidates/                   私有 GRA1 行暂存和分页暂存
   blobs/<content-hash>[.zst]     归档正文
   pages/                        冻结查询记录
@@ -15,7 +15,7 @@
   cache/java-signatures/        有界 NoCode 缓存
 ```
 
-一个应用 home 包含多个 worktree，各工作区有一个固定的图库路径。旧格式使用空 home 重建。
+一个应用 home 内，同一项目的 worktree 共享项目身份和固定图库路径。当前目录、revision 和已核实的 Git 源信息从 `live_index` 恢复。旧格式使用空 home 重建。
 
 ## 正文归档
 
@@ -62,7 +62,7 @@ metadata 共享保持原始文本，不做 JSON canonicalization。SHA-256 只�
 | 阶段 | 行为 |
 |---|---|
 | 暂存 | 校验 GRA1 行及 End，解析新引用与必要的基线投影。分析期间可读当前图 |
-| 准入 | 持久安装归档正文，检查磁盘余量。关闭本 worktree 的新图查询，最多等待现有读者 5 秒，同时遵守任务截止时间 |
+| 准入 | 持久安装归档正文，检查磁盘余量。关闭本项目的新图查询，最多等待现有读者 5 秒，同时遵守任务截止时间 |
 | 写入 | `BEGIN IMMEDIATE`。全量在原文件重建事实，增量替换受影响归属。派生关系按差集更新 |
 | 校验 | 在同一事务中检查引用、FTS、SQLite 完整性和质量门禁，写入输入清单、坐标检查点和提交回执 |
 | 提交 | `journal_mode=DELETE` 和 `synchronous=EXTRA`。提交后开放新 revision，事务失败则继续开放旧 revision |

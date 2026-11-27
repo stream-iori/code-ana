@@ -162,6 +162,45 @@ level = "integration"
 selector = "cli_contract_e2e.CliContract.test_worker_can_publish_after_the_diagnostic_receiver_disconnects"
 
 [[scenario]]
+id = "compare-git-pinned-pages"
+group = "fast"
+level = "integration"
+selector = "branch_compare_e2e.GitCompare.test_pinned_source_pages_without_daemon"
+
+[[scenario]]
+id = "compare-git-project-prefix"
+group = "fast"
+level = "integration"
+selector = "branch_compare_e2e.GitCompare.test_project_prefix_and_invalid_ref"
+
+[[scenario]]
+id = "compare-git-cancel-and-source-only"
+group = "fast"
+level = "integration"
+selector = "branch_compare_e2e.GitCompare.test_cancellation_and_git_only_verification_evidence"
+
+[[scenario]]
+id = "compare-cancel-owner-transfer"
+group = "fast"
+level = "integration"
+exclusive = true
+selector = "live_index_e2e.WorktreeIndex.test_cancelled_transfer_keeps_owner_across_restart"
+
+[[scenario]]
+id = "compare-verify-java-overload"
+group = "smoke"
+level = "e2e"
+selector = "branch_compare_e2e.JavaCompare.test_unchanged_caller_rebinds_and_history_matches_full_index"
+backends = ["java"]
+
+[[scenario]]
+id = "compare-verify-java-reference"
+group = "smoke"
+level = "e2e"
+selector = "branch_compare_e2e.JavaCompare.test_reference_and_unavailable_correspondence"
+backends = ["java"]
+
+[[scenario]]
 id = "backend-java8"
 group = "smoke"
 level = "e2e"

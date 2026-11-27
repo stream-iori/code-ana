@@ -180,6 +180,18 @@ impl Store {
         };
         check()?;
         let revision = &candidate.revision;
+        if self
+            .active_checkout(&revision.target)
+            .is_some_and(|owner| owner != revision.checkout)
+        {
+            ensure!(
+                candidate.header.mode == AnalysisMode::Full,
+                DomainError::new(
+                    ErrorCode::InactiveCheckout,
+                    "checkout transfer requires a full index"
+                )
+            );
+        }
         let archive = || revision.archive.files(&revision.manifest);
         let _pins = self.pin_blobs(archive().map(|source| &source.hash));
         use codeana_contracts::performance::{Metric, measure, monotonic_ns};
@@ -208,7 +220,7 @@ impl Store {
         } else {
             0
         };
-        let writable = check_disk_space(&self.home.join("worktrees"), prior)?;
+        let writable = check_disk_space(&self.home.join("projects"), prior)?;
         let pending = self.record_task_target(task, &revision.target)?;
         test_fault(&self.home, "before_apply")?;
         let mut timing = PublicationTiming {
@@ -225,7 +237,7 @@ impl Store {
         timing.acquired = monotonic_ns();
         if !parent.try_exists()? {
             std::fs::create_dir(parent)?;
-            sync_dir(&self.home.join("worktrees"))?;
+            sync_dir(&self.home.join("projects"))?;
         }
         let scope = crate::index_db::Scope::new(&check);
         let result = (|| {
@@ -338,6 +350,8 @@ impl Store {
                     revision.target.clone(),
                     crate::live::Head {
                         revision: revision.id.clone(),
+                        checkout: revision.checkout.clone(),
+                        verified_commit: apply.source.verified_commit.clone(),
                         stale: false,
                     },
                 );

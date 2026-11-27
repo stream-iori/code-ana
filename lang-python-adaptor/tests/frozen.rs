@@ -284,7 +284,7 @@ fn dependency_diagnostics_are_published_without_poisoning_unrelated_files() -> a
     );
     let db = rusqlite::Connection::open(
         home.path()
-            .join("worktrees")
+            .join("projects")
             .join(codeana_model::hash(&revision.target))
             .join("facts.db"),
     )?;

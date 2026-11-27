@@ -1,24 +1,47 @@
 ---
 name: code-ana
-description: Use code-ana to inspect declarations, callers, and source evidence in a local indexed worktree, including when edits can make results stale.
+description: Compare Git branches and inspect declarations, callers, references, and source evidence with code-ana, including when workspace edits can make the active graph stale.
 ---
 
 # code-ana
 
+## Compare branches
+
+Start with `codeana-cli compare BEFORE AFTER --format json`. It works from either worktree. For a pull request, resolve the merge base yourself and pass it as BEFORE. Keep the two returned commit SHAs in subsequent commands.
+
+| Evidence in the response | What to do |
+|---|---|
+| File changes and declaration changes | Use the `git_diff` argument array at `git_root` for the complete patch. Add `--patch` for bounded inline patches. Declaration changes come from syntax. |
+| `graph.state=observed_current` | Cite the matched endpoint and `revision` for its relations. Examine incoming calls from unchanged files as well as outgoing calls. The observations are bounded samples. |
+| One static call or reference may have changed | Save the file row's `verify_candidate` or prepare an anchor request from the pinned source. Run `codeana-cli compare BEFORE_SHA AFTER_SHA --verify REQUEST.json --format json`. |
+| `unknown` | Report the missing evidence. If the reason is `index_updating`, retry with the returned SHAs. If an anchor cannot be paired, supply the coordinates for both sides. |
+| `delivery.cursor` is present | Run `codeana-cli compare --cursor CURSOR --format json` from the same project. Keep graph observations tied to their revision. |
+
+A request for a static call in an unchanged file can use one anchor. Coordinates start at 1 and columns count UTF-16 units. Add `module` or `world` if the position belongs to multiple analysis contexts. For a reference, use `"kind": "reference"`.
+
+```json
+{
+  "kind": "call",
+  "after": {"path": "src/p/ReviewCaller.java", "line": 2, "column": 39}
+}
+```
+
+Use `same_target` or `target_changed` only when both selected bindings are verified. Name the static positions and each side's evidence. Check `reason` when an endpoint is unknown. For a full graph traversal of an older commit, rebuild that pinned commit in the designated active checkout and save the queries you need before moving to the next commit. One project has one active graph per home. Transfer it to another checkout explicitly with `index --activate`.
+
+## Query the active graph
+
 Use `resolve` to establish the exact symbol and `calls` or `call-sites` to inspect the published graph. Keep the response `revision` when combining evidence. Use `query-batch` for independent reads and `pipeline` for dependent reads within one revision. Across commands, pass `--revision` or set `revision` in a batch plan. Repeat the dependent sequence if you receive `REVISION_CHANGED`.
 
-For `codeana-cli pipeline query.txt`, put one typed query on each line. For example, put `resolve main --unique` on the first line and `source --from entity` on the second. Check each command's `Stage options` in its help. Pass scope, revision, trace target and page limits on the outer command. Use `codeana-cli pipeline --cursor CURSOR` to continue the frozen sequence, even after removing the file.
+For `codeana-cli pipeline query.txt`, put one typed query on each line. For example, use `resolve main --unique` followed by `source --from entity`. Check each command's stage options in its help. Pass scope, revision, trace target, and page limits on the outer command. Use `codeana-cli pipeline --cursor CURSOR` to continue the frozen sequence.
 
-`stale` confirms that the workspace inputs differ from the queried revision. The change scope is unknown. An omitted flag means the daemon has no confirmed stale signal. A negative result from a stale graph only describes the indexed version.
+`stale` confirms that the workspace inputs differ from the queried revision. The change scope is unknown. An omitted flag means the daemon has no confirmed stale signal.
 
 | Goal | Evidence to check |
 |---|---|
 | Understand the current implementation | Read the full relevant declarations from the worktree. Use `rg` or `search-text` to locate them. |
-| Find what may have changed | Even when `stale` is omitted, use `git status --short --untracked-files=all`, `git diff` and `git diff --cached` for candidates. Check untracked files, deletions and both paths of renames against project roots and scan rules. Check prepared inputs, including files outside Git. |
-| Verify current callers, references or implementations | Wait for your own `index` task to return `published` or `unchanged`, then requery with its revision as a guard. After `unchanged`, check that `stale` is omitted on that revision. The receipt covers the inputs captured by that task. Check files again after further edits. If refresh fails, limit claims to the revision actually read. |
+| Find recent workspace edits | Use `git status --short --untracked-files=all`, `git diff`, and `git diff --cached`. Check untracked files, deletions, both paths of renames, and prepared inputs outside Git. |
+| Verify current callers, references, or implementations | Wait for your `index` task to return `published` or `unchanged`. Requery with its revision. After `unchanged`, check the result's freshness and read any files edited since capture. |
 
-Use `git diff` for source changes. Rebuild pinned Git commits with `index --full` in separate detached worktrees when semantic queries are needed. Retry graph reads after `INDEX_UPDATING`. If a refresh exits with an error and reports `publication=published`, use its revision to verify what committed. Check the task code for the interrupted step. If a frozen cursor expires, start a new query and check its revision before combining results.
+Retry graph reads after `INDEX_UPDATING`. If a refresh reports `publication=published` with an error, use the returned revision and check which step was interrupted. If a frozen query cursor expires, start a new query and check its revision before combining results.
 
-If refresh reports `BUILD_INPUT_REQUIRED`, check the task message for the failing input. A standalone input manifest may need to be exported again before indexing.
-
-When a single call relation exceeds the output budget, query `call-sites` for the individual occurrences. For a missing configured preparation manifest, `doctor` shows the path and the `index --prepare` action.
+When `BUILD_INPUT_REQUIRED` appears, check the task message and `doctor` for the failing input. A standalone input manifest may need to be exported again. When a call relation exceeds the output budget, use `call-sites` to read individual occurrences.

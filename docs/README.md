@@ -11,7 +11,7 @@
 | [当前实现](current-state.md) | 版本、G1、紧凑存储、最新单轮结果和未完成范围 |
 | [总体架构](architecture.md) / [公共契约](contracts.md) | 进程、身份、GRA1、取消和发布边界 |
 | [设计原则](principles.md) | 已发布证据、版本、新鲜度与 Agent 的判断方式 |
-| [Agent skill](skills/code-ana/SKILL.md) | 查询证据与工作区过期处理 |
+| [Agent skill](skills/code-ana/SKILL.md) | 分支对比、语义核验与工作区过期处理 |
 | [配置](configuration.md) | 显式语言、外部 Maven metadata、预算和优先级 |
 | [统一输入准备](modules/inputs.md) | index --prepare、多独立工作区、Python 环境、降级和全局报告 |
 | [Java fixture](examples/java-fixture-config.toml) / [用户配置](examples/user-config.toml) | 目标 Java 8 与本机工具链；使用前替换真实路径 |
@@ -24,7 +24,7 @@
 | [worker 运行设施](modules/worker-runtime.md) | IPC 进度、请求状态、终态、FFI owner 与账本交接 |
 | [公共图交付](modules/graph-io.md) | GRA1 原始校验、公共行流、队列配额和 VerifiedEnd |
 | [存储](modules/storage.md) / [查询](modules/query.md) | 物理 schema 20、逻辑 schema 37、只读投影和 pipeline |
-| [版本与源码](modules/versioning.md) / [诊断与报告](modules/operations.md) | Git worktree 重建、源码校验和报告 |
+| [版本与源码](modules/versioning.md) / [诊断与报告](modules/operations.md) | 单项目图库、Git 对比、源码校验和报告 |
 | [决策登记](design-review.md) / [实施与验收](delivery.md) | 已落实决策、剩余门禁与实际测试入口 |
 | [JS/TS 分发](typescript-package.md) | 不可变 SDK 版本、release 包、独立 home 与开发路径恢复 |
 | [Rust 回归](rust-first.md) / [Java 分发](java-package.md) | 无 JDK 的 mock 回归与真实 Java 包运行 |

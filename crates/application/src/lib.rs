@@ -1,5 +1,6 @@
 //! Application orchestration. CLI and Java adapters contain no product policy.
 mod analysis_unit;
+mod compare;
 mod doctor;
 mod index_plan;
 mod indexing;
@@ -12,6 +13,7 @@ mod paging;
 pub mod presentation;
 mod supervisor;
 mod unit_ownership;
+pub use compare::source_only as compare_source;
 pub use output::render as render_response;
 pub mod ports;
 mod publication;
@@ -156,7 +158,7 @@ impl Event {
     }
 }
 struct Job {
-    refresh_root: Option<PathBuf>,
+    refresh_target: Option<String>,
     query_budget: Option<ResourceBudget>,
     trace: codeana_contracts::diagnostics::Trace,
     started: codeana_contracts::diagnostics::Clock,

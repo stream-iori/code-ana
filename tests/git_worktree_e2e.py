@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Detached Git worktrees and periodic preparation with the installed workers."""
+"""Project graph transfers, pinned Git comparison, and periodic preparation."""
 import argparse
 import json
 import sqlite3
@@ -55,16 +55,31 @@ class Worktree:
         b = commit(self.project, 'after')
         path.write_text(second + unpublished)
         self.assertIn(marker, git(self.project, 'diff', a, b, '--', relative))
-        graphs = {}
+        graph = inode = None
         for label, sha in [('before', a), ('after', b)]:
             with self.detached(label, sha):
                 if isinstance(self, rust_language_e2e.RustHarness):
                     rust_language_e2e.exporter.export(self.project, self.project/'.code-ana/rust-inputs.json')
-                _, result = self.cli('index', '--full', *self.prepare_flags, timeout=150)
+                if graph is not None:
+                    _, rejected = self.cli('index', '--full', code=1)
+                    self.assertEqual(rejected['code'], 'INACTIVE_CHECKOUT')
+                flags = ('--activate',) if graph is not None else ('--full',)
+                _, result = self.cli('index', *flags, *self.prepare_flags, timeout=150)
                 revision = result['revision']
                 self.assertEqual(result['publication'], 'published')
                 self.assertEqual(self.cli('overview')[1]['revision'], revision)
-                graph = graphs[label] = active_graph(self.home, revision)
+                current = active_graph(self.home, revision)
+                if graph is not None:
+                    self.assertEqual(current, graph)
+                    self.assertEqual(current.stat().st_ino, inode)
+                graph, inode = current, current.stat().st_ino
+                rows, _ = self.cli('compare', a, b)
+                self.assertEqual(rows[0]['commits'], {'before': a, 'after': b})
+                self.assertEqual(rows[0]['file_count'], 1)
+                self.assertEqual(rows[1]['before_path'], str(relative))
+                self.assertEqual(rows[1]['status'], 'M')
+                self.assertIn(marker, json.dumps(rows[1]['declarations']))
+                self.assertEqual(list(self.home.glob('projects/*/facts.db')), [graph])
                 with closing(sqlite3.connect(graph)) as db:
                     self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
                     source = json.loads(db.execute('SELECT source FROM live_index').fetchone()[0])
@@ -76,7 +91,34 @@ class Worktree:
                     self.assertNotIn('history_dirty', names)
                 rows, _ = self.cli('source', str(relative), '--revision', revision)
                 self.assertEqual(marker in ''.join(row['text'] for row in rows), label == 'after')
-        self.assertNotEqual(graphs['before'], graphs['after'])
+                if label == 'after' and getattr(self, 'verify_pair', False):
+                    def at(text, occurrence):
+                        offset = text.rindex(occurrence)
+                        return {'path': str(relative), 'line': text.count('\n', 0, offset)+1,
+                                'column': offset-text.rfind('\n', 0, offset)}
+
+                    left, right = at(first, 'history_old()'), at(second, 'history_new()')
+                    with closing(sqlite3.connect(graph)) as db:
+                        capture = json.loads(db.execute('SELECT body FROM live_index').fetchone()[0])
+                    source = next(item for item in capture['manifest']['files']
+                                  if item['path'] == str(relative) and item['language']
+                                  and item['scope'] != 'TEST')
+                    left.update(module=source['module'])
+                    if source['language'] == 'rust':
+                        native = json.loads(git(self.project, 'show', a+':.code-ana/rust-inputs.json'))
+                        before_world = next(c['world'] for c in native['crates']
+                                            if c['root'] == str(relative) and c['scope'] == 'MAIN')
+                        left['world'] = before_world
+                    right.update(world=source['world'], module=source['module'])
+                    verify = self.root/'verify.json'
+                    verify.write_text(json.dumps({'before': left, 'after': right}))
+                    evidence = self.cli('compare', a, b, '--verify', verify, timeout=100)[0][1]
+                    if source['language'] == 'rust':
+                        self.assertEqual(evidence['outcome'], 'unknown', evidence)
+                        self.assertEqual(evidence['before']['reason'], 'partial_coverage', evidence)
+                        self.assertEqual(evidence['after']['reason'], 'partial_coverage', evidence)
+                    else:
+                        self.assertEqual(evidence['outcome'], 'target_changed', evidence)
         self.cli('overview', code=1)
         self.assertTrue(path.read_text().endswith(unpublished))
 
@@ -104,6 +146,7 @@ class Java17Worktree(Worktree, java17_e2e.Java17):
 
 
 class RustWorktree(Worktree, rust_language_e2e.RustHarness):
+    verify_pair = True
     def test_pair(self):
         file = self.project/'app/src/main.rs'
         prefix = file.read_text() + '\nfn history_old() -> i32 {1}\n'
@@ -172,6 +215,7 @@ class Periodic:
 
 
 class PythonWorktree(Worktree, Periodic, python_product_support.PythonHarness):
+    verify_pair = True
     prepare_flags = ('--prepare',)
 
     def declarative(self):
@@ -186,7 +230,7 @@ class PythonWorktree(Worktree, Periodic, python_product_support.PythonHarness):
     def test_pair(self):
         self.declarative()
         file = self.project/'main.py'
-        prefix = file.read_text() + '\n\ndef history_old():\n    return 1\n'
+        prefix = 'def history_old():\n    return 1\n'
         self.compare_versions(
             file, prefix + '\ndef history_caller():\n    return history_old()\n',
             prefix + '\ndef history_new():\n    return 2\n\ndef history_caller():\n    return history_new()\n',
@@ -245,9 +289,15 @@ class PythonWorktree(Worktree, Periodic, python_product_support.PythonHarness):
 
 
 class TypeScriptWorktree(Worktree, Periodic, typescript_product_support.TypeScriptHarness):
+    verify_pair = True
     prepare_flags = ('--prepare',)
 
     def test_pair(self):
+        config = self.script/'tsconfig.json'
+        options = json.loads(config.read_text())
+        del options['compilerOptions']['noLib']
+        options['compilerOptions']['noEmit'] = True
+        config.write_text(json.dumps(options))
         prefix = self.a.read_text() + '\nexport function history_old() { return 1; }'
         self.compare_versions(
             self.a, prefix + '\nexport function history_caller() { return history_old(); }',
@@ -273,16 +323,25 @@ class MixedWorktree(Worktree, multilang_analysis_e2e.PreparedTypeScriptMatrix):
         before = commit(self.project, 'before script edit')
         active = self.cli('index', '--prepare', '--full', timeout=150)[1]['revision']
         js.write_text('import {stock} from "./a"; export function checkoutNew() { return stock(3); }\n')
-        after = commit(self.project, 'updated script')
-        for label, endpoint in [('before', before), ('after', after)]:
-            with self.detached(label, endpoint):
-                _, result = self.cli('index', '--prepare', '--full', timeout=150)
-                with self.db(result['revision']) as db:
-                    languages = {row[0] for row in db.execute('SELECT DISTINCT language FROM nodes')}
-                    self.assertTrue({'java', 'rust', 'python', 'javascript', 'typescript'} <= languages)
-                    names = {row[0] for row in db.execute('SELECT label FROM nodes')}
-                    self.assertEqual('checkoutNew' in names, label == 'after')
-            self.assertEqual(self.cli('overview')[1]['revision'], active)
+        git(self.project, 'add', '-f', str(js.relative_to(self.project)))
+        git(self.project, 'commit', '-m', 'updated script')
+        after = git(self.project, 'rev-parse', 'HEAD')
+        graph = active_graph(self.home, active)
+        inode = graph.stat().st_ino
+        with self.detached('after', after):
+            self.cli('overview', code=1)
+            rows, _ = self.cli('compare', before, after)
+            self.assertEqual(rows[0]['file_count'], 1)
+            _, result = self.cli('index', '--prepare', '--activate', timeout=150)
+            with self.db(result['revision']) as db:
+                languages = {row[0] for row in db.execute('SELECT DISTINCT language FROM nodes')}
+                self.assertTrue({'java', 'rust', 'python', 'javascript', 'typescript'} <= languages)
+                names = {row[0] for row in db.execute('SELECT label FROM nodes')}
+                self.assertIn('checkoutNew', names)
+            self.assertEqual(active_graph(self.home, result['revision']).stat().st_ino, inode)
+        _, rejected = self.cli('overview', code=1)
+        self.assertEqual(rejected['code'], 'INACTIVE_CHECKOUT')
+
 
 
 if __name__ == '__main__':
@@ -296,6 +355,6 @@ if __name__ == '__main__':
     backends = args.backends.split(',')
     if set(backends) - BACKENDS or len(set(backends)) != len(backends):
         parser.error('declare distinct supported backends')
-    rows = [row for row in scenarios() if row.selector.startswith('git_worktree_e2e.')]
-    chosen, excluded = group_cases(rows, {'smoke', 'full'}, backends)
+    rows = [row for row in scenarios() if row.selector.startswith(('git_worktree_e2e.', 'branch_compare_e2e.'))]
+    chosen, excluded = group_cases(rows, {'fast', 'smoke', 'full'}, backends)
     raise SystemExit(run_cases(registered_cases(chosen), backends, excluded, args.evidence))

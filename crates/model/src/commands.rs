@@ -92,7 +92,7 @@ pub struct IndexCommand {
 impl From<&Request> for IndexCommand {
     fn from(r: &Request) -> Self {
         Self {
-            full: r.full,
+            full: r.full || r.activate,
             strict: r.strict,
             expected_revision: r.expected_revision.clone().into(),
         }
@@ -101,6 +101,7 @@ impl From<&Request> for IndexCommand {
 #[derive(Debug, Clone)]
 pub enum TaskCommand {
     Index(IndexCommand),
+    Compare(compare::Command),
     Query(Box<QueryRequest>),
     Doctor,
     Report,
@@ -113,6 +114,7 @@ impl TryFrom<&Request> for TaskCommand {
         use Operation::*;
         Ok(match r.operation {
             Index => Self::Index(r.into()),
+            Compare => Self::Compare(r.try_into()?),
             Doctor => Self::Doctor,
             Report => Self::Report,
             Gc => Self::Gc { execute: r.execute },

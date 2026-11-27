@@ -64,7 +64,8 @@ pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 12;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 13;
+pub mod compare;
 
 pub fn java_compiler_bridge(release: u32) -> Option<&'static str> {
     JAVA_COMPILER_BRIDGES
@@ -72,8 +73,8 @@ pub fn java_compiler_bridge(release: u32) -> Option<&'static str> {
         .find_map(|&(target, name)| (target == release).then_some(name))
 }
 
-pub fn worktree_target(project: &str, checkout: &str) -> String {
-    key("target", &[project, checkout])
+pub fn project_target(project: &str) -> String {
+    key("target", &[project])
 }
 pub const MAX_FRAME: usize = 8 * 1024 * 1024;
 pub const MAX_RESULT: usize = 64 * 1024 * 1024;
@@ -728,6 +729,8 @@ pub struct Request {
     pub algorithm: DispatchAlgorithm,
     pub analysis_world: AnalysisWorld,
     pub full: bool,
+    pub activate: bool,
+    pub comparison: Option<compare::Options>,
     pub strict: bool,
     pub execute: bool,
     pub background: bool,
@@ -865,6 +868,9 @@ pub struct IndexSource {
     pub capture_policy: String,
     pub git_ref: Option<String>,
     pub git_commit: Option<String>,
+    /// Present only when captured project inputs were verified against this commit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub verified_commit: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub inputs: Vec<InputWitness>,
 }

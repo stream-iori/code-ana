@@ -6,6 +6,7 @@ mod freshness;
 mod java;
 pub use freshness::{inputs_changed, python_inventory_changed};
 mod reader;
+mod revision_proof;
 pub use reader::{
     CaptureReader, DeclaredLink, EntryKind, FileIdentity, ResolutionObservation, SealedCapture,
 };
@@ -18,33 +19,13 @@ pub use views::{FrozenUnitView, ObservationSet};
 const PRUNED_DIRECTORIES: &[&str] = &[".git", "target", "node_modules", ".code-ana"];
 
 fn git(root: &Path, args: &[&str]) -> Option<String> {
-    use std::io::Read;
-    let mut child = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .ok()?;
-    let mut bytes = Vec::new();
-    child
-        .stdout
-        .take()?
-        .take(MAX_RESULT as u64 + 1)
-        .read_to_end(&mut bytes)
-        .ok()?;
-    if bytes.len() > MAX_RESULT {
-        let _ = child.kill();
-        let _ = child.wait();
-        return None;
-    }
-    child.wait().ok()?.success().then(|| {
-        String::from_utf8_lossy(&bytes)
+    let bytes = crate::git::output(root, args, MAX_RESULT, &|| false).ok()?;
+    Some(
+        String::from_utf8(bytes)
+            .ok()?
             .trim_end_matches('\n')
-            .to_owned()
-    })
+            .to_owned(),
+    )
 }
 
 fn ignored_workspace_paths(root: &Path) -> Result<BTreeSet<String>> {
@@ -361,6 +342,18 @@ fn capture_metered(
         request.deadline_seconds.min(MAX_TASK_DEADLINE_SECONDS)
     });
     let root = root.canonicalize()?;
+    let cancelled_capture =
+        || started.elapsed() >= deadline || cancelled.as_ref().is_some_and(|c| c());
+    let git_before = if request.operation == Operation::Index {
+        crate::git::Repo::open(&root, &cancelled_capture)
+            .ok()
+            .and_then(|repo| {
+                let head = repo.pin("HEAD", &cancelled_capture).ok()?;
+                Some((repo, head))
+            })
+    } else {
+        None
+    };
     let text_search = request.operation == Operation::SearchText;
     let files_only = text_search;
     let mut spool = tempfile::Builder::new();
@@ -375,7 +368,7 @@ fn capture_metered(
         started,
         deadline,
         budget.cloned(),
-        cancelled,
+        cancelled.clone(),
     )?);
     if let Some(private) = private {
         reader.borrow_mut().use_private(private);
@@ -567,7 +560,7 @@ fn capture_metered(
     }
     let observations = observation_index.all();
     let (project, checkout) = identity(&root);
-    let target = codeana_model::worktree_target(&project, &checkout);
+    let target = codeana_model::project_target(&project);
     let mut index_source = codeana_model::IndexSource {
         capture_policy: effective.capture_digest.clone(),
         inputs: if request.operation == Operation::Index {
@@ -577,10 +570,23 @@ fn capture_metered(
         },
         ..Default::default()
     };
-    if request.operation == codeana_model::Operation::Index {
-        index_source.git_commit = git(&root, &["rev-parse", "--verify", "HEAD"]);
-        if index_source.git_commit.is_some() {
-            index_source.git_ref = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+    if let Some((repo, before)) = git_before {
+        index_source.git_ref = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        index_source.git_commit = repo.pin("HEAD", &cancelled_capture).ok();
+        if index_source.git_commit.as_ref() == Some(&before)
+            && revision_proof::matches(
+                &repo,
+                &before,
+                &root,
+                &manifest,
+                &index_source.inputs,
+                &observations,
+                &cancelled_capture,
+            )
+            .is_ok()
+            && repo.pin("HEAD", &cancelled_capture).ok().as_ref() == Some(&before)
+        {
+            index_source.verified_commit = Some(before);
         }
     }
     Ok(Capture {

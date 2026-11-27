@@ -152,7 +152,7 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
     );
     let db = rusqlite::Connection::open(
         home.path()
-            .join("worktrees")
+            .join("projects")
             .join(codeana_model::hash(&revision.target))
             .join("facts.db"),
     )?;

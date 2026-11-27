@@ -1,0 +1,290 @@
+"""Git-only comparison, immutable pages and verified Java bindings."""
+import json
+import os
+import shutil
+import signal
+import sqlite3
+import subprocess
+import tempfile
+import time
+import unittest
+from contextlib import closing
+from pathlib import Path
+
+from git_worktree_e2e import commit, git
+from product_support import BIN, JavaProductHarness, active_graph
+
+
+class GitCompare(unittest.TestCase):
+    def test_pinned_source_pages_without_daemon(self):
+        with tempfile.TemporaryDirectory(prefix='codeana-compare-') as scratch:
+            root = Path(scratch)
+            project, home = root/'project', root/'unused-home'
+            project.mkdir()
+            git(project, 'init')
+            for n in range(100):
+                (project/f'file-{n:03}.txt').write_text('old\n')
+            (project/'Old Name.txt').write_text('exact rename\n')
+            (project/'Deleted.txt').write_text('removed\n')
+            (project/'Check.java').write_text('class Check { void f() {int local = 1;} }\n')
+            (project/'main.py').write_text('def f(x):\n    return x\n')
+            (project/'main.rs').write_text('fn f(x: u8) -> u8 { x }\n')
+            (project/'main.ts').write_text('export function f(x: number): number {return x}\n')
+            (project/'main.js').write_text('export function f(x) {return x}\n')
+            before = commit(project, 'before')
+            git(project, 'branch', 'compare-before', before)
+            for n in range(100):
+                (project/f'file-{n:03}.txt').write_text('new\n')
+            (project/'Old Name.txt').rename(project/'New Name.txt')
+            (project/'Deleted.txt').unlink()
+            (project/'Added.txt').write_text('created\n')
+            (project/'Check.java').write_text('class Check { void f() {int local = 2;} }\n')
+            for name, value in [
+                ('main.py', 'def f(x, second=1):\n    return x\n'),
+                ('main.rs', 'fn f(x: u16) -> u16 { x }\n'),
+                ('main.ts', 'export function f(x: string): string {return x}\n'),
+                ('main.js', 'export function f(x, second) {return x}\n'),
+            ]:
+                (project/name).write_text(value)
+            after = commit(project, 'after')
+            git(project, 'branch', 'compare-after', after)
+            expected = git(project, 'diff', '--name-status', '-M', before, after)
+            command = [str(BIN/'codeana-cli'), '--home', str(home), '--project', str(project),
+                       'compare', '--format', 'json', '--max-records', '13']
+
+            def run(*args):
+                p = subprocess.run([*command, *args], capture_output=True, timeout=20, text=True)
+                self.assertEqual(p.returncode, 0, p.stderr)
+                return json.loads(p.stdout)
+
+            page = run('compare-before', 'compare-after', '--patch')
+            git(project, 'branch', '-f', 'compare-after', before)
+            files = []
+            while True:
+                summary, *batch = page['records']
+                self.assertEqual(summary['commits'], {'before': before, 'after': after})
+                self.assertEqual(summary['file_count'], 108)
+                self.assertEqual(summary['graph']['state'], 'unknown')
+                self.assertTrue(batch)
+                files.extend(batch)
+                cursor = page['delivery']['cursor']
+                if not cursor:
+                    break
+                page = run('--cursor', cursor)
+            self.assertFalse(home.exists())
+            observed = []
+            for file in files:
+                status = file['status']
+                if status == 'R':
+                    observed.append(f"R{file['similarity']:03}\t{file['before_path']}\t{file['after_path']}")
+                else:
+                    observed.append(status+'\t'+(file['after_path'] or file['before_path']))
+            self.assertEqual(observed, expected.splitlines())
+            by_path = {(f['after_path'] or f['before_path']): f for f in files}
+            self.assertNotIn('changes', by_path['Check.java']['declarations'])
+            for name in ('main.py', 'main.rs', 'main.ts', 'main.js'):
+                self.assertEqual(by_path[name]['declarations']['changes'][0]['change'], 'header_changed')
+            self.assertIn('+new', by_path['file-000.txt']['patch'])
+            self.assertEqual(by_path['New Name.txt']['git_diff'][-2:], ['Old Name.txt', 'New Name.txt'])
+
+    def test_project_prefix_and_invalid_ref(self):
+        with tempfile.TemporaryDirectory(prefix='codeana-compare-prefix-') as scratch:
+            root = Path(scratch)
+            project = root/'nested project'
+            project.mkdir()
+            git(root, 'init')
+            (project/'src.ts').write_text('function f() {}\n')
+            (root/'other.rs').write_text('fn unrelated() {}\n')
+            before = commit(root, 'before')
+            (project/'src.ts').write_text('function f(x: string) {}\n')
+            (root/'other.rs').unlink()
+            after = commit(root, 'after')
+            command = [str(BIN/'codeana-cli'), '--home', str(root/'home'), '--project', str(project),
+                       'compare', '--format', 'json']
+            p = subprocess.run([*command, before, after], capture_output=True, timeout=15)
+            self.assertEqual(p.returncode, 0, p.stderr)
+            summary, file = json.loads(p.stdout)['records']
+            self.assertEqual(summary['file_count'], 1)
+            self.assertEqual(file['after_path'], 'src.ts')
+            self.assertEqual(file['git_diff'][-1], 'nested project/src.ts')
+            p = subprocess.run([*command, before, 'absent-commit'], capture_output=True, timeout=15)
+            self.assertNotEqual(p.returncode, 0)
+            self.assertIn(b'GIT_REF_UNAVAILABLE', p.stderr)
+
+
+    def test_cancellation_and_git_only_verification_evidence(self):
+        with tempfile.TemporaryDirectory(prefix='codeana-compare-cancel-') as scratch:
+            root = Path(scratch)
+            project = root/'project'
+            project.mkdir()
+            git(project, 'init')
+            (project/'src.py').write_text('def call(): return target()\n')
+            sha = commit(project, 'starting point')
+            home = root/'home'
+            command = [str(BIN/'codeana-cli'), '--home', str(home), '--project', str(project),
+                       'compare', sha, sha, '--format', 'json']
+            simulated = root/'bin'
+            simulated.mkdir()
+            git_path = simulated/'git'
+            git_path.write_text(
+                '#!/bin/sh\n'
+                'for arg; do\n'
+                '  if [ "$arg" = --show-toplevel ]; then\n'
+                '    printf "%s" "$$" > "$COMPARE_GIT_STARTED"\n'
+                '    exec /bin/sleep 20\n'
+                '  fi\n'
+                'done\n'
+                'exec "$COMPARE_REAL_GIT" "$@"\n'
+            )
+            git_path.chmod(0o700)
+            started = root/'git-started'
+            env = dict(os.environ, PATH=str(simulated)+os.pathsep+os.environ['PATH'],
+                       COMPARE_GIT_STARTED=str(started), COMPARE_REAL_GIT=shutil.which('git'))
+            for interruption in (None, signal.SIGINT, signal.SIGTERM):
+                started.unlink(missing_ok=True)
+                args = [*command, '--deadline-seconds', '3' if interruption is None else '10']
+                with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+                    try:
+                        limit = time.monotonic()+5
+                        while not started.is_file() and time.monotonic() < limit and process.poll() is None:
+                            time.sleep(.02)
+                        if not started.is_file():
+                            if process.poll() is None:
+                                process.kill()
+                            stdout, stderr = process.communicate(timeout=8)
+                            self.fail(f'Git never started: exit={process.returncode}, {stdout!r}, {stderr!r}')
+                        if interruption is not None:
+                            process.send_signal(interruption)
+                        stdout, stderr = process.communicate(timeout=8)
+                        self.assertEqual(process.returncode, 124 if interruption is None else 130, stderr)
+                        self.assertFalse(stdout)
+                        with self.assertRaises(ProcessLookupError):
+                            os.kill(int(started.read_text()), 0)
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
+                            process.wait()
+            self.assertFalse(home.exists())
+            home.write_text('no usable daemon home')
+            verification = root/'verify.json'
+            verification.write_text('{"after":{"path":"src.py","line":1,"column":20}}')
+            proc = subprocess.run([*command, '--verify', str(verification)], capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            result = json.loads(proc.stdout)['records'][1]
+            self.assertEqual(result['before']['reason'], 'daemon_unavailable')
+            self.assertEqual(result['correspondence'], 'identical_git_blob')
+            self.assertEqual(result['outcome'], 'unknown')
+            verification.write_text('{"after":{"path":"../relative.py","line":0,"column":1}}')
+            proc = subprocess.run([*command, '--verify', str(verification)], capture_output=True, timeout=15)
+            self.assertEqual(proc.returncode, 2)
+            self.assertIn(b'positive UTF-16 line and column', proc.stderr)
+
+
+
+class JavaCompare(JavaProductHarness):
+    required_backends = frozenset({'java'})
+
+    def test_unchanged_caller_rebinds_and_history_matches_full_index(self):
+        source = self.project/'src/p'
+        target = source/'ReviewTarget.java'
+        caller = source/'ReviewCaller.java'
+        target.write_text('package p; class ReviewTarget {static int pick(Object x){return 1;}}\n')
+        line = 'class ReviewCaller {int call(){return ReviewTarget.pick("x");}}'
+        caller.write_text('package p;\n'+line+'\n')
+        git(self.project, 'init')
+        before = commit(self.project, 'before overload')
+        target.write_text('package p; class ReviewTarget {static int pick(Object x){return 1;}'
+                          ' static int pick(String x){return 2;}}\n')
+        after = commit(self.project, 'add overload')
+        rev = self.cli('index', timeout=90)[1]['revision']
+        graph = active_graph(self.home, rev)
+        inode = graph.stat().st_ino
+
+        def stored():
+            with closing(sqlite3.connect(self.home/'catalog.db')) as db:
+                tasks = db.execute('SELECT count(*) FROM tasks').fetchone()[0]
+            return tasks, list(self.home.glob('projects/*/facts.db')), graph.stat().st_ino
+
+        state = stored()
+        rows, _ = self.cli('compare', before, after)
+        self.assertEqual(rows[0]['graph']['state'], 'observed_current', rows[0])
+        self.assertEqual(rows[0]['graph']['matched_endpoints'], ['after'])
+        self.assertEqual(rows[0]['graph']['revision'], rev)
+        candidate = rows[1]['current']['verify_candidate']
+        self.assertEqual(candidate['after']['path'], 'src/p/ReviewCaller.java')
+        self.assertTrue(any('String' in f['target'] for f in rows[1]['current']['relations']
+                            if f['path'].endswith('ReviewCaller.java')))
+        request = self.root/'verify.json'
+        request.write_text(json.dumps(candidate))
+        verified, _ = self.cli('compare', before, after, '--verify', request, timeout=90)
+        status = verified[1]
+        self.assertEqual(status['correspondence'], 'identical_git_blob')
+        self.assertEqual(status['outcome'], 'target_changed', status)
+        self.assertEqual(status['after']['basis']['source'], 'active_graph')
+        self.assertEqual(status['before']['basis']['source'], 'historical_worker')
+        self.assertIn('Object', status['before']['targets'][0]['id'])
+        self.assertIn('String', status['after']['targets'][0]['id'])
+        same = self.cli('compare', after, after, '--verify', request, timeout=90)[0][1]
+        self.assertEqual(same['outcome'], 'same_target')
+        self.assertEqual(stored(), state)
+        self.assertFalse(list(self.home.glob('compare-verify-*')))
+        # Independently publish both commits, in the same graph, as the binding oracle.
+        for sha, side in [(before, 'before'), (after, 'after')]:
+            git(self.project, 'checkout', '--detach', sha)
+            revision = self.cli('index', '--full', timeout=90)[1]['revision']
+            oracle = active_graph(self.home, revision)
+            self.assertEqual(oracle.stat().st_ino, inode)
+            with closing(sqlite3.connect(oracle)) as db:
+                actual = db.execute(
+                    'SELECT t.target_id FROM call_site_targets t JOIN call_sites c ON c.site_pk=t.call_site_pk '
+                    'JOIN call_site_owners o USING(owner_pk) WHERE o.source_file=? AND c.begin_line=2',
+                    ('src/p/ReviewCaller.java',),
+                ).fetchall()
+            self.assertEqual(actual, [(status[side]['targets'][0]['id'],)])
+        target.write_text(target.read_text().replace('String x', 'CharSequence x'))
+        dirty = self.cli('index', timeout=90)[1]['revision']
+        self.assertNotEqual(dirty, rev)
+        summary = self.cli('compare', before, after)[0][0]
+        self.assertEqual(summary['graph']['reason'], 'compare_commit_unverified')
+        self.assertEqual(graph.stat().st_ino, inode)
+
+    def test_reference_and_unavailable_correspondence(self):
+        source = self.project/'src/p/ReviewField.java'
+        prefix = 'package p; class OldBox {static int value;} class NewBox {static int value;}\n'
+        before_line = 'class ReviewField {int read(){return OldBox.value;}}'
+        after_line = before_line.replace('OldBox', 'NewBox')
+        source.write_text(prefix+before_line+'\n')
+        git(self.project, 'init')
+        config = self.project/'.code-ana/config.toml'
+        original = config.read_bytes()
+        config.unlink()
+        no_config = commit(self.project, 'unconfigured')
+        config.write_bytes(original)
+        before = commit(self.project, 'old field')
+        source.write_text(prefix+after_line+'\n')
+        after = commit(self.project, 'new field')
+        self.cli('index', timeout=90)
+        path = str(source.relative_to(self.project))
+        column = before_line.index('OldBox.')+1
+        anchor = {'path': path, 'line': 2, 'column': column}
+        request = self.root/'verify.json'
+        request.write_text(json.dumps({'kind': 'reference', 'after': anchor}))
+        one = self.cli('compare', before, after, '--verify', request, timeout=90)[0][1]
+        self.assertEqual(one['outcome'], 'unknown')
+        self.assertEqual(one['before']['reason'], 'anchor_correspondence_unconfirmed')
+        self.assertEqual(one['after']['state'], 'verified', one)
+        request.write_text(json.dumps({'kind': 'reference', 'before': anchor, 'after': anchor}))
+        both = self.cli('compare', before, after, '--verify', request, timeout=90)[0][1]
+        self.assertEqual(both['outcome'], 'target_changed', both)
+        self.assertIn('OldBox', both['before']['targets'][0]['id'])
+        self.assertIn('NewBox', both['after']['targets'][0]['id'])
+        unavailable = self.cli('compare', no_config, after, '--verify', request, timeout=90)[0][1]
+        self.assertEqual(unavailable['before']['reason'], 'historical_config_missing')
+        self.assertEqual(unavailable['after']['state'], 'verified')
+        self.assertEqual(unavailable['outcome'], 'unknown')
+        self.assertEqual(len(list(self.home.glob('projects/*/facts.db'))), 1)
+
+
+
+if __name__ == '__main__':
+    unittest.main()

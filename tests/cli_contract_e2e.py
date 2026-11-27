@@ -13,7 +13,7 @@ from product_support import MockProductHarness, BIN, ROOT
 
 COMMANDS = ['hello', 'daemon status', 'daemon drain', 'daemon stop', 'daemon restart',
             'task status', 'task watch', 'task cancel', 'java-inputs export',
-            'index', 'doctor', 'resolve', 'search-code', 'search-comments', 'structure',
+            'index', 'compare', 'doctor', 'resolve', 'search-code', 'search-comments', 'structure',
             'calls', 'call-sites', 'references', 'source', 'annotations', 'type-relations',
             'callable-relations', 'runtime-implementations', 'dispatch', 'trace', 'overview',
             'search-text', 'pipeline', 'query-batch', 'report', 'gc', 'recover']
@@ -37,8 +37,8 @@ class CliContract(MockProductHarness):
                          b'Put --revision, scope, --target for trace, and page limits on the outer command',
                          b'codeana-cli pipeline --cursor CURSOR'),
             'query-batch': (b'use the returned revision in the plan', b'REVISION_CHANGED'),
-            'index': (b'wait for the task\'s terminal result', b'published or unchanged result',
-                      b'After unchanged, check that stale is omitted on the same revision'),
+            'index': (b'one active checkout', b'--activate', b'terminal revision and manifest'),
+            'compare': (b'--verify <REQUEST.json>', b'Continue with --cursor', b'git_diff'),
         }
         for command in COMMANDS:
             # Actions are positional; their shared command help describes action-specific options.
@@ -54,7 +54,7 @@ class CliContract(MockProductHarness):
         root_help = b' '.join(self.invoke('--help', project=False).stdout.split())
         self.assertIn(b'unknown scope. Omission means no confirmed signal', root_help)
         self.assertIn(b'code-ana Skill', root_help)
-        for args in [('calls', 'main', '--full'), ('diff', '--name', 'files'),
+        for args in [('calls', 'main', '--full'), ('overview', '--activate'), ('compare', 'HEAD'), ('diff', '--name', 'files'),
                      ('diff', '--base', 'before', '--target', 'after', '--world', 'ignored'),
                      ('snapshot', 'before', '--name', 'analysis'),
                      ('index', '--background', '--export', self.root / 'bad'),

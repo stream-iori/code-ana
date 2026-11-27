@@ -21,13 +21,21 @@ for _ in {1..100}; do
   sleep 0.05
 done
 cli() { ./target/debug/codeana-cli --home "$run_dir/home" --project "$run_dir/project" "$@"; }
+git_fixture() {
+  git -C "$run_dir/project" -c user.name=Fixture -c user.email=fixture@example.test -c commit.gpgsign=false "$@"
+}
+git_fixture init -q
+git_fixture add -A -f
+git_fixture commit -qm before
+before="$(git_fixture rev-parse HEAD)"
 cli index
 cli calls main
 cli call-sites main
-cli snapshot before --kind analysis
 cp tests/fixtures/java/edited/src/App.java "$run_dir/project/src/App.java"
+git_fixture add -A -f
+git_fixture commit -qm after
+after="$(git_fixture rev-parse HEAD)"
 cli index
-cli snapshot after --kind analysis
-cli diff --base before --target after --section relations
-cli source greet --revision snapshot:before
+cli compare "$before" "$after" --format json
+cli source greet
 cli gc

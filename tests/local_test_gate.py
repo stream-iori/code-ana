@@ -33,7 +33,7 @@ from scenario_support import (BACKENDS, PLATFORM, TS_COMPONENT_GROUPS, group_cas
 
 
 FAST_MODULES = (
-    'rust_graph_e2e', 'cli_contract_e2e', 'query_batch_e2e', 'live_index_e2e',
+    'rust_graph_e2e', 'cli_contract_e2e', 'query_batch_e2e', 'live_index_e2e', 'branch_compare_e2e',
     'diagnostics_profile_tests', 'rust_language_e2e', 'rust_comment_e2e', 'rust_dogfood_tests',
     'sdkman_java_tests', 'java_bundle_manifest_tests', 'sdk_manifest_tests', 'java_package_tests',
     'java_reference_tests', 'java_compact_single_tests', 'rust_upstream_text_search',

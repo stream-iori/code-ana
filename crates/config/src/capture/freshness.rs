@@ -10,14 +10,14 @@ fn visible_controls(effective: &Effective) -> impl Iterator<Item = &ResolvedCont
     )
 }
 
-fn python_name(path: &Path) -> bool {
+pub(super) fn python_name(path: &Path) -> bool {
     matches!(
         path.extension().and_then(|s| s.to_str()),
         Some("py" | "pyi")
     ) || path.file_name().is_some_and(|name| name == "py.typed")
 }
 
-fn python_skip(name: &std::ffi::OsStr) -> bool {
+pub(super) fn python_skip(name: &std::ffi::OsStr) -> bool {
     matches!(
         name.to_str(),
         Some(
@@ -35,7 +35,7 @@ fn python_skip(name: &std::ffi::OsStr) -> bool {
     )
 }
 
-fn directory_digest(entries: &[(String, String)]) -> String {
+pub(super) fn directory_digest(entries: &[(String, String)]) -> String {
     let entries = entries
         .iter()
         .filter(|(name, _)| !name.eq_ignore_ascii_case(".code-ana"))

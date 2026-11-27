@@ -278,6 +278,10 @@ impl IndexService<storage::IndexAdapter> {
     pub fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {
         self.repository.0.worktree_evidence(target, revision)
     }
+
+    pub fn verified_commit(&self, target: &str) -> Option<String> {
+        self.repository.0.verified_commit(target)
+    }
 }
 
 pub(super) mod storage {

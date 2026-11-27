@@ -93,6 +93,13 @@ impl TaskRunner {
         req: Request,
         periodic: bool,
     ) -> Result<Option<String>> {
+        ensure!(
+            req.operation != Operation::Compare,
+            DomainError::new(
+                ErrorCode::UnsupportedOperation,
+                "compare uses the foreground Query RPC"
+            )
+        );
         let started = Clock::start();
         ensure!(
             req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
@@ -172,9 +179,10 @@ impl TaskRunner {
                 .event("request_start", None, started, serde_json::Value::Null);
         }
         let worktree = submission.request.operation == Operation::Index;
-        let refresh = worktree
-            .then(|| runtime.scheduler.try_refresh(&submission.request.project))
-            .flatten();
+        let refresh = submission
+            .worktree
+            .as_deref()
+            .and_then(|target| runtime.scheduler.try_refresh(target));
         let eager = !worktree || refresh.is_some();
         // The runner owns eager capture even if its Submit RPC disconnects.
         let (accepted, ready) = tokio::sync::oneshot::channel();
@@ -244,9 +252,13 @@ impl TaskRunner {
                     key("worktree_path", &[normalized]),
                 ));
             };
-            let target = worktree_target(&project, &checkout);
-            if runtime.store.head(&target)?.is_empty() {
-                return Ok(Registration::Skipped("unindexed", target));
+            let target = project_target(&project);
+            match runtime.store.active_checkout(&target) {
+                None => return Ok(Registration::Skipped("unindexed", target)),
+                Some(active) if active != checkout => {
+                    return Ok(Registration::Skipped("inactive_checkout", target));
+                }
+                _ => {}
             }
         }
         runtime.touch();
@@ -255,12 +267,7 @@ impl TaskRunner {
             codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdRequired, "")
         );
         let (root, project) = bind_request(runtime, &mut req)?;
-        let worktree = (req.operation == Operation::Index)
-            .then(|| {
-                let (_, checkout) = runtime.store.project_path(&req.project)?;
-                Ok::<_, anyhow::Error>(worktree_target(&project, &checkout))
-            })
-            .transpose()?;
+        let worktree = (req.operation == Operation::Index).then(|| project_target(&project));
         let admission = runtime.submissions.lock().unwrap();
         if periodic
             && let Some(target) = &worktree
@@ -274,7 +281,7 @@ impl TaskRunner {
                 .lock()
                 .unwrap()
                 .values()
-                .any(|job| job.refresh_root.as_ref() == Some(&root))
+                .any(|job| job.refresh_target == worktree)
         {
             return Ok(Registration::Skipped(
                 "refresh_in_progress",
@@ -326,7 +333,7 @@ impl TaskRunner {
         let publication = Arc::new(PublicationFence::default());
         publication.tighten_deadline(deadline);
         let job = Arc::new(Job {
-            refresh_root: (req.operation == Operation::Index).then(|| root.clone()),
+            refresh_target: worktree.clone(),
             query_budget,
             trace: trace.task(id.as_str()).project(&project),
             started,
@@ -376,7 +383,7 @@ impl TaskRunner {
                 None => {
                     runtime
                         .scheduler
-                        .refresh(submission.request.project.clone(), cancel)
+                        .refresh(submission.worktree.clone().expect("index target"), cancel)
                         .await?
                 }
             };
@@ -781,6 +788,10 @@ fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(PathBuf, St
     let path = root
         .to_str()
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
+    if req.operation == Operation::Compare {
+        req.project = path.into();
+        return Ok((root.clone(), codeana_config::identity(&root).0));
+    }
     // Registered queries bind to the same worktree identity as the published
     // graph. Index submissions revalidate the identity against the filesystem.
     let query = codeana_query::OPERATIONS.contains(&req.operation.as_str());
@@ -953,7 +964,9 @@ pub(super) async fn direct_query(
     cancel: CancellationToken,
 ) -> Result<crate::DirectQuery> {
     ensure!(
-        !req.background && codeana_query::OPERATIONS.contains(&req.operation.as_str()),
+        !req.background
+            && (req.operation == Operation::Compare
+                || codeana_query::OPERATIONS.contains(&req.operation.as_str())),
         DomainError::new(ErrorCode::UnsupportedOperation, "foreground query required")
     );
     ensure!(
@@ -977,7 +990,11 @@ pub(super) async fn direct_query(
     let binding_trace = trace.clone();
     let (request, root, project) = tokio::task::spawn_blocking(move || {
         binding_trace.sync(|| {
-            let mut request = paging.restore_request(&req)?;
+            let mut request = if req.operation == Operation::Compare {
+                req
+            } else {
+                paging.restore_request(&req)?
+            };
             let (root, project) = bind_request(&prepare, &mut request)?;
             Ok::<_, anyhow::Error>((request, root, project))
         })
@@ -992,6 +1009,28 @@ pub(super) async fn direct_query(
         let queued = Clock::start();
         let _permit = runtime.scheduler.query(class, &cancel).await?;
         trace.phase("queue", queued);
+        if request.operation == Operation::Compare {
+            let _analysis = if request
+                .comparison
+                .as_ref()
+                .is_some_and(|c| c.verify.is_some())
+            {
+                Some(runtime.scheduler.analysis(project.clone(), &cancel).await?)
+            } else {
+                None
+            };
+            return crate::compare::Execution {
+                root,
+                project,
+                req: request.clone(),
+                store: runtime.store.clone(),
+                workers: &execution.workers,
+                cancel: &cancel,
+                deadline: deadline.into_std(),
+            }
+            .run()
+            .await;
+        }
         let operations = execution.operations.clone();
         let paging = execution.paging.clone();
         let active = runtime.active();
@@ -1096,7 +1135,23 @@ fn capture_worktree(
 ) -> Result<Capture> {
     let cancel = crate::inputs::cancellation(token, deadline);
     let (project, checkout) = store.project_path(&request.project)?;
-    let target = worktree_target(&project, &checkout);
+    let target = project_target(&project);
+    let foreign = store
+        .active_checkout(&target)
+        .is_some_and(|owner| owner != checkout);
+    ensure!(
+        !foreign || request.activate && !periodic,
+        DomainError::new(
+            ErrorCode::InactiveCheckout,
+            "run index --activate to transfer the active graph"
+        )
+    );
+    if !request.expected_revision.is_empty() {
+        ensure!(
+            request.expected_revision == store.head(&target)?,
+            DomainError::new(ErrorCode::HeadConflict, "")
+        );
+    }
     let head = store.head(&target)?;
     let captured = codeana_config::capture_index(root, request, &store.home, None, cancel.clone());
     let error = match captured {
@@ -1136,7 +1191,7 @@ fn capture_worktree(
         || error
             .downcast_ref::<std::io::Error>()
             .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound);
-    if preparation_needed && !head.is_empty() {
+    if preparation_needed && !head.is_empty() && !foreign {
         let source = store.index_source(&head)?;
         if codeana_config::inputs_changed(root, &source, &cancel)? {
             store.set_stale(&target, &head, true)?;

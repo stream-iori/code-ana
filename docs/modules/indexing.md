@@ -75,7 +75,7 @@ PREPARING 固定项目配置字节及用户配置 generation。发现构建图�
 
 ### javac 分析范围与发布范围
 
-编译计划按物理模块 × MAIN/TEST 建立依赖图；SOURCE 标签不改写 Maven 依赖方向。MAIN 不读 TEST，TEST 可读本模块 MAIN，GENERATED 按冻结构建上下文归属。不支持的混合目标版本/JPMS 图及依赖环明确拒绝。发现须排除工具缓存、内部历史 checkout 和 review worktree，避免把副本当模块。
+编译计划按物理模块 × MAIN/TEST 建立依赖图；SOURCE 标签不改写 Maven 依赖方向。MAIN 不读 TEST，TEST 可读本模块 MAIN，GENERATED 按冻结构建上下文归属。不支持的混合目标版本/JPMS 图及依赖环明确拒绝。发现排除工具缓存和私有分析目录，避免把副本当模块。
 
 ```text
 封存的语义输入（可大于改动集合）
@@ -188,7 +188,7 @@ application/supervisor 的 Process 统一保有 child 与租约。显式关闭�
 
 核实 Acked 的 attempt/revision 或 Reused 的 attempt/baseline 后，解除健康 worker 的任务租约。错误回执保留输入，直到 supervisor 确认进程退出。见 [索引连接与批量写入](storage.md#索引连接与批量写入)。
 
-捕获后固定当前 revision。规划和分析需要查询基线时借用只读连接，暂存完成后释放。写入前关闭本 worktree 的图查询准入，排空读者并重查基线。
+捕获后固定当前 revision。规划和分析需要查询基线时借用只读连接，暂存完成后释放。写入前关闭本项目的图查询准入，排空读者并重查基线。
 
 每个 worker 的 Receiver 在 Begin 时核对 replacement producer 与当前/历史完整输入的精确 world/path，在 Chunk 时核对当前实例冻结来源、模块/scope 和允许语言，失败后不能生成 VerifiedEnd。历史辅助输入只授权删除旧 owner，不授权发布新语义。fixture 允许其显式测试语言标签，仍须遵守来源/world 范围。公共字典和 metadata 的单元归属由物理 schema 20 保存，混合暂存进一步检查发布范围；读辅助输入不能借用发布权限。
 

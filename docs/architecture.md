@@ -13,23 +13,24 @@
                                                ├─ Python → Pyrefly
                                                └─ JS/TS → typescript-go
                                       ↓ GRA1 行流或封口归档
-                                私有暂存 → 本 worktree 读者排空
+                                私有暂存 → 项目图读者排空
                                                     ↓
-                                      facts.db 事务提交图、清单与回执
+                                      facts.db 事务提交图、活动目录、清单与回执
 ```
 
 daemon 以用户应用 home 为实例边界。同一 home 的 CLI 命令共享一个 generation，跨命令保留调度器、任务状态、只读图库连接池和满足复用条件的 Java worker。项目、checkout 和 index target 在进程内隔离。默认空闲 600 秒后退出，设置 `daemon.idle_timeout_seconds = 0` 可关闭空闲退出。空闲退出与新工作登记共用准入判定。见 [运行时生命周期](modules/runtime.md#2-生命周期)和[配置](configuration.md)。
 
 Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java-worker.md)。
 
-## 活跃索引与 Git commit 重建
+## 活动索引与分支对比
 
 ```text
 手动 / 定时 → 冻结输入与分析 → 排空图读者 → 同一 facts.db 提交
-Git SHA → detached worktree → 准备该提交的输入 → index --full
+两个 Git SHA → 比较文件与声明 → 读取已对齐的活动 revision
+                                       └─ 显式核验 → 私有冻结输入 → worker 行证据
 ```
 
-每个 worktree 有一份活动图。同一 worktree 的手动索引与定时刷新串行。捕获确认变化时标记旧图 `stale`，准备落盘时关闭本 worktree 的图查询准入。事务结束后恢复服务。冻结页和报告有独立的有效期与容量预算。见 [版本与源码](modules/versioning.md)。
+同一应用 home 内，每个 Git 项目有一份活动图。手动索引和定时刷新按项目串行。活动目录输入变化时标记旧图 `stale`。提交时暂停本项目图读取。若从另一目录执行 `index --activate`，全量提交同时登记新的活动目录。Git 对比可从项目内任一 worktree 读取已核对端点的活动图。见 [版本与源码](modules/versioning.md)。
 
 ## 1. 模块与真实目录
 
@@ -123,7 +124,7 @@ NoCode 签名缓存已经接入：公共 derived-cache crate 管理持久目录�
 
 物理 schema 20 通过逻辑 schema 37 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
 
-批次和 pipeline 在开始时固定同一 revision。落盘期间提交方排空本 worktree 的图读者，淘汰该版本的空闲读连接。新图查询返回 `INDEX_UPDATING`。其他 worktree 查询、默认 `search-text` 和独立冻结页继续服务。
+批次和 pipeline 在开始时固定同一 revision。落盘期间提交方排空项目的图读者，淘汰该版本的空闲读连接。新图查询返回 `INDEX_UPDATING`。其他项目查询、默认 `search-text`、Git 对比的文件部分和独立冻结页继续服务。
 
 ## 4. 执行与故障
 

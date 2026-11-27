@@ -1,6 +1,6 @@
 # code-ana
 
-Java、Rust 和 Python 源码分析共用 CLI、daemon、SQLite 发布与查询。Java 使用 javac / Native G1；Rust 使用独立 `lang-rust-adaptor` 和 rust-analyzer HIR，消费显式导出的 schema 2 冻结 Cargo 输入，仅加载项目及一层直接依赖，关闭主动宏展开。Python 使用固定 Pyrefly 1.4.0、显式冻结输入和保守增量，独立 Cargo workspace 构建；不执行目标代码。各语言的动态语义仍有覆盖缺口；files/text 可在无语言配置下运行。
+Java、Rust、Python 和 JS/TS 源码分析共用 CLI、daemon、SQLite 发布与查询。Java 使用 javac / Native G1；Rust 使用独立 `lang-rust-adaptor` 和 rust-analyzer HIR，消费显式导出的 schema 2 冻结 Cargo 输入，仅加载项目及一层直接依赖，关闭主动宏展开。Python 使用固定 Pyrefly 1.4.0、显式冻结输入和保守增量，独立 Cargo workspace 构建；不执行目标代码。各语言的动态语义仍有覆盖缺口；files/text 可在无语言配置下运行。
 
 ```text
 CLI → gRPC daemon ┬→ Java worker → C ABI → Java 25 native → Java 8 javac
@@ -8,7 +8,7 @@ CLI → gRPC daemon ┬→ Java worker → C ABI → Java 25 native → Java 8 j
                  └→ Python worker → Pyrefly
                          │ GRA1 rows
                          ▼
-                  SQLite revision → 查询 / 历史 / diff
+                  单项目 SQLite revision → 查询 / Git compare
 ```
 
 ```sh
@@ -17,7 +17,7 @@ just test-java-e2e # 真实 daemon 索引与查询；需先构建共享库
 just test-java-release # 完整 Java release 包验收
 just test-rust   # workspace、真实 Rust 解析/进程回归、静态检查；无需 JDK
 just test-rust-release # release 包校验和、包内二进制端到端回归
-just demo-rust   # 独立临时 home，演示索引、查询、增量和历史
+just demo-rust   # 独立临时 home，演示索引、查询、原地更新和 Git 对比
 just build-python # 独立 workspace 构建并安装到原 target/debug 路径
 just test-python # Java fixture → Python 核心和 CLI fixture
 just package-python /absolute/new/package # Rust/Python Release 包；Java SDK 单独安装
@@ -32,6 +32,8 @@ codeana-cli --project . doctor
 codeana-cli --project . index --prepare
 codeana-cli --project . report <report-id> --format markdown
 ```
+
+同一 Git 项目只有一份活动图。比较分支用 `codeana-cli compare main feature --format json`，可从任一 worktree 发起。图证据与定向核验见 [版本、分支对比与源码](docs/modules/versioning.md)。
 
 多独立工作区、Python 环境和降级规则见 [统一输入准备](docs/modules/inputs.md)。普通 index 与原导出器保持可用。
 

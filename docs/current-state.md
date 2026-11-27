@@ -9,7 +9,7 @@
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
 | 输出 | 内部 GRA1 + protobuf Row；CLI 默认 text，显式 JSON 用于测试与结构化导出 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
-| 存储 | 每个 worktree 固定一份活动 `facts.db`，图、清单和提交回执同一事务更新 | [存储](modules/storage.md) |
+| 存储 | 每个 Git 项目一份活动 `facts.db`，图、活动目录、证明和回执一起提交 | [存储](modules/storage.md) |
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
 | 正文归档 | 清单保留分析输入身份，活动图选择性保留正文。按原始 SHA-256 去重，压缩可配置。 | [存储](modules/storage.md#正文归档) |
@@ -23,14 +23,25 @@
 | 范围 | 本机证据 | 待验证 |
 |---|---|---|
 | macOS ARM64、Java 8／17／25、Rust、Python、JS/TS | Java fixture、四后端索引、增量与全量图对照、本仓联合索引 | Linux、完整上游语义及来源覆盖 |
-| Maven 外部输入、静态框架图、Git worktree 重建与发布恢复 | 模块文档及下方各阶段回执 | Gradle、完整框架规则、跨语言符号绑定 |
+| Maven 外部输入、静态框架图、Git 对比、活动工作区转移和发布恢复 | 模块文档及下方各阶段回执 | Gradle、完整框架规则、跨语言符号绑定 |
 | 容量与分发 | 对应版本的本机 fixture 和固定输入单轮证据 | 正式 Native 及跨平台放行、容量与稳定性能 |
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
 
 ## 工作区图库原地更新
 
-分析与暂存期间可查询当前图，提交窗口按 worktree 暂停图查询。全量和增量事务写入同一 `facts.db`，重启从库内回执恢复未结束的索引任务。历史 Git commit 通过 detached worktree 和常规全量索引复查。旧 catalog 需要空 home。见 [版本与源码](modules/versioning.md) 和 [公共契约](contracts.md#现行版本)。
+分析与暂存期间可查询当前图，提交窗口按项目暂停图查询。全量、增量和激活另一 worktree 都写入同一 `facts.db`。重启恢复上次事务的活动目录与回执。默认 `compare` 对比两个固定 Git SHA，显式 `--verify` 可对指定静态调用或引用取证。旧 catalog 需要空 home。见 [版本与源码](modules/versioning.md) 和 [公共契约](contracts.md#现行版本)。
+
+### 分支对比的本机观测
+
+| 范围 | 实测 |
+|---|---|
+| iopengw `01b8105 → b7d7a4c`，隔离 home，MAIN | 默认 `compare` 单次 0.306 s，1 个文件与 Git 一致 |
+| 图和任务 | 活动图库为 240,308,224 字节。对比前后同一 revision、inode 和任务行数 |
+| 临时磁盘与语义 | 5 ms 采样内无临时文件。索引配置来自工作区，本次 Git 端点证明为 `compare_commit_unverified` |
+
+单轮复用前次隔离项目的已准备输入。回执在 `target/branch-compare-implementation/iopengw/receipt.json`。这次测量覆盖真实项目的默认比较路径，正式放行继续使用自建 fixture 门禁。
+
 
 本机 iopengw 单轮容量验证使用提交 `b7d7a4c1d52387d3893ad2ef8839610cc8f6da03`、Java 8 MAIN、41 个 Maven 模块和上轮相同的 893 个 JAR。空 home 先全量，再改同一个 Java 方法体触发增量。全量和增量分别与上轮对应图库的规范化内容一致，活动库路径和 inode 相同。
 

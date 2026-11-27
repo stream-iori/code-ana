@@ -191,6 +191,74 @@ class WorktreeIndex(MockProductHarness):
         self.assertEqual(terminal['revision'], requested['revision'])
         self.assertIn('hello', rows[0]['text'])
 
+    def test_cancelled_transfer_keeps_owner_across_restart(self):
+        self.require_debug_faults()
+        self.git('init')
+        self.git('add', '-A', '-f')
+        self.git('-c', 'commit.gpgsign=false', 'commit', '-m', 'first')
+        sha = self.git('rev-parse', 'HEAD')
+        root = self.project
+        other = self.root/'other'
+        self.git('worktree', 'add', '--detach', str(other), sha)
+        first = self.cli('index')[1]['revision']
+        graph, = self.home.glob('projects/*/facts.db')
+        inode = graph.stat().st_ino
+        self.project = other
+        self.cli('index', code=1)
+        self.assertTrue(self.cli('search-text', 'hello')[0])
+        self.stop()
+        self.start('error:before_graph_commit')
+        self.cli('index', '--activate', code=1)
+        self.project = root
+        self.assertEqual(self.cli('overview')[1]['revision'], first)
+        self.stop()
+        self.start('pause:before_graph_commit')
+        self.project = other
+        task = self.cli_record('index', '--activate', '--background')['task']
+        try:
+            self.wait_until((self.home/'test-fault-reached').exists, 'owner transfer before commit')
+            rows, _ = self.cli('compare', sha, sha)
+            self.assertEqual(rows[0]['graph']['reason'], 'index_updating')
+            self.project = root
+            _, pending = self.cli('overview', code=1)
+            self.assertEqual(pending['code'], 'INDEX_UPDATING')
+            self.cli('task', 'cancel', task)
+        finally:
+            (self.home/'test-fault-release').touch()
+        terminal = self.wait_task(task, 'terminal')['terminal']
+        self.assertEqual(terminal['code'], 'CANCELLED')
+        self.stop()
+        self.start()
+        self.project = root
+        self.assertEqual(self.cli('overview')[1]['revision'], first)
+        self.project = other
+        _, denied = self.cli('overview', code=1)
+        self.assertEqual(denied['code'], 'INACTIVE_CHECKOUT')
+        self.cli('index', '--activate', '--expected-revision', 'incorrect', code=1)
+        published = self.cli('index', '--activate', '--expected-revision', first)[1]
+        self.assertEqual(published['publication'], 'published')
+        self.assertEqual(self.cli('overview')[1]['revision'], published['revision'])
+        self.assertEqual(list(self.home.glob('projects/*/facts.db')), [graph])
+        self.assertEqual(graph.stat().st_ino, inode)
+        self.project = root
+        self.cli('overview', code=1)
+        self.stop()
+        (self.home/'config.toml').write_text(
+            'schema_version=1\nkind="user"\n' +
+            ''.join('[[daemon.index_refresh]]\nproject=' + json.dumps(str(path)) +
+                    '\ninterval_seconds=2\n' for path in (root, other))
+        )
+        self.start()
+        self.wait_until(lambda: self.refresh_skipped('inactive_checkout'), 'old checkout timer skipped')
+        def timer_projects():
+            with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
+                return {json.loads(body)['project'] for (body,) in db.execute(
+                    "SELECT request FROM tasks WHERE request_id LIKE 'periodic-index_%'"
+                )}
+        self.wait_until(lambda: bool(timer_projects()), 'active checkout refreshed')
+        self.assertEqual(timer_projects(), {str(other.resolve())})
+
+
     def test_timer_schedules_two_worktrees_and_keeps_daemon_resident(self):
         another = self.root / 'another'
         shutil.copytree(self.project, another)

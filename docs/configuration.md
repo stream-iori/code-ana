@@ -65,7 +65,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 blob_compression = "off"
 ```
 
-周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新已有索引，跳过已有刷新任务的工作区。配置周期刷新后 daemon 保持驻留。空闲退出适用于未配置周期刷新的 daemon。Python 和 JS/TS 的声明式 `[[inputs.entries]]` 清单缺失或过期时，daemon 在任务内静态准备。独立 `discovery.inputs_manifest` 由用户重新导出。
+周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新项目当前活动目录，跳过已有刷新任务的项目。用 `index --activate` 转移活动目录后，更新对应的定时配置。配置周期刷新后 daemon 保持驻留。空闲退出适用于未配置周期刷新的 daemon。Python 和 JS/TS 的声明式 `[[inputs.entries]]` 清单缺失或过期时，daemon 在任务内静态准备。独立 `discovery.inputs_manifest` 由用户重新导出。
 
 ```toml
 [[daemon.index_refresh]]
@@ -138,7 +138,7 @@ enabled = true
 
 | 省略项 | 默认语义 |
 |---|---|
-| 没有项目文件 | 不发现/启用任何语言；语义 index 返回配置缺失及示例建议；已有 revision/历史只读不因此失效 |
+| 没有项目文件 | 不发现/启用任何语言；语义 index 返回配置缺失及示例建议；已发布 revision 仍可按现行查询规则读取 |
 | 有项目文件但未启用语言 | 不发现/启用任何语言；语义 index 返回语言未配置；只有报告配置或检测到 manifest 都不构成启用 |
 | 显式启用语言 | 仅 `languages.<id>.enabled=true` 的语言参与索引；Java 的 auto 模块展开需已导出的 inputs_manifest；无 metadata 的 auto 明确拒绝；modules.language 不隐式启用语言 |
 | files/search-text | 无语言声明也可按显式文件范围读取；不触发语言发现、解析或编译 |
@@ -267,7 +267,7 @@ EffectiveConfig + 捕获源码/依赖/工具链 + adapter/model/compiler-bridge/
 | 改动 | 失效范围 |
 |---|---|
 | Java source_version / JDK / classpath / Lombok / Spring XML | 对应 Java 模块及依赖闭包；无法证明局部安全则该语言全量 |
-| Rust target / features / cfg / toolchain / mode | 对应 Rust world/依赖闭包，或创建新 world；旧世界保留为历史 |
+| Rust target / features / cfg / toolchain / mode | 对应 Rust world/依赖闭包，或创建新 world；新图保存当前世界；已保存报告保留原证据 |
 | 关闭语言 / 移除模块或 world | 新 revision 显式替换掉相应 owners，不能继续当作当前结果 |
 | scan/capture 变化 | 输入清单与覆盖变化，重算受影响事实与捕获身份 |
 | CLI scopes / output bytes / report / GC / daemon idle / build.suggestions | 请求与执行策略独立于语义事实。查询预算按 [查询累计预算](#查询累计预算) 生效 |
@@ -362,7 +362,7 @@ javac 的 `parse/analyze` 在禁用处理器、无业务字节码生成、仅使
 | 同文件两个 feature world / Java 多模块 scope | 公共身份、coverage、增量基线分别固定；混合 Java 目标版本首版明确 unsupported |
 | 配置注释变化 / 字段重排 | 文件 diff 可见，语义摘要不变 |
 | 只改 report/output / 只改 Rust features | Rust 输入控制文件变化需重新导出；混合模式当前 Java 子任务全量，Rust 可增量 |
-| 禁用语言/扩展或删除模块 | 新 revision 无陈旧 owner，旧历史仍可读 |
+| 禁用语言/扩展或删除模块 | 新 revision 移除对应的旧归属，已交付证据继续对应原版本 |
 | 排队/执行中改配置、daemon 配置未重启 | 有效配置 generation 明确，不半途漂移 |
 | 缺配置、缺 language.enabled、只有报告配置或 manifest | 不自动启用语言，给出配置建议 |
 | 未知字段/错类型/冲突来源 | 明确拒绝，不静默吞参数或加载其他产品配置 |

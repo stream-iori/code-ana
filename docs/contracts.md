@@ -8,7 +8,7 @@
 
 | 身份 | 规则 |
 |---|---|
-| project / checkout / index target | 用户级 daemon 内隔离；查询一次固定 revision |
+| project / checkout / index target | index target 按 Git common dir 与项目子路径计算；事务登记活动 checkout；查询固定 revision |
 | module / scope / world | 源码字节相同不等于语义相同；MAIN、TEST 和构建上下文不能混并 |
 | 公开节点 ID / symbol / fact hash | 按原逻辑字段构造；查询投影仍用 Fact 形状，不保存完整 Fact JSON |
 | node_pk / file_pk / external_pk / value_pk | 仅当前图库内部使用，不能进入公开身份或跨库复用 |
@@ -20,13 +20,13 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 12 |
+| daemon | 13 |
 | worker | 26 |
 | graph model | 7 |
 | 图库物理 schema | 20 |
 | 图库逻辑 schema | 37 |
 | graph semantics | 29 |
-| catalog | 7 |
+| catalog | 8 |
 | SDK manifest | 4 |
 | 公开投影 | 6 |
 | 索引报告 | 7 |
@@ -42,7 +42,7 @@
 
 Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis16`。protobuf 的 graph 枚举号 6 和 TaskRequest 字段号 20 和 Delivery 字段号 11、13 保留为 reserved。
 
-catalog 7 使用新应用 home 重建。图库事务保存 revision、完整输入 manifest、正文归档范围及任务回执。公开投影 6 使用 `target_kind`、`target_origin` 和稳定的 `external:` ID 表达外部目标。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 37。
+catalog 8 使用新应用 home 重建。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影 6 使用 `target_kind`、`target_origin` 和稳定的 `external:` ID 表达外部目标。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 37。
 
 旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/fact_ir/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
@@ -165,7 +165,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 | 冻结页 | 创建后 24 小时 | 1 GiB，含分页 SQLite 文件与元数据。无法冻结时返回 `PAGE_RETENTION_BUDGET` 且无 cursor |
 | 索引报告 | 创建后 30 天 | 256 MiB，计入保存的报告正文。额度不足时报告写入失败，已提交图库仍可查询 |
 
-预算按留存对象计量。活动图库引用归档正文。过期时间在读取时检查，删除由后台分批执行。周期刷新确认未变时，每工作区只更新一条最近检查摘要和累计次数。
+预算按留存对象计量。活动图库引用归档正文。过期时间在读取时检查，删除由后台分批执行。周期刷新确认未变时，每项目只更新一条最近检查摘要和累计次数。
 
 语义证据、计算边界、执行、门禁、发布、报告与交付状态独立。分页不修改 `evidence.enumeration`；交付 strict 拒绝不覆盖分析门禁或已提交事实。stdout 放结果/必要观察事件，stderr 放未形成回执的参数/连接/断流错误，不重复打印终态错误。退出码 0 成功、1 错误、2 参数错误、3 strict 拒绝、124 超时、130 取消。
 
@@ -173,7 +173,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 数据入口支持 `--format text|json`、`--detail`、`--export NEWPATH`。导出预检先于任务受理；同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出；`java-inputs export --output` 是准备产物，`--export` 是 CLI 回执。后台与导出/查询 cursor 互斥。
 
-历史 commit 通过 detached Git worktree 和 `index --full` 建库。daemon、task 与 recover 以 home 为范围。
+`compare` 使用前台 Query RPC。TaskRequest 字段 55 为 `activate`，字段 56 为类型化比较选项。Git-only 无需 daemon。续页按项目、两个固定 SHA、扫描位置和首屏图版本继续，图无法固定时继续交付 Git 记录。定向核验与状态见 [版本与源码](modules/versioning.md)。daemon、task 与 recover 以 home 为范围。
 
 `pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。`--from entity|caller|callee|site|target|parent` 选取类型化端点。版本、作用域、trace 的 `--target` 和分页选项写在外层命令。CLI 在连接 daemon 前把语法和参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
 
