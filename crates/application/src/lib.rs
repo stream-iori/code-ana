@@ -203,7 +203,7 @@ impl Drop for TaskWatch {
 }
 pub struct DirectQuery {
     pub result: TaskResult,
-    pub records: Vec<Event>,
+    pub bytes: Vec<u8>,
     _activity: task_runner::Activity,
     _admission: scheduler::Admission,
 }

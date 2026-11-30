@@ -16,6 +16,7 @@ tokio.workspace = true
 anyhow.workspace = true
 codeana-model = { path = "../model" }
 libc.workspace = true
+zstd = "0.14.3"
 
 [build-dependencies]
 prost = "0.14.4"

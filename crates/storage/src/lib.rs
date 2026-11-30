@@ -209,7 +209,7 @@ impl Store {
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(schema, 0 | 8),
+            matches!(schema, 0 | 9),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::UnsupportedCatalogSchema,
                 "rebuild the index in a new app home"
@@ -234,7 +234,7 @@ impl Store {
  INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
  CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
    revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
- PRAGMA user_version=8; COMMIT;")?;
+ PRAGMA user_version=9; COMMIT;")?;
         s.recover_heads(&c)?;
         Ok(s)
     }
@@ -1698,14 +1698,23 @@ mod tests {
         assert!(read.select(&FactFilter::default()).is_ok());
     }
     #[test]
-    fn future_schema_is_not_downgraded() {
-        let d = tempfile::tempdir().unwrap();
-        let s = Store::open(d.path()).unwrap();
-        s.catalog()
-            .unwrap()
-            .execute_batch("PRAGMA user_version=99;")
-            .unwrap();
-        assert!(Store::open(d.path()).is_err());
+    fn incompatible_catalogs_are_preserved() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        for schema in [8, 99] {
+            store
+                .catalog()?
+                .pragma_update(None, "user_version", schema)?;
+            let error = Store::open(directory.path())
+                .err()
+                .expect("incompatible catalog");
+            assert!(error.to_string().contains("UNSUPPORTED_CATALOG_SCHEMA"));
+            let after: i64 = store
+                .catalog()?
+                .pragma_query_value(None, "user_version", |row| row.get(0))?;
+            assert_eq!(schema, after);
+        }
+        Ok(())
     }
     #[test]
     fn project_gc_preserves_active_graphs_in_other_projects() -> Result<()> {

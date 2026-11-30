@@ -18,6 +18,21 @@
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
 
+## CLI 回执、传输和冻结页（2026-11-30）
+
+daemon 14、公开投影 7 和 catalog 9 配套使用。用新版 CLI 和 daemon 在空 home 重建索引。前台查询交付 daemon 已计量的最终字节，冻结页按序号读压缩块。旧 home 可继续配合旧版使用。见 [协议](contracts.md) 和 [存储](modules/storage.md#冻结查询页)。
+
+| 固定样本 | 基线 `a96dd07` → 当前 |
+|---|---:|
+| 五项任务的完整调用记录 token | 9,963 → 7,013（−29.6%），各项调用数持平 |
+| `dispatch` / `trace` stdout token | −62.7% / −20.5% |
+| `query-batch` / `call-sites --compact` / `search-text` stdout token | −22.9% / −13.4% / −12.1% |
+| `search-text` gRPC 消息帧字节 | 73,418 → 590 |
+| 紧凑 `call-sites` gRPC 消息帧字节 | 17,151 → 1,027 |
+| 150 条密集搜索冻结页文件 | 128 → 16 KiB |
+
+固定任务的结构化记录和展开后的文本证据分别相等。33 个默认动作中 4 个按新格式核对，另外 29 个对照归一化后的 stdout/stderr。30 个独立 Codex 会话的答案全部通过。五项输入 token 中位数均下降，其中 `dispatch` 为 26,861 → 24,665。会话重放与最终实测的调用记录经运行 ID 和证据目录归一化后相同。冻结页、消息帧和最终二进制 SHA 见 `target/cli-space/a96dd07/measure-04/receipt.json`，会话原始用量见同目录树的 `measure-03/codex-samples.json`。复验命令见 [实施与验收](delivery.md#cli-输出传输和冻结页复验)。
+
 ## CLI 精简输出（2026-11-30）
 
 `compare --compact` 共享 Git 参数和图上下文，并提供文件级证据缺口及定向补查。`call-sites --compact` 共享 world、文件和调用者，保留每次调用。`query-batch` 默认交付精简文本，分支关联指向已交付的编号行。公开帮助覆盖 74 个短、长入口。

@@ -37,7 +37,9 @@ impl PageRecords {
         }
         timings::query_phase("spool", || {
             let mut spool = store.page_spool()?;
-            spool.append(&self.records)?;
+            for accumulated in self.records.chunks(1024) {
+                spool.append(accumulated)?;
+            }
             spool.append(&batch)?;
             self.records.clear();
             self.spool = Some(spool);

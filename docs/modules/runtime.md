@@ -134,7 +134,7 @@ Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复
 
 `WatchTask` 从 catalog 补读已提交事件，通过任务通知等待后续提交。结果和终态在同一事务落盘，慢消费者通过有界通道背压。断线后用 `after_seq` 续接。
 
-前台查询使用 `Query` 流直接交付类型化记录与终态。查询在捕获、执行、编码和传送期间计入活动，断连传播取消。传送最长等待 10 秒。普通前台和后台查询共用查询预算及冻结页。分支 `compare` 使用前台 Query，续页依据两个固定 Git SHA；显式核验占用分析调度额度。前台查询的摘要经诊断写入器异步保存。
+前台查询使用 `Query` 流在 daemon 渲染并计量回执，交付带偏移的字节块和终态。CLI 在流闭合并通过长度校验后写入结果。查询在捕获、执行、编码和传送期间计入活动，断连传播取消。传送最长等待 10 秒。普通前台和后台查询共用查询预算及冻结页。分支 `compare` 使用前台 Query，续页依据两个固定 Git SHA；显式核验占用分析调度额度。前台查询的摘要经诊断写入器异步保存。
 
 `PublicationFence` 用原子状态在取消和开始提交之间裁决。存储在复制/同步后、catalog 写入前检查屏障；提交开始后的取消不能撤销 revision。提交出错后的 durable commit 检查发生在 join 完成之后。幂等查重先于队列准入；拒绝新请求不会登记 queued 任务。
 
@@ -150,10 +150,11 @@ Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复
                                             ├─ HistoryService：快照、比较、冻结页
                                             ├─ DoctorService / ReportService
                                             └─ MaintenanceService：GC / recover
-类型化 Record / TaskResult → 持久事件 → 文本投影 → stdout / 原子导出
+类型化 Record / TaskResult ┬→ 前台最终回执字节 → stdout / 原子导出
+                         └→ 持久事件 → watch 回放
 ```
 
-查询核心继续只依赖窄读取接口。任务、发布和引用保护使用既有端口/事务，不随投影改动图库或公开 ID。旧 OutputChunk 不反向解析；无法确认正文的断流不使用 GetTask 伪造完整结果。
+查询核心继续只依赖窄读取接口。任务、发布和引用保护使用既有端口/事务，不随投影改动图库或公开 ID。前台回执和后台事件各自要求有效终态与流闭合。
 
 前台 `compare` 和 `call-sites` 提供 `--compact`。批量查询默认使用精简文本，daemon 在发送前按最终字节数收敛记录和关联。CLI 在本地把批次的项目路径转换为绝对路径。
 

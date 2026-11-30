@@ -58,6 +58,12 @@ class QueryBatch(MockProductHarness):
         self.assertIn('[1] resolved_call', text)
         self.assertIn('branch places (call-sites): 2 / 2 complete', text)
         self.assertIn('[2] call_site', text)
+        calls, sites = text.split('branch places (call-sites):', 1)
+        underlying = [row['id'] for row in legacy['branches'][1]['records']]
+        for number, site in enumerate(underlying, 1):
+            self.assertRegex(calls, rf'@[^\n]+ places\[{number}\]\n')
+            self.assertIn(site, sites)
+            self.assertNotIn(site, calls)
         self.assertEqual({line for line in text.splitlines() if line.startswith('link:')},
                          {'link: related[1] -> places[1]', 'link: related[1] -> places[2]'})
         self.assertIn('branch related (calls):', read(dict(plan, project='.')))
@@ -68,6 +74,8 @@ class QueryBatch(MockProductHarness):
         self.assertIn('delivery-limit: records', bounded)
         self.assertIn('link: related[1] -> places[1]', bounded)
         self.assertNotIn('places[2]', bounded)
+        bounded_calls = bounded.split('branch places (call-sites):', 1)[0]
+        self.assertIn(underlying[1], bounded_calls)
 
         broad = dict(plan, max_output_bytes=2048, branches=[
             *plan['branches'],

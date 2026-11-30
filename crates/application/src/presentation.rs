@@ -4,7 +4,9 @@ use anyhow::Result;
 use codeana_model::*;
 use serde::Serialize;
 use serde_json::{Map, Value};
-use std::fmt::Write;
+use std::{collections::BTreeMap, fmt::Write};
+
+mod compact;
 
 pub fn scalar(value: &str) -> String {
     if value.is_empty()
@@ -483,7 +485,12 @@ fn shared_call_path(call: &CallRelation) -> Option<&str> {
     .then_some(path)
 }
 
-fn call_sites(out: &mut String, call: &CallRelation, grouped: bool) {
+fn call_sites(
+    out: &mut String,
+    call: &CallRelation,
+    grouped: bool,
+    mut identity: impl FnMut(&str) -> String,
+) {
     if grouped {
         let _ = writeln!(out, "      sites: {}", call.sites.len());
         for site in &call.locations {
@@ -491,7 +498,7 @@ fn call_sites(out: &mut String, call: &CallRelation, grouped: bool) {
                 out,
                 "        {} {}",
                 position(site.range.as_ref()).trim(),
-                scalar(&site.id)
+                identity(&site.id)
             );
         }
         return;
@@ -515,11 +522,11 @@ fn call_sites(out: &mut String, call: &CallRelation, grouped: bool) {
                 out,
                 "{indent}{} {}",
                 position(site.range.as_ref()).trim(),
-                scalar(id)
+                identity(id)
             );
         } else {
             path = "";
-            let _ = writeln!(out, "      {}", scalar(id));
+            let _ = writeln!(out, "      {}", identity(id));
         }
     }
 }
@@ -622,10 +629,25 @@ pub fn record_text(request: &Request, record: Record) -> Result<Vec<u8>> {
         evidence: Evidence::complete(),
         ..Default::default()
     });
-    text_body(request, &result, &result.output.records, false, false).map(String::into_bytes)
+    text_body(
+        request,
+        &result,
+        &result.output.records,
+        false,
+        false,
+        BTreeMap::new(),
+    )
+    .map(String::into_bytes)
 }
 fn text(request: &Request, result: &TaskResult) -> Result<String> {
-    text_body(request, result, &result.output.records, true, false)
+    text_body(
+        request,
+        result,
+        &result.output.records,
+        true,
+        false,
+        BTreeMap::new(),
+    )
 }
 
 pub(super) fn batch_records(
@@ -633,23 +655,19 @@ pub(super) fn batch_records(
     result: &TaskResult,
     records: &[Record],
     numbered: bool,
+    site_refs: BTreeMap<usize, BTreeMap<&str, String>>,
 ) -> Result<String> {
-    text_body(request, result, records, false, numbered)
+    text_body(request, result, records, false, numbered, site_refs)
 }
 
-fn compact_call_site(out: &mut String, row: &FactRecord, label: &str) -> Result<()> {
-    let f = &row.fact;
-    let signature = [&*f.signature, &*f.name]
+fn site_signature(f: &Fact) -> &str {
+    [&*f.signature, &*f.name]
         .into_iter()
         .find(|value| !value.is_empty())
-        .unwrap_or(f.id.as_str());
-    let _ = writeln!(
-        out,
-        "  {label}call_site {}{} {}",
-        scalar(signature),
-        position(f.attributes.source_range.as_ref()),
-        scalar(f.id.as_str())
-    );
+        .unwrap_or(f.id.as_str())
+}
+
+fn compact_site_fields(f: &Fact) -> Result<Value> {
     let mut site = declaration_attributes(f)?;
     if let Some(fields) = site.as_object_mut() {
         if fields.get("dispatch_kind").is_some()
@@ -657,10 +675,29 @@ fn compact_call_site(out: &mut String, row: &FactRecord, label: &str) -> Result<
         {
             fields.remove("dispatch_kind");
         }
-        if fields.get("syntax_target").and_then(Value::as_str) == Some(signature) {
+        if fields.get("syntax_target").and_then(Value::as_str) == Some(site_signature(f)) {
             fields.remove("syntax_target");
         }
     }
+    Ok(site)
+}
+
+fn compact_call_site(
+    out: &mut String,
+    row: &FactRecord,
+    label: &str,
+    mut site: Value,
+    shared: &Map<String, Value>,
+) -> Result<()> {
+    let f = &row.fact;
+    let signature = site_signature(f);
+    let _ = writeln!(
+        out,
+        "  {label}call_site {}{} {}",
+        scalar(signature),
+        position(f.attributes.source_range.as_ref()),
+        scalar(f.id.as_str())
+    );
     if row.call_targets.is_empty() {
         out.push_str("    binding: unknown\n");
     }
@@ -708,7 +745,7 @@ fn compact_call_site(out: &mut String, row: &FactRecord, label: &str) -> Result<
     if !f.target.is_empty() {
         let _ = writeln!(out, "    target: {}", scalar(&f.target));
     }
-    if !f.relation.is_empty() {
+    if !f.relation.is_empty() && !shared.contains_key("relation") {
         let _ = writeln!(out, "    relation: {}", scalar(&f.relation));
     }
     if !f.evidence_complete {
@@ -716,6 +753,9 @@ fn compact_call_site(out: &mut String, row: &FactRecord, label: &str) -> Result<
     }
     if let Some(depth) = row.depth {
         let _ = writeln!(out, "    depth: {depth}");
+    }
+    if let Some(fields) = site.as_object_mut() {
+        fields.retain(|key, value| shared.get(key) != Some(value));
     }
     value_text(out, &site, 4);
     Ok(())
@@ -727,6 +767,7 @@ fn text_body(
     records: &[Record],
     footer: bool,
     numbered: bool,
+    mut site_refs: BTreeMap<usize, BTreeMap<&str, String>>,
 ) -> Result<String> {
     let mut out = String::new();
     let graph_revision = result.revision.starts_with("rev_")
@@ -749,6 +790,7 @@ fn text_body(
     let group_calls =
         (footer || compact) && matches!(request.operation, Operation::Calls | Operation::Pipeline);
     let mut site_group = None;
+    let mut shared_site = Map::new();
     let mut owner_group = String::new();
     let mut world_group = String::new();
     let compact_compare = request.operation == Operation::Compare && compact;
@@ -761,10 +803,8 @@ fn text_body(
     let mut records = records.iter().peekable();
     let mut numbers = numbered.then_some(1..);
     while let Some(record) = records.next() {
-        let label = numbers
-            .as_mut()
-            .and_then(Iterator::next)
-            .map_or_else(String::new, |number| format!("[{number}] "));
+        let number = numbers.as_mut().and_then(Iterator::next);
+        let label = number.map_or_else(String::new, |number| format!("[{number}] "));
         if !matches!(record, Record::Call(_)) {
             caller_group = None;
             caller_file = None;
@@ -789,8 +829,19 @@ fn text_body(
                     if site_group != Some(group) {
                         let _ = writeln!(out, "caller: {}", scalar(group.2));
                     }
+                    let site = compact_site_fields(f)?;
+                    let fields = compact::shared_site_fields(f, &site);
+                    if site_group != Some(group) || shared_site != fields {
+                        if !fields.is_empty() {
+                            out.push_str("  site-fields:\n");
+                            value_text(&mut out, &Value::Object(fields.clone()), 4);
+                        } else if site_group == Some(group) && !shared_site.is_empty() {
+                            out.push_str("  site-fields: {}\n");
+                        }
+                        shared_site = fields;
+                    }
                     site_group = Some(group);
-                    compact_call_site(&mut out, row, &label)?;
+                    compact_call_site(&mut out, row, &label, site, &shared_site)?;
                     continue;
                 }
                 let world = f.owner.world.as_str();
@@ -972,70 +1023,25 @@ fn text_body(
                 if call.recursion.is_some() {
                     let _ = writeln!(out, "{indent}  recursion: direct");
                 }
-                call_sites(&mut out, call, path.is_some());
+                let mut references = number.and_then(|number| site_refs.remove(&number));
+                call_sites(&mut out, call, path.is_some(), |id| {
+                    references
+                        .as_mut()
+                        .and_then(|refs| refs.remove(id))
+                        .unwrap_or_else(|| scalar(id))
+                });
             }
-            Record::Trace(path) => {
-                let _ = writeln!(out, "{} → {}", scalar(&path.from), scalar(&path.to));
-                for (i, node) in path.nodes.iter().enumerate() {
-                    let _ = writeln!(out, "  {} {}", i + 1, scalar(node));
-                }
-                for hop in &path.hops {
-                    let _ = writeln!(
-                        out,
-                        "  {} {} → {}{}",
-                        scalar(&hop.kind),
-                        scalar(&hop.from),
-                        scalar(&hop.to),
-                        external_note(hop.target_kind, hop.target_origin.as_ref())
-                    );
-                    call_sites(&mut out, hop, false);
-                }
-            }
+            Record::Trace(path) => compact::trace(&mut out, path),
             Record::Dispatch(candidate) => {
-                let _ = writeln!(out, "call: {}", scalar(&candidate.call_site));
-                if let Some(algorithm) = &candidate.algorithm {
-                    let _ = writeln!(out, "  algorithm: {}", scalar(algorithm));
+                let mut group = vec![candidate];
+                while let Some(Record::Dispatch(next)) = records.peek() {
+                    if !compact::same_dispatch(candidate, next) {
+                        break;
+                    }
+                    group.push(next);
+                    records.next();
                 }
-                if let Some(world) = &candidate.analysis_world {
-                    let _ = writeln!(out, "  analysis: {}", scalar(world));
-                }
-                if !candidate.world.is_empty() {
-                    let _ = writeln!(out, "  world: {}", scalar(&candidate.world));
-                }
-                if let Some(origin) = &candidate.binding_origin {
-                    let _ = writeln!(out, "  binding-origin: {}", scalar(origin));
-                }
-                if let Some(kind) = &candidate.candidate {
-                    let _ = writeln!(out, "  candidate: {}", scalar(kind));
-                }
-                if let Some(executable) = candidate.executable {
-                    let _ = writeln!(out, "  executable: {executable}");
-                }
-                if let Some(modeled) = &candidate.modeled {
-                    value_text(&mut out, &serde_json::to_value(modeled)?, 2);
-                }
-                if let Some(binding) = &candidate.binding {
-                    let _ = writeln!(out, "  binding: {binding}");
-                }
-                if let Some(target) = &candidate.target {
-                    let _ = writeln!(
-                        out,
-                        "  {}: {}",
-                        if candidate.possible {
-                            "possible"
-                        } else {
-                            "target"
-                        },
-                        scalar(target)
-                    );
-                }
-                for proof in candidate
-                    .proof
-                    .iter()
-                    .chain(candidate.type_proof.iter().flatten())
-                {
-                    let _ = writeln!(out, "  proof: {}", scalar(proof));
-                }
+                compact::dispatch(&mut out, &group)?;
             }
             Record::Text(row) => {
                 let mut lines = std::collections::BTreeMap::new();
@@ -1076,15 +1082,10 @@ fn text_body(
                     .map(String::as_str)
                     .collect::<Vec<_>>()
                     .join("\n");
-                let hits = hits
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join(",");
                 block(
                     &mut out,
                     &row.path,
-                    &format!(" @{begin}–{end} matches:{hits}"),
+                    &format!(" @{begin}–{end} matches:{}", compact::hit_ranges(&hits)),
                     "",
                     &body,
                 );
@@ -1345,6 +1346,152 @@ pub fn export_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn graph_text_expands_within_each_path_and_world() -> Result<()> {
+        let first = DispatchCandidate {
+            call_site: "call-site:fixture".into(),
+            world: "world-a".into(),
+            algorithm: Some("CHA".into()),
+            analysis_world: Some("workspace-closed".into()),
+            binding_origin: Some("modeled".into()),
+            candidate: Some("possible".into()),
+            executable: Some(false),
+            modeled: Some(ModeledBinding {
+                basis: Some("receiver".into()),
+                ..Default::default()
+            }),
+            binding: Some(FactStatus::Resolved),
+            possible: true,
+            target: Some("symbol-a".into()),
+            proof: vec!["call-target:fixture".into()],
+            type_proof: Some(vec!["edge:receiver".into()]),
+        };
+        let second = DispatchCandidate {
+            candidate: Some("resolved".into()),
+            executable: Some(true),
+            possible: false,
+            target: Some("symbol-b".into()),
+            ..first.clone()
+        };
+        let third = DispatchCandidate {
+            world: "world-b".into(),
+            ..second.clone()
+        };
+        let recursive = CallRelation {
+            from: "@1".into(),
+            to: "@1".into(),
+            sites: vec!["call-site:recursive".into(), "call-site:recursive".into()],
+            locations: vec![],
+            kind: "resolved_call".into(),
+            recursion: Some(Recursion::Direct),
+            target_kind: None,
+            target_origin: None,
+            depth: Some(1),
+        };
+        let path = TracePath {
+            from: "@1".into(),
+            to: "leaf".into(),
+            nodes: ["@1", "@1", "leaf"].map(str::to_owned).to_vec(),
+            hops: vec![recursive],
+        };
+        let result = TaskResult::success(Output {
+            records: vec![
+                Record::Dispatch(first),
+                Record::Dispatch(second),
+                Record::Dispatch(third),
+                Record::Trace(path),
+            ],
+            evidence: Evidence::complete(),
+            ..Default::default()
+        });
+        let rendered = text(&Request::default(), &result)?;
+        let (a, b) = rendered
+            .split_once("  world: world-b\n")
+            .expect("second world");
+        assert_eq!(rendered.matches("call: call-site:fixture").count(), 2);
+        assert_eq!(a.matches("proof: @p1").count(), 2);
+        assert_eq!(a.matches("type-proof: @p2").count(), 2);
+        assert!(a.contains("binding-origin: modeled\n    executable: false"));
+        assert!(a.contains("basis: receiver"));
+        assert!(a.contains("binding: resolved\n    possible: symbol-a"));
+        assert!(b.contains("target: symbol-b\n    proof: call-target:fixture"));
+        assert!(!b.contains("@p"));
+        assert!(b.contains("\"@1\" → @3"));
+        assert!(b.contains("resolved_call \"@1\" → \"@1\""));
+        assert_eq!(b.matches("call-site:recursive").count(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn site_groups_reset_missing_fields_and_text_intervals_keep_gaps() -> Result<()> {
+        let call_site = |id: &str, attributes: Value| -> Result<Record> {
+            let fact = serde_json::from_value(serde_json::json!({
+                "id": id,
+                "kind": "call_site",
+                "owner": {"id":"A.java", "kind":"file", "producer":"java", "world":"world"},
+                "source": "A.java",
+                "parent": "caller",
+                "attributes": attributes,
+                "evidence_complete": true,
+            }))?;
+            Ok(Record::Fact(Box::new(FactRecord {
+                fact,
+                call_targets: Vec::new(),
+                comment_hits: Vec::new(),
+                depth: None,
+                runtime_implementation: None,
+            })))
+        };
+        let mut request = Request {
+            operation: Operation::CallSites,
+            delivery: DeliveryOptions {
+                format: Some(OutputFormat::CompactText),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let mut result = TaskResult::success(Output {
+            records: vec![
+                call_site(
+                    "call-site:explicit-null",
+                    serde_json::json!({"context": null}),
+                )?,
+                call_site("call-site:missing", serde_json::json!({}))?,
+            ],
+            evidence: Evidence::complete(),
+            ..Default::default()
+        });
+        let rendered = text(&request, &result)?;
+        assert!(rendered.contains("site-fields:\n    context: null\n"));
+        assert!(rendered.contains("site-fields: {}\n  call_site call-site:missing"));
+        assert_eq!(rendered.matches("binding: unknown").count(), 2);
+
+        request.operation = Operation::SearchText;
+        request.delivery = DeliveryOptions::default();
+        result.output.records = [1, 2, 4]
+            .into_iter()
+            .map(|line| {
+                Record::Text(TextMatch {
+                    path: "file.txt".into(),
+                    line,
+                    text: format!("matched {line}"),
+                    hash: "hash".into(),
+                    context_before: (line == 4).then(|| {
+                        vec![TextLine {
+                            line: 3,
+                            text: "context".into(),
+                        }]
+                    }),
+                    context_after: None,
+                })
+            })
+            .collect();
+        let rendered = text(&request, &result)?;
+        assert!(rendered.contains("matches:1-2,4"));
+        assert!(rendered.contains("matched 1\nmatched 2\ncontext\nmatched 4\n"));
+        Ok(())
+    }
 
     #[test]
     fn external_text_uses_the_coordinate_then_the_original_digest() {

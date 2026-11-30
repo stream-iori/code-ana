@@ -123,6 +123,17 @@ python3 -B tests/cli_token_budget.py --codex --evidence "$EVIDENCE"
 
 首个命令需要 `tiktoken 0.12.0`。它核对四个固定任务的证据、字节、token、调用数及分页，并保存 33 个默认入口的原始 stdout/stderr。第二个命令将原始任务记录完整送入独立 Codex 会话，保存答案与用量事件。计入任务输入、命令、帮助、输出和续页，准备索引另列。缺失或答错的会话保留原回执。
 
+### CLI 输出、传输和冻结页复验
+
+使用 `a96dd07` 的 CLI、daemon 和 Java worker 作为基线。当前二进制沿用开发路径，两侧使用独立空 home 和同一 Java SDK。脚本需要 Node.js 和 tiktoken 0.12.0。
+
+```sh
+python3 -B tests/cli_space_budget.py --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
+python3 -B tests/cli_space_budget.py --codex --evidence "$EVIDENCE"
+```
+
+首轮核对五类结果的完整证据和短引用展开，保存 33 个默认动作、gRPC 消息帧字节与冻结页文件大小。stdout token 单列，完整任务另计命令、帮助、计划文件和续页。Codex 每项每侧跑三次，答案逐次断言，用量分别保存输入、缓存输入和输出 token。
+
 ## 本轮整改验收入口（2026-10-16）
 
 真实项目单轮脚本显式接收 `--graph-gate`、`--lifecycle-gate`、`--release-gate`，分别指向本轮完整 Native graph/lifecycle 与 release 回执。它核对完整用例清单、当前文件 SHA 和 release 输入，不再使用历史固定回执或用例数。`--deadline-seconds` 默认 3600。运行目录由产品组准备，性能阶段从 runtime manifest 的 binary_directory 读取并核对原 target/debug 路径，不依赖复制可执行文件或 runtime/target 链接。

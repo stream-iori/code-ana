@@ -231,7 +231,7 @@ def audit(trial, project, endpoints, plan, report, site):
     return result
 
 
-def verify_audit(root, stats):
+def verify_audit(root, stats, changed=("query-batch",)):
     audits = {side: stats[side]['audit'] for side in ('base', 'head')}
     assert audits['base'].keys() == audits['head'].keys()
 
@@ -250,7 +250,7 @@ def verify_audit(root, stats):
 
     checked = []
     for command in audits['base']:
-        if command == 'query-batch':
+        if command in changed:
             continue
         for channel in ('stdout', 'stderr'):
             before, after = (normalized(
@@ -340,16 +340,17 @@ def run_trials(args, root, homes, many, commits, java, java_commits, plan, verif
     return stats, observed
 
 
-def sessions(args):
+def sessions(args, questions=None):
     root = args.evidence.resolve()
-    questions = {
-        'many': ('Give the number of modified, added, deleted and renamed files. '
-                 'Use the keys modified, added, deleted and renamed.',
-                 dict(modified=70, added=1, deleted=1, renamed=1)),
-        'sites': ('Give the total number of call sites and the sorted list of starting line:column '
-                  'strings for the sites bound to p.Service#greet. Use the keys total and greet.',
-                  dict(total=5, greet=['12:9', '13:9'])),
-    }
+    if questions is None:
+        questions = {
+            'many': ('Give the number of modified, added, deleted and renamed files. '
+                     'Use the keys modified, added, deleted and renamed.',
+                     dict(modified=70, added=1, deleted=1, renamed=1)),
+            'sites': ('Give the total number of call sites and the sorted list of starting line:column '
+                      'strings for the sites bound to p.Service#greet. Use the keys total and greet.',
+                      dict(total=5, greet=['12:9', '13:9'])),
+        }
     samples = {}
     for case, (question, expected) in questions.items():
         samples[case] = []

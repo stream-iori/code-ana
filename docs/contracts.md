@@ -20,15 +20,15 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 13 |
+| daemon | 14 |
 | worker | 26 |
 | graph model | 7 |
 | 图库物理 schema | 20 |
 | 图库逻辑 schema | 37 |
 | graph semantics | 29 |
-| catalog | 8 |
+| catalog | 9 |
 | SDK manifest | 4 |
-| 公开投影 | 6 |
+| 公开投影 | 7 |
 | 索引报告 | 7 |
 | Java analysis | 16 |
 | Java C ABI | 4 |
@@ -42,7 +42,7 @@
 
 Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis16`。protobuf 的 graph 枚举号 6 和 TaskRequest 字段号 20 和 Delivery 字段号 11、13 保留为 reserved。
 
-catalog 8 使用新应用 home 重建。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影 6 使用 `target_kind`、`target_origin` 和稳定的 `external:` ID 表达外部目标。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 37。
+catalog 9 使用空应用 home 重建。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影 7 使用 `target_kind`、`target_origin` 和稳定的 `external:` ID 表达外部目标。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 37。
 
 旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/fact_ir/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
@@ -162,7 +162,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 |---|---|---|
 | 任务事件 | 终态后 24 小时，已接入的观察者可完成重放 | 任务区合计 512 MiB。新任务为终态预留空间，额度不足返回 `TASK_RETENTION_BUDGET`。回放结果超额时保存简短终态，报告 `TASK_REPLAY_BUDGET` 或保留原执行错误 |
 | 任务回执、request ID 和提交记录 | 活跃期间及终态后 30 天 | 与事件共用任务区。24 小时后 status 返回 `expired` 和原终态，新的 watch 返回 `TASK_EVENTS_EXPIRED`。30 天后 status 返回 `TASK_NOT_FOUND`，request ID 可重新使用 |
-| 冻结页 | 创建后 24 小时 | 1 GiB，含分页 SQLite 文件与元数据。无法冻结时返回 `PAGE_RETENTION_BUDGET` 且无 cursor |
+| 冻结页 | 创建后 24 小时 | 1 GiB，含按序号寻址的块文件与元数据。无法冻结时返回 `PAGE_RETENTION_BUDGET` 且无 cursor |
 | 索引报告 | 创建后 30 天 | 256 MiB，计入保存的报告正文。额度不足时报告写入失败，已提交图库仍可查询 |
 
 预算按留存对象计量。活动图库引用归档正文。过期时间在读取时检查，删除由后台分批执行。周期刷新确认未变时，每项目只更新一条最近检查摘要和累计次数。
@@ -180,7 +180,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。
 
-前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回 `QueryFrame` 中的类型化记录与一个终态。CLI 校验流闭合后交付。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
+前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回最终回执的 `QueryChunk` 和一个带原始总字节数的 `QueryEnd`。块按原始字节寻址，每块至多 256 KiB，超过或等于 1 KiB 且 zstd 压缩更小时使用压缩编码。前台解码总量至多 64 MiB。CLI 校验块偏移、解码长度、终态版本、总长度、原始字节预算及 gRPC 正常闭合，再写 stdout 或原子导出。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
 
 工作区语义查询固定绑定时已提交的活动图。`--revision R` 校验当前版本。守卫冲突返回 `REVISION_CHANGED`、退出码 1、空记录及期望和当前版本。首次提交前返回 `NO_INDEX`。写入和排空期间 `INDEX_UPDATING` 返回退出码 1 和空记录，可以重试。查询和批次在文本头报告 revision。
 
@@ -192,7 +192,7 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 
 pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求冻结的结果，原规格文件可以删除。普通 source 验证当前源码 hash，带当前 revision 守卫时读该版本归档正文。
 
-`calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。`call-sites --compact` 合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。
+`calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。`call-sites --compact` 合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。组头 `site-fields` 适用于随后同组行，遇到新组头或 world、文件、caller 变化时结束。`trace` 的 `@n` 引用本路径的第 n 个节点。`dispatch` 的 `@pN` 引用本调用组的证据，`proof` 与 `type-proof` 区分角色。`search-text` 的 `matches` 可用闭区间表示连续命中。
 
 握手能力 `query-batch-v2` 对应只读 `QueryBatch` RPC。新 CLI 默认请求精简文本，并检查 `compact-output-v1`。该能力也用于前台 `compare --compact`、`compare --path` 和 `call-sites --compact`。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
 

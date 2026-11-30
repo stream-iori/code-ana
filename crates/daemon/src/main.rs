@@ -6,7 +6,7 @@ use clap::Parser;
 use codeana_application::{Endpoint, Engine, Event, default_home, private_home};
 use codeana_contracts::{
     diagnostics::{self, Clock, Trace},
-    map, terminal,
+    map, query_delivery, terminal,
     v1::*,
 };
 use diagnostic_log::LogWriter;
@@ -183,15 +183,16 @@ impl task_service_server::TaskService for Service {
                 async {
                     match result {
                         Ok(query) => {
-                            for record in query.records {
-                                let Some(task_event::Event::Record(record)) =
-                                    record.wire(String::new(), 0).event
-                                else {
-                                    return;
-                                };
+                            for (index, bytes) in
+                                query.bytes.chunks(query_delivery::CHUNK_BYTES).enumerate()
+                            {
+                                let chunk = query_delivery::encode(
+                                    index * query_delivery::CHUNK_BYTES,
+                                    bytes,
+                                );
                                 if tx
                                     .send(Ok(QueryFrame {
-                                        body: Some(query_frame::Body::Record(record)),
+                                        body: Some(query_frame::Body::Chunk(chunk)),
                                     }))
                                     .await
                                     .is_err()
@@ -201,9 +202,10 @@ impl task_service_server::TaskService for Service {
                             }
                             let _ = tx
                                 .send(Ok(QueryFrame {
-                                    body: Some(query_frame::Body::Terminal(terminal(
-                                        &query.result,
-                                    ))),
+                                    body: Some(query_frame::Body::End(QueryEnd {
+                                        terminal: Some(terminal(&query.result)),
+                                        decoded_len: query.bytes.len() as u64,
+                                    })),
                                 }))
                                 .await;
                         }

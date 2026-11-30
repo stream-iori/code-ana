@@ -31,7 +31,7 @@ Use `same_target` or `target_changed` only when both selected bindings are verif
 
 ## Query the active graph
 
-Use `resolve` to establish the exact symbol and `calls` or `call-sites SELECTOR --compact` to inspect the published graph. Keep the response `revision` when combining evidence. Use `query-batch PLAN` for independent reads and `pipeline` for dependent reads within one revision. Batch links use numbered rows in the named branches. Check partial branches before drawing a conclusion. Across commands, pass `--revision` or set `revision` in a batch plan. Repeat the dependent sequence if you receive `REVISION_CHANGED`.
+Use `resolve` to establish the exact symbol and `calls` or `call-sites SELECTOR --compact` to inspect the published graph. Keep the response `revision` when combining evidence. Use `query-batch PLAN` for independent reads and `pipeline` for dependent reads within one revision. Expand `@n` from the current trace path, `@pN` from the current dispatch group, and `sites[n]` from the named batch branch. Use the full IDs in later commands. Check partial branches before drawing a conclusion. Across commands, pass `--revision` or set `revision` in a batch plan. Repeat the dependent sequence if you receive `REVISION_CHANGED`.
 
 For `codeana-cli pipeline query.txt`, put one typed query on each line. For example, use `resolve main --unique` followed by `source --from entity`. Check each command's stage options in its help. Pass scope, revision, trace target, and page limits on the outer command. Use `codeana-cli pipeline --cursor CURSOR` to continue the frozen sequence.
 

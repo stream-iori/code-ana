@@ -13,6 +13,8 @@ struct Daemon {
     handshakes: Arc<AtomicUsize>,
     submissions: Arc<AtomicUsize>,
     capabilities: Vec<String>,
+    reject_protocol: bool,
+    query_frames: Option<Vec<Result<QueryFrame, Status>>>,
 }
 
 #[tonic::async_trait]
@@ -23,6 +25,9 @@ impl task_service_server::TaskService for Daemon {
     ) -> Result<Response<HandshakeReply>, Status> {
         assert_eq!(request.into_inner().protocol, DAEMON_PROTOCOL_VERSION);
         self.handshakes.fetch_add(1, Ordering::Relaxed);
+        if self.reject_protocol {
+            return Err(Status::failed_precondition("UNSUPPORTED_PROTOCOL"));
+        }
         Ok(Response::new(HandshakeReply {
             protocol: DAEMON_PROTOCOL_VERSION,
             generation: "test-generation".into(),
@@ -39,7 +44,14 @@ impl task_service_server::TaskService for Daemon {
 
     async fn query(&self, _: Request<TaskRequest>) -> Result<Response<Self::QueryStream>, Status> {
         self.submissions.fetch_add(1, Ordering::Relaxed);
-        Err(Status::failed_precondition("TEST_QUERY_REACHED"))
+        let Some(frames) = &self.query_frames else {
+            return Err(Status::failed_precondition("TEST_QUERY_REACHED"));
+        };
+        let (sender, receiver) = tokio::sync::mpsc::channel(frames.len().max(1));
+        for frame in frames {
+            let _ = sender.send(frame.clone()).await;
+        }
+        Ok(Response::new(ReceiverStream::new(receiver)))
     }
 
     type WatchTaskStream = ReceiverStream<Result<TaskEvent, Status>>;
@@ -145,39 +157,10 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
                 .iter()
                 .map(|value| (*value).to_owned())
                 .collect(),
+            reject_protocol: false,
+            query_frames: None,
         };
-        let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
-        let endpoint = Endpoint {
-            address: format!("http://{}", listener.local_addr()?),
-            token: "test-token".into(),
-            generation: "test-generation".into(),
-            mock: false,
-            pid: std::process::id(),
-            process_started: String::new(),
-        };
-        std::fs::write(
-            temp.path().join("endpoint.json"),
-            serde_json::to_vec(&endpoint)?,
-        )?;
-        let server = tokio::spawn(
-            tonic::transport::Server::builder()
-                .add_service(task_service_server::TaskServiceServer::new(daemon.clone()))
-                .serve_with_incoming(TcpListenerStream::new(listener)),
-        );
-        let output = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            tokio::process::Command::new(env!("CARGO_BIN_EXE_codeana-cli"))
-                .kill_on_drop(true)
-                .arg("--home")
-                .arg(temp.path())
-                .arg("--project")
-                .arg(temp.path())
-                .args(arguments)
-                .output(),
-        )
-        .await;
-        server.abort();
-        let output = output??;
+        let output = run_cli(&daemon, temp.path(), arguments).await?;
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(
             !output.status.success() && stderr.contains(expected),
@@ -193,6 +176,107 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
             daemon.submissions.load(Ordering::Relaxed),
             expected_submissions,
             "{arguments:?}"
+        );
+    }
+    Ok(())
+}
+
+async fn run_cli(
+    daemon: &Daemon,
+    home: &std::path::Path,
+    arguments: &[&str],
+) -> anyhow::Result<std::process::Output> {
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", 0)).await?;
+    let endpoint = Endpoint {
+        address: format!("http://{}", listener.local_addr()?),
+        token: "test-token".into(),
+        generation: "test-generation".into(),
+        mock: false,
+        pid: std::process::id(),
+        process_started: String::new(),
+    };
+    std::fs::write(home.join("endpoint.json"), serde_json::to_vec(&endpoint)?)?;
+    let server = tokio::spawn(
+        tonic::transport::Server::builder()
+            .add_service(task_service_server::TaskServiceServer::new(daemon.clone()))
+            .serve_with_incoming(TcpListenerStream::new(listener)),
+    );
+    let output = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        tokio::process::Command::new(env!("CARGO_BIN_EXE_codeana-cli"))
+            .kill_on_drop(true)
+            .arg("--home")
+            .arg(home)
+            .arg("--project")
+            .arg(home)
+            .args(arguments)
+            .output(),
+    )
+    .await;
+    server.abort();
+    Ok(output??)
+}
+
+#[tokio::test]
+async fn foreground_waits_for_valid_terminal_and_closed_transport() -> anyhow::Result<()> {
+    use codeana_contracts::{query_delivery, terminal};
+    use codeana_model::{Output, PUBLIC_PROJECTION_VERSION, TaskResult};
+
+    let temp = tempfile::tempdir()?;
+    let mut result = TaskResult::success(Output::default());
+    result.output.delivery.projection_version = PUBLIC_PROJECTION_VERSION;
+    let bytes = b"exact answer\r\nend\n";
+    let chunk = QueryFrame {
+        body: Some(query_frame::Body::Chunk(query_delivery::encode(0, bytes))),
+    };
+    let end = QueryFrame {
+        body: Some(query_frame::Body::End(QueryEnd {
+            terminal: Some(terminal(&result)),
+            decoded_len: bytes.len() as u64,
+        })),
+    };
+    let mut frames = vec![
+        (vec![Ok(chunk.clone()), Ok(end.clone())], false, ""),
+        (vec![Ok(chunk.clone())], false, "EVENT_STREAM_INTERRUPTED"),
+        (
+            vec![Ok(chunk.clone()), Ok(end.clone()), Ok(chunk.clone())],
+            false,
+            "EVENT_STREAM_INTERRUPTED",
+        ),
+        (
+            vec![
+                Ok(chunk),
+                Ok(end),
+                Err(Status::unavailable("test aborted transport")),
+            ],
+            false,
+            "test aborted transport",
+        ),
+    ];
+    frames.push((vec![], true, "UNSUPPORTED_PROTOCOL"));
+    for (query_frames, reject_protocol, error) in frames {
+        let daemon = Daemon {
+            handshakes: Arc::new(AtomicUsize::new(0)),
+            submissions: Arc::new(AtomicUsize::new(0)),
+            capabilities: vec!["query-resources-v1".into()],
+            reject_protocol,
+            query_frames: Some(query_frames),
+        };
+        let output = run_cli(&daemon, temp.path(), &["resolve", "main"]).await?;
+        if error.is_empty() {
+            assert_eq!(output.stdout, bytes);
+            assert!(output.status.success());
+        } else {
+            assert!(output.stdout.is_empty());
+            assert!(!output.status.success());
+            assert!(
+                String::from_utf8_lossy(&output.stderr).contains(error),
+                "{output:?}"
+            );
+        }
+        assert_eq!(
+            daemon.submissions.load(Ordering::Relaxed),
+            usize::from(!reject_protocol)
         );
     }
     Ok(())

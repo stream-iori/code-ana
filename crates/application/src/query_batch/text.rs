@@ -3,7 +3,10 @@ use super::{Link, Projected, RenderContext, Rows};
 use crate::presentation::{batch_records, scalar, value_text};
 use anyhow::Result;
 use codeana_model::{DeliveryState, TaskResult};
-use std::fmt::Write;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fmt::Write,
+};
 
 pub(super) fn render(
     context: &RenderContext<'_>,
@@ -28,6 +31,21 @@ pub(super) fn render(
     )?;
     if context.stale {
         out.push_str("stale: Workspace changes confirmed. Change scope is unknown.\n");
+    }
+    let mut site_refs = BTreeMap::<usize, BTreeMap<&str, String>>::new();
+    let mut referenced_sites = BTreeSet::new();
+    if let Some((_, sites)) = join {
+        for link in links {
+            if referenced_sites.insert(link.site_index) {
+                site_refs
+                    .entry(link.relation_index + 1)
+                    .or_default()
+                    .insert(
+                        link.site_id.as_str(),
+                        format!("{}[{}]", branches[sites].branch.name, link.site_index + 1),
+                    );
+            }
+        }
     }
     for (index, (branch, &count)) in branches.iter().zip(counts).enumerate() {
         let result = &branch.result;
@@ -88,6 +106,11 @@ pub(super) fn render(
             result,
             &rows[..count],
             numbered,
+            if join.is_some_and(|(calls, _)| index == calls) {
+                std::mem::take(&mut site_refs)
+            } else {
+                BTreeMap::new()
+            },
         )?);
         if out.len() > context.limit {
             return Ok(None);

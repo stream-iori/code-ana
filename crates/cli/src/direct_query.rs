@@ -1,5 +1,6 @@
 //! Foreground query delivery through one RPC.
 use super::*;
+use codeana_contracts::query_delivery;
 use codeana_model::{DomainError, ErrorCode};
 
 pub(super) async fn execute(
@@ -12,8 +13,7 @@ pub(super) async fn execute(
     let request = authenticated(request, endpoint)?;
     let response = async {
         let mut stream = client.query(request).await?.into_inner();
-        let mut records = Vec::new();
-        let mut payload_bytes = 0usize;
+        let mut bytes = Vec::new();
         let mut terminal = None;
         loop {
             let next = tokio::select! {
@@ -32,25 +32,10 @@ pub(super) async fn execute(
                 )
             );
             match frame.body {
-                Some(p::query_frame::Body::Record(record)) => {
-                    ensure!(
-                        record.projection_version == codeana_model::PUBLIC_PROJECTION_VERSION,
-                        DomainError::new(
-                            ErrorCode::OutputFormatUnavailable,
-                            "query projection changed"
-                        )
-                    );
-                    payload_bytes = payload_bytes.saturating_add(record.record.len());
-                    ensure!(
-                        payload_bytes <= codeana_model::MAX_RESULT && records.len() < 10000,
-                        DomainError::new(
-                            ErrorCode::ExportBudget,
-                            "query response exceeded its bound"
-                        )
-                    );
-                    records.push(codeana_model::Record::decode_current(&record.record)?);
+                Some(p::query_frame::Body::Chunk(chunk)) => {
+                    query_delivery::append(chunk, &mut bytes)?
                 }
-                Some(p::query_frame::Body::Terminal(value)) => terminal = Some(value),
+                Some(p::query_frame::Body::End(value)) => terminal = Some(value),
                 None => anyhow::bail!(DomainError::new(ErrorCode::EmptyTaskEvent, "query frame")),
             }
         }
@@ -58,14 +43,12 @@ pub(super) async fn execute(
             ErrorCode::EventStreamInterrupted,
             "query terminal unavailable",
         ))?;
-        let mut result = codeana_contracts::task_result(&terminal)?;
-        result.output.records = records;
+        let result = query_delivery::finish(terminal, bytes.len())?;
         let mut request = requested.clone();
         let context = &result.output.delivery.context;
         request.delivery.format = Some(context.format);
         request.delivery.detail = Some(context.detail);
         request.max_output_bytes = context.max_output_bytes;
-        let bytes = codeana_application::render_response(&request, &mut result)?;
         output_io::emit(&request, &result, &bytes, export)
     };
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

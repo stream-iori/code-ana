@@ -84,7 +84,14 @@ message Terminal {
 message RevisionChange { string expected = 1; string current = 2; }
 message Delivery { string state = 1; uint32 projection_version = 2; uint64 returned = 3; uint64 offset = 4; optional uint64 total = 5; bool strict_rejected = 6; string output_format = 7; bool detail = 8; string operation = 9; uint64 max_output_bytes = 10; reserved 11, 13; reserved "historical", "comparison"; bool range_known = 12; bool stale = 14; }
 message TaskEvent { string task_id = 1; uint64 seq = 2; reserved 4; reserved "output"; oneof event { Progress progress = 3; Terminal terminal = 5; OutputRecord record = 6; } }
-message QueryFrame { oneof body { OutputRecord record = 1; Terminal terminal = 2; } }
+// A foreground query sends its final rendered bytes before a single completion.
+message QueryChunk { uint64 offset = 1; uint32 decoded_len = 2; bool zstd = 3; bytes payload = 4; }
+message QueryEnd { Terminal terminal = 1; uint64 decoded_len = 2; }
+message QueryFrame {
+ reserved 1, 2;
+ reserved "record", "terminal";
+ oneof body { QueryChunk chunk = 3; QueryEnd end = 4; }
+}
 message TaskStatus { string task_id = 1; string state = 2; Terminal terminal = 3; uint64 last_seq = 4; string operation = 5; }
 message ManageRequest { string action = 1; }
 message ManageReply { string state = 1; uint32 active_tasks = 2; }

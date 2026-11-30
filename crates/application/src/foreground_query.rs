@@ -2,9 +2,7 @@
 use super::*;
 use codeana_contracts::diagnostics::{self, Clock, Trace};
 use scheduler::QueryClass;
-use task_runner::{
-    TaskService, bind_request, delivery_events, enforce_strict, task_duration, task_failure,
-};
+use task_runner::{TaskService, bind_request, enforce_strict, task_duration, task_failure};
 
 pub(super) async fn direct_query(
     runtime: &Arc<TaskService>,
@@ -45,6 +43,7 @@ pub(super) async fn direct_query(
             } else {
                 paging.restore_request(&req)?
             };
+            request.max_output_bytes = request.max_output_bytes.min(MAX_RESULT as u64);
             let (root, project) = bind_request(&prepare, &mut request)?;
             Ok::<_, anyhow::Error>((request, root, project))
         })
@@ -148,11 +147,12 @@ pub(super) async fn direct_query(
     let world = request.world.clone();
     let output_request = request.clone();
     let encoding_trace = trace.clone();
-    let (result, records) = tokio::task::spawn_blocking(move || {
+    let (result, bytes) = tokio::task::spawn_blocking(move || {
         let encoding = Clock::sync();
-        let records = delivery_events(&output_request, &mut result)?;
+        let bytes = output::render(&output_request, &mut result)?;
+        result.output.records.clear();
         encoding_trace.phase("delivery_encode", encoding);
-        Ok::<_, anyhow::Error>((result, records))
+        Ok::<_, anyhow::Error>((result, bytes))
     })
     .await??;
     let outcome = match result.exit_code {
@@ -170,7 +170,7 @@ pub(super) async fn direct_query(
     );
     Ok(crate::DirectQuery {
         result,
-        records,
+        bytes,
         _activity,
         _admission,
     })

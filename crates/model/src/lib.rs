@@ -64,7 +64,7 @@ pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 13;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 14;
 pub mod compare;
 
 pub fn java_compiler_bridge(release: u32) -> Option<&'static str> {

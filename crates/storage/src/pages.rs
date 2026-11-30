@@ -2,7 +2,13 @@
 use super::*;
 use crate::retention::{Retained, artifact_expiration};
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 use tempfile::NamedTempFile;
+
+const PAGE_SCHEMA: i64 = 1;
+const BLOCK_ROWS: usize = 32;
+const BLOCK_BYTES: usize = 1024 * 1024;
+const RECORD_BYTES: usize = MAX_RESULT + size_of::<u32>();
 
 pub struct PageSpool {
     file: Option<NamedTempFile>,
@@ -45,9 +51,29 @@ impl PageSpool {
             ))?
             .transaction()?;
         {
-            let mut statement = transaction.prepare("INSERT INTO records VALUES(?,?)")?;
-            for (offset, record) in records.iter().enumerate() {
-                statement.execute(params![(self.count + offset) as i64, json(record)?])?;
+            let mut insert = transaction.prepare("INSERT INTO blocks VALUES(?,?,?,?,?,?)")?;
+            let mut block = Vec::new();
+            let mut start = self.count;
+            let mut count = 0;
+            for record in records {
+                let bytes = serde_json::to_vec(record)?;
+                let len = bytes.len() + size_of::<u32>();
+                ensure!(
+                    len <= RECORD_BYTES,
+                    DomainError::new(ErrorCode::RecordExceedsOutputBudget, "frozen record")
+                );
+                if count > 0 && (count == BLOCK_ROWS || block.len() + len > BLOCK_BYTES) {
+                    insert_block(&mut insert, start, count, &block)?;
+                    start += count;
+                    count = 0;
+                    block.clear();
+                }
+                block.extend_from_slice(&(bytes.len() as u32).to_le_bytes());
+                block.extend_from_slice(&bytes);
+                count += 1;
+            }
+            if count > 0 {
+                insert_block(&mut insert, start, count, &block)?;
             }
         }
         transaction.commit()?;
@@ -80,7 +106,13 @@ impl Store {
             token,
         };
         let connection = Connection::open(spool.file.as_ref().expect("new spool file").path())?;
-        connection.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF; CREATE TABLE records(sequence INTEGER PRIMARY KEY,body TEXT NOT NULL);")?;
+        connection.execute_batch(
+            "PRAGMA journal_mode=DELETE; PRAGMA synchronous=OFF;
+             CREATE TABLE blocks(first INTEGER PRIMARY KEY, rows INTEGER NOT NULL,
+               decoded_len INTEGER NOT NULL, zstd INTEGER NOT NULL, digest TEXT NOT NULL,
+               payload BLOB NOT NULL);",
+        )?;
+        connection.pragma_update(None, "user_version", PAGE_SCHEMA)?;
         spool.connection = Some(connection);
         Ok(spool)
     }
@@ -189,14 +221,143 @@ impl Store {
     }
 }
 
+fn block_digest(start: usize, count: usize, bytes: &[u8]) -> String {
+    let mut digest = Sha256::new();
+    digest.update((start as u64).to_le_bytes());
+    digest.update((count as u64).to_le_bytes());
+    digest.update(bytes);
+    format!("{:x}", digest.finalize())
+}
+
+fn insert_block(
+    statement: &mut rusqlite::Statement<'_>,
+    start: usize,
+    count: usize,
+    bytes: &[u8],
+) -> Result<()> {
+    let compressed = zstd::bulk::compress(bytes, 3)?;
+    let zstd = compressed.len() < bytes.len();
+    let payload = if zstd { &compressed } else { bytes };
+    statement.execute(params![
+        i64::try_from(start)?,
+        count as i64,
+        bytes.len() as i64,
+        zstd,
+        block_digest(start, count, bytes),
+        payload
+    ])?;
+    Ok(())
+}
+
+fn bad_block() -> DomainError {
+    DomainError::new(ErrorCode::IncompleteFrozenPage, "invalid frozen page block")
+}
+
 fn page_rows(connection: &Connection, offset: usize, limit: usize) -> Result<Vec<Record>> {
-    let mut statement = connection
-        .prepare("SELECT body FROM records WHERE sequence>=? ORDER BY sequence LIMIT ?")?;
+    let schema: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    ensure!(schema == PAGE_SCHEMA, bad_block());
+    let limit_end = offset.checked_add(limit).context(bad_block())?;
+    let mut statement = connection.prepare(
+        "SELECT first,rows,decoded_len,zstd,digest,payload FROM blocks
+         WHERE first >= COALESCE((SELECT max(first) FROM blocks WHERE first <= ?1),0)
+           AND first < ?2 ORDER BY first",
+    )?;
+    let mut rows = statement.query(params![i64::try_from(offset)?, i64::try_from(limit_end)?])?;
     let mut output = Vec::new();
-    for row in statement.query_map(params![offset as i64, limit as i64], |row| {
-        row.get::<_, String>(0)
-    })? {
-        output.push(serde_json::from_str(&row?)?);
+    while let Some(row) = rows.next()? {
+        let start = usize::try_from(row.get::<_, i64>(0)?).context(bad_block())?;
+        let count = usize::try_from(row.get::<_, i64>(1)?).context(bad_block())?;
+        let decoded_len = usize::try_from(row.get::<_, i64>(2)?).context(bad_block())?;
+        let zstd: bool = row.get(3)?;
+        let digest: String = row.get(4)?;
+        let payload = row.get_ref(5)?.as_blob()?;
+        let bound = if count == 1 {
+            RECORD_BYTES
+        } else {
+            BLOCK_BYTES
+        };
+        ensure!(
+            (1..=BLOCK_ROWS).contains(&count)
+                && (count * size_of::<u32>()..=bound).contains(&decoded_len)
+                && payload.len() <= decoded_len
+                && start <= offset + output.len(),
+            bad_block()
+        );
+        let decoded;
+        let mut block = if zstd {
+            decoded = zstd::bulk::decompress(payload, decoded_len).context(bad_block())?;
+            decoded.as_slice()
+        } else {
+            payload
+        };
+        ensure!(
+            block.len() == decoded_len && block_digest(start, count, block) == digest,
+            bad_block()
+        );
+        for sequence in start..start.checked_add(count).context(bad_block())? {
+            let (header, rest) = block.split_first_chunk::<4>().context(bad_block())?;
+            let len = u32::from_le_bytes(*header) as usize;
+            let (record, rest) = rest.split_at_checked(len).context(bad_block())?;
+            if (offset..limit_end).contains(&sequence) {
+                ensure!(sequence == offset + output.len(), bad_block());
+                output.push(Record::decode_current(record).context(bad_block())?);
+            }
+            block = rest;
+        }
+        ensure!(block.is_empty(), bad_block());
     }
     Ok(output)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frozen_blocks_restore_across_boundaries_and_reject_corruption() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let original = (0..70)
+            .map(|line| -> Result<_> {
+                Ok(Record::display(&serde_json::json!({
+                    "line": line,
+                    "text": "exact 中文😀\r\n".repeat(if line == 40 { 90_000 } else { 3 }),
+                }))?)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let mut spool = store.page_spool()?;
+        spool.append(&original[..64])?;
+        spool.append(&original[64..])?;
+        store.freeze_page(
+            "p1",
+            "project",
+            &serde_json::json!({"created": now()}),
+            spool,
+        )?;
+        for (offset, len) in [(0, 70), (31, 3), (38, 5), (63, 7), (70, 1)] {
+            let actual = store.page_records("p1", "project", offset, len)?;
+            assert_eq!(
+                serde_json::to_vec(&actual)?,
+                serde_json::to_vec(&original[offset..(offset + len).min(original.len())])?
+            );
+        }
+        let file = Connection::open(store.page_path("p1")?)?;
+        let block: (bool, i64) =
+            file.query_row("SELECT zstd,rows FROM blocks WHERE first=40", [], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })?;
+        assert_eq!(block, (true, 1));
+        file.execute("UPDATE blocks SET digest='' WHERE first=32", [])?;
+        assert!(
+            store
+                .page_records("p1", "project", 32, 3)
+                .unwrap_err()
+                .to_string()
+                .contains("INCOMPLETE_FROZEN_PAGE")
+        );
+        assert_eq!(store.page_records("p1", "project", 0, 2)?.len(), 2);
+        file.execute("UPDATE blocks SET first=39 WHERE first=40", [])?;
+        assert!(store.page_records("p1", "project", 39, 1).is_err());
+        Ok(())
+    }
 }
