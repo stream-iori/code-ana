@@ -89,7 +89,7 @@ class Worktree:
                     ) for value in row)
                     self.assertEqual(marker in names, label == 'after')
                     self.assertNotIn('history_dirty', names)
-                rows, _ = self.cli('source', str(relative), '--revision', revision)
+                rows, _ = self.cli('source', str(relative), '--source-mode', 'archive', '--revision', revision)
                 self.assertEqual(marker in ''.join(row['text'] for row in rows), label == 'after')
                 if label == 'after' and getattr(self, 'verify_pair', False):
                     def at(text, occurrence):

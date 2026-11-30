@@ -2,6 +2,7 @@
 mod binding;
 mod historical;
 mod live;
+mod reference;
 mod source;
 mod syntax;
 pub(super) mod text;
@@ -9,31 +10,10 @@ pub(super) mod text;
 use super::*;
 use crate::worker_service::WorkerService;
 use codeana_config::git::{Repo, is_oid};
-use codeana_model::compare::{Anchor, Command, Verification};
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-enum Endpoint {
-    Before,
-    After,
-}
-impl Endpoint {
-    const ALL: [Self; 2] = [Self::Before, Self::After];
-}
-
-#[derive(Clone, Serialize)]
-struct Commits {
-    before: String,
-    after: String,
-}
-impl Commits {
-    fn at(&self, endpoint: Endpoint) -> &str {
-        match endpoint {
-            Endpoint::Before => &self.before,
-            Endpoint::After => &self.after,
-        }
-    }
-}
+use codeana_model::compare::{
+    Anchor, Command, Commits, ComparisonRow, FileRecord, Side as Endpoint, Summary, Verification,
+    Verified,
+};
 
 struct Page {
     commits: Commits,
@@ -42,6 +22,7 @@ struct Page {
     previous_revision: Option<String>,
     project: String,
     compact: bool,
+    cursor_kind: &'static str,
 }
 impl Page {
     fn open(
@@ -52,6 +33,7 @@ impl Page {
         check: &dyn Fn() -> bool,
     ) -> Result<Self> {
         let compact = req.delivery.format() == OutputFormat::CompactText;
+        let cursor_kind = codeana_model::compare::cursor_kind(req);
         if req.cursor.is_empty() {
             return Ok(Self {
                 commits: Commits {
@@ -63,6 +45,7 @@ impl Page {
                 previous_revision: (!req.revision.is_empty()).then(|| req.revision.clone()),
                 project,
                 compact,
+                cursor_kind,
             });
         }
         let parts = req.cursor.split(':').collect::<Vec<_>>();
@@ -73,12 +56,7 @@ impl Page {
             ));
         };
         ensure!(
-            *kind
-                == if compact {
-                    codeana_model::compare::COMPACT_CURSOR
-                } else {
-                    "compare1"
-                }
+            *kind == cursor_kind
                 && *owner == project
                 && is_oid(before)
                 && is_oid(after)
@@ -108,17 +86,14 @@ impl Page {
             previous_revision: Some((*revision).into()),
             project,
             compact,
+            cursor_kind,
         })
     }
 
     fn next(&self, offset: usize, graph: &live::Graph) -> String {
         format!(
             "{}:{}:{}:{}:{offset}:{}:{}",
-            if self.compact {
-                codeana_model::compare::COMPACT_CURSOR
-            } else {
-                "compare1"
-            },
+            self.cursor_kind,
             self.project,
             self.commits.before,
             self.commits.after,
@@ -137,45 +112,6 @@ struct Comparison {
     changes: Vec<source::FileChange>,
     graph: live::Graph,
     budget: Option<ResourceBudget>,
-}
-
-#[derive(Serialize)]
-struct Summary<'a> {
-    kind: &'static str,
-    commits: &'a Commits,
-    file_count: usize,
-    git_root: &'a Path,
-    graph: &'a live::Graph,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    follow_up: Option<&'static str>,
-}
-
-#[derive(Serialize)]
-struct FileRecord<'a> {
-    kind: &'static str,
-    #[serde(flatten)]
-    file: &'a source::FileChange,
-    git_diff: Vec<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    patch: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    patch_state: Option<&'static str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    declarations: Option<codeana_syntax::Delta>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    current: Option<live::Observations>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    evidence_limit: Option<&'static str>,
-}
-
-#[derive(Serialize)]
-struct Verified {
-    kind: &'static str,
-    relation: codeana_model::compare::BindingKind,
-    correspondence: &'static str,
-    before: binding::Check,
-    after: binding::Check,
-    outcome: &'static str,
 }
 
 impl Comparison {
@@ -212,7 +148,13 @@ impl Comparison {
                 "comparison cursor outside file list"
             )
         );
-        let (graph, live) = live::pin(graph_read, &project, &page, cancel);
+        let (graph, live) = live::pin(
+            graph_read,
+            &project,
+            &page,
+            !cmd.options.verify_ref.is_empty(),
+            cancel,
+        )?;
         Ok((
             Self {
                 repo,
@@ -233,19 +175,15 @@ impl Comparison {
         } else {
             Some("use_git_diff_for_patch_or_verify_a_call_or_reference")
         };
-        let summary = Summary {
-            kind: "comparison",
-            commits: &self.page.commits,
+        let summary = compare_record(ComparisonRow::Comparison(Summary {
+            commits: self.page.commits.clone(),
             file_count: self.changes.len(),
-            git_root: self.repo.root(),
-            graph: &self.graph,
-            follow_up,
-        };
-        let summary = if self.page.compact {
-            text::summary(&summary, &self.repo.git_path(""), verification)?
-        } else {
-            Record::display(&summary)?
-        };
+            git_root: self.repo.root().to_path_buf(),
+            git_prefix: self.repo.git_path(""),
+            graph: self.graph.clone(),
+            verification,
+            follow_up: follow_up.map(str::to_owned),
+        }));
         let mut output = Output {
             revision: self.graph.revision.clone().unwrap_or_default(),
             producer: "git-compare-v1".into(),
@@ -273,6 +211,7 @@ impl Comparison {
         &self,
         req: &Request,
         live: Option<live::Live>,
+        store: Option<&Store>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         let max = max_records(req).saturating_sub(1);
@@ -292,6 +231,7 @@ impl Comparison {
         });
         let mut result = self.result(false)?;
         let mut end = self.page.offset;
+        let created = now();
         for (index, file) in files.iter().take(max).enumerate() {
             ensure!(
                 !cancel.is_cancelled(),
@@ -299,22 +239,24 @@ impl Comparison {
             );
             let check = || cancel.is_cancelled();
             let mut record = FileRecord {
-                kind: "file",
-                file,
+                file: file.clone(),
                 git_diff: source::patch_arguments(&self.repo, &self.page.commits, file),
                 patch: None,
                 patch_state: None,
                 declarations: Some(syntax::delta(&self.repo, file, &check)),
                 current: None,
                 evidence_limit: None,
+                omitted: Vec::new(),
+                verify_ref: None,
+                reference_unavailable: false,
             };
             if self.page.patch {
                 match source::patch(&self.repo, &record.git_diff, &check) {
                     Ok(patch) => {
                         record.patch = Some(patch);
-                        record.patch_state = Some("included");
+                        record.patch_state = Some("included".into());
                     }
-                    Err(_) => record.patch_state = Some("use_git_diff"),
+                    Err(_) => record.patch_state = Some("use_git_diff".into()),
                 }
             }
             if let Some(observations) = &mut observations {
@@ -322,23 +264,34 @@ impl Comparison {
                     Some((Ok(observed), exhausted)) => {
                         record.current = observed.take();
                         if *exhausted {
-                            record.evidence_limit = Some("computation_limit");
+                            record.evidence_limit = Some("computation_limit".into());
                         }
                     }
-                    Some((Err(_), true)) => record.evidence_limit = Some("computation_limit"),
-                    None if self.graph_budget_exhausted() => {
-                        record.evidence_limit = Some("computation_limit");
+                    Some((Err(_), true)) => {
+                        record.evidence_limit = Some("computation_limit".into())
                     }
-                    _ => record.evidence_limit = Some("graph_observation_unavailable"),
+                    None if self.graph_budget_exhausted() => {
+                        record.evidence_limit = Some("computation_limit".into());
+                    }
+                    _ => record.evidence_limit = Some("graph_observation_unavailable".into()),
                 }
+            }
+            if record
+                .current
+                .as_ref()
+                .is_some_and(|current| current.verify_candidate.is_some())
+                && let Some(store) = store
+            {
+                record.verify_ref = Some(reference::issue(store, created));
             }
             let admit =
                 |result: &mut TaskResult, record: &FileRecord, omitted: &[&str]| -> Result<bool> {
-                    result.output.records.push(if self.page.compact {
-                        text::file(record, omitted)?
-                    } else {
-                        Record::display(record)?
-                    });
+                    let mut record = record.clone();
+                    record.omitted = omitted.iter().map(|reason| (*reason).into()).collect();
+                    result
+                        .output
+                        .records
+                        .push(compare_record(ComparisonRow::File(record)));
                     self.set_page(result, end + 1);
                     output::prepare(req, result);
                     if presentation::encode(req, result)?.len() > byte_limit(req) {
@@ -355,7 +308,7 @@ impl Comparison {
                 let mut omitted = Vec::new();
                 if record.patch.take().is_some() {
                     omitted.push("patch");
-                    record.patch_state = Some("use_git_diff");
+                    record.patch_state = Some("use_git_diff".into());
                     if self.page.compact && admit(&mut result, &record, &omitted)? {
                         end += 1;
                         continue;
@@ -370,10 +323,11 @@ impl Comparison {
                 }
                 if record.current.take().is_some() {
                     omitted.push("graph");
+                    record.verify_ref = None;
                 }
-                record.patch_state = self.page.patch.then_some("use_git_diff");
+                record.patch_state = self.page.patch.then_some("use_git_diff".into());
                 if !self.page.compact {
-                    record.evidence_limit = Some("response_byte_limit");
+                    record.evidence_limit = Some("response_byte_limit".into());
                 }
                 ensure!(
                     admit(&mut result, &record, &omitted)?,
@@ -390,6 +344,9 @@ impl Comparison {
             !cancel.is_cancelled(),
             DomainError::new(ErrorCode::Cancelled, "")
         );
+        if let Some(store) = store {
+            reference::retain(store, self, &mut result, created)?;
+        }
         Ok(result)
     }
 
@@ -536,7 +493,7 @@ pub fn source_only(root: &Path, req: &Request, cancel: &CancellationToken) -> Re
             binding::Check::missing("daemon_unavailable", after.as_ref()),
         );
     }
-    comparison.render_files(req, None, cancel)
+    comparison.render_files(req, None, None, cancel)
 }
 
 pub(super) fn validate(req: &Request) -> Result<Command> {
@@ -570,34 +527,51 @@ impl Execution<'_> {
         let Self {
             root,
             project,
-            req,
-            command,
+            mut req,
+            mut command,
             store,
             workers,
             limits,
             cancel,
             deadline,
         } = self;
+        let reference = if command.options.verify_ref.is_empty() {
+            None
+        } else {
+            let saved = reference::load(&store, &project, &command.options.verify_ref)?;
+            command.before.clone_from(&saved.commits.before);
+            command.after.clone_from(&saved.commits.after);
+            req.revision.clone_from(&saved.revision);
+            command.options.verify = Some(saved.verification.clone());
+            Some(saved)
+        };
         let token = cancel.clone();
         let open_request = req.clone();
         let verify = command.options.verify.clone();
         let home = store.home.clone();
         let budget = ResourceBudget::new(limits);
+        let lookup = store.clone();
         let (comparison, live) = tokio::task::spawn_blocking(move || {
             Comparison::open(
                 &root,
                 &command,
                 &open_request,
                 project,
-                Some((&store, &budget)),
+                Some((&lookup, &budget)),
                 &token,
             )
         })
         .await??;
+        if let Some(saved) = &reference {
+            ensure!(
+                comparison.graph.profile.as_deref() == Some(&saved.profile),
+                DomainError::new(ErrorCode::VerifyRefUnavailable, "graph profile changed")
+            );
+        }
         let Some(verify) = verify.as_ref() else {
             let token = cancel.clone();
             return tokio::task::spawn_blocking(move || {
-                comparison.render_files(&req, live, &token)
+                comparison.render_files(&req, live, Some(&store), &token)
             })
             .await?;
         };
@@ -702,24 +676,26 @@ fn with_verification(
     before: binding::Check,
     after: binding::Check,
 ) -> Result<TaskResult> {
-    let outcome = match (before.state, after.state) {
+    let outcome = match (before.state.as_str(), after.state.as_str()) {
         ("verified", "verified") if before.targets == after.targets => "same_target",
         ("verified", "verified") => "target_changed",
         _ => "unknown",
     };
     let mut result = comparison.result(true)?;
     let verified = Verified {
-        kind: "verification",
         relation: request.kind,
-        correspondence,
+        correspondence: correspondence.into(),
         before,
         after,
-        outcome,
+        outcome: outcome.into(),
     };
-    result.output.records.push(if comparison.page.compact {
-        text::verification(&verified)?
-    } else {
-        Record::display(&verified)?
-    });
+    result
+        .output
+        .records
+        .push(compare_record(ComparisonRow::Verification(verified)));
     Ok(result)
+}
+
+fn compare_record(row: ComparisonRow) -> Record {
+    Record::Compare(Box::new(row))
 }

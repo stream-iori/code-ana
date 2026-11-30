@@ -53,7 +53,7 @@ class Java17(JavaProductHarness):
         self.assertEqual([link['declaration'] for link in comments[0]['links']], [method[0]['id']])
         projected = self.cli('search-code', 'Java17 方法内', '--in', 'comments')[0]
         self.assertEqual([row['id'] for row in projected], [method[0]['id']])
-        snippets = self.cli('source', method[0]['id'], '--revision', revision)[0]
+        snippets = self.cli('source', method[0]['id'], '--source-mode', 'archive', '--revision', revision)[0]
         text = ''.join(row['text'] for row in snippets)
         self.assertIn('public String run', text)
         self.assertIn('formatted', text)

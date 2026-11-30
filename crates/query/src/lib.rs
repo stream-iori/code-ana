@@ -711,7 +711,7 @@ fn run_query_inner(
     source: &mut source::SourceSession<'_>,
 ) -> Result<Output> {
     let input = source.input;
-    let read_source = &|unit: &SourceUnit| input.bytes(unit);
+    let read_source = &|unit: &SourceUnit| input.bytes(req.source_mode.unwrap_or_default(), unit);
     if req.operation == codeana_model::Operation::SearchText {
         let mut records = Vec::new();
         let mut output = stream_text(r, req, read_source, &mut |batch| {

@@ -213,19 +213,152 @@ impl From<&m::Evidence> for v1::Evidence {
             limits: value.limits.clone(),
             resource_usage: value.resource_usage.as_ref().map(Into::into),
             reasons: value.reasons.clone(),
+            basis: value.basis.as_ref().map(|basis| v1::ReadBasis {
+                source_mode: basis.source_mode.to_string(),
+                capture: basis.capture.clone(),
+                scope: basis.scope.clone(),
+                world: basis.world.clone(),
+                module: basis.module.clone(),
+            }),
+            stages: value
+                .stages
+                .iter()
+                .map(|issue| v1::StageEvidence {
+                    stage: issue.stage,
+                    operation: issue.operation.to_string(),
+                    skipped: issue.skipped,
+                    enumeration: issue.enumeration,
+                    semantic: issue.semantic,
+                    limits: issue.limits.clone(),
+                    reasons: issue.reasons.clone(),
+                    next: match issue.next {
+                        Some(m::QueryAction::RetryPlan) => v1::QueryAction::RetryPlan as i32,
+                        Some(m::QueryAction::RefineBranch) => v1::QueryAction::RefineBranch as i32,
+                        None => v1::QueryAction::Unspecified as i32,
+                    },
+                })
+                .collect(),
         }
     }
 }
 
-impl From<&v1::Evidence> for m::Evidence {
-    fn from(value: &v1::Evidence) -> Self {
-        Self {
+impl TryFrom<&v1::Evidence> for m::Evidence {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::Evidence) -> Result<Self, Self::Error> {
+        Ok(Self {
             enumeration: value.enumeration,
             semantic: value.semantic,
             limits: value.limits.clone(),
             resource_usage: value.resource_usage.as_ref().map(Into::into),
             reasons: value.reasons.clone(),
+            basis: value
+                .basis
+                .as_ref()
+                .map(|basis| {
+                    Ok::<_, m::DomainError>(m::ReadBasis {
+                        source_mode: basis.source_mode.parse()?,
+                        capture: basis.capture.clone(),
+                        scope: basis.scope.clone(),
+                        world: basis.world.clone(),
+                        module: basis.module.clone(),
+                    })
+                })
+                .transpose()?,
+            stages: value
+                .stages
+                .iter()
+                .map(|issue| {
+                    Ok(m::StageEvidence {
+                        stage: issue.stage,
+                        operation: issue.operation.parse()?,
+                        skipped: issue.skipped,
+                        enumeration: issue.enumeration,
+                        semantic: issue.semantic,
+                        limits: issue.limits.clone(),
+                        reasons: issue.reasons.clone(),
+                        next: match v1::QueryAction::try_from(issue.next).map_err(|_| {
+                            m::DomainError::new(
+                                m::ErrorCode::InvalidArgument,
+                                "invalid query continuation action",
+                            )
+                        })? {
+                            v1::QueryAction::RetryPlan => Some(m::QueryAction::RetryPlan),
+                            v1::QueryAction::RefineBranch => Some(m::QueryAction::RefineBranch),
+                            v1::QueryAction::Unspecified => None,
+                        },
+                    })
+                })
+                .collect::<Result<_, m::DomainError>>()?,
+        })
+    }
+}
+
+impl From<&m::BatchInput> for v1::QueryBatchRequest {
+    fn from(value: &m::BatchInput) -> Self {
+        Self {
+            project: value.project.clone(),
+            revision: value.revision.clone(),
+            scope: value.scope.clone(),
+            world: value.world.clone(),
+            module: value.module.clone(),
+            deadline_seconds: value.deadline_seconds,
+            max_records: value.max_records,
+            max_output_bytes: value.max_output_bytes,
+            request_id: value.request_id.clone(),
+            compact_text: value.compact_text,
+            branches: value
+                .branches
+                .iter()
+                .map(|branch| v1::QueryBatchBranch {
+                    name: branch.name.clone(),
+                    operation: branch.operation.to_string(),
+                    selector: branch.selector.clone(),
+                    direction: branch.direction.to_string(),
+                    unique: branch.unique,
+                    source_mode: branch.source_mode.map(|mode| mode.to_string()),
+                })
+                .collect(),
+            join: value.join.as_ref().map(|join| v1::QueryBatchJoin {
+                calls: join.calls.clone(),
+                call_sites: join.call_sites.clone(),
+            }),
         }
+    }
+}
+
+impl TryFrom<&v1::QueryBatchRequest> for m::BatchInput {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::QueryBatchRequest) -> Result<Self, Self::Error> {
+        Ok(Self {
+            project: value.project.clone(),
+            revision: value.revision.clone(),
+            scope: value.scope.clone(),
+            world: value.world.clone(),
+            module: value.module.clone(),
+            deadline_seconds: value.deadline_seconds,
+            max_records: value.max_records,
+            max_output_bytes: value.max_output_bytes,
+            request_id: value.request_id.clone(),
+            compact_text: value.compact_text,
+            branches: value
+                .branches
+                .iter()
+                .map(|branch| {
+                    Ok(m::BatchBranch {
+                        name: branch.name.clone(),
+                        operation: branch.operation.parse()?,
+                        selector: branch.selector.clone(),
+                        direction: branch.direction.parse()?,
+                        unique: branch.unique,
+                        source_mode: branch.source_mode.as_deref().map(str::parse).transpose()?,
+                    })
+                })
+                .collect::<Result<_, m::DomainError>>()?,
+            join: value.join.as_ref().map(|join| m::BatchJoin {
+                calls: join.calls.clone(),
+                call_sites: join.call_sites.clone(),
+            }),
+        })
     }
 }
 
@@ -234,6 +367,8 @@ impl From<&m::Stage> for v1::Stage {
         Self {
             operation: value.operation.to_string(),
             selector: value.selector.clone(),
+            target: value.target.clone(),
+            source_mode: value.source_mode.map(|mode| mode.to_string()),
             direction: value.direction.to_string(),
             relation: value.relation.clone(),
             unique: value.unique,
@@ -254,6 +389,8 @@ impl TryFrom<&v1::Stage> for m::Stage {
         Ok(Self {
             operation: value.operation.parse()?,
             selector: value.selector.clone(),
+            target: value.target.clone(),
+            source_mode: value.source_mode.as_deref().map(str::parse).transpose()?,
             direction: value.direction.parse()?,
             relation: value.relation.clone(),
             unique: value.unique,
@@ -296,6 +433,7 @@ impl From<&m::compare::Options> for v1::ComparisonOptions {
     fn from(options: &m::compare::Options) -> Self {
         Self {
             patch: options.patch,
+            verify_ref: options.verify_ref.clone(),
             verification: options.verify.as_ref().map(|verify| v1::Verification {
                 kind: verify.kind.as_str().into(),
                 before: verify.before.as_ref().map(Into::into),
@@ -331,6 +469,7 @@ impl TryFrom<&v1::ComparisonOptions> for m::compare::Options {
             .transpose()?;
         Ok(Self {
             patch: options.patch,
+            verify_ref: options.verify_ref.clone(),
             verify,
         })
     }
@@ -339,6 +478,7 @@ impl TryFrom<&v1::ComparisonOptions> for m::compare::Options {
 impl From<&m::Request> for v1::TaskRequest {
     fn from(value: &m::Request) -> Self {
         Self {
+            source_mode: value.source_mode.map(|mode| mode.to_string()),
             output_format: value.delivery.format.map(|v| v.to_string()),
             detail: value.delivery.detail,
             explicit_options: value.delivery.supplied.clone(),
@@ -400,6 +540,7 @@ impl TryFrom<&v1::TaskRequest> for m::Request {
     type Error = m::DomainError;
     fn try_from(value: &v1::TaskRequest) -> Result<Self, Self::Error> {
         Ok(Self {
+            source_mode: value.source_mode.as_deref().map(str::parse).transpose()?,
             delivery: m::DeliveryOptions {
                 format: value.output_format.as_deref().map(str::parse).transpose()?,
                 detail: value.detail,
@@ -602,6 +743,49 @@ mod tests {
         assert_eq!(restored.code, m::ErrorCode::RevisionChanged);
         assert_eq!(restored.revision_change, rejection.revision_change);
     }
+    #[test]
+    fn query_basis_and_continuations_round_trip_without_guessing() {
+        let evidence = m::Evidence {
+            basis: Some(m::ReadBasis {
+                source_mode: m::SourceMode::Worktree,
+                capture: "capture".into(),
+                scope: "MAIN".into(),
+                world: "world".into(),
+                module: "module".into(),
+            }),
+            stages: [
+                None,
+                Some(m::QueryAction::RetryPlan),
+                Some(m::QueryAction::RefineBranch),
+            ]
+            .into_iter()
+            .map(|next| m::StageEvidence {
+                stage: 1,
+                operation: m::Operation::Trace,
+                skipped: false,
+                enumeration: false,
+                semantic: true,
+                limits: vec!["depth".into()],
+                reasons: Vec::new(),
+                next,
+            })
+            .collect(),
+            ..m::Evidence::complete()
+        };
+        let mut encoded = v1::Evidence::from(&evidence);
+        assert_eq!(m::Evidence::try_from(&encoded).unwrap(), evidence);
+        encoded.stages[0].next = 100;
+        assert_eq!(
+            m::Evidence::try_from(&encoded).unwrap_err().code,
+            m::ErrorCode::InvalidArgument
+        );
+        encoded.basis.as_mut().unwrap().source_mode = "unchecked".into();
+        assert_eq!(
+            m::Evidence::try_from(&encoded).unwrap_err().code,
+            m::ErrorCode::InvalidArgument
+        );
+    }
+
     #[test]
     fn context_wrapping_preserves_cancellation_identity() {
         use anyhow::Context;

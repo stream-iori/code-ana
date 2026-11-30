@@ -60,13 +60,13 @@ class CommentSearch(JavaProductHarness):
         self.assertEqual(searched['revision'], revision)
         self.assertEqual(len(declarations), 1)
         self.assertNotIn('source', declarations[0]['comment_hits'][0])
-        chunks, _ = self.cli('source', declarations[0]['id'], '--revision', revision, '--max-records', '1000', '--max-output-bytes', '1048576')
+        chunks, _ = self.cli('source', declarations[0]['id'], '--source-mode', 'archive', '--revision', revision, '--max-records', '1000', '--max-output-bytes', '1048576')
         self.assertGreater(len(chunks), 1)
         self.assertEqual(''.join(row['text'] for row in chunks), method)
         source.write_text('package p; class Complete {}')
         _, stale = self.cli('source', declarations[0]['id'], code=1)
         self.assertIn('SOURCE_HASH_MISMATCH', str(stale))
-        historical, _ = self.cli('source', declarations[0]['id'], '--revision', revision, '--max-records', '1000', '--max-output-bytes', '1048576')
+        historical, _ = self.cli('source', declarations[0]['id'], '--source-mode', 'archive', '--revision', revision, '--max-records', '1000', '--max-output-bytes', '1048576')
         self.assertEqual(''.join(row['text'] for row in historical), method)
 
     def test_retired_options_config_and_frozen_pages(self):

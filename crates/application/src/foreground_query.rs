@@ -60,7 +60,9 @@ pub(super) async fn direct_query(
         let _permit = runtime.scheduler.query(class, &cancel).await?;
         trace.phase("queue", queued);
         if let TaskCommand::Compare(comparison) = &command {
-            let _analysis = if comparison.options.verify.is_some() {
+            let _analysis = if comparison.options.verify.is_some()
+                || !comparison.options.verify_ref.is_empty()
+            {
                 Some(runtime.scheduler.analysis(project.clone(), &cancel).await?)
             } else {
                 None
@@ -69,7 +71,7 @@ pub(super) async fn direct_query(
                 root,
                 project,
                 req: request.clone(),
-                command: comparison.clone(),
+                command: comparison.as_ref().clone(),
                 store: runtime.query_store(),
                 workers: &execution.workers,
                 limits: execution.comparison_limits,
@@ -85,7 +87,7 @@ pub(super) async fn direct_query(
         let worker_request = request.clone();
         let check = cancel.clone();
         let worker_trace = trace.clone();
-        let home = runtime.query_store().home;
+        let store = runtime.query_store();
         let live_text = query_service::uses_live_text(&command, &request);
         let capture_permit = if live_text {
             Some(runtime.scheduler.capture(&cancel).await?)
@@ -97,13 +99,18 @@ pub(super) async fn direct_query(
             worker_trace.phase("blocking_wait", blocking);
             timings::source_scope(worker_trace, || {
                 if let Some(_capture_permit) = capture_permit {
-                    let budget = ResourceBudget::new(codeana_config::query_limits(&root, &home)?);
+                    let budget =
+                        ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
+                    let binding =
+                        query_service::live_text_binding(&store, &worker_request, &budget)?;
+                    let selection =
+                        query_service::text_selection(&worker_request).expect("text request");
                     let token = check.clone();
                     let capture = diagnostics::measure("capture_work", || {
-                        codeana_storage::test_fault(&home, "before_capture")?;
+                        codeana_storage::test_fault(&store.home, "before_capture")?;
                         codeana_config::capture_controlled(
                             &root,
-                            &worker_request,
+                            selection.as_ref(),
                             Some(&budget),
                             Arc::new(move || token.is_cancelled()),
                         )
@@ -115,6 +122,7 @@ pub(super) async fn direct_query(
                             capture,
                             &budget,
                             &check,
+                            binding.as_ref(),
                         ),
                         Err(_error) if budget.exhausted() => {
                             paging.resource_page(&worker_request, &project, None, &budget)
@@ -171,7 +179,6 @@ pub(super) async fn direct_query(
     Ok(crate::DirectQuery {
         result,
         bytes,
-        _activity,
-        _admission,
+        _lease: Some((_activity, _admission)),
     })
 }

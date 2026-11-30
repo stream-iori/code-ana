@@ -1,43 +1,7 @@
 use super::*;
 use codeana_config::git::{Repo, is_oid};
 
-#[derive(Clone, Serialize)]
-pub(super) struct FileChange {
-    pub status: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub similarity: Option<u8>,
-    pub before_path: Option<String>,
-    pub after_path: Option<String>,
-    pub before_mode: String,
-    pub after_mode: String,
-    #[serde(skip)]
-    pub before_oid: String,
-    #[serde(skip)]
-    pub after_oid: String,
-}
-
-impl FileChange {
-    pub fn path(&self, endpoint: Endpoint) -> Option<&str> {
-        match endpoint {
-            Endpoint::Before => self.before_path.as_deref(),
-            Endpoint::After => self.after_path.as_deref(),
-        }
-    }
-
-    pub fn blobs(&self) -> [Option<(&str, &str)>; 2] {
-        let wanted = |mode: &str| matches!(mode, "100644" | "100755");
-        [
-            self.before_path
-                .as_deref()
-                .filter(|_| wanted(&self.before_mode))
-                .map(|p| (p, self.before_oid.as_str())),
-            self.after_path
-                .as_deref()
-                .filter(|_| wanted(&self.after_mode))
-                .map(|p| (p, self.after_oid.as_str())),
-        ]
-    }
-}
+pub(super) use codeana_model::compare::FileChange;
 
 pub(super) fn changes(
     repo: &Repo,

@@ -160,12 +160,14 @@ impl PagingService {
     pub(crate) fn text_page(
         &self,
         req: &Request,
+        selection: &Request,
         reader: &dyn SourceContext,
         source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
         cancel: &CancellationToken,
-        stale: bool,
+        binding: (ReadBasis, Option<String>, bool),
     ) -> Result<TaskResult> {
-        codeana_query::preflight(req)?;
+        codeana_query::preflight(selection)?;
+        let (basis, revision, stale) = binding;
         let owned_budget;
         let budget = match reader.resource_budget() {
             Some(b) => b,
@@ -181,11 +183,11 @@ impl PagingService {
             inner: reader,
             budget,
         };
-        let candidates = if !req.text_regex && !req.text_ignore_case {
+        let candidates = if !selection.text_regex && !selection.text_ignore_case {
             match self.store.text_candidates_budgeted(
                 reader.manifest(),
                 &reader.revision().archive,
-                &req.selector,
+                &selection.selector,
                 &|s| {
                     budget.charge(1, s.size)?;
                     source(s)
@@ -217,11 +219,12 @@ impl PagingService {
                     {
                         let mut output = Output {
                             evidence: Evidence::complete(),
-                            revision: reader.revision().id.to_string(),
+                            revision: revision.clone().unwrap_or_default(),
                             producer: reader.revision().producer.clone(),
                             ..Default::default()
                         };
                         budget.apply(&mut output.evidence);
+                        output.evidence.basis = Some(basis);
                         output.delivery.context.stale = stale;
                         return self.page(req, &reader.revision().project, output);
                     }
@@ -237,7 +240,7 @@ impl PagingService {
         let limit = page_record_limit(req)?;
         let mut output = codeana_query::stream_text_candidates(
             reader,
-            req,
+            selection,
             source,
             candidates.as_ref(),
             &mut |batch| {
@@ -252,6 +255,8 @@ impl PagingService {
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
+        output.revision = revision.unwrap_or_default();
+        output.evidence.basis = Some(basis);
         output.delivery.context.stale = stale;
         self.stream_page(req, &reader.revision().project, output, records)
     }

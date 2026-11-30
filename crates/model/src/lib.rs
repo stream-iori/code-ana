@@ -64,8 +64,10 @@ pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 14;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 15;
 pub mod compare;
+mod query_protocol;
+pub use query_protocol::*;
 
 pub fn java_compiler_bridge(release: u32) -> Option<&'static str> {
     JAVA_COMPILER_BRIDGES
@@ -663,6 +665,10 @@ impl AnalysisResult {
 #[serde(deny_unknown_fields)]
 pub struct Evidence {
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub basis: Option<ReadBasis>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<StageEvidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resource_usage: Option<ResourceUsage>,
     pub enumeration: bool,
     pub semantic: bool,
@@ -695,6 +701,8 @@ impl Evidence {
 #[serde(default, deny_unknown_fields)]
 pub struct Stage {
     pub operation: Operation,
+    pub source_mode: Option<SourceMode>,
+    pub target: String,
     pub selector: String,
     pub direction: Direction,
     pub relation: String,
@@ -710,6 +718,7 @@ pub struct Stage {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
+    pub source_mode: Option<SourceMode>,
     #[serde(default, skip_serializing_if = "DeliveryOptions::is_default")]
     pub delivery: DeliveryOptions,
     pub request_id: RequestId,

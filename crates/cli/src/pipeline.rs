@@ -16,6 +16,8 @@ const STAGE_FIELDS: &[&str] = &[
     "algorithm",
     "analysis_world",
     "depth",
+    "target",
+    "source_mode",
 ];
 
 fn stage_fields(operation: Operation) -> Option<Vec<&'static str>> {
@@ -137,6 +139,8 @@ fn parse_stage(line: &str) -> Result<Stage> {
     };
     Ok(Stage {
         operation,
+        source_mode: a.source_mode.as_deref().map(str::parse).transpose()?,
+        target: a.target,
         selector: a.selector,
         direction: a
             .direction

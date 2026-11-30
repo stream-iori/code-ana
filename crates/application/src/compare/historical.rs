@@ -392,7 +392,7 @@ fn scan_rows(
     Ok(Check::verified(
         anchor,
         Basis {
-            source: "historical_worker",
+            source: "historical_worker".into(),
             profile,
             world: source.world.clone(),
             module: source.module.clone(),

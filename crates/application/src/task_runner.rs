@@ -469,9 +469,10 @@ impl TaskRunner {
                         }
                         return Ok(capture);
                     }
+                    let selection = query_service::text_selection(&req).expect("text request");
                     codeana_config::capture_controlled(
                         &root,
-                        &req,
+                        selection.as_ref(),
                         job.query_budget.as_ref(),
                         crate::inputs::cancellation(&token, deadline),
                     )
@@ -712,6 +713,7 @@ impl TaskRunner {
                         let request = req.clone();
                         let paging = execution.paging.clone();
                         let cancellation = job.control.token.clone();
+                        let store = runtime.query_store();
                         let budget = job
                             .query_budget
                             .clone()
@@ -724,12 +726,15 @@ impl TaskRunner {
                                     ""
                                 )
                             );
+                            let binding =
+                                query_service::live_text_binding(&store, &request, &budget)?;
                             query_service::execute_live_text(
                                 &paging,
                                 &request,
                                 c,
                                 &budget,
                                 &cancellation,
+                                binding.as_ref(),
                             )
                         })
                         .await??

@@ -204,8 +204,7 @@ impl Drop for TaskWatch {
 pub struct DirectQuery {
     pub result: TaskResult,
     pub bytes: Vec<u8>,
-    _activity: task_runner::Activity,
-    _admission: scheduler::Admission,
+    _lease: Option<(task_runner::Activity, scheduler::Admission)>,
 }
 pub struct Engine {
     index_refresh: Vec<codeana_config::IndexRefresh>,
@@ -328,14 +327,16 @@ impl Engine {
         .await??
         .context("manual task must be accepted or return an error")
     }
-    pub async fn query_batch(&self, req: p::QueryBatchRequest) -> Result<p::QueryBatchReply> {
-        query_batch::run(self, req).await
-    }
     pub fn query_token(&self) -> CancellationToken {
         self.runtime.batch_token()
     }
-    pub async fn query(&self, req: Request, cancel: CancellationToken) -> Result<DirectQuery> {
-        foreground_query::direct_query(&self.runtime, &self.execution, req, cancel).await
+    pub async fn query(&self, plan: QueryPlan, cancel: CancellationToken) -> Result<DirectQuery> {
+        match plan {
+            QueryPlan::Single(req) => {
+                foreground_query::direct_query(&self.runtime, &self.execution, *req, cancel).await
+            }
+            QueryPlan::Batch(batch) => query_batch::run(self, *batch, cancel).await,
+        }
     }
     pub fn cancel(&self, id: &str) -> Result<()> {
         self.runtime.cancel(id)

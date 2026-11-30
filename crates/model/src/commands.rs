@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct QueryRequest {
+    pub source_mode: Option<SourceMode>,
     pub operation: Operation,
     pub selector: String,
     pub scope: String,
@@ -41,6 +42,7 @@ pub struct QueryRequest {
 impl From<&Request> for QueryRequest {
     fn from(value: &Request) -> Self {
         Self {
+            source_mode: value.source_mode,
             operation: value.operation,
             selector: value.selector.clone(),
             scope: value.scope.clone(),
@@ -101,7 +103,7 @@ impl From<&Request> for IndexCommand {
 #[derive(Debug, Clone)]
 pub enum TaskCommand {
     Index(IndexCommand),
-    Compare(compare::Command),
+    Compare(Box<compare::Command>),
     Query(Box<QueryRequest>),
     Doctor,
     Report,
@@ -114,7 +116,7 @@ impl TryFrom<&Request> for TaskCommand {
         use Operation::*;
         Ok(match r.operation {
             Index => Self::Index(r.into()),
-            Compare => Self::Compare(r.try_into()?),
+            Compare => Self::Compare(Box::new(r.try_into()?)),
             Doctor => Self::Doctor,
             Report => Self::Report,
             Gc => Self::Gc { execute: r.execute },

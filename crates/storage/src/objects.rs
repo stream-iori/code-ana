@@ -40,6 +40,56 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    pub fn put_verifications(
+        &self,
+        project: &str,
+        values: &[(String, codeana_model::compare::SavedVerification)],
+    ) -> Result<()> {
+        let _guard = self.coord.lock().unwrap();
+        let mut catalog = self.catalog()?;
+        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        for (id, value) in values {
+            let body = json(value)?;
+            let (budget, expires) =
+                artifact_expiration("verification", &body)?.expect("verification retention");
+            let bytes = body.len() as i64;
+            budget.charge(&tx, 0, bytes)?;
+            tx.execute(
+                "INSERT INTO objects(kind,id,project,body,expires,retained_bytes)
+                 VALUES('verification',?,?,?,?,?)",
+                params![id, project, body, expires, bytes],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn verification(
+        &self,
+        id: &str,
+        project: &str,
+    ) -> Result<codeana_model::compare::SavedVerification> {
+        let catalog = self.catalog()?;
+        let row: Option<(String, i64, String)> = catalog
+            .query_row(
+                "SELECT project,expires,body FROM objects WHERE kind='verification' AND id=?",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let (owner, expires, body) =
+            row.context(DomainError::new(ErrorCode::VerifyRefUnavailable, ""))?;
+        ensure!(
+            owner == project,
+            DomainError::new(ErrorCode::VerifyRefWrongProject, "")
+        );
+        ensure!(
+            expires > now() as i64,
+            DomainError::new(ErrorCode::VerifyRefExpired, "")
+        );
+        Ok(serde_json::from_str(&body)?)
+    }
+
     /// Locate a globally random frozen-page identity before restoring its project.
     /// Refuse ambiguous identities instead of selecting a project arbitrarily.
     pub fn page_project(&self, id: &str) -> Result<String> {

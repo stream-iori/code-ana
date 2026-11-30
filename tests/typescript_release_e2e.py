@@ -183,7 +183,7 @@ def main():
                     initial=canonical_graph(check,first)
                     target=next(d for d in run('search','search-code','sale')[0] if d['name']=='sale' and d['source']=='a.ts')
                     js_target=next(d for d in run('search-js','search-code','sell')[0] if d['name']=='sell' and d['source']=='b.js')
-                    assert run('source','source',target['id'],'--revision',first)[0]
+                    assert run('source','source',target['id'],'--source-mode', 'archive', '--revision',first)[0]
                     assert run('incoming-calls','calls',target['id'],'--direction','in')[0]
                     assert run('outgoing-calls','calls','sell','--direction','out')[0]
                     assert run('call-sites','call-sites','sell')[0]
@@ -206,7 +206,7 @@ def main():
                     assert canonical_graph(check,full)==changed_graph
                     run('strict-reject','index','--full','--strict',code=3)
                     assert run('head-after-strict','overview')[1]['revision']==full
-                    assert run('archived-js-source','source',js_target['id'],'--revision',full)[0]
+                    assert run('archived-js-source','source',js_target['id'],'--source-mode', 'archive', '--revision',full)[0]
                     b.unlink()
                     deleted=run('deleted-js','index','--prepare')[1]['revision']
                     with sqlite3.connect(active_graph(home, deleted)) as db:

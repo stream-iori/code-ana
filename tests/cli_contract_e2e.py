@@ -32,14 +32,14 @@ class CliContract(MockProductHarness):
             'calls': (b'Query:', b'Scope and version:', b'Delivery:', b'Execution:',
                       b'guard with the returned --revision', b'Stage options: --direction'),
             'source': (b'read the full declaration in the worktree',),
-            'search-text': (b'Search the current worktree', b'--revision REVISION'),
+            'search-text': (b'Search the current worktree', b'--revision to guard the graph version'),
             'search-code': (b'read the current worktree',),
             'pipeline': (b'[FILE]', b'resolve main --unique', b'source --from entity',
-                         b'Put --revision, scope, --target for trace, and page limits on the outer command',
+                         b'Set --target on the trace stage.',
                          b'codeana-cli pipeline --cursor CURSOR'),
             'query-batch': (b'use the returned revision in the plan', b'REVISION_CHANGED'),
             'index': (b'one active checkout', b'--activate', b'terminal revision and manifest'),
-            'compare': (b'--verify <REQUEST>', b'Continue with --cursor', b'--compact'),
+            'compare': (b'--verify <REQUEST>', b'Continue with --cursor', b'--verify-ref <REF>'),
             'call-sites': (b'--compact',),
             'report': (b'--format markdown --export NEWPATH',),
         }
@@ -82,7 +82,7 @@ class CliContract(MockProductHarness):
         for contents, diagnostics in [
             (b'resolve main --revision rev_1\n', (b'line 1 (resolve)', b'--revision', b'outer')),
             (b'resolve main\n\ncalls --max-records=1\n', (b'line 3 (calls)', b'--max-records', b'outer')),
-            (b'trace main --target greet\n', (b'line 1 (trace)', b'--target', b'outer')),
+            (b'trace main\n', (b'line 1 (trace)', b'--target', b'trace stage')),
             (b'resolve main --kind method\n', (b'line 1 (resolve)', b'--kind', b'outer')),
             (b'source --meta\n', (b'line 1 (source)', b'--meta', b'this stage')),
             (b'\nsource --not-a-field\n', (b'line 2 (source)', b'--not-a-field')),
@@ -93,8 +93,8 @@ class CliContract(MockProductHarness):
             (b'calls main\n\nsource\n', (b'line 3 (source)', b'--from')),
             (b'resolve main\nsource --from site\n', (b'line 2 (source)', b'--from')),
             (b'overview\nsource\n', (b'line 2 (source)', b'no navigable endpoints')),
-            (b'trace main\nsource --from site\n', (b'line 2 (source)', b'--from site')),
-            (b'resolve main\n\ntrace\n', (b'line 3 (trace)', b'--target', b'outer')),
+            (b'trace main --target greet\nsource --from site\n', (b'line 2 (source)', b'--from site')),
+            (b'resolve main\n\ntrace\n', (b'line 3 (trace)', b'--target', b'trace stage')),
             (b'source\n', (b'line 1 (source)', b'selector')),
             (b"source 'unclosed\n", (b'line 1 (source)', b'unterminated')),
             (b'pipeline other.txt\n', (b'line 1 (pipeline)', b'non-nested')),
@@ -105,8 +105,7 @@ class CliContract(MockProductHarness):
         ]:
             with self.subTest(diagnostics=diagnostics):
                 spec.write_bytes(contents)
-                options = ['--target', 'greet'] if contents.startswith(b'trace main\n') else []
-                result = subprocess.run(command + [str(spec), *options], capture_output=True, timeout=5)
+                result = subprocess.run(command + [str(spec)], capture_output=True, timeout=5)
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, b'')
                 for fragment in diagnostics:
@@ -156,6 +155,43 @@ class CliContract(MockProductHarness):
         self.assertEqual(len(structured['records']), 1)
         self.assertEqual(structured['delivery']['state'], 'complete')
         self.assertIn('hello', structured['records'][0]['text'])
+
+    def test_checked_source_modes_match_across_query_entries(self):
+        revision = self.cli('index')[1]['revision']
+        source = self.project / 'src/App.java'
+        original = source.read_bytes()
+        source.write_bytes(original + b'\r\n// new_worktree_marker\r\n')
+        guarded = ('--revision', revision)
+        direct = self.invoke('source', 'src/App.java', *guarded)
+        self.assertEqual(direct.returncode, 1, direct.stderr)
+        self.assertIn(b'SOURCE_HASH_MISMATCH', direct.stdout)
+        captured = self.invoke('source', 'src/App.java', '--source-mode', 'archive', *guarded)
+        self.assertEqual(captured.returncode, 0, captured.stderr)
+        self.assertIn(b'source: archive', captured.stdout)
+        self.assertNotIn(b'new_worktree_marker', captured.stdout)
+        live = self.invoke('search-text', 'new_worktree_marker', *guarded)
+        self.assertEqual(live.returncode, 0, live.stderr)
+        self.assertIn(b'source: worktree capture', live.stdout)
+        self.assertIn(b'// new_worktree_marker', live.stdout)
+        stale = self.invoke('search-text', 'new_worktree_marker', '--revision', 'rev_wrong')
+        self.assertIn(b'REVISION_CHANGED', stale.stdout)
+        self.assertNotIn(b'// new_worktree_marker', stale.stdout)
+
+        selection = self.root / 'source.plan'
+        selection.write_text('source src/App.java --source-mode archive\n')
+        pipeline = self.invoke('pipeline', selection, *guarded, '--format', 'json')
+        single = self.invoke('source', 'src/App.java', *guarded, '--source-mode', 'archive', '--format', 'json')
+        self.assertEqual(json.loads(pipeline.stdout)['records'], json.loads(single.stdout)['records'])
+        batch = self.root / 'batch.plan'
+        batch.write_text(json.dumps(dict(revision=revision, branches=[
+            dict(name=mode, operation='source', selector='src/App.java', source_mode=mode)
+            for mode in ('archive', 'worktree')])))
+        result = self.invoke('query-batch', batch, '--format', 'json')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        archive, worktree = json.loads(result.stdout)['branches']
+        self.assertEqual(archive['records'], json.loads(single.stdout)['records'])
+        self.assertEqual(archive['evidence']['basis']['source_mode'], 'archive')
+        self.assertEqual(worktree['result']['code'], 'SOURCE_HASH_MISMATCH')
 
     def test_compact_call_sites_keep_occurrence_ids_locations_and_frozen_pages(self):
         self.cli('index')
@@ -394,7 +430,7 @@ class CliContract(MockProductHarness):
         body = ('````\r\nend\n\\"\t中😀' * 25).encode()
         (self.project / 'raw.txt').write_bytes(body)
         revision = self.cli('index', '--full')[1]['revision']
-        first = self.invoke('source', 'raw.txt', '--revision', revision, '--format', 'json', '--max-output-bytes', '2048')
+        first = self.invoke('source', 'raw.txt', '--source-mode', 'archive', '--revision', revision, '--format', 'json', '--max-output-bytes', '2048')
         self.assertEqual(first.returncode, 0, first.stderr)
         text = ''
         current = first
@@ -412,11 +448,20 @@ class CliContract(MockProductHarness):
     def test_text_pipeline_can_trace_with_an_explicit_shared_target(self):
         revision = self.cli('index')[1]['revision']
         path = self.root / 'trace.txt'
-        path.write_text('resolve main\ntrace --from entity\n')
-        rows, _ = self.cli('pipeline', path, '--target', 'greet')
+        path.write_text('resolve main\ntrace --from entity --target greet\n')
+        rows, _ = self.cli('pipeline', path)
         self.assertEqual(rows[0]['nodes'], ['main', 'greet'])
-        path.write_text('trace main\nsource --from callee\n')
-        source, _ = self.cli('pipeline', path, '--revision', revision, '--target', 'greet')
+        path.write_text('trace greet --target main\nsource --from callee\n')
+        rows, terminal = self.cli('pipeline', path, '--revision', revision)
+        self.assertEqual(rows, [])
+        stages = terminal['evidence']['stages']
+        skipped = stages[-1]
+        self.assertEqual((skipped['stage'], skipped['operation']), (2, 'source'))
+        self.assertTrue(skipped['skipped'])
+        self.assertEqual(skipped['reasons'], ['no_input'])
+        self.assertNotIn('basis', terminal['evidence'])
+        path.write_text('trace main --target greet\nsource --from callee\n')
+        source, _ = self.cli('pipeline', path, '--revision', revision)
         self.assertIn('greet', source[0]['text'])
         path.write_text('resolve main --unique\nsource --from entity\n')
         source, _ = self.cli('pipeline', path, '--revision', revision)

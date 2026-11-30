@@ -45,10 +45,10 @@ class PythonLanguage(PythonHarness):
         self.assertEqual(call['target_origin'], dict(kind='python_stub', identity='dep_api', sha256=digest))
         revision = revision_metadata(self.home, result['revision'])
         path = next(f['path'] for f in revision['manifest']['files'] if f['hash'] == digest)
-        _, unavailable = self.cli('source', path, '--revision', result['revision'], code=1)
+        _, unavailable = self.cli('source', path, '--source-mode', 'archive', '--revision', result['revision'], code=1)
         self.assertEqual(unavailable['code'], 'SOURCE_UNAVAILABLE')
         self.assertIn('body not archived', unavailable['message'])
-        _, text = self.cli('search-text', 'fetch', '--path', '**/*.pyi', '--revision', result['revision'])
+        _, text = self.cli('search-text', 'fetch', '--path', '**/*.pyi', '--source-mode', 'archive', '--revision', result['revision'])
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 
@@ -81,7 +81,7 @@ class PythonLanguage(PythonHarness):
         full = self.cli('index', '--full', timeout=90)[1]['revision']
         self.assertEqual(delta_graph, self.canonical(full))
         declaration = self.cli_record('resolve', 'newline_probe', '--unique', '--revision', full)
-        found = self.cli_record('source', declaration['id'], '--revision', full)
+        found = self.cli_record('source', declaration['id'], '--source-mode', 'archive', '--revision', full)
         self.assertEqual(found['range']['begin_line'], 3)
         self.assertEqual(found['text'], 'newline_probe')
 

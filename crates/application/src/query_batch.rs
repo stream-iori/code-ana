@@ -28,12 +28,12 @@ fn invalid(detail: &str) -> DomainError {
     DomainError::new(ErrorCode::BatchInvalidPlan, detail)
 }
 
-pub fn preflight(input: &p::QueryBatchRequest) -> Result<()> {
+pub fn preflight(input: &BatchInput) -> Result<()> {
     Plan::parse(input).map(|_| ())
 }
 
 impl Plan {
-    fn parse(input: &p::QueryBatchRequest) -> Result<Self> {
+    fn parse(input: &BatchInput) -> Result<Self> {
         ensure!(
             (1..=MAX_BRANCHES).contains(&input.branches.len()),
             invalid("expected 1 to 8 branches")
@@ -77,7 +77,7 @@ impl Plan {
                     && names.insert(entry.name.as_str()),
                 invalid("branch names must be unique identifiers")
             );
-            let operation: Operation = entry.operation.parse()?;
+            let operation = entry.operation;
             ensure!(
                 matches!(
                     operation,
@@ -102,7 +102,8 @@ impl Plan {
                 },
                 world: input.world.clone(),
                 module: input.module.clone(),
-                direction: entry.direction.parse()?,
+                direction: entry.direction,
+                source_mode: entry.source_mode,
                 unique: entry.unique,
                 depth: u32::from(operation == Operation::Calls),
                 max_records: if input.max_records == 0 {
@@ -151,8 +152,9 @@ impl Plan {
 
 pub(super) async fn run(
     engine: &Engine,
-    mut input: p::QueryBatchRequest,
-) -> Result<p::QueryBatchReply> {
+    mut input: BatchInput,
+    token: CancellationToken,
+) -> Result<DirectQuery> {
     if input.request_id.is_empty() {
         input.request_id = new_id("query");
     }
@@ -169,8 +171,6 @@ pub(super) async fn run(
     if diagnostics::detailed() {
         trace.event("request_start", None, started, serde_json::Value::Null);
     }
-    let token = engine.runtime.batch_token();
-    let _cancel_on_disconnect = token.clone().drop_guard();
     let runtime = engine.runtime.clone();
     let store = runtime.query_store();
     let deadline = Instant::now()
@@ -199,14 +199,19 @@ pub(super) async fn run(
             .await;
         timer.abort();
         match result {
-            Ok(bytes) => Ok(batch_reply(compact_text, bytes, 0)),
+            Ok(bytes) => Ok(batch_reply(
+                compact_text,
+                bytes,
+                byte_limit,
+                TaskResult::success(Output::default()),
+            )),
             Err(error) => {
                 let code = diagnostics::error_code(&error);
                 trace.terminal(started, trace_outcome(code), code, serde_json::Value::Null);
                 if matches!(code, "REVISION_CHANGED" | "NO_INDEX" | "INDEX_UPDATING") {
                     return binding_failure(
                         &request_id,
-                        &task_runner::task_failure(error),
+                        task_runner::task_failure(error),
                         byte_limit,
                         compact_text,
                     );
@@ -218,19 +223,29 @@ pub(super) async fn run(
     .await?
 }
 
-fn batch_reply(compact_text: bool, bytes: Vec<u8>, exit_code: i32) -> p::QueryBatchReply {
-    if compact_text {
-        p::QueryBatchReply {
-            text: bytes,
-            exit_code,
+fn batch_reply(
+    compact_text: bool,
+    bytes: Vec<u8>,
+    limit: usize,
+    mut result: TaskResult,
+) -> DirectQuery {
+    let request = Request {
+        delivery: DeliveryOptions {
+            format: Some(if compact_text {
+                OutputFormat::Text
+            } else {
+                OutputFormat::Json
+            }),
             ..Default::default()
-        }
-    } else {
-        p::QueryBatchReply {
-            json: bytes,
-            exit_code,
-            ..Default::default()
-        }
+        },
+        max_output_bytes: limit as u64,
+        ..Default::default()
+    };
+    output::prepare(&request, &mut result);
+    DirectQuery {
+        bytes,
+        result,
+        _lease: None,
     }
 }
 
@@ -241,7 +256,7 @@ struct Bound {
     bytes: u64,
 }
 
-fn bind(store: &Store, input: &p::QueryBatchRequest, cancel: &CancellationToken) -> Result<Bound> {
+fn bind(store: &Store, input: &BatchInput, cancel: &CancellationToken) -> Result<Bound> {
     ensure!(
         !cancel.is_cancelled(),
         DomainError::new(ErrorCode::Cancelled, "")
@@ -274,7 +289,7 @@ fn bind(store: &Store, input: &p::QueryBatchRequest, cancel: &CancellationToken)
 
 fn select_world(
     revision: &Revision,
-    input: &p::QueryBatchRequest,
+    input: &BatchInput,
     budget: &ResourceBudget,
     cancel: &CancellationToken,
 ) -> Result<String> {
@@ -311,7 +326,7 @@ async fn execute(
     runtime: Arc<task_runner::TaskService>,
     store: Store,
     plan: Plan,
-    input: p::QueryBatchRequest,
+    input: BatchInput,
     cancel: CancellationToken,
     deadline: Instant,
     started: Clock,
@@ -336,6 +351,7 @@ async fn execute(
         .project(&bound.lease.revision().project);
     let count = plan.branches.len();
     let results = run_bounded(plan.branches, &cancel, |ordinal, mut branch| {
+        branch.request.project.clone_from(&input.project);
         branch.request.revision = bound.lease.revision().id.clone();
         branch.request.world = bound.world.clone();
         let branch_trace = trace
@@ -603,13 +619,15 @@ fn query_branch(
                 inner: &reader,
                 cancel,
             };
-            let output = timings::query_phase("query_execute", || {
+            let mut output = timings::query_phase("query_execute", || {
                 let source = codeana_query::SourceReader {
-                    locate: &|source| {
-                        let location = crate::query_service::archived_source(
+                    locate: &|mode, source| {
+                        let location = crate::query_service::locate_source(
+                            Path::new(&req.project),
                             reader.revision(),
-                            source,
                             cancel,
+                            mode,
+                            source,
                         )?;
                         if req.operation == Operation::Source && req.selector == source.path {
                             ensure!(
@@ -636,6 +654,17 @@ fn query_branch(
                 !cancel.is_cancelled(),
                 DomainError::new(ErrorCode::Cancelled, "")
             );
+            if output
+                .records
+                .iter()
+                .any(|record| matches!(record, Record::Source(_)))
+            {
+                output.evidence.basis = Some(crate::query_service::read_basis(
+                    req,
+                    req.source_mode.unwrap_or_default(),
+                    String::new(),
+                ));
+            }
             Ok(output)
         }
         Err(error) if resource_error(&error) => {
@@ -722,12 +751,12 @@ impl Rows {
 
 fn binding_failure(
     request_id: &str,
-    result: &TaskResult,
+    result: TaskResult,
     limit: usize,
     compact_text: bool,
-) -> Result<p::QueryBatchReply> {
+) -> Result<DirectQuery> {
     if compact_text {
-        let bytes = text::binding_failure(request_id, result)?;
+        let bytes = text::binding_failure(request_id, &result)?;
         ensure!(
             bytes.len() <= limit,
             DomainError::new(
@@ -735,7 +764,7 @@ fn binding_failure(
                 "batch binding failure exceeds the byte budget"
             )
         );
-        return Ok(batch_reply(true, bytes, result.exit_code));
+        return Ok(batch_reply(true, bytes, limit, result));
     }
     #[derive(Serialize)]
     struct Receipt<'a> {
@@ -754,13 +783,13 @@ fn binding_failure(
         partial: false,
         branches: [],
         links: [],
-        result: result.into(),
+        result: (&result).into(),
     };
     let json = bounded_json(&receipt, limit)?.context(DomainError::new(
         ErrorCode::BatchOutputBudget,
         "batch binding failure exceeds the byte budget",
     ))?;
-    Ok(batch_reply(false, json, result.exit_code))
+    Ok(batch_reply(false, json, limit, result))
 }
 
 struct RenderContext<'a> {
@@ -773,6 +802,13 @@ struct RenderContext<'a> {
 }
 
 impl Projected {
+    fn next(&self, count: usize) -> Option<QueryAction> {
+        let evidence = &self.result.output.evidence;
+        (self.delivery_limit(count).is_some()
+            || !evidence.enumeration && !evidence.limits.is_empty())
+        .then_some(QueryAction::RefineBranch)
+    }
+
     fn delivery_limit(&self, count: usize) -> Option<&'static str> {
         match (self.rows.len() < self.computed, count < self.rows.len()) {
             (true, true) => Some("records_and_bytes"),
@@ -844,6 +880,8 @@ fn render(
             operation: Operation,
             #[serde(skip_serializing_if = "Option::is_none")]
             delivery_limit: Option<&'static str>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            next: Option<QueryAction>,
             #[serde(flatten)]
             response: presentation::JsonReceipt<'a, &'a [Box<RawValue>]>,
         }
@@ -910,6 +948,7 @@ fn render(
                         name: &branch.branch.name,
                         operation: branch.branch.request.operation,
                         delivery_limit: branch.delivery_limit(count),
+                        next: branch.next(count),
                         response: presentation::json_receipt(&branch.result, &rows[..count]),
                     }
                 })

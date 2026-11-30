@@ -8,26 +8,26 @@ use std::{
 use tree_sitter::{Language, Node, ParseOptions, Parser};
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
-struct Declaration {
-    scope: Vec<String>,
-    kind: String,
-    name: String,
-    header: String,
-    line: u32,
+pub struct Declaration {
+    pub scope: Vec<String>,
+    pub kind: String,
+    pub name: String,
+    pub header: String,
+    pub line: u32,
 }
 
 #[derive(Serialize)]
 pub struct Delta {
-    state: State,
+    pub state: State,
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    changes: Vec<DeclarationChange>,
+    pub changes: Vec<DeclarationChange>,
 }
 
 #[derive(Serialize)]
-struct DeclarationChange {
-    change: &'static str,
-    before: Option<Declaration>,
-    after: Option<Declaration>,
+pub struct DeclarationChange {
+    pub change: &'static str,
+    pub before: Option<Declaration>,
+    pub after: Option<Declaration>,
 }
 
 fn grammar(path: &str) -> Option<Language> {

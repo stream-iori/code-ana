@@ -209,7 +209,7 @@ impl Store {
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(schema, 0 | 9),
+            matches!(schema, 0 | 10),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::UnsupportedCatalogSchema,
                 "rebuild the index in a new app home"
@@ -221,6 +221,7 @@ impl Store {
  CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,
    expires INTEGER,retained_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,project,id));
  CREATE UNIQUE INDEX IF NOT EXISTS page_id ON objects(id) WHERE kind='page';
+ CREATE UNIQUE INDEX IF NOT EXISTS verification_id ON objects(id) WHERE kind='verification';
  CREATE INDEX IF NOT EXISTS object_expiration ON objects(expires) WHERE expires IS NOT NULL;
  CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,request_hash TEXT NOT NULL,request TEXT NOT NULL,
    state TEXT NOT NULL,result TEXT,created INTEGER NOT NULL,finished INTEGER,retained_bytes INTEGER NOT NULL,reserved INTEGER NOT NULL,index_target TEXT);
@@ -234,7 +235,7 @@ impl Store {
  INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
  CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
    revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
- PRAGMA user_version=9; COMMIT;")?;
+ PRAGMA user_version=10; COMMIT;")?;
         s.recover_heads(&c)?;
         Ok(s)
     }
@@ -1701,7 +1702,7 @@ mod tests {
     fn incompatible_catalogs_are_preserved() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
-        for schema in [8, 99] {
+        for schema in [9, 99] {
             store
                 .catalog()?
                 .pragma_update(None, "user_version", schema)?;

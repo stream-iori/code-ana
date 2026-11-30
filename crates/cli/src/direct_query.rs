@@ -6,7 +6,7 @@ use codeana_model::{DomainError, ErrorCode};
 pub(super) async fn execute(
     client: &mut TaskServiceClient<Channel>,
     endpoint: &Endpoint,
-    request: p::TaskRequest,
+    request: p::QueryInput,
     requested: &codeana_model::Request,
     export: Option<&Path>,
 ) -> Result<i32> {

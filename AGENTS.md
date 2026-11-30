@@ -4,14 +4,14 @@
 |---|---|
 | 架构依据 | 先读 `docs/architecture.md`、`docs/contracts.md` 和对应模块文档。设计与实现冲突时，查证后同步修改。 |
 | CLI / daemon | Rust；CLI 与本机用户级 daemon 使用 HTTP/2 + protobuf（gRPC）。项目在 daemon 内隔离。 |
-| Agent 查询 | 分支对比先用 `compare A B --compact`，按返回的证据核验。看到 `stale` 或刚编辑时先读文件并用 `rg` 或 `search-text` 核对。见 [code-ana skill](docs/skills/code-ana/SKILL.md)。 |
+| Agent 查询 | 分支对比先用 `compare A B`，按返回的证据核验。看到 `stale` 或刚编辑时先读文件并用 `rg` 或 `search-text` 核对。见 [code-ana skill](docs/skills/code-ana/SKILL.md)。 |
 | Java | Java 代码放在 `lang-java-adaptor/`（旧 `lang-adaptor/` 已删除）；原生适配器使用 Java 25 + GraalVM Native Image 生成共享库；独立 Rust worker 通过 C ABI / FFI 调用。禁止 JNI。 |
 | Java 后端 | 仅采用 javac；不引入 JavaParser/SymbolSolver，也不提供回退。原生库协调目标 Java 8／17／25 javac 子进程；各桥由匹配的目标 JDK 编译，原生库独立构建。显式 JVM 仅供开发/诊断，无自动回退。 |
 | JS/TS | 独立 Rust worker 装载固定 typescript-go 共享库；最小适配器 inputs8，TS ABI 1 / analysis 6 / 输入清单 1 / FrozenInputs 2。Go 封存语义事实，Rust 计算坐标、组图并交给公共执行器；默认安装与本机测量结果见当前实现；不运行目标安装、构建、业务代码或插件。 |
 | JDK 选择 | `lang-java-adaptor/.sdkmanrc` 固定 GraalVM JDK 25，Oracle `25.3.4+1.r25-graal`；进入该目录执行 `sdk env`。默认 Native GC 为 G1；显式 Serial 仍支持。 |
 | 配置 | 语义索引须在 `.code-ana/config.toml` 显式启用语言；FILES 和工作区文本搜索可无语言配置。Maven 自动展开模块需外部准备的 `inputs_manifest`；Lombok 配在 `[languages.java.lombok]`。 |
 | 构建 | 产品只给目标项目的构建建议，不自动运行目标项目的编译命令或注解处理器。禁用处理器、无业务字节码生成的 javac parse/analyze 属于索引分析。开发和测试可显式编译本项目与 fixture。 |
-| 存储 | GRA1/protobuf 行交付。catalog 9、图库物理 schema 20、上游逻辑 schema 37。每个项目一份活动图库，`index --activate` 在同一 SQLite 事务转移活动目录。旧 home 使用新应用 home 重建。内部整数主键不输出。 |
+| 存储 | GRA1/protobuf 行交付。catalog 10、图库物理 schema 20、上游逻辑 schema 37。每个项目一份活动图库，`index --activate` 在同一 SQLite 事务转移活动目录。旧 home 使用新应用 home 重建。内部整数主键不输出。 |
 | 生命周期 | G1 每个 worker 进程仅创建一次 isolate，健康任务复用；teardown 后也不在同进程重建，取消/致命失败由 supervisor 换进程。 |
 | 验证顺序 | Java fixture 优先；能力对齐不要求 Anatomist 协议兼容；后续仅使用本仓库自建 fixture 验收；iopengw 不作为开发、构建或放行前置。Native 不分冷热；性能只做一轮，固定输入、空应用状态、预算和产物，保留原失败回执。 |
 

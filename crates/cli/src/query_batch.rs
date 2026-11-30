@@ -1,12 +1,11 @@
 use super::*;
 use codeana_contracts::QUERY_BATCH_CAPABILITY;
 use codeana_model::{DomainError, ErrorCode};
-use std::io::Write;
 
 pub(super) async fn execute(cli: &Cli, path: &Path, compact_text: bool) -> Result<i32> {
-    let input = (|| -> Result<p::QueryBatchRequest> {
+    let input = (|| -> Result<codeana_model::BatchInput> {
         let bytes = codeana_config::bounded_read(path, 128 << 10)?;
-        let mut input: p::QueryBatchRequest = serde_json::from_slice(&bytes)
+        let mut input: codeana_model::BatchInput = serde_json::from_slice(&bytes)
             .context(DomainError::new(ErrorCode::BatchInvalidPlan, "JSON plan"))?;
         let project = if input.project.is_empty() {
             &cli.project
@@ -42,26 +41,15 @@ pub(super) async fn execute(cli: &Cli, path: &Path, compact_text: bool) -> Resul
     if compact_text {
         connection.require_compact_output()?;
     }
-    let request = authenticated(input, &connection.endpoint)?;
-    let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-    let response = tokio::select! {
-        response = crate::connection::client_phase("cli_batch", connection.client.query_batch(request)) => response?,
-        _ = tokio::signal::ctrl_c() => return Ok(130),
-        _ = terminate.recv() => return Ok(130),
-    }
-    .into_inner();
-    let bytes = if compact_text {
-        &response.text
-    } else {
-        &response.json
+    let request = p::QueryInput {
+        plan: Some(p::query_input::Plan::Batch(map(&input)?)),
     };
-    ensure!(
-        !bytes.is_empty(),
-        DomainError::new(
-            ErrorCode::OutputFormatUnavailable,
-            "batch receipt unavailable"
-        )
-    );
-    std::io::stdout().lock().write_all(bytes)?;
-    Ok(response.exit_code)
+    direct_query::execute(
+        &mut connection.client,
+        &connection.endpoint,
+        request,
+        &Request::default(),
+        None,
+    )
+    .await
 }

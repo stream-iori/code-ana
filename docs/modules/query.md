@@ -34,7 +34,7 @@ resolve、源码、注释检索和已记录关系的遍历继续使用公共事�
 ## 1. 查询上下文
 
 ```text
-TaskRequest / pipeline spec
+单条查询 / pipeline / 独立批次
           |
       类型与能力预检
           |
@@ -110,11 +110,11 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 | 项目 | 约束 |
 |---|---|
-| 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、历史 `source`。单批最多两个分支并发，共享重查执行槽、截止时间和预分配的 work／payload。默认一次执行一支，至少三个查询槽时可同时执行两支。 |
+| 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、`source`。单批最多两个分支并发，共享重查执行槽、截止时间和预分配的 work／payload。默认一次执行一支，至少三个查询槽时可同时执行两支。 |
 | 交付 | 文本头共享 revision、world 和 stale，分支按声明顺序列出记录、证据及状态。单分支超时、失败或受限时，仍交付其他已完成分支，并标记批次 partial。 |
 | 根级失败 | 活动图不存在或版本换代时，CLI 退出 1，文本给出错误和可用的版本冲突详情。 |
 | 组合 | 如 `link: relations[1] -> sites[2]`，关联两端均为所在分支的已交付行。行号从 1 开始，同一关系的不同源码位置各有一条链接。调用行可用 `sites[n]` 指向当前批次已交付的完整现场 ID。未交付现场的 ID 在调用行原位输出。 |
-| 限额 | `max_records` 默认且最多每分支 100 条。整体 `max_output_bytes` 默认 32 KiB，包含终态和关联。超限按声明顺序保留可交付前缀，`delivery-limit` 区分记录数和字节限制。按相同 revision 重发细化查询。 |
+| 限额 | `max_records` 默认且最多每分支 100 条。整体 `max_output_bytes` 默认 32 KiB，包含终态和关联。超限按声明顺序保留可交付前缀，`delivery-limit` 区分记录数和字节限制。计算或交付受限时显示 `next`。用同一 revision 缩小分支、范围或关联后重发。 |
 
 批次不创建可重连任务。客户端断连会取消在途分支。依赖上一步查询结果的场景继续使用下面的 typed pipeline。
 
@@ -129,7 +129,7 @@ resolve main --unique
 source --from entity
 ```
 
-用 `codeana-cli pipeline query.txt` 执行。查询帮助的 `Stage options` 列出阶段可用选项。把 `--revision`、范围、trace 的 `--target` 和交付限额写在外层命令。下一页使用 `codeana-cli pipeline --cursor CURSOR`。它继承原请求和冻结记录，继续使用原版本。
+用 `codeana-cli pipeline query.txt` 执行。查询帮助的 `Stage options` 列出阶段可用选项。把 `--revision`、范围和交付限额写在外层命令。trace 的 `--target` 与正文操作的 `--source-mode` 写在对应阶段。下一页使用 `codeana-cli pipeline --cursor CURSOR`。它继承原请求和冻结记录，继续使用原版本。
 
 ```text
 search-code ---- entity ----> resolve ---- entity ----> source
@@ -146,7 +146,7 @@ calls -------- call_relation -> resolve       导航到另一端方法
 | 类型组合 | 执行前按记录形状校验端点。overview、source、search-text 为终止阶段。trace 可选 caller 或 callee，及各自的 parent 或 target 别名 |
 | 有界帧 | 达到中间记录预算就终止并披露；不靠无限列表连接阶段 |
 | cursor 生命周期 | 先关闭本阶段 cursor，再交付有界帧；异常与取消也关闭 |
-| 证据传播 | 空阶段仍传播上游缺口，source inspect 不修复导航 |
+| 证据传播 | 阶段分别披露枚举、语义和计算缺口。上游没有可用端点时，正文阶段显示 `skipped` |
 | 稳定排序 | 使用公共身份与明确位置排序，不依赖 rowid / hash map 遍历顺序 |
 | 部分输出 | returned 只计实际完整输出；元数据超预算返回明确的本项目错误 |
 | 续页 | 仅从 cursor 读取原请求和冻结记录。原 pipeline 文件可移除 |
@@ -176,7 +176,7 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 `search-text PATTERN --regex --ignore-case --path GLOB --context N` 在捕获 UTF-8 字节上匹配，默认仍为区分大小写的字面量；正则采用 Rust regex 语法，模式最多 16 KiB、上下文最多 100 行。匹配和取消按有界批次执行，结果流入 SQLite 固定页；续页不重新捕获工作区。字面量至少 3 个字符时可使用内容校验的 FTS5 trigram 派生缓存，随后逐行复核捕获字节；短词、正则、忽略大小写及超过 16 MiB 的捕获走扫描路径。缓存最多占用现有派生缓存的 256 MiB 磁盘配额，任务内索引上限约 128 MiB；缓存不可用不会改变匹配语义，取消与源码 hash 漂移仍拒绝。无效 UTF-8 文件始终保留在候选中，避免丢失编码缺口。
 
-使用 `--revision` 时，`source` 对未归档正文返回 `SOURCE_UNAVAILABLE`。带 revision 守卫的 `search-text` 扫描归档正文。请求范围包含未归档文件时返回 `enumeration=false` 和 `body_not_archived`。
+单查和 pipeline 在正文操作上使用 `--source-mode worktree|archive`，批次在正文分支中使用 `source_mode`。默认 `source` 验证工作区字节是否匹配索引哈希，默认 `search-text` 搜索请求目录的冻结捕获。`--revision` 只检查当前活动图。显式读取归档时，`source` 对未留存正文返回 `SOURCE_UNAVAILABLE`，`search-text` 对缺失正文返回 `enumeration=false` 和 `body_not_archived`。
 
 外部符号使用稳定的 `external:` ID。`resolve`、调用关系、调用点的目标，以及普通关系在有外部目标时返回 `target_kind` 和 `target_origin`。来源包括 Java 的 JAR 和 JDK、Rust crate、Python 模块和桩、JS/TS 包和声明。Java JAR 来源带原始 SHA-256，有唯一 Maven 坐标时也返回坐标。限定 world 或 module 时，解析汇总该范围内的证据。证据缺失或互相冲突的字段返回 `unknown`。
 

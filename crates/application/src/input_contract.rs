@@ -25,6 +25,7 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
                     "target",
                     "patch",
                     "verify",
+                    "verify_ref",
                     "paths",
                     "revision",
                     "cursor",
@@ -79,6 +80,7 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         );
     }
     for (present, field) in [
+        (request.source_mode.is_some(), "source_mode"),
         (request.full, "full"),
         (request.activate, "activate"),
         (
@@ -142,18 +144,6 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         request.max_output_bytes == 0 || request.max_output_bytes >= 2048,
         DomainError::new(ErrorCode::OutputBudgetTooSmall, "minimum 2048")
     );
-    if request.operation == Operation::Pipeline && !request.target.is_empty() {
-        ensure!(
-            request
-                .stages
-                .iter()
-                .any(|stage| stage.operation == Operation::Trace),
-            DomainError::new(
-                ErrorCode::InvalidArgument,
-                "pipeline --target requires a trace stage"
-            )
-        );
-    }
     if request.operation == Operation::Compare {
         crate::compare::validate(request)?;
     }

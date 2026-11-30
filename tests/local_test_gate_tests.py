@@ -133,7 +133,7 @@ class SelectionTests(unittest.TestCase):
         smoke, _, _ = selected_suite('smoke', BACKENDS)
         self.assertEqual(len(smoke), 14)
         fast, _, _ = selected_suite('fast', {'rust'})
-        self.assertEqual(len(fast), 104)
+        self.assertEqual(len(fast), 105)
         self.assertFalse(set(PRODUCT_LANES) - {test.id() for test in fast + smoke + tests})
 
     def test_scheduler_never_overlaps_exclusive_or_two_heavy_shards(self):

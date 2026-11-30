@@ -17,6 +17,7 @@ pub enum Record {
     Group(OverviewGroup),
     /// Already rendered operation or historical data. Never a pipeline input.
     Display(DisplayRecord),
+    Compare(Box<crate::compare::ComparisonRow>),
 }
 
 /// Structural endpoints. A particular record may still lack the selected value.
@@ -91,6 +92,7 @@ impl Record {
             Self::Project(v) => serde_json::to_value(v),
             Self::Group(v) => serde_json::to_value(v),
             Self::Display(v) => Ok(v.0.clone()),
+            Self::Compare(v) => serde_json::to_value(v),
         }
     }
     pub fn endpoint(&self, endpoint: crate::Endpoint) -> Result<Vec<&str>, crate::DomainError> {
@@ -111,7 +113,8 @@ impl Record {
             | Self::Group(_)
             | Self::Source(_)
             | Self::Text(_)
-            | Self::Display(_) => RecordEndpoints::None,
+            | Self::Display(_)
+            | Self::Compare(_) => RecordEndpoints::None,
         };
         if !shape.supports(endpoint) {
             return Err(missing());
@@ -166,6 +169,7 @@ impl Record {
                 Record::Group(_) => 7,
                 Record::Display(_) => 8,
                 Record::Comment(_) => 9,
+                Record::Compare(_) => 10,
             }
         }
         let order = family(self).cmp(&family(other));

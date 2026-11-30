@@ -165,7 +165,8 @@ def measure(project, evidence, build_messages=None, cargo_configs=(), *, profile
         start = time.monotonic()
         try:
             result = subprocess.run([str(ROOT/'target'/profile/'codeana-cli'), '--home', str(home),
-                                 '--project', str(project), 'index', '--full', '--deadline-seconds', '300'],
+                                 '--project', str(project), 'index', '--full', '--deadline-seconds', '300',
+                                 '--format', 'json'],
                                     capture_output=True, text=True, timeout=330)
         except subprocess.TimeoutExpired as error:
             result = subprocess.CompletedProcess(error.cmd, 124,

@@ -24,7 +24,7 @@ class GraphStorage(JavaProductHarness):
         initial = self.cli('index', '--full', timeout=180)[1]['revision']
         self.assertTrue((blobs / f'{digest(original)}.zst').is_file())
 
-        saved, _ = self.cli('source', path, '--revision', initial, '--max-output-bytes', '131072')
+        saved, _ = self.cli('source', path, '--source-mode', 'archive', '--revision', initial, '--max-output-bytes', '131072')
         self.assertEqual(''.join(row['text'] for row in saved).encode(), original)
         user = self.home / 'config.toml'
         user.write_text(user.read_text() + '\n[storage]\nblob_compression="off"\n')
@@ -48,11 +48,11 @@ class GraphStorage(JavaProductHarness):
         self.assertEqual((blobs / digest(current)).read_bytes(), current)
         self.assertFalse((blobs / f'{digest(current)}.zst').exists())
 
-        saved, _ = self.cli('source', path, '--revision', indexed['revision'], '--max-output-bytes', '131072')
+        saved, _ = self.cli('source', path, '--source-mode', 'archive', '--revision', indexed['revision'], '--max-output-bytes', '131072')
         self.assertEqual(''.join(row['text'] for row in saved).encode(), current)
-        matches, _ = self.cli('search-text', 'return 3', '--revision', indexed['revision'], '--path', path)
+        matches, _ = self.cli('search-text', 'return 3', '--source-mode', 'archive', '--revision', indexed['revision'], '--path', path)
         self.assertEqual([(row['path'], row['hash']) for row in matches], [(path, digest(current))])
-        self.assertEqual(self.cli('source', path, '--revision', initial, code=1)[1]['code'], 'REVISION_CHANGED')
+        self.assertEqual(self.cli('source', path, '--source-mode', 'archive', '--revision', initial, code=1)[1]['code'], 'REVISION_CHANGED')
         self.cli('gc', '--execute')
         self.assertFalse((blobs / f'{digest(original)}.zst').exists())
         self.assertFalse((blobs / f'{digest(before_restart)}.zst').exists())
@@ -138,7 +138,7 @@ enabled=false
         self.assertEqual(records[0]['source_archive']['omitted_instances'],1)
         self.assertEqual(records[0]['source_archive']['omitted_input_bytes'],len(original))
         self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
-        _,frozen=self.cli('search-text','dep','--path','.code-ana/inputs/*.jar','--revision',first['revision'])
+        _,frozen=self.cli('search-text','dep','--path','.code-ana/inputs/*.jar','--source-mode', 'archive', '--revision',first['revision'])
         self.assertFalse(frozen['evidence']['enumeration'])
         self.assertIn('body_not_archived',frozen['evidence']['reasons'])
         jar.rename(jar.with_suffix('.unavailable'))
@@ -251,7 +251,7 @@ enabled=false
         _,first=self.cli('index','--full',timeout=180)
         live = active_graph(self.home, first['revision'])
         identity = (live.stat().st_dev, live.stat().st_ino)
-        frozen=self.cli_record('source','lombok.config','--revision',first['revision'])
+        frozen=self.cli_record('source','lombok.config','--source-mode', 'archive', '--revision',first['revision'])
         self.assertEqual(frozen['text'],control.read_text())
         before=self.canonical(first['revision'])
         worker=self.java_worker_pid();self.assertIsNotNone(worker)

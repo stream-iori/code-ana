@@ -42,8 +42,14 @@ impl task_service_server::TaskService for Daemon {
 
     type QueryStream = ReceiverStream<Result<QueryFrame, Status>>;
 
-    async fn query(&self, _: Request<TaskRequest>) -> Result<Response<Self::QueryStream>, Status> {
+    async fn query(
+        &self,
+        request: Request<QueryInput>,
+    ) -> Result<Response<Self::QueryStream>, Status> {
         self.submissions.fetch_add(1, Ordering::Relaxed);
+        if matches!(request.into_inner().plan, Some(query_input::Plan::Batch(_))) {
+            return Err(Status::failed_precondition("TEST_BATCH_REACHED"));
+        }
         let Some(frames) = &self.query_frames else {
             return Err(Status::failed_precondition("TEST_QUERY_REACHED"));
         };
@@ -66,14 +72,6 @@ impl task_service_server::TaskService for Daemon {
     async fn get_task(&self, _: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         Err(Status::unimplemented("unexpected get"))
     }
-    async fn query_batch(
-        &self,
-        _: Request<QueryBatchRequest>,
-    ) -> Result<Response<QueryBatchReply>, Status> {
-        self.submissions.fetch_add(1, Ordering::Relaxed);
-        Err(Status::failed_precondition("TEST_BATCH_REACHED"))
-    }
-
     async fn cancel_task(&self, _: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         Err(Status::unimplemented("unexpected cancel"))
     }

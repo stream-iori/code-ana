@@ -192,6 +192,12 @@ level = "integration"
 selector = "query_batch_e2e.QueryBatch.test_default_text_binds_client_checkout_and_links_only_visible_rows"
 
 [[scenario]]
+id = "cli-checked-source-across-query-entries"
+group = "fast"
+level = "integration"
+selector = "cli_contract_e2e.CliContract.test_checked_source_modes_match_across_query_entries"
+
+[[scenario]]
 id = "compare-git-cancel-and-source-only"
 group = "fast"
 level = "integration"

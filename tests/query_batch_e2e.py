@@ -309,7 +309,9 @@ class QueryBatch(MockProductHarness):
 
     def test_writer_waits_for_pinned_batch_and_rejects_new_graph_queries(self):
         old = self.cli('index')[1]['revision']
-        process = self.batch_in_progress(self.resolve_plan())
+        plan = self.resolve_plan()
+        plan['branches'][1]['source_mode'] = 'archive'
+        process = self.batch_in_progress(plan)
         self.state('edited')
         task = self.cli_record('index', '--full', '--background')['task']
         try:
@@ -388,6 +390,8 @@ class QueryBatch(MockProductHarness):
         self.assertEqual(text.returncode, 0, text.stderr)
         self.assertIn('branch first (resolve): 1 / 1 complete', text.stdout)
         self.assertIn('enumeration: limited', text.stdout)
+        self.assertIn('next: refine this branch at the returned revision', text.stdout)
+        self.assertEqual(second['next'], 'refine_branch')
         self.assertIn('resource-usage', text.stdout)
         self.assertIn('COMPUTATION_LIMIT', text.stdout)
 

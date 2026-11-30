@@ -9,7 +9,7 @@ pub(crate) const RETENTION_BATCH: usize = 64;
 
 pub(crate) fn artifact_expiration(kind: &str, body: &str) -> Result<Option<(Retained, i64)>> {
     let (budget, ttl) = match kind {
-        "page" => (Retained::Page, REPLAY_TTL),
+        "page" | "verification" => (Retained::Page, REPLAY_TTL),
         "report" => (Retained::Report, RECEIPT_TTL),
         _ => return Ok(None),
     };
@@ -224,6 +224,8 @@ impl Store {
             if kind == "page" {
                 // Keep the file charged until physical deletion succeeds.
                 Self::queue_page_cleanup(&tx, id, *bytes)?;
+            } else if kind == "verification" {
+                Retained::Page.charge(&tx, *bytes, 0)?;
             } else {
                 Retained::Report.charge(&tx, *bytes, 0)?;
             }

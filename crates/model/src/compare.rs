@@ -2,26 +2,51 @@
 use crate::{DomainError, ErrorCode, Request, safe_path};
 use serde::{Deserialize, Serialize};
 
-pub const COMPACT_CURSOR: &str = "compare2";
+mod records;
+pub use records::*;
+
+pub const COMPACT_CURSOR: &str = "compare3";
+
+pub const DETAIL_CURSOR: &str = "compare-detail3";
+pub const STRUCTURED_CURSOR: &str = "compare-structured3";
+
+pub fn cursor_kind(request: &Request) -> &'static str {
+    match request.delivery.format() {
+        crate::OutputFormat::Json => STRUCTURED_CURSOR,
+        crate::OutputFormat::Text => DETAIL_CURSOR,
+        crate::OutputFormat::CompactText => COMPACT_CURSOR,
+    }
+}
 
 pub fn restore_format(request: &mut Request) -> Result<(), DomainError> {
-    let compact_cursor = request
-        .cursor
-        .split_once(':')
-        .is_some_and(|(kind, _)| kind == COMPACT_CURSOR);
-    let compact_format = request.delivery.format() == crate::OutputFormat::CompactText;
-    if !request.cursor.is_empty()
-        && request.delivery.format.is_some()
-        && compact_cursor != compact_format
+    if request.cursor.is_empty() {
+        return Ok(());
+    }
+    let kind = request.cursor.split_once(':').map(|(kind, _)| kind);
+    let (format, detail) = match kind {
+        Some(COMPACT_CURSOR) => (crate::OutputFormat::CompactText, false),
+        Some(DETAIL_CURSOR) => (crate::OutputFormat::Text, true),
+        Some(STRUCTURED_CURSOR) => (crate::OutputFormat::Json, false),
+        _ => {
+            return Err(DomainError::new(
+                ErrorCode::InvalidCursor,
+                "comparison projection changed",
+            ));
+        }
+    };
+    if request
+        .delivery
+        .format
+        .is_some_and(|specified| specified != format)
+        || request.delivery.detail == Some(true) && !detail
     {
         return Err(DomainError::new(
             ErrorCode::CursorOptionsMismatch,
             "comparison format differs",
         ));
     }
-    if compact_cursor {
-        request.delivery.format = Some(crate::OutputFormat::CompactText);
-    }
+    request.delivery.format = Some(format);
+    request.delivery.detail = Some(detail);
     Ok(())
 }
 
@@ -30,6 +55,7 @@ pub fn restore_format(request: &mut Request) -> Result<(), DomainError> {
 pub struct Options {
     pub patch: bool,
     pub verify: Option<Verification>,
+    pub verify_ref: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,7 +114,22 @@ impl TryFrom<&Request> for Command {
     fn try_from(request: &Request) -> Result<Self, Self::Error> {
         let invalid = |reason| DomainError::new(ErrorCode::InvalidArgument, reason);
         let options = request.comparison.clone().unwrap_or_default();
-        if request.cursor.is_empty() {
+        if !options.verify_ref.is_empty() {
+            if request.background
+                || request.strict
+                || options.patch
+                || options.verify.is_some()
+                || !request.cursor.is_empty()
+                || !request.paths.is_empty()
+                || !request.revision.is_empty()
+                || !request.base.is_empty()
+                || !request.target.is_empty()
+            {
+                return Err(invalid(
+                    "--verify-ref takes only the retained candidate and delivery options",
+                ));
+            }
+        } else if request.cursor.is_empty() {
             if request.base.is_empty() || request.target.is_empty() {
                 return Err(invalid("compare requires two Git refs"));
             }
@@ -155,6 +196,39 @@ mod tests {
     use super::*;
 
     #[test]
+    fn comparison_continuation_restores_layout_and_rejects_old_projections() {
+        let mut request = Request {
+            cursor: format!("{DETAIL_CURSOR}:project"),
+            ..Default::default()
+        };
+        restore_format(&mut request).unwrap();
+        assert_eq!(cursor_kind(&request), DETAIL_CURSOR);
+        assert!(request.delivery.detail());
+        request.cursor = "compare2:project".into();
+        assert_eq!(
+            restore_format(&mut request).unwrap_err().code,
+            ErrorCode::InvalidCursor
+        );
+    }
+
+    #[test]
+    fn retained_verification_rejects_extra_comparison_inputs() {
+        let mut request = Request {
+            comparison: Some(Options {
+                verify_ref: "verify_candidate".into(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        assert!(Command::try_from(&request).is_ok());
+        request.base = "before".into();
+        assert_eq!(
+            Command::try_from(&request).unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+    }
+
+    #[test]
     fn targeted_compare_rejects_invalid_paths_and_mixed_requests() {
         let refs = Request {
             base: "before".into(),
@@ -177,7 +251,7 @@ mod tests {
             );
         }
         let cursor = Request {
-            cursor: "compare2:cursor".into(),
+            cursor: "compare3:cursor".into(),
             paths: vec!["one.java".into()],
             ..Default::default()
         };

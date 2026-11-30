@@ -21,12 +21,12 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
             "search_in",
         ],
         Operation::SearchComments => &["paths"],
-        Operation::SearchText => &["paths", "regex", "ignore_case", "context"],
+        Operation::SearchText => &["paths", "regex", "ignore_case", "context", "source_mode"],
         Operation::Structure => &["depth", "unique"],
         Operation::Calls => &["direction", "depth", "unique"],
         Operation::CallSites => &["direction", "unique"],
         Operation::References => &["direction", "relation", "unique"],
-        Operation::Source => &["unique"],
+        Operation::Source => &["unique", "source_mode"],
         Operation::Annotations => &["meta", "unique"],
         Operation::TypeRelations | Operation::CallableRelations => {
             &["direction", "relation", "depth", "transitive", "unique"]
@@ -43,7 +43,6 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
             "relation",
         ],
         Operation::Pipeline => &[
-            "target",
             "regex",
             "ignore_case",
             "context",

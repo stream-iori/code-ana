@@ -20,15 +20,15 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 14 |
+| daemon | 15 |
 | worker | 26 |
 | graph model | 7 |
 | 图库物理 schema | 20 |
 | 图库逻辑 schema | 37 |
 | graph semantics | 29 |
-| catalog | 9 |
+| catalog | 10 |
 | SDK manifest | 4 |
-| 公开投影 | 7 |
+| 公开投影 | 8 |
 | 索引报告 | 7 |
 | Java analysis | 16 |
 | Java C ABI | 4 |
@@ -42,7 +42,7 @@
 
 Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis16`。protobuf 的 graph 枚举号 6 和 TaskRequest 字段号 20 和 Delivery 字段号 11、13 保留为 reserved。
 
-catalog 9 使用空应用 home 重建。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影 7 使用 `target_kind`、`target_origin` 和稳定的 `external:` ID 表达外部目标。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 37。
+catalog 10 使用空应用 home 重建。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影 8 保留稳定符号 ID，增加正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 37。
 
 旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/fact_ir/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
@@ -163,6 +163,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 | 任务事件 | 终态后 24 小时，已接入的观察者可完成重放 | 任务区合计 512 MiB。新任务为终态预留空间，额度不足返回 `TASK_RETENTION_BUDGET`。回放结果超额时保存简短终态，报告 `TASK_REPLAY_BUDGET` 或保留原执行错误 |
 | 任务回执、request ID 和提交记录 | 活跃期间及终态后 30 天 | 与事件共用任务区。24 小时后 status 返回 `expired` 和原终态，新的 watch 返回 `TASK_EVENTS_EXPIRED`。30 天后 status 返回 `TASK_NOT_FOUND`，request ID 可重新使用 |
 | 冻结页 | 创建后 24 小时 | 1 GiB，含按序号寻址的块文件与元数据。无法冻结时返回 `PAGE_RETENTION_BUDGET` 且无 cursor |
+| 比较核验引用 | 创建后 24 小时 | 与冻结页共用 1 GiB。额度不足保留候选锚点，输出 `verify-ref: unavailable` |
 | 索引报告 | 创建后 30 天 | 256 MiB，计入保存的报告正文。额度不足时报告写入失败，已提交图库仍可查询 |
 
 预算按留存对象计量。活动图库引用归档正文。过期时间在读取时检查，删除由后台分批执行。周期刷新确认未变时，每项目只更新一条最近检查摘要和累计次数。
@@ -173,14 +174,14 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 数据入口用 `--detail` 展开详情，用 `--export NEWPATH` 导出。导出预检先于任务受理。同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出。`java-inputs export --output` 是准备产物，`--export` 是 CLI 回执。后台与导出和查询 cursor 互斥。
 
-`compare` 使用前台 Query RPC。TaskRequest 字段 55 为 `activate`，字段 56 为类型化比较选项。Git-only 无需 daemon。续页按项目、两个固定 SHA、扫描位置和首屏图版本继续，精简 cursor 继承投影。图无法固定时继续交付 Git 记录。`--path` 匹配任一侧的精确变更路径，可用 `--revision` 校验活动图。定向核验、证据缺口和补查见 [版本与源码](modules/versioning.md)。daemon、task 与 recover 以 home 为范围。
+`compare` 使用前台 Query RPC。TaskRequest 字段 55 为 `activate`，字段 56 为类型化比较选项。Git-only 无需 daemon。续页按项目、两个固定 SHA、扫描位置和首屏图版本继续，cursor 继承投影。默认精简文本，`--detail` 展开类型化证据。比较回执可携带 `verify-ref`，用 `compare --verify-ref REF` 打开本 home、同一项目和相同活动图上的核验请求。图无法固定时继续交付 Git 记录。`--path` 匹配任一侧的精确变更路径，可用 `--revision` 校验活动图。定向核验、证据缺口和补查见 [版本与源码](modules/versioning.md)。daemon、task 与 recover 以 home 为范围。
 
-`pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。`--from entity|caller|callee|site|target|parent` 选取类型化端点。版本、作用域、trace 的 `--target` 和分页选项写在外层命令。CLI 在连接 daemon 前把语法和参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
+`pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。`--from entity|caller|callee|site|target|parent` 选取类型化端点。版本、作用域和分页选项写在外层命令。trace 的 `--target` 以及正文操作的 `--source-mode` 写在对应阶段。CLI 在连接 daemon 前把语法和参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
 
 
 TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。
 
-前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回最终回执的 `QueryChunk` 和一个带原始总字节数的 `QueryEnd`。块按原始字节寻址，每块至多 256 KiB，超过或等于 1 KiB 且 zstd 压缩更小时使用压缩编码。前台解码总量至多 64 MiB。CLI 校验块偏移、解码长度、终态版本、总长度、原始字节预算及 gRPC 正常闭合，再写 stdout 或原子导出。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
+前台图库查询、文本查询、pipeline、独立批次和续页调用 `Query(QueryInput)`。其 oneof 选取单查询请求或批次计划；CLI 先校验参数，再按相同的模型映射到 protobuf。服务器按序返回最终回执的 `QueryChunk` 和一个带原始总字节数的 `QueryEnd`。块按原始字节寻址，每块至多 256 KiB，超过或等于 1 KiB 且 zstd 压缩更小时使用压缩编码。前台解码总量至多 64 MiB。CLI 校验块偏移、解码长度、终态版本、总长度、原始字节预算及 gRPC 正常闭合，再写 stdout 或原子导出。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
 
 工作区语义查询固定绑定时已提交的活动图。`--revision R` 校验当前版本。守卫冲突返回 `REVISION_CHANGED`、退出码 1、空记录及期望和当前版本。首次提交前返回 `NO_INDEX`。写入和排空期间 `INDEX_UPDATING` 返回退出码 1 和空记录，可以重试。查询和批次在文本头报告 revision。
 
@@ -190,13 +191,13 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 
 查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。普通查询默认每页 100 条、32 KiB。分页器按最终编码计入 header、完整记录、必要状态、cursor 和 end。
 
-pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求冻结的结果，原规格文件可以删除。普通 source 验证当前源码 hash，带当前 revision 守卫时读该版本归档正文。
+pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求冻结的结果，原规格文件可以删除。默认 `source` 校验工作区正文的索引哈希，默认 `search-text` 捕获请求目录正文。`--source-mode archive` 显式读取活动图归档。`--revision` 只守卫活动图。正文回执披露实际来源、图版本、捕获身份和可用的 scope、world、module。
 
 `calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。`call-sites --compact` 合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。组头 `site-fields` 适用于随后同组行，遇到新组头或 world、文件、caller 变化时结束。`trace` 的 `@n` 引用本路径的第 n 个节点。`dispatch` 的 `@pN` 引用本调用组的证据，`proof` 与 `type-proof` 区分角色。`search-text` 的 `matches` 可用闭区间表示连续命中。
 
-握手能力 `query-batch-v2` 对应只读 `QueryBatch` RPC。新 CLI 默认请求精简文本，并检查 `compact-output-v1`。该能力也用于前台 `compare --compact`、`compare --path` 和 `call-sites --compact`。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
+批次经同一只读 Query RPC，CLI 检查批次和精简投影能力。精简文本用于默认 `compare`、`compare --path` 和显式 `call-sites --compact`。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。分支的计算、语义、枚举和交付各自披露，`next` 指示缩小分支。pipeline 显示受限或跳过的阶段，需重试时给计划动作；冻结页仍由 cursor 续读。举例见 [查询模块](modules/query.md#agent-批量查询)。
 
-新查询按业务字段稳定排序，不将整条记录序列化为 JSON 比较。跨记录族顺序为 Fact、Call、Trace、Dispatch、Source、Text、Project、Group、Display；同键保留原顺序与重复次数，可选字段 None 在 Some 之前。
+新查询按业务字段稳定排序，不将整条记录序列化为 JSON 比较。查询记录族顺序为 Fact、Call、Trace、Dispatch、Source、Text、Project、Group、Display；同键保留原顺序与重复次数，可选字段 None 在 Some 之前。
 
 | 记录族 | 排序键（从左到右） |
 |---|---|

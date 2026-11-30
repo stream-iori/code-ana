@@ -102,23 +102,44 @@ impl QueryService {
                 .search_page(req, project, &guarded, cancel, stale);
         }
         let source = SourceReader {
-            locate: &|unit| {
-                if req.revision.is_empty() {
-                    source_location(root, cancel, unit)
-                } else {
-                    archived_source(reader.revision(), unit, cancel)
-                }
-            },
+            locate: &|mode, unit| locate_source(root, reader.revision(), cancel, mode, unit),
             read: &|unit, location| read_source(&self.store, unit, location, cancel),
         };
-        if query.operation == Operation::SearchText {
-            return self
-                .paging
-                .text_page(req, &guarded, &|unit| source.bytes(unit), cancel, stale);
+        if let Some(selection) = text_selection(req) {
+            let mode = selection.source_mode.unwrap_or_default();
+            return self.paging.text_page(
+                req,
+                selection.as_ref(),
+                &guarded,
+                &|unit| source.bytes(mode, unit),
+                cancel,
+                (
+                    read_basis(req, mode, String::new()),
+                    Some(reader.revision().id.to_string()),
+                    stale,
+                ),
+            );
         }
         let mut out = timings::query_phase("query_execute", || {
             codeana_query::run_verified(&guarded, query, source)
         })?;
+        let source_mode = if query.operation == Operation::Source {
+            Some(query.source_mode.unwrap_or_default())
+        } else {
+            query
+                .stages
+                .last()
+                .filter(|stage| stage.operation == Operation::Source)
+                .map(|stage| stage.source_mode.unwrap_or_default())
+        };
+        if out
+            .records
+            .iter()
+            .any(|record| matches!(record, Record::Source(_)))
+            && let Some(mode) = source_mode
+        {
+            out.evidence.basis = Some(read_basis(req, mode, String::new()));
+        }
         ensure!(
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
@@ -128,10 +149,55 @@ impl QueryService {
     }
 }
 
-pub(super) fn uses_live_text(command: &TaskCommand, request: &Request) -> bool {
-    matches!(command, TaskCommand::Query(query) if query.operation == Operation::SearchText)
-        && request.revision.is_empty()
-        && request.cursor.is_empty()
+pub(super) fn read_basis(req: &Request, mode: SourceMode, capture: String) -> ReadBasis {
+    ReadBasis {
+        source_mode: mode,
+        capture,
+        world: req.world.clone(),
+        scope: req.scope.clone(),
+        module: req.module.clone(),
+    }
+}
+
+pub(super) fn text_selection(req: &Request) -> Option<std::borrow::Cow<'_, Request>> {
+    if req.operation == Operation::SearchText {
+        return Some(std::borrow::Cow::Borrowed(req));
+    }
+    if req.operation == Operation::Pipeline
+        && let [stage] = req.stages.as_slice()
+        && stage.operation == Operation::SearchText
+    {
+        let mut query = req.clone();
+        query.operation = stage.operation;
+        query.selector.clone_from(&stage.selector);
+        query.source_mode = stage.source_mode;
+        query.stages.clear();
+        return Some(std::borrow::Cow::Owned(query));
+    }
+    None
+}
+
+pub(super) fn uses_live_text(_command: &TaskCommand, request: &Request) -> bool {
+    request.cursor.is_empty()
+        && text_selection(request)
+            .is_some_and(|q| q.source_mode.unwrap_or_default() == SourceMode::Worktree)
+}
+
+pub(super) fn live_text_binding(
+    store: &Store,
+    req: &Request,
+    budget: &ResourceBudget,
+) -> Result<Option<codeana_storage::RevisionLease>> {
+    if req.revision.is_empty() {
+        return Ok(None);
+    }
+    let (project, checkout) = store.project_path(&req.project)?;
+    Ok(Some(store.pin_query_revision(
+        &project,
+        &checkout,
+        &req.revision,
+        budget,
+    )?))
 }
 
 pub(super) fn execute_live_text(
@@ -140,15 +206,17 @@ pub(super) fn execute_live_text(
     c: Capture,
     budget: &ResourceBudget,
     cancel: &CancellationToken,
+    binding: Option<&codeana_storage::RevisionLease>,
 ) -> Result<TaskResult> {
     let profile = digest(&(
         c.effective.capture_digest.clone(),
         &c.effective.config.search.text.include,
     ));
+    let capture = key("worktree_text", &[&c.manifest.id(), &profile]);
     let reader = FilesReader(Revision {
         archive: Default::default(),
         unit_ownership: None,
-        id: key("worktree_text", &[&c.manifest.id(), &profile]),
+        id: capture.clone(),
         target: c.target,
         project: c.project.clone(),
         checkout: c.checkout,
@@ -161,24 +229,27 @@ pub(super) fn execute_live_text(
         inner: &reader,
         budget,
     };
+    let selection = text_selection(req).expect("text request");
     paging.text_page(
         req,
+        selection.as_ref(),
         &reader,
         &|s| {
             ensure!(
                 !cancel.is_cancelled(),
-                codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
+                DomainError::new(ErrorCode::Cancelled, "")
             );
             c.blobs
                 .get(&s.hash)
-                .context(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::CaptureBlobMissing,
-                    "",
-                ))?
+                .context(DomainError::new(ErrorCode::CaptureBlobMissing, ""))?
                 .read(MAX_FRAME)
         },
         cancel,
-        false,
+        (
+            read_basis(req, SourceMode::Worktree, capture),
+            binding.map(|bound| bound.revision().id.to_string()),
+            binding.is_some_and(|bound| bound.stale()),
+        ),
     )
 }
 
@@ -201,6 +272,19 @@ pub(super) fn archived_source(
         DomainError::new(ErrorCode::SourceUnavailable, "body not archived")
     );
     Ok(location)
+}
+
+pub(super) fn locate_source(
+    root: &Path,
+    revision: &Revision,
+    cancel: &CancellationToken,
+    mode: SourceMode,
+    unit: &SourceUnit,
+) -> Result<SourceLocation> {
+    match mode {
+        SourceMode::Worktree => source_location(root, cancel, unit),
+        SourceMode::Archive => archived_source(revision, unit, cancel),
+    }
 }
 
 fn source_location(
@@ -233,6 +317,13 @@ pub(super) fn read_source(
     timings::query_phase("source_read_verify", || match location {
         SourceLocation::Frozen => store.verified_blob_bounded(&unit.hash, unit.size),
         SourceLocation::Worktree(path) => {
+            ensure!(
+                path.metadata()?.len() == unit.size,
+                DomainError::new(
+                    ErrorCode::SourceHashMismatch,
+                    "re-index or select --source-mode archive"
+                )
+            );
             let bytes = codeana_config::bounded_read(
                 path,
                 usize::try_from(unit.size)
@@ -245,7 +336,7 @@ pub(super) fn read_source(
                 &unit.hash,
                 DomainError::new(
                     ErrorCode::SourceHashMismatch,
-                    "re-index or select --revision",
+                    "re-index or select --source-mode archive",
                 ),
             )?)
         }

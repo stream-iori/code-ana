@@ -87,16 +87,17 @@ class GraphProduct(product_support.MockProductHarness):
     def test_active_revision_text_search_reads_archived_bytes(self):
         revision = self.cli('index')[1]['revision']
         args = ['search-text', 'hello', '--path', 'src/App.java']
-        frozen, terminal = self.cli(*args, '--revision', revision)
+        archive = [*args, '--source-mode', 'archive', '--revision', revision]
+        frozen, terminal = self.cli(*archive)
         self.assertTrue(frozen)
         self.assertEqual(terminal['revision'], revision)
         config = self.project / '.code-ana/config.toml'
         original_config = config.read_bytes()
         config.write_text('[invalid TOML\n')
         (self.project / 'src/App.java').write_text('active workspace changed\n')
-        self.cli(*args, '--revision', revision, code=1)
+        self.cli(*archive, code=1)
         config.unlink()  # missing current configuration uses user/default execution limits
-        rows, terminal = self.cli(*args, '--revision', revision)
+        rows, terminal = self.cli(*archive)
         self.assertEqual(rows, frozen)
         self.assertEqual(terminal['revision'], revision)
         self.cli(*args, code=1)
@@ -186,7 +187,7 @@ class GraphProduct(product_support.MockProductHarness):
         self.cli('task', 'cancel', blocking, raw=True)
         published = self.cli('task', 'watch', queued)[1]
         self.assertEqual(published['publication'], 'published')
-        self.assertIn('你好', self.cli('source', 'greet', '--revision', published['revision'])[0][0]['text'])
+        self.assertIn('你好', self.cli('source', 'greet', '--source-mode', 'archive', '--revision', published['revision'])[0][0]['text'])
         endpoint = self.home / 'endpoint.json'
         saved = endpoint.read_bytes()
         bad = json.loads(saved)

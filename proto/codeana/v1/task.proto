@@ -4,14 +4,14 @@ service TaskService {
  rpc Handshake(HandshakeRequest) returns (HandshakeReply);
  rpc SubmitTask(TaskRequest) returns (TaskAccepted);
  rpc WatchTask(WatchRequest) returns (stream TaskEvent);
- rpc Query(TaskRequest) returns (stream QueryFrame);
- rpc QueryBatch(QueryBatchRequest) returns (QueryBatchReply);
+ rpc Query(QueryInput) returns (stream QueryFrame);
  rpc GetTask(TaskId) returns (TaskStatus);
  rpc CancelTask(TaskId) returns (TaskStatus);
  rpc Manage(ManageRequest) returns (ManageReply);
 }
 message HandshakeRequest { uint32 protocol = 1; }
 message HandshakeReply { uint32 protocol = 1; repeated string capabilities = 2; string generation = 3; bool mock = 4; }
+message QueryInput { oneof plan { TaskRequest query = 1; QueryBatchRequest batch = 2; } }
 message QueryBatchRequest {
  string project = 1;
  string revision = 2;
@@ -31,12 +31,10 @@ message QueryBatchBranch {
  string operation = 2;
  string selector = 3;
  string direction = 4;
- bool unique = 5;
+ bool unique = 5; optional string source_mode = 6;
 }
 message QueryBatchJoin { string calls = 1; string call_sites = 2; }
-// The chosen batch receipt is projected and measured before transmission.
-message QueryBatchReply { bytes json = 1; int32 exit_code = 2; bytes text = 3; }
-message Stage { string operation = 1; string selector = 2; string direction = 3; string relation = 4; bool unique = 5; uint32 depth = 6; string endpoint = 7; bool meta = 8; string instantiability = 9; bool transitive = 10; string algorithm = 11; string analysis_world = 12; }
+message Stage { string operation = 1; string selector = 2; string direction = 3; string relation = 4; bool unique = 5; uint32 depth = 6; string endpoint = 7; bool meta = 8; string instantiability = 9; bool transitive = 10; string algorithm = 11; string analysis_world = 12; optional string source_mode = 13; string target = 14; }
 message TaskRequest {
  string request_id = 1; string project = 2; string operation = 3; string selector = 4; string revision = 5;
  string scope = 6; string world = 7; string module = 8; string direction = 9; string relation = 10;
@@ -57,9 +55,9 @@ message TaskRequest {
  optional string output_format = 51; optional bool detail = 52;
  repeated string explicit_options = 53; bool project_explicit = 54;
  bool activate = 55;
- ComparisonOptions comparison = 56;
+ ComparisonOptions comparison = 56; optional string source_mode = 57;
 }
-message ComparisonOptions { bool patch = 1; Verification verification = 2; }
+message ComparisonOptions { bool patch = 1; Verification verification = 2; string verify_ref = 3; }
 message Verification { string kind = 1; ComparisonAnchor before = 2; ComparisonAnchor after = 3; }
 message ComparisonAnchor { string path = 1; uint32 line = 2; uint32 column = 3; string world = 4; string module = 5; }
 message TaskAccepted { string task_id = 1; }
@@ -72,7 +70,13 @@ message OutputRecord { uint32 projection_version = 1; bytes record = 2; }
 message ResourceLimits { uint64 max_work = 1; uint64 max_payload_bytes = 2; }
 message ResourceLimit { string resource = 1; uint64 limit = 2; uint64 used = 3; uint64 requested = 4; }
 message ResourceUsage { ResourceLimits limits = 1; uint64 work = 2; uint64 payload_bytes = 3; ResourceLimit exhausted = 4; }
-message Evidence { ResourceUsage resource_usage = 5; bool enumeration = 1; bool semantic = 2; repeated string limits = 3; repeated string reasons = 4; }
+message Evidence { ResourceUsage resource_usage = 5; bool enumeration = 1; bool semantic = 2; repeated string limits = 3; repeated string reasons = 4; ReadBasis basis = 6; repeated StageEvidence stages = 7; }
+message ReadBasis { string source_mode = 1; string capture = 2; string world = 3; string scope = 4; string module = 5; }
+message StageEvidence {
+ uint32 stage = 1; string operation = 2; bool skipped = 3; bool enumeration = 4; bool semantic = 5;
+ repeated string limits = 6; repeated string reasons = 7; QueryAction next = 8;
+}
+enum QueryAction { QUERY_ACTION_UNSPECIFIED = 0; QUERY_ACTION_RETRY_PLAN = 1; QUERY_ACTION_REFINE_BRANCH = 2; }
 message Terminal {
  string execution = 1; string assessment = 2; string gate = 3; string publication = 4; string report = 5;
  string revision = 6; string producer = 7; string code = 8; string message = 9; int32 exit_code = 10;

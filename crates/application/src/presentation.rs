@@ -531,6 +531,30 @@ fn call_sites(
     }
 }
 
+pub(super) fn action_text(action: QueryAction) -> &'static str {
+    match action {
+        QueryAction::RetryPlan => "retry this plan with a larger limit",
+        QueryAction::RefineBranch => "refine this branch at the returned revision",
+    }
+}
+
+pub(super) fn read_basis_text(out: &mut String, basis: &ReadBasis, indent: &str) {
+    let _ = write!(out, "{indent}source: {}", basis.source_mode);
+    if !basis.capture.is_empty() {
+        let _ = write!(out, " capture {}", scalar(&basis.capture));
+    }
+    for (label, value) in [
+        ("world", &basis.world),
+        ("scope", &basis.scope),
+        ("module", &basis.module),
+    ] {
+        if !(value.is_empty() || label == "scope" && value == "ALL") {
+            let _ = write!(out, " {label} {}", scalar(value));
+        }
+    }
+    out.push('\n');
+}
+
 pub(super) fn value_text(out: &mut String, value: &Value, indent: usize) {
     let pad = " ".repeat(indent);
     match value {
@@ -781,6 +805,9 @@ fn text_body(
     }
     if footer && result.output.delivery.context.stale {
         out.push_str("stale: Workspace changes confirmed. Change scope is unknown.\n");
+    }
+    if footer && let Some(basis) = &result.output.evidence.basis {
+        read_basis_text(&mut out, basis, "");
     }
     let mut source_group = String::new();
     let mut caller_group = None;
@@ -1133,7 +1160,7 @@ fn text_body(
                 &public_record(&Record::Group(group.clone()), request.delivery.detail())?,
                 0,
             ),
-            Record::Display(_) => {
+            Record::Display(_) | Record::Compare(_) => {
                 let mut value = public_operation_record(request, record)?;
                 if request.operation == Operation::Index
                     && !request.delivery.detail()
@@ -1242,7 +1269,16 @@ fn text_body(
             )
         })
         .collect();
-    if !evidence.enumeration && (evidence.limits.is_empty() || !limits.is_empty()) {
+    if !evidence.enumeration
+        && (evidence.limits.is_empty() || !limits.is_empty())
+        && (evidence.stages.is_empty()
+            || limits.iter().any(|limit| {
+                !evidence
+                    .stages
+                    .iter()
+                    .any(|issue| issue.limits.contains(limit))
+            }))
+    {
         out.push_str(if evidence.limits.is_empty() {
             "computation: unknown\n"
         } else {
@@ -1251,6 +1287,23 @@ fn text_body(
         for limit in limits {
             let _ = writeln!(out, "  {}", scalar(limit));
         }
+    }
+    for issue in &evidence.stages {
+        let state = if issue.skipped {
+            "skipped"
+        } else if !issue.enumeration {
+            "limited"
+        } else {
+            "partial"
+        };
+        let _ = write!(out, "stage {} {}: {state}", issue.stage, issue.operation);
+        for reason in issue.limits.iter().chain(&issue.reasons) {
+            let _ = write!(out, " {}", scalar(reason));
+        }
+        if let Some(action) = issue.next {
+            let _ = write!(out, " ({})", action_text(action));
+        }
+        out.push('\n');
     }
     let d = &result.output.delivery;
     if !result.output.cursor.is_empty() {

@@ -13,13 +13,14 @@
 ## 对比两个提交
 
 ```sh
-codeana-cli compare main feature --compact
+codeana-cli compare main feature
 codeana-cli compare --cursor "$CURSOR"
-codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --compact --path src/p/App.java --patch
-codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --compact --verify verify.json
+codeana-cli compare --verify-ref "$REF"
+codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --path src/p/App.java --patch
+codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --verify verify.json
 ```
 
-CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，按这两个端点比较。PR 风格对比将 `git merge-base main feature` 的结果作为 BEFORE。续页继承精简格式以及首屏的项目、SHA 和图版本。Git 文件清单按项目子路径比较，提供增删改、检测到的重命名、相似度和模式变化。
+CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，按这两个端点比较。PR 风格对比将 `git merge-base main feature` 的结果作为 BEFORE。默认精简，可用 `--detail` 展开。续页继承投影以及首屏的项目、SHA 和图版本。Git 文件清单按项目子路径比较，提供增删改、检测到的重命名、相似度和模式变化。
 
 精简文本每页输出一次 `patch-argv`。在 `git-root` 替换 BEFORE 和 AFTER 为固定 SHA，再按顺序附加旧路径和新路径。同路径只传一次，缺失侧省略。有 `git-prefix` 时给每个路径加上此前缀。双引号内的路径按字符串转义解码，每个路径作为独立参数传给 Git。`--patch` 可直接包含有界补丁。
 
@@ -29,7 +30,7 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 |---|---|
 | 文件、补丁、声明头变化 | `file` 记录给 Git 变化。Java、Rust、Python、JS/TS 支持语法声明差异。只改方法体时声明头可以保持相同。无法解析或超限时看 Git 补丁。 |
 | 一侧有哪些调用或引用 | `graph: observed_current` 给出匹配侧和 `revision`。文件可带改动声明的入边、文件出边及候选核验请求。关系有采样上限，未改文件的调用点也可能出现。 |
-| 一个调用或引用是否换了目标 | 从候选请求或源码取得坐标，再用 `--verify`。两侧均核实后给 `target_changed` 或 `same_target`。 |
+| 一个调用或引用是否换了目标 | 把回执的 `verify-ref` 传给 `--verify-ref`，或用源码坐标提交 `--verify` 请求。两侧均核实后给 `target_changed` 或 `same_target`。 |
 | 两侧都需要任意语义遍历 | 按固定 SHA 逐次在活动目录重建并保存需要的查询结果，或者缩小问题后逐个核验。 |
 
 活动图对齐使用索引时冻结的路径、字节和查找证据，与记录的 Git tree 核对。工具链和外部依赖由该图的 profile 约束。仅有 Git HEAD 或 `stale` 省略不足以对齐。目录或输入证明缺失、活动图对应第三个 SHA、写入窗口关闭查询时，图证据为 `unknown`，Git 部分继续返回。首屏没有近期图证据的 cursor 沿用该边界。首屏图版本被替换时，后续页仍可取 Git 记录，并披露版本已变。默认 `compare` 使用 Git 对象和只读图查询，不发起索引或创建历史库。
@@ -37,6 +38,8 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 `compare` 的活动图读取按请求共用一份查询预算，使用 daemon 启动时冻结的用户 `[resources.query]`。配置修改在重启后生效。预算耗尽时交付 `COMPUTATION_LIMIT` 和 `resource_usage`，保留已经取得的图证据和 Git 文件差异。尚未绑定的活动图标为 `unknown`，原因是 `computation_limit`。
 
 ## 定向核验请求
+
+回执中的 `verify-ref` 可在同一应用 home 和项目内使用 24 小时，核对保存的两个 Git SHA、活动图 revision/profile 及锚点范围。跨 home、跨项目、过期或换图都会返回明确错误。出现 `verify-ref: unavailable` 时，使用随回执交付的锚点提交手工请求。
 
 `verify.json` 例子如下。坐标为原始源码中从 1 开始的行和 UTF-16 列。遇到多世界或模块时用 `world`、`module` 缩小范围。
 
@@ -51,7 +54,7 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 |---|---|
 | `kind` | `call` 静态调用目标，或 `reference` 位置明确的引用。 |
 | `before` / `after` | 两侧均可指定。只提供一侧时，路径相同或 Git 匹配的重命名前后须指向同一个 blob。否则补另一侧的坐标。 |
-| `basis` | `active_graph` 带 revision，`historical_worker` 带本次冻结的 profile。两侧都有 world 和 module。 |
+| `basis` | `active_graph` 带 revision，`historical_worker` 带本次冻结的 profile。两侧都有 world 和 module。精简回执中 `active_graph` 端点复用回执头中相同的 revision 与 profile。 |
 | `outcome` | `same_target`、`target_changed` 或 `unknown`。未知侧的 `reason` 说明缺口。 |
 
 匹配当前活动图的端点使用该图。其他端点只在核验时将固定 Git tree 的普通文件放进私有临时目录。通过已有语言 worker 核实对应单元，再从 GRA1 行里提取目标位置和身份。有适用的声明式配置时可静态准备 Python/JS/TS。Java Maven、Rust 等外部输入由该版本提供，依赖、SDK、生成源码或源树不完整会留下明确缺口。临时树上限 512 MiB，行交付上限 128 MiB / 50 万行。结束或取消后清理临时文件。开放世界、推断目标、外部身份缺摘要、多重匹配或相关覆盖不足时保留未知。Rust 导出内容缺 sysroot 时，受影响的核验会返回 `partial_coverage`。结论覆盖选定的静态位置。
@@ -60,4 +63,4 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 
 ## 源码读取
 
-`source` 从活动目录读取并校验已索引的内容哈希。带当前 `--revision` 时从存档读取，只有实际留存的正文能返回。看到 `stale` 时先用 `rg` 或 `search-text` 找工作区现行定义。配置、回归和分发检查见 [实施与验收](../delivery.md)。
+`source` 默认从活动目录读取并校验索引记录的内容哈希。`search-text` 默认搜索请求目录冻结捕获的正文。显式使用 `--source-mode archive` 读取活动图保留的正文。`--revision` 只校验当前活动图。看到 `stale` 时先用 `rg` 或 `search-text` 找工作区现行定义。配置、回归和分发检查见 [实施与验收](../delivery.md)。

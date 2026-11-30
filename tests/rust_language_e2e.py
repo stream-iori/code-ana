@@ -170,7 +170,7 @@ class RustLanguage(RustHarness):
                 "SELECT json_extract(external_evidence,'$.target_kind') FROM edges "
                 "WHERE json_extract(external_evidence,'$.target_origin.identity')='fixture_core'")}
         self.assertTrue({'type', 'enum', 'field', 'variable'} <= kinds, kinds)
-        _, text = self.cli('search-text','answer','--path','core/src/**','--revision',result['revision'])
+        _, text = self.cli('search-text','answer','--path','core/src/**','--source-mode', 'archive', '--revision',result['revision'])
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 
@@ -223,7 +223,7 @@ class RustLanguage(RustHarness):
         self.assertEqual(changed,self.canonical(full))
         declarations, _ = self.cli('resolve', 'newline_probe', '--revision', full)
         self.assertTrue(declarations)
-        found = self.cli_record('source', declarations[0]['id'], '--revision', full)
+        found = self.cli_record('source', declarations[0]['id'], '--source-mode', 'archive', '--revision', full)
         self.assertEqual(found['range']['begin_line'], prefix.count(b'\n') + 1)
         self.assertEqual(found['range']['end_line'], prefix.count(b'\n') + 4)
         self.assertEqual(found['text'], probe)

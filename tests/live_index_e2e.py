@@ -192,7 +192,7 @@ class WorktreeIndex(MockProductHarness):
         self.assertEqual(requested['publication'], 'published')
         self.assertNotEqual(requested['revision'], observed['revision'])
         self.assertEqual(requested['manifest'], baseline['manifest'])
-        rows, terminal = self.cli('source', 'greet', '--revision', requested['revision'])
+        rows, terminal = self.cli('source', 'greet', '--source-mode', 'archive', '--revision', requested['revision'])
         self.assertEqual(terminal['revision'], requested['revision'])
         self.assertIn('hello', rows[0]['text'])
 

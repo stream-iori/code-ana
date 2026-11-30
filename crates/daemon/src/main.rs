@@ -155,14 +155,25 @@ impl task_service_server::TaskService for Service {
     type QueryStream = ReceiverStream<Result<QueryFrame, Status>>;
     async fn query(
         &self,
-        request: Request<TaskRequest>,
+        request: Request<QueryInput>,
     ) -> Result<Response<Self::QueryStream>, Status> {
-        let trace = request_trace(
-            &request,
-            &request.get_ref().operation,
-            &request.get_ref().request_id,
-        );
-        let req: codeana_model::Request = map(&request.into_inner()).map_err(failure)?;
+        use codeana_model::QueryPlan;
+        let (operation, id) = match request.get_ref().plan.as_ref() {
+            Some(query_input::Plan::Query(req)) => {
+                (req.operation.as_str(), req.request_id.as_str())
+            }
+            Some(query_input::Plan::Batch(req)) => ("query-batch", req.request_id.as_str()),
+            None => return Err(Status::invalid_argument("query plan required")),
+        };
+        let trace = request_trace(&request, operation, id);
+        let req = match request.into_inner().plan.expect("query plan checked") {
+            query_input::Plan::Query(req) => {
+                QueryPlan::Single(Box::new(map(&req).map_err(failure)?))
+            }
+            query_input::Plan::Batch(req) => {
+                QueryPlan::Batch(Box::new(map(&req).map_err(failure)?))
+            }
+        };
         let engine = self.0.clone();
         let cancel = engine.query_token();
         let shutdown = engine.shutdown_token();
@@ -311,33 +322,6 @@ impl task_service_server::TaskService for Service {
     async fn get_task(&self, r: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         self.0.touch();
         Ok(Response::new(self.status(&r.into_inner().task_id)?))
-    }
-    async fn query_batch(
-        &self,
-        request: Request<QueryBatchRequest>,
-    ) -> Result<Response<QueryBatchReply>, Status> {
-        let clock = Clock::start();
-        let trace = request_trace(&request, "query-batch", &request.get_ref().request_id);
-        let request = request.into_inner();
-        if let Err(error) = codeana_application::preflight_query_batch(&request) {
-            trace.event(
-                "rpc_rejected",
-                Some("query_batch"),
-                clock,
-                json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}),
-            );
-            return Err(Status::invalid_argument(error.to_string()));
-        }
-        let result = trace.clone().scope(self.0.query_batch(request)).await;
-        if let Err(error) = &result {
-            trace.event(
-                "rpc_error",
-                Some("query_batch"),
-                clock,
-                json!({"code": diagnostics::safe_id(diagnostics::error_code(error))}),
-            );
-        }
-        Ok(Response::new(result.map_err(failure)?))
     }
     async fn cancel_task(&self, r: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         let id = r.into_inner().task_id;

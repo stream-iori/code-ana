@@ -91,6 +91,21 @@ fn validate_stage(
     request: &Request,
 ) -> Result<StageOutput> {
     let operation = stage.operation;
+    ensure!(
+        stage.source_mode.is_none()
+            || matches!(operation, Operation::Source | Operation::SearchText),
+        DomainError::new(
+            ErrorCode::InvalidArgument,
+            "this stage does not read selectable source"
+        )
+    );
+    ensure!(
+        stage.target.is_empty() || operation == Operation::Trace,
+        DomainError::new(
+            ErrorCode::InvalidArgument,
+            "--target requires a trace stage"
+        )
+    );
     dispatch::options(operation, stage.algorithm, stage.analysis_world)?;
     hierarchy_options(operation, stage.instantiability, stage.transitive)?;
     ensure!(
@@ -122,10 +137,10 @@ fn validate_stage(
     );
     let output = StageOutput::for_operation(operation)?;
     ensure!(
-        operation != Operation::Trace || !request.target.is_empty(),
+        operation != Operation::Trace || !stage.target.is_empty(),
         DomainError::new(
             ErrorCode::TraceTargetRequired,
-            "set --target on the outer pipeline command"
+            "set --target on the trace stage"
         )
     );
     if let Some(input) = input {
@@ -183,6 +198,8 @@ pub(super) fn run(
     for (i, stage) in req.stages.iter().enumerate() {
         let mut s = req.clone();
         s.operation = stage.operation;
+        s.source_mode = stage.source_mode;
+        s.target.clone_from(&stage.target);
         s.search_in = if stage.operation == Operation::SearchCode {
             req.search_in
         } else {
@@ -214,12 +231,28 @@ pub(super) fn run(
             selectors.into_iter().collect()
         };
         records.clear();
+        if selectors.is_empty() {
+            evidence.stages.push(StageEvidence {
+                stage: (i + 1) as u32,
+                operation: s.operation,
+                skipped: true,
+                enumeration: evidence.enumeration,
+                semantic: evidence.semantic,
+                limits: Vec::new(),
+                reasons: vec!["no_input".into()],
+                next: None,
+            });
+            input.clear();
+            continue;
+        }
+        let mut stage_evidence = Evidence::complete();
         for selector in selectors {
             if r.charge(1, selector.len() as u64).is_err() {
                 break;
             }
             s.selector = selector;
-            let out = super::run_query(r, &s, source)?;
+            let out = super::run_query(r, &s, source).with_context(|| PipelineStageIndex(i))?;
+            stage_evidence.merge(&out.evidence);
             evidence.merge(&out.evidence);
             let remaining = 10000usize.saturating_sub(records.len());
             let limited = out.records.len() > remaining;
@@ -227,6 +260,10 @@ pub(super) fn run(
             if limited {
                 evidence.enumeration = false;
                 evidence.limits.push("records".into());
+                stage_evidence.enumeration = false;
+                stage_evidence.limits.push("records".into());
+                record_stage(evidence, &stage_evidence, i, s.operation);
+                skip_after(evidence, req, i);
                 return Ok(if i + 1 == req.stages.len() {
                     records
                 } else {
@@ -237,16 +274,55 @@ pub(super) fn run(
         if r.resource_exhausted() {
             if let Some(b) = r.resource_budget() {
                 b.apply(evidence);
+                b.apply(&mut stage_evidence);
             }
+            record_stage(evidence, &stage_evidence, i, s.operation);
+            skip_after(evidence, req, i);
             return Ok(if i + 1 == req.stages.len() {
                 records
             } else {
                 Vec::new()
             });
         }
+        record_stage(evidence, &stage_evidence, i, s.operation);
         input = std::mem::take(&mut records);
     }
     Ok(input)
+}
+
+fn record_stage(evidence: &mut Evidence, stage: &Evidence, position: usize, operation: Operation) {
+    if !stage.enumeration
+        || !stage.semantic
+        || !stage.reasons.is_empty()
+        || !stage.limits.is_empty()
+    {
+        evidence.stages.push(StageEvidence {
+            stage: (position + 1) as u32,
+            operation,
+            skipped: false,
+            enumeration: stage.enumeration,
+            semantic: stage.semantic,
+            limits: stage.limits.clone(),
+            reasons: stage.reasons.clone(),
+            next: (!stage.enumeration && !stage.limits.is_empty())
+                .then_some(QueryAction::RetryPlan),
+        });
+    }
+}
+
+fn skip_after(evidence: &mut Evidence, request: &Request, position: usize) {
+    for (i, stage) in request.stages.iter().enumerate().skip(position + 1) {
+        evidence.stages.push(StageEvidence {
+            stage: (i + 1) as u32,
+            operation: stage.operation,
+            skipped: true,
+            enumeration: false,
+            semantic: evidence.semantic,
+            limits: Vec::new(),
+            reasons: vec!["previous_stage_limited".into()],
+            next: None,
+        });
+    }
 }
 
 #[cfg(test)]
@@ -294,6 +370,22 @@ mod tests {
         };
         for (stages, code, index) in [
             (vec![], ErrorCode::PipelineRequired, None),
+            (
+                vec![Stage {
+                    source_mode: Some(SourceMode::Archive),
+                    ..resolve.clone()
+                }],
+                ErrorCode::InvalidArgument,
+                Some(0),
+            ),
+            (
+                vec![Stage {
+                    target: "greet".into(),
+                    ..resolve.clone()
+                }],
+                ErrorCode::InvalidArgument,
+                Some(0),
+            ),
             (
                 vec![Stage {
                     meta: true,

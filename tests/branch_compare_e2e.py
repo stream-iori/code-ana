@@ -136,7 +136,7 @@ class GitCompare(unittest.TestCase):
 
             legacy = json.loads(read(before, after, '--format', 'json'))
             first = read(before, after, '--compact', '--max-records', '2')
-            cursor = re.search(r'^cursor: (compare2:\S+)', first, re.M).group(1)
+            cursor = re.search(r'^cursor: (compare3:\S+)', first, re.M).group(1)
             second = read('--cursor', cursor)
             self.assertNotIn('cursor:', second)
             self.assertIn('CURSOR_OPTIONS_MISMATCH', read('--cursor', cursor, '--format', 'json', code=2))
@@ -374,8 +374,38 @@ class JavaCompare(JavaProductHarness):
         self.assertIn(f'revision: {rev}', text)
         self.assertIn('src/p/ReviewCaller.java @2:39', text)
         self.assertIn('verify-candidate: call', text)
+        ref = re.search(r'^  verify-ref: (verify_\S+)$', text, re.M).group(1)
+        referred, _ = self.cli('compare', '--verify-ref', ref, timeout=90)
+        self.assertEqual(referred[1], status)
+        kept = re.search(r'^  verify-ref: (verify_\S+)$', compact(), re.M).group(1)
+        with closing(sqlite3.connect(self.home/'catalog.db')) as db, db:
+            saved_bytes = db.execute("SELECT bytes FROM retention_usage WHERE kind='page'").fetchone()[0]
+            db.execute("UPDATE retention_usage SET bytes=? WHERE kind='page'", [1 << 30])
+        try:
+            fallback = compact()
+            self.assertIn('verify-ref: unavailable', fallback)
+            self.assertIn('src/p/ReviewCaller.java @2:39', fallback)
+        finally:
+            with closing(sqlite3.connect(self.home/'catalog.db')) as db, db:
+                db.execute("UPDATE retention_usage SET bytes=? WHERE kind='page'", [saved_bytes])
+        unrelated = self.root/'unrelated'
+        unrelated.mkdir()
+        git(unrelated, 'init')
+        failed = subprocess.run(
+            [str(BIN/'codeana-cli'), '--home', str(self.home), '--project', str(unrelated),
+             'compare', '--verify-ref', ref], capture_output=True, timeout=30)
+        self.assertEqual(failed.returncode, 1, failed.stderr)
+        self.assertIn(b'VERIFY_REF_WRONG_PROJECT', failed.stdout)
+        with closing(sqlite3.connect(self.home/'catalog.db')) as db:
+            db.execute("UPDATE objects SET expires=0 WHERE kind='verification' AND id=?", [ref])
+            db.commit()
+        _, expired = self.cli('compare', '--verify-ref', ref, code=1)
+        self.assertEqual(expired['code'], 'VERIFY_REF_EXPIRED')
         checked = compact('--verify', request)
         self.assertIn('verification: call target_changed', checked)
+        self.assertEqual(checked.count(f'revision: {rev}'), 1)
+        self.assertEqual(checked.count(f"profile: {status['after']['basis']['profile']}"), 1)
+        self.assertIn(status['before']['basis']['profile'], checked)
         for side in ('before', 'after'):
             self.assertIn(f'{side}-binding: verified', checked)
             self.assertIn(status[side]['targets'][0]['id'], checked)
@@ -403,6 +433,8 @@ class JavaCompare(JavaProductHarness):
         target.write_text(target.read_text().replace('String x', 'CharSequence x'))
         dirty = self.cli('index', timeout=90)[1]['revision']
         self.assertNotEqual(dirty, rev)
+        moved_revision = self.cli('compare', '--verify-ref', kept, code=1)[1]
+        self.assertEqual(moved_revision['code'], 'REVISION_CHANGED')
         summary = self.cli('compare', before, after)[0][0]
         self.assertEqual(summary['graph']['reason'], 'compare_commit_unverified')
         self.assertEqual(graph.stat().st_ino, inode)

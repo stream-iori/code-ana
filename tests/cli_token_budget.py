@@ -340,7 +340,7 @@ def run_trials(args, root, homes, many, commits, java, java_commits, plan, verif
     return stats, observed
 
 
-def sessions(args, questions=None):
+def sessions(args, questions=None, *, require_each=True):
     root = args.evidence.resolve()
     if questions is None:
         questions = {
@@ -391,7 +391,10 @@ def sessions(args, questions=None):
         summary[case] = {label: statistics.median(row['usage']['input_tokens'] for row in rows if row['side'] == label)
                          for label in ('base', 'head')}
     save(root/'codex-summary.json', summary)
-    assert all(case['head'] < case['base'] for case in summary.values())
+    if require_each:
+        assert all(case['head'] < case['base'] for case in summary.values())
+    else:
+        assert sum(case['head'] for case in summary.values()) < sum(case['base'] for case in summary.values())
 
 
 if __name__ == '__main__':

@@ -69,6 +69,12 @@ pub(super) fn render(
         if let Some(limit) = branch.delivery_limit(count) {
             writeln!(out, "  delivery-limit: {limit}")?;
         }
+        if let Some(basis) = &evidence.basis {
+            crate::presentation::read_basis_text(&mut out, basis, "  ");
+        }
+        if let Some(action) = branch.next(count) {
+            writeln!(out, "  next: {}", crate::presentation::action_text(action))?;
+        }
         if !evidence.enumeration {
             writeln!(
                 out,

@@ -10,27 +10,15 @@ pub(super) struct Live {
     pub reader: ReadContext,
 }
 
-#[derive(Clone, Serialize)]
-pub(super) struct Graph {
-    pub state: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub revision: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub profile: Option<String>,
-    pub matched_endpoints: Vec<Endpoint>,
-    pub unobserved_endpoints: Vec<Endpoint>,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub stale: bool,
-}
+pub(super) use codeana_model::compare::{Graph, Observations, Relation};
 
 pub(super) fn pin(
     graph_read: Option<(&Store, &ResourceBudget)>,
     project: &str,
     page: &Page,
+    strict_revision: bool,
     cancel: &CancellationToken,
-) -> (Graph, Option<Live>) {
+) -> Result<(Graph, Option<Live>)> {
     let result = (|| {
         let (store, budget) =
             graph_read.context(DomainError::new(ErrorCode::DaemonUnavailable, ""))?;
@@ -59,9 +47,9 @@ pub(super) fn pin(
         Ok::<_, anyhow::Error>((matched_endpoints, revision, stale, reader))
     })();
     match result {
-        Ok((matched_endpoints, revision, stale, reader)) => (
+        Ok((matched_endpoints, revision, stale, reader)) => Ok((
             Graph {
-                state: "observed_current",
+                state: "observed_current".into(),
                 reason: None,
                 revision: Some(revision.clone()),
                 profile: Some(reader.revision().profile.clone()),
@@ -77,10 +65,11 @@ pub(super) fn pin(
                 revision,
                 reader,
             }),
-        ),
-        Err(error) => (
+        )),
+        Err(error) if strict_revision => Err(error),
+        Err(error) => Ok((
             Graph {
-                state: "unknown",
+                state: "unknown".into(),
                 reason: Some(if graph_read.is_none() {
                     "no_active_graph".into()
                 } else {
@@ -93,28 +82,8 @@ pub(super) fn pin(
                 stale: false,
             },
             None,
-        ),
+        )),
     }
-}
-
-#[derive(Serialize)]
-pub(super) struct Observations {
-    pub state: &'static str,
-    pub relations: Vec<Relation>,
-    pub limited: bool,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub verify_candidate: Option<codeana_model::compare::Verification>,
-}
-
-#[derive(Serialize)]
-pub(super) struct Relation {
-    pub relation: String,
-    pub path: String,
-    pub world: String,
-    pub range: Option<SourceRange>,
-    pub target: String,
-    pub status: String,
-    pub direction: &'static str,
 }
 
 fn relation(fact: &Fact, direction: &'static str) -> Relation {
@@ -125,7 +94,7 @@ fn relation(fact: &Fact, direction: &'static str) -> Relation {
         range: fact.attributes.source_range.as_ref().cloned(),
         target: fact.target.clone(),
         status: fact.status.as_str().into(),
-        direction,
+        direction: direction.into(),
     }
 }
 
@@ -213,7 +182,12 @@ impl Live {
                         line: start.0,
                         column: start.1,
                         world: fact.owner.world.to_string(),
-                        module: String::new(),
+                        module: fact
+                            .attributes
+                            .source_origin
+                            .as_ref()
+                            .map(|origin| origin.module.clone())
+                            .unwrap_or_default(),
                     };
                     verify_candidate = Some(codeana_model::compare::Verification {
                         kind: BindingKind::Call,
@@ -225,7 +199,7 @@ impl Live {
             }
         }
         Ok(Some(Observations {
-            state: "observed_current",
+            state: "observed_current".into(),
             relations,
             limited,
             verify_candidate,
@@ -257,6 +231,7 @@ impl Live {
         let filter = FactFilter {
             source: Some(anchor.path.clone()),
             world: Some(source.world.clone()),
+            module: (!source.module.is_empty()).then(|| source.module.clone()),
             ..Default::default()
         };
         let coverage = self.reader.scan_bounded(
@@ -339,7 +314,7 @@ impl Live {
             Some(target) => Check::verified(
                 anchor,
                 Basis {
-                    source: "active_graph",
+                    source: "active_graph".into(),
                     profile: self.reader.revision().profile.clone(),
                     world: source.world.clone(),
                     module: source.module.clone(),

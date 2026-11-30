@@ -187,6 +187,8 @@ struct QueryArgs {
     visibility: String,
     #[arg(long)]
     synthetic: Option<bool>,
+    #[arg(long, value_parser = ["worktree", "archive"], help = "Select the source of checked text")]
+    source_mode: Option<String>,
     #[arg(long)]
     regex: bool,
     #[arg(long)]
@@ -597,7 +599,7 @@ async fn run() -> Result<i32> {
 
     let home = private_home(&cli.home.unwrap_or(default_home()?))?;
     let (operation, a) = match cli.command {
-        Command::QueryBatch { .. } => unreachable!("batch uses the dedicated read endpoint"),
+        Command::QueryBatch { .. } => unreachable!("batch has its own input syntax"),
         Command::JavaInputs { .. } => {
             unreachable!("explicit Maven export returned before daemon connection")
         }
@@ -813,6 +815,7 @@ async fn run() -> Result<i32> {
         && (a.direction.is_some() || !a.relation.is_empty()))
         || stages.iter().any(|stage| stage.operation == "references");
     let mut req = Request {
+        source_mode: a.source_mode.as_deref().map(str::parse).transpose()?,
         delivery: codeana_model::DeliveryOptions {
             format: if a.compact {
                 Some(codeana_model::OutputFormat::CompactText)
@@ -937,7 +940,16 @@ async fn run() -> Result<i32> {
     } = connection;
     let request: p::TaskRequest = map(&req)?;
     if !req.background && codeana_application::is_query_operation(req.operation) {
-        return direct_query::execute(&mut client, &e, request, &req, a.export.as_deref()).await;
+        return direct_query::execute(
+            &mut client,
+            &e,
+            p::QueryInput {
+                plan: Some(p::query_input::Plan::Query(request)),
+            },
+            &req,
+            a.export.as_deref(),
+        )
+        .await;
     }
     let accepted = connection::client_phase(
         "cli_submit",

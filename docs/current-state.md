@@ -8,7 +8,7 @@
 | 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17／25 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
-| 输出 | 内部 GRA1 + protobuf Row。CLI 默认文本，比较和调用现场可选精简文本，批次默认精简文本 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
+| 输出 | 内部 GRA1 + protobuf Row。CLI 默认文本，比较和批次默认精简，调用现场可选精简 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
 | 存储 | 每个 Git 项目一份活动 `facts.db`，图、活动目录、证明和回执一起提交 | [存储](modules/storage.md) |
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
@@ -18,11 +18,24 @@
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
 
-## CLI 回执、传输和冻结页（2026-11-30）
+## 查询和比较的信息协议（2026-11-30）
 
-daemon 14、公开投影 7 和 catalog 9 配套使用。用新版 CLI 和 daemon 在空 home 重建索引。前台查询交付 daemon 已计量的最终字节，冻结页按序号读压缩块。旧 home 可继续配合旧版使用。见 [协议](contracts.md) 和 [存储](modules/storage.md#冻结查询页)。
+daemon 15、公开投影 8 和 catalog 10 配套使用，新版在空 home 重建。单查、pipeline 和批次经同一前台查询协议。版本守卫与正文来源独立，比较候选可以使用同 home、同项目的短引用核验。阶段计算限制、跳过和批次分支精查均由回执报告。复验见 [实施与验收](delivery.md#查询与比较信息协议复验)。
 
-| 固定样本 | 基线 `a96dd07` → 当前 |
+| 固定 Java 工作流 | 基线 `7834f9c` → 新协议 |
+|---|---:|
+| 比较到核验的交接 token | 173 → 68 |
+| 两项完整工作流 token | 1,431 → 1,221 |
+| 两项 stdout 字节 | 3,137 → 3,012 |
+| 两项调用数合计 | 3 → 3 |
+
+比较核验和 trace → source 的结果证据逐项相同。33 个默认动作均执行，29 个的 stdout/stderr 在归一化运行信息后相同，另外 4 个按新契约验证。实测回执位于 `target/cli-information/7834f9c/measure-03/receipt.json`。冻结本仓源码的 Rust dogfood 核对了 `hash_file` 的三条读取路径、分支预算精查和工作区漂移后的归档读取；索引回执仍披露部分语义覆盖。
+
+## CLI 回执、传输和冻结页（历史回执，2026-11-30）
+
+历史回执对应 daemon 14、公开投影 7 和 catalog 9。前台查询交付 daemon 已计量的最终字节，冻结页按序号读压缩块。旧 home 可继续配合旧版使用。见 [协议](contracts.md) 和 [存储](modules/storage.md#冻结查询页)。
+
+| 固定样本 | 基线 `a96dd07` → `7834f9c` |
 |---|---:|
 | 五项任务的完整调用记录 token | 9,963 → 7,013（−29.6%），各项调用数持平 |
 | `dispatch` / `trace` stdout token | −62.7% / −20.5% |
@@ -33,7 +46,7 @@ daemon 14、公开投影 7 和 catalog 9 配套使用。用新版 CLI 和 daemon
 
 固定任务的结构化记录和展开后的文本证据分别相等。33 个默认动作中 4 个按新格式核对，另外 29 个对照归一化后的 stdout/stderr。30 个独立 Codex 会话的答案全部通过。五项输入 token 中位数均下降，其中 `dispatch` 为 26,861 → 24,665。会话重放与最终实测的调用记录经运行 ID 和证据目录归一化后相同。冻结页、消息帧和最终二进制 SHA 见 `target/cli-space/a96dd07/measure-04/receipt.json`，会话原始用量见同目录树的 `measure-03/codex-samples.json`。复验命令见 [实施与验收](delivery.md#cli-输出传输和冻结页复验)。
 
-## CLI 精简输出（2026-11-30）
+## CLI 精简输出（历史回执，2026-11-30）
 
 `compare --compact` 共享 Git 参数和图上下文，并提供文件级证据缺口及定向补查。`call-sites --compact` 共享 world、文件和调用者，保留每次调用。`query-batch` 默认交付精简文本，分支关联指向已交付的编号行。公开帮助覆盖 74 个短、长入口。
 

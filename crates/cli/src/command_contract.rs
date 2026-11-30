@@ -12,17 +12,17 @@ fn guidance(name: &str) -> Option<String> {
             "Each Git project has one active checkout in this home. Use --activate from another checkout to transfer it after a full rebuild. With --background, wait for the terminal revision and manifest."
         }
         "compare" => {
-            "Use --compact to share pinned Git arguments and graph context. Use --path PATH for one changed file or --verify REQUEST for a specific call or reference. Continue with --cursor and omit both refs."
+            "Use --verify-ref REF to check a retained candidate, --verify REQUEST for manual anchors, or --path PATH for one changed file. Continue with --cursor and omit both refs."
         }
         "source" => "On stale evidence, read the full declaration in the worktree.",
         "search-text" => {
-            "Search the current worktree by default. Use --revision REVISION for archived text from the current index."
+            "Search the current worktree by default. Use --source-mode archive for captured text and --revision to guard the graph version."
         }
         "query-batch" => {
             "On stale evidence, refresh for current relations and use the returned revision in the plan. Rerun dependent queries on REVISION_CHANGED."
         }
         "pipeline" => {
-            "Put --revision, scope, --target for trace, and page limits on the outer command. Each query's help lists its stage options.\nOn stale evidence, refresh for current relations and guard with the returned --revision.\nResume with codeana-cli pipeline --cursor CURSOR."
+            "Put --revision, scope, and page limits on the outer command. Set --target on the trace stage. Each query's help lists its stage options.\nOn stale evidence, refresh for current relations and guard with the returned --revision.\nResume with codeana-cli pipeline --cursor CURSOR."
         }
         "calls"
         | "call-sites"
@@ -418,17 +418,7 @@ mod tests {
             ])
             .is_err()
         );
-        assert!(
-            parse_from([
-                "codeana-cli",
-                "pipeline",
-                "stages.txt",
-                "--regex",
-                "--target",
-                "end"
-            ])
-            .is_ok()
-        );
+        assert!(parse_from(["codeana-cli", "pipeline", "stages.txt", "--target", "end"]).is_err());
     }
     #[test]
     fn cursor_contract_and_removed_history_commands() {

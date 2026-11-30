@@ -23,22 +23,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .boxed("codeana.worker.v1.Discover.config.typescript")
         .boxed("codeana.worker.v1.Discover.analysis_grant")
         .type_attribute(".", "#[derive(serde::Serialize, serde::Deserialize)]")
-        .type_attribute(
-            "codeana.v1.QueryBatchRequest",
-            "#[serde(default, deny_unknown_fields)]",
-        )
-        .field_attribute(
-            "codeana.v1.QueryBatchRequest.compact_text",
-            "#[serde(skip)]",
-        )
-        .type_attribute(
-            "codeana.v1.QueryBatchBranch",
-            "#[serde(default, deny_unknown_fields)]",
-        )
-        .type_attribute(
-            "codeana.v1.QueryBatchJoin",
-            "#[serde(default, deny_unknown_fields)]",
-        )
         .field_attribute(
             "codeana.worker.v1.SourceUnit.auxiliary",
             "#[serde(default)]",

@@ -97,7 +97,10 @@ class ProductHarness(unittest.TestCase):
         args = list(map(str, args))
         if not any(flag in args for flag in ('--help', '-h', '--version', '-V', '--format')):
             at = args.index('--') if '--' in args else len(args)
-            args[at:at] = ['--format', 'json', '--detail']
+            layout = ['--format', 'json']
+            if args[0] != 'compare':
+                layout.append('--detail')
+            args[at:at] = layout
         project_args = [] if args[0] in ('task', 'daemon', 'hello', 'recover') else ['--project', str(self.project)]
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home), *project_args, *args]
         start = time.monotonic_ns()

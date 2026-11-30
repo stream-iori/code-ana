@@ -7,9 +7,9 @@ use codeana_model::{
 
 #[derive(clap::Args)]
 pub(super) struct Args {
-    #[arg(value_name = "BEFORE", required_unless_present = "cursor")]
+    #[arg(value_name = "BEFORE", required_unless_present_any = ["cursor", "verify_ref"])]
     before: Option<String>,
-    #[arg(value_name = "AFTER", required_unless_present = "cursor")]
+    #[arg(value_name = "AFTER", required_unless_present_any = ["cursor", "verify_ref"])]
     after: Option<String>,
     #[arg(long, help = "Include bounded Git patches in file rows")]
     patch: bool,
@@ -19,6 +19,12 @@ pub(super) struct Args {
         help = "Verify one call or reference at before/after UTF-16 anchors"
     )]
     verify: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "REF",
+        help = "Verify a retained comparison candidate"
+    )]
+    verify_ref: Option<String>,
     #[arg(long, conflicts_with_all = ["format", "detail"], help = "Share Git arguments and graph context across changed files")]
     compact: bool,
     #[arg(
@@ -67,6 +73,7 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
         comparison: Some(Options {
             patch: args.patch,
             verify,
+            verify_ref: args.verify_ref.clone().unwrap_or_default(),
         }),
         delivery: DeliveryOptions {
             project_explicit: cli.project_explicit,
@@ -77,7 +84,8 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
         deadline_seconds: args.deadline_seconds,
         ..Default::default()
     };
-    if args.compact {
+    if args.compact || args.cursor.is_none() && args.output.format.is_none() && !args.output.detail
+    {
         req.delivery.format = Some(OutputFormat::CompactText);
     }
     if let Err(error) = compare::restore_format(&mut req)
@@ -88,17 +96,21 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
         return Ok(2);
     }
     let home = cli.home.clone().map_or_else(default_home, Ok)?;
-    if (args.verify.is_some() || home.join("catalog.db").is_file())
-        && let Ok(home) = private_home(&home)
-        && let Ok(mut connection) = connect(&home, true).await
+    if args.verify_ref.is_some()
+        || args.verify.is_some() && !home.is_file()
+        || home.join("catalog.db").is_file()
     {
+        let home = private_home(&home)?;
+        let mut connection = connect(&home, true).await?;
         if req.delivery.format() == OutputFormat::CompactText || !req.paths.is_empty() {
             connection.require_compact_output()?;
         }
         return direct_query::execute(
             &mut connection.client,
             &connection.endpoint,
-            map(&req)?,
+            p::QueryInput {
+                plan: Some(p::query_input::Plan::Query(map(&req)?)),
+            },
             &req,
             args.output.export.as_deref(),
         )

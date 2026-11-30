@@ -123,9 +123,20 @@ python3 -B tests/cli_token_budget.py --codex --evidence "$EVIDENCE"
 
 首个命令需要 `tiktoken 0.12.0`。它核对四个固定任务的证据、字节、token、调用数及分页，并保存 33 个默认入口的原始 stdout/stderr。第二个命令将原始任务记录完整送入独立 Codex 会话，保存答案与用量事件。计入任务输入、命令、帮助、输出和续页，准备索引另列。缺失或答错的会话保留原回执。
 
+### 查询与比较信息协议复验
+
+基线为 `7834f9c` 的 CLI、daemon 和 Java worker。候选沿用开发二进制路径，双方使用独立空 home 和同一真实 Java fixture。测试需要 `tiktoken 0.12.0`。
+
+```sh
+python3 -B tests/cli_information_budget.py --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
+python3 -B tests/cli_information_budget.py --codex --evidence "$EVIDENCE"
+```
+
+保存 33 个默认动作的原始回执，并核对比较、核验以及 trace → source 的证据。核验交接 token 至少降低 25%，完整两项工作流的 token 与 stdout 字节合计须降低，调用数不得增加。12 个独立 Codex 会话逐次检查答案，以两项输入 token 中位数的合计作对照，保留原始用量。同步运行 `just check-docs`、Java fixture 和 `just test-pr 7834f9c EVIDENCE`。本仓 Rust 功能验证用 `scripts/rust-source-dogfood.py` 生成冻结工程、独立 home 和固定预算。检查 `hash_file` 的单查、依赖查询、批次以及工作区漂移和留存正文，原样保存阻塞回执。
+
 ### CLI 输出、传输和冻结页复验
 
-使用 `a96dd07` 的 CLI、daemon 和 Java worker 作为基线。当前二进制沿用开发路径，两侧使用独立空 home 和同一 Java SDK。脚本需要 Node.js 和 tiktoken 0.12.0。
+以下历史对照使用 `a96dd07` 的 CLI、daemon 和 Java worker 作为基线，候选为 `7834f9c`。当前二进制沿用开发路径，两侧使用独立空 home 和同一 Java SDK。脚本需要 Node.js 和 tiktoken 0.12.0。
 
 ```sh
 python3 -B tests/cli_space_budget.py --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"

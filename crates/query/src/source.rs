@@ -12,13 +12,13 @@ pub enum SourceLocation {
 
 #[derive(Clone, Copy)]
 pub struct SourceReader<'a> {
-    pub locate: &'a dyn Fn(&SourceUnit) -> Result<SourceLocation>,
+    pub locate: &'a dyn Fn(SourceMode, &SourceUnit) -> Result<SourceLocation>,
     pub read: &'a dyn Fn(&SourceUnit, &SourceLocation) -> Result<VerifiedSource>,
 }
 
 impl SourceReader<'_> {
-    pub fn bytes(&self, unit: &SourceUnit) -> Result<Vec<u8>> {
-        Ok((self.read)(unit, &(self.locate)(unit)?)?.into_bytes())
+    pub fn bytes(&self, mode: SourceMode, unit: &SourceUnit) -> Result<Vec<u8>> {
+        Ok((self.read)(unit, &(self.locate)(mode, unit)?)?.into_bytes())
     }
 }
 
@@ -29,16 +29,16 @@ pub(super) enum Input<'a> {
 }
 
 impl Input<'_> {
-    pub(super) fn bytes(&self, unit: &SourceUnit) -> Result<Vec<u8>> {
+    pub(super) fn bytes(&self, mode: SourceMode, unit: &SourceUnit) -> Result<Vec<u8>> {
         match self {
             Self::Raw(read) => read(unit),
-            Self::Verified(reader) => reader.bytes(unit),
+            Self::Verified(reader) => reader.bytes(mode, unit),
         }
     }
-    fn locate(&self, unit: &SourceUnit) -> Result<SourceLocation> {
+    fn locate(&self, mode: SourceMode, unit: &SourceUnit) -> Result<SourceLocation> {
         match self {
             Self::Raw(_) => Ok(SourceLocation::Frozen),
-            Self::Verified(reader) => (reader.locate)(unit),
+            Self::Verified(reader) => (reader.locate)(mode, unit),
         }
     }
     fn verified(&self, unit: &SourceUnit, location: &SourceLocation) -> Result<VerifiedSource> {
@@ -141,9 +141,10 @@ impl<'a> SourceSession<'a> {
         r: &dyn SourceContext,
         unit: &SourceUnit,
         range: &Range,
+        mode: SourceMode,
     ) -> Result<&PreparedSource> {
         r.charge(1, 0)?;
-        let location = self.input.locate(unit)?;
+        let location = self.input.locate(mode, unit)?;
         if self
             .last
             .as_ref()
@@ -314,7 +315,7 @@ pub(super) fn snippets(
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
     for (s, selected) in sources {
-        let file = match session.prepare(r, &s, &selected) {
+        let file = match session.prepare(r, &s, &selected, req.source_mode.unwrap_or_default()) {
             Ok(file) => file,
             Err(error)
                 if r.resource_exhausted()
@@ -469,7 +470,7 @@ mod tests {
         let java = unit("a.ts", "java", text);
         let reader = Budget(ResourceBudget::new(ResourceLimits::default()));
         let allowed = std::cell::Cell::new(true);
-        let locate = |_: &SourceUnit| {
+        let locate = |_, _: &SourceUnit| {
             ensure!(allowed.get(), DomainError::new(ErrorCode::Cancelled, ""));
             Ok(SourceLocation::Frozen)
         };
@@ -486,9 +487,14 @@ mod tests {
             read: &read,
         }));
         let (result, stats) = source_metrics::measure(|| {
-            session.prepare(&reader, &first, &Range::Whole)?;
-            session.prepare(&reader, &other, &Range::Whole)?;
-            let file = session.prepare(&reader, &java, &Range::Coordinates([1, 1, 1, 1]))?;
+            session.prepare(&reader, &first, &Range::Whole, SourceMode::Archive)?;
+            session.prepare(&reader, &other, &Range::Whole, SourceMode::Archive)?;
+            let file = session.prepare(
+                &reader,
+                &java,
+                &Range::Coordinates([1, 1, 1, 1]),
+                SourceMode::Archive,
+            )?;
             assert_eq!(
                 Range::Coordinates([1, 1, 1, 1]).bytes(&reader, file)?.end,
                 4
@@ -496,7 +502,7 @@ mod tests {
             allowed.set(false);
             assert_eq!(
                 session
-                    .prepare(&reader, &java, &Range::Whole)
+                    .prepare(&reader, &java, &Range::Whole, SourceMode::Archive)
                     .err()
                     .unwrap()
                     .downcast_ref::<DomainError>()
@@ -516,8 +522,11 @@ mod tests {
             max_work: 100,
             max_payload_bytes: 1,
         }));
-        let (result, stats) =
-            source_metrics::measure(|| session.prepare(&small, &first, &Range::Whole).map(|_| ()));
+        let (result, stats) = source_metrics::measure(|| {
+            session
+                .prepare(&small, &first, &Range::Whole, SourceMode::Archive)
+                .map(|_| ())
+        });
         assert!(result.is_err());
         assert!(small.resource_exhausted());
         assert_eq!(stats.reads, 0);

@@ -29,7 +29,7 @@ class TypeScriptProduct(TypeScriptHarness):
         self.assertTrue(call['to'].startswith('external:'))
         self.assertEqual(call['target_kind'], 'function')
         self.assertEqual(call['target_origin'], dict(kind='js_package', identity='sample', sha256=digest))
-        _, text = self.cli('search-text', 'fetch', '--path', '**/*.d.ts', '--revision', result['revision'])
+        _, text = self.cli('search-text', 'fetch', '--path', '**/*.d.ts', '--source-mode', 'archive', '--revision', result['revision'])
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 
@@ -79,7 +79,7 @@ root="other"
         for selector in ('greet', 'tail'):
             matches, _ = self.cli('resolve', selector, '--revision', first)
             ids[selector] = next(record['id'] for record in matches if record['source'] == 'nested/a.ts')
-            source, result = self.cli('source', ids[selector], '--revision', first)
+            source, result = self.cli('source', ids[selector], '--source-mode', 'archive', '--revision', first)
             self.assertEqual(result['code'], 'OK')
             self.assertTrue(result['evidence']['enumeration'])
             self.assertEqual(len(source), 1)
@@ -93,7 +93,7 @@ root="other"
         checkpoints = active_graph(self.home, first)
         with sqlite3.connect(checkpoints) as db:
             db.execute("UPDATE checkpoints SET body=x'fe' WHERE hash=?", (digest,))
-        rows, result = self.cli('source', ids['tail'], '--revision', first)
+        rows, result = self.cli('source', ids['tail'], '--source-mode', 'archive', '--revision', first)
         self.assertEqual(rows, [])
         self.assertEqual(result['code'], 'COMPUTATION_LIMIT')
         self.assertFalse(result['evidence']['enumeration'])
@@ -124,7 +124,7 @@ root="other"
         self.assertIsNone(record['span'])
         with sqlite3.connect(active_graph(self.home, revision)) as db:
             db.execute('DELETE FROM checkpoints')
-        rows, result = self.cli('source', record['id'], '--revision', revision)
+        rows, result = self.cli('source', record['id'], '--source-mode', 'archive', '--revision', revision)
         self.assertTrue(result['evidence']['enumeration'])
         self.assertEqual(rows[0]['text'], tail)
         self.assertEqual(rows[0]['range']['begin_line'], 3)
@@ -141,7 +141,7 @@ root="other"
         self.a.symlink_to(outside)
         _, result = self.cli('source', record['id'], code=1)
         self.assertEqual(result['code'], 'SOURCE_ESCAPE')
-        rows, _ = self.cli('source', record['id'], '--revision', revision)
+        rows, _ = self.cli('source', record['id'], '--source-mode', 'archive', '--revision', revision)
         self.assertEqual(rows[0]['text'], tail)
 
     def test_nested_program_cross_tag_calls_source_comments_and_history(self):
@@ -152,7 +152,7 @@ root="other"
         self.assertEqual(set(ownership[0]['source_languages']),{'javascript','typescript'})
         declarations = self.cli('search-code','greet')[0]
         target = next(d for d in declarations if d['name']=='greet' and d['source']=='nested/a.ts')
-        source = self.cli('source',target['id'],'--revision',first)[0]
+        source = self.cli('source',target['id'],'--source-mode', 'archive', '--revision',first)[0]
         self.assertTrue(source)
         self.assertIn('nested/a.ts',json.dumps(source))
         self.assertTrue(self.cli('calls',target['id'],'--direction','in')[0])

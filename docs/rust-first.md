@@ -53,7 +53,7 @@ cli=./target/debug/codeana-cli
 | 命令 | 示例 / 行为 |
 |---|---|
 | index | `index --full` 强制全量，`--activate` 转移活动工作区，`--strict` 要求完整证据 |
-| compare | `compare BEFORE AFTER --compact` 查看文件、声明和可用的单侧图证据。用 `--verify REQUEST` 核对指定调用或引用。 |
+| compare | `compare BEFORE AFTER` 查看文件、声明和可用的单侧图证据。用 `--verify-ref REF` 核对回执中的候选，也可用 `--verify REQUEST` 提供锚点。 |
 | doctor | 输出生效 generation、有效配置、字段来源、模块与当前能力；无语言项目也可运行 |
 | resolve / search-code | 精确身份优先；名称选择；`--unique` 拒绝歧义；search-code 为字面子串 |
 | structure | `structure app --depth 3` |
