@@ -53,7 +53,7 @@ cli=./target/debug/codeana-cli
 | 命令 | 示例 / 行为 |
 |---|---|
 | index | `index --full` 强制全量，`--activate` 转移活动工作区，`--strict` 要求完整证据 |
-| compare | `compare BEFORE AFTER --format json` 查看文件、声明和可用的单侧图证据。用 `--verify REQUEST.json` 核对指定调用或引用。 |
+| compare | `compare BEFORE AFTER --compact` 查看文件、声明和可用的单侧图证据。用 `--verify REQUEST` 核对指定调用或引用。 |
 | doctor | 输出生效 generation、有效配置、字段来源、模块与当前能力；无语言项目也可运行 |
 | resolve / search-code | 精确身份优先；名称选择；`--unique` 拒绝歧义；search-code 为字面子串 |
 | structure | `structure app --depth 3` |
@@ -91,7 +91,7 @@ src/p/Service.java
 end
 ```
 
-默认 text 不输出 record/terminal JSON。结构化测试/导出显式加 `--format json`；`--detail` 查看来源。`--export NEWPATH` 原子导出且不覆盖。分页只需原命令和 `--cursor TOKEN`，不再重复 selector/筛选；格式与上下文从冻结请求恢复。
+CLI 默认输出文本。`--detail` 展开详情。`--export NEWPATH` 原子导出且不覆盖。分页只需原命令和 `--cursor TOKEN`，格式与上下文从冻结请求恢复。
 
 RPC 任务终态仍是类型化 protobuf。stdout 为结果/显式观察事件，stderr 为未形成回执的错误。退出码：0 成功、1 错误、2 CLI 参数错误、3 strict 门禁拒绝、124 超时、130 取消。
 

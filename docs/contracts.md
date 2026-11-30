@@ -154,7 +154,7 @@ CLI 默认 text：按文件/所属者共享上下文，声明使用规范签名�
 
 Java 成员表达为 `method greet(java.lang.String) -> java.lang.String [public] @范围`，文件与 owner 在共同 header；参数名单列，只有无法由规范签名还原的泛型参数类型才额外保留。不重复 name/display_name/signature/metadata。投影仅删除已知 DTO 的辅助字段，不递归删生产者扩展中的同名键。
 
-显式 `--format json` 输出一个标准文档：`records`、`result`、`evidence`、`delivery`。JSON 用于测试和结构化导出；不根据 TTY 改格式。watch 使用 `events`，不会同时重复 `records`；事件逐条编码，暂存不超过当前输出预算，最终计入头部和终态预算后闭合。`after_seq` 是观察起点，`last_seq` 是可续接的已交付前缀，`observed_seq` 是已观察的流位置。因预算省略正文时，两者可以不同；重连用 `last_seq`。
+watch 按序交付事件，字节预算包含头部、终态和闭合标记。`after_seq` 是观察起点，`last_seq` 是可续接的已交付前缀，`observed_seq` 是已观察的流位置。因预算省略正文时，两者可以不同。重连用 `last_seq`。
 
 watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态时不给闭合回执，不用 GetTask 终态代替正文。TaskStatus.operation 保存原业务操作，使运行中的 watch 也能选用正确公开投影。任务事件仅使用 Progress／Record／Result，持久终态不包含 protobuf。
 
@@ -171,9 +171,9 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 收尾或重启时仅能核实持久提交，保留 `publication=published`、`revision` 和 `manifest`。执行与交付记为 `failed`，质量、门禁与报告为 `unknown`。进程内收尾中断用 `POST_PUBLICATION_INTERRUPTED`，重启恢复用 `DAEMON_RESTARTED`，均退出 1。`No matches.` 仅在语义充分、计算及交付完整时成立。未完成枚举时省略结果总数。
 
-数据入口支持 `--format text|json`、`--detail`、`--export NEWPATH`。导出预检先于任务受理；同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出；`java-inputs export --output` 是准备产物，`--export` 是 CLI 回执。后台与导出/查询 cursor 互斥。
+数据入口用 `--detail` 展开详情，用 `--export NEWPATH` 导出。导出预检先于任务受理。同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出。`java-inputs export --output` 是准备产物，`--export` 是 CLI 回执。后台与导出和查询 cursor 互斥。
 
-`compare` 使用前台 Query RPC。TaskRequest 字段 55 为 `activate`，字段 56 为类型化比较选项。Git-only 无需 daemon。续页按项目、两个固定 SHA、扫描位置和首屏图版本继续，图无法固定时继续交付 Git 记录。定向核验与状态见 [版本与源码](modules/versioning.md)。daemon、task 与 recover 以 home 为范围。
+`compare` 使用前台 Query RPC。TaskRequest 字段 55 为 `activate`，字段 56 为类型化比较选项。Git-only 无需 daemon。续页按项目、两个固定 SHA、扫描位置和首屏图版本继续，精简 cursor 继承投影。图无法固定时继续交付 Git 记录。`--path` 匹配任一侧的精确变更路径，可用 `--revision` 校验活动图。定向核验、证据缺口和补查见 [版本与源码](modules/versioning.md)。daemon、task 与 recover 以 home 为范围。
 
 `pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。`--from entity|caller|callee|site|target|parent` 选取类型化端点。版本、作用域、trace 的 `--target` 和分页选项写在外层命令。CLI 在连接 daemon 前把语法和参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
 
@@ -182,9 +182,9 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 
 前台图库查询、文本查询、pipeline 和续页调用 `Query(TaskRequest)`。服务器按序返回 `QueryFrame` 中的类型化记录与一个终态。CLI 校验流闭合后交付。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
 
-工作区语义查询固定绑定时已提交的活动图。`--revision R` 校验当前版本。守卫冲突返回 `REVISION_CHANGED`、退出码 1、空记录，以及 `result.revision_change` 中的 `expected` 和 `current`。首次提交前返回 `NO_INDEX`。写入和排空期间 `INDEX_UPDATING` 返回退出码 1 和空记录，可以重试。查询结果在文本头或 JSON 的 `result.revision` 报告版本，批次使用顶层 `revision`。
+工作区语义查询固定绑定时已提交的活动图。`--revision R` 校验当前版本。守卫冲突返回 `REVISION_CHANGED`、退出码 1、空记录及期望和当前版本。首次提交前返回 `NO_INDEX`。写入和排空期间 `INDEX_UPDATING` 返回退出码 1 和空记录，可以重试。查询和批次在文本头报告 revision。
 
-工作区语义查询绑定的图已确认与工作区输入有差异时，文本头输出一次 `stale: Workspace changes confirmed. Change scope is unknown.`，普通 JSON 在 `delivery.context.stale` 输出 `true`，批次在顶层输出一次。该标记和版本一起绑定，空结果和绑定后的预算受限结果沿用所绑定的元数据。冻结页复用首屏元数据。绑定前失败省略标记。字段省略表示目前没有已确认的过期信号。过期图上完整的空匹配显示 `No matches in the current index.`。
+工作区语义查询绑定的图已确认与工作区输入有差异时，文本头输出一次 `stale: Workspace changes confirmed. Change scope is unknown.`。该标记和版本一起绑定，空结果和绑定后的预算受限结果沿用所绑定的元数据。冻结页复用首屏元数据。绑定前失败省略标记。字段省略表示目前没有已确认的过期信号。过期图上完整的空匹配显示 `No matches in the current index.`。
 
 索引终态的 `publication=published` 表示新图已提交，`unchanged` 表示已验证输入等价并复用，`retained` 表示本次没有通过这两项确认。已发布或验证未变的终态带 `result.revision` 和 `result.manifest`。两者对应可读图库的身份和捕获清单摘要，文本回执各显示一次。收尾失败和启动恢复按持久提交事实保留已发布状态及其身份。
 
@@ -192,9 +192,9 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 
 pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求冻结的结果，原规格文件可以删除。普通 source 验证当前源码 hash，带当前 revision 守卫时读该版本归档正文。
 
-`calls` 和以调用关系结束的 pipeline 在 text 的每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。JSON 逐条交付原有结构。
+`calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。`call-sites --compact` 合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。
 
-握手能力 `query-batch-v2` 对应只读 `QueryBatch` RPC。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。protobuf 请求包含命名分支和可选调用点关联，回复内的 JSON 已按公开投影和总字节预算编码。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时，回复的 `exit_code` 为 1，JSON 根级 `result` 记录错误，`branches` 和 `links` 为空。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
+握手能力 `query-batch-v2` 对应只读 `QueryBatch` RPC。新 CLI 默认请求精简文本，并检查 `compact-output-v1`。该能力也用于前台 `compare --compact`、`compare --path` 和 `call-sites --compact`。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。举例见 [查询模块](modules/query.md#agent-批量查询)。
 
 新查询按业务字段稳定排序，不将整条记录序列化为 JSON 比较。跨记录族顺序为 Fact、Call、Trace、Dispatch、Source、Text、Project、Group、Display；同键保留原顺序与重复次数，可选字段 None 在 Some 之前。
 

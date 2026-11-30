@@ -128,9 +128,14 @@ class WorktreeIndex(MockProductHarness):
         ]}))
         batch = json.loads(subprocess.check_output(
             [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-             'query-batch', str(plan)]))
+             'query-batch', str(plan), '--format', 'json']))
         self.assertTrue(batch['stale'])
         self.assertEqual(json.dumps(batch).count('"stale"'), 1)
+        batch_text = subprocess.check_output(
+            [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
+             'query-batch', str(plan)])
+        self.assertEqual(batch_text.count(b'stale:'), 1)
+        self.assertIn(b'branch lookup (resolve):', batch_text)
         page = json.loads(self.cli('call-sites', 'greet', '--direction', 'in',
                                    '--max-records', '1', raw=True))
         cursor = page['delivery']['cursor']

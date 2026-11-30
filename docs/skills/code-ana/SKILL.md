@@ -7,15 +7,16 @@ description: Compare Git branches and inspect declarations, callers, references,
 
 ## Compare branches
 
-Start with `codeana-cli compare BEFORE AFTER --format json`. It works from either worktree. For a pull request, resolve the merge base yourself and pass it as BEFORE. Keep the two returned commit SHAs in subsequent commands.
+Start with `codeana-cli compare BEFORE AFTER --compact`. It works from either worktree. For a pull request, resolve the merge base yourself and pass it as BEFORE. Keep the two returned commit SHAs in subsequent commands.
 
 | Evidence in the response | What to do |
 |---|---|
-| File changes and declaration changes | Use the `git_diff` argument array at `git_root` for the complete patch. Add `--patch` for bounded inline patches. Declaration changes come from syntax. |
-| `graph.state=observed_current` | Cite the matched endpoint and `revision` for its relations. Examine incoming calls from unchanged files as well as outgoing calls. The observations are bounded samples. |
-| One static call or reference may have changed | Save the file row's `verify_candidate` or prepare an anchor request from the pinned source. Run `codeana-cli compare BEFORE_SHA AFTER_SHA --verify REQUEST.json --format json`. |
+| File changes and declaration changes | Run `patch-argv` at `git-root` with the pinned SHAs. Append the file paths, with `git-prefix` when shown. Pass distinct before and after paths in that order. Add `--patch` for a bounded inline patch. Declaration changes come from syntax. |
+| `graph: observed_current` | Cite the matched endpoint and `revision`. Check incoming calls from unchanged files and outgoing calls. The observations are bounded samples. |
+| `file-evidence-omitted` | Check each file's evidence status. Use `compare BEFORE_SHA AFTER_SHA --compact --path PATH` for a single file. Add `--revision REV` to guard its graph evidence and raise the byte limit if needed. |
+| One static call or reference may have changed | Copy the `verify-candidate` coordinates into an anchor request or locate them in the pinned source. Run `codeana-cli compare BEFORE_SHA AFTER_SHA --compact --verify REQUEST`. |
 | `unknown` | Report the missing evidence. If the reason is `index_updating`, retry with the returned SHAs. If an anchor cannot be paired, supply the coordinates for both sides. |
-| `delivery.cursor` is present | Run `codeana-cli compare --cursor CURSOR --format json` from the same project. Keep graph observations tied to their revision. |
+| `cursor` is present | Run `codeana-cli compare --cursor CURSOR` from the same project. The cursor restores the compact layout. |
 
 A request for a static call in an unchanged file can use one anchor. Coordinates start at 1 and columns count UTF-16 units. Add `module` or `world` if the position belongs to multiple analysis contexts. For a reference, use `"kind": "reference"`.
 
@@ -30,7 +31,7 @@ Use `same_target` or `target_changed` only when both selected bindings are verif
 
 ## Query the active graph
 
-Use `resolve` to establish the exact symbol and `calls` or `call-sites` to inspect the published graph. Keep the response `revision` when combining evidence. Use `query-batch` for independent reads and `pipeline` for dependent reads within one revision. Across commands, pass `--revision` or set `revision` in a batch plan. Repeat the dependent sequence if you receive `REVISION_CHANGED`.
+Use `resolve` to establish the exact symbol and `calls` or `call-sites SELECTOR --compact` to inspect the published graph. Keep the response `revision` when combining evidence. Use `query-batch PLAN` for independent reads and `pipeline` for dependent reads within one revision. Batch links use numbered rows in the named branches. Check partial branches before drawing a conclusion. Across commands, pass `--revision` or set `revision` in a batch plan. Repeat the dependent sequence if you receive `REVISION_CHANGED`.
 
 For `codeana-cli pipeline query.txt`, put one typed query on each line. For example, use `resolve main --unique` followed by `source --from entity`. Check each command's stage options in its help. Pass scope, revision, trace target, and page limits on the outer command. Use `codeana-cli pipeline --cursor CURSOR` to continue the frozen sequence.
 

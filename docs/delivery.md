@@ -112,6 +112,17 @@ Native 没有冷热分类。应用缓存状态与 worker 复用是独立条件�
 
 Maven schema 4 的导出协议与 Resolver fixture 走 `just test-java-maven`；图产品套件覆盖依赖失效/恢复、源码模式、严格门禁和增量/全量一致。真实 SIGSEGV 测试会临时替换已安装库，必须与其他产品测试串行；启动和替换前检查 `STOP_RUNTIME_BEFORE_NATIVE_FAULT_TEST`，禁止带活跃 runtime 注入。
 
+### CLI 输出与 token 复验
+
+在装好本仓 Java fixture 所需 SDK 的环境中，用两套实际二进制对照。基线目录须包含 CLI、daemon 和 Java worker。若本机只放行原开发路径，可用 `--stage-baseline`。脚本复用开发门禁的进程检查、路径锁和备份恢复。
+
+```sh
+python3 -B tests/cli_token_budget.py --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
+python3 -B tests/cli_token_budget.py --codex --evidence "$EVIDENCE"
+```
+
+首个命令需要 `tiktoken 0.12.0`。它核对四个固定任务的证据、字节、token、调用数及分页，并保存 33 个默认入口的原始 stdout/stderr。第二个命令将原始任务记录完整送入独立 Codex 会话，保存答案与用量事件。计入任务输入、命令、帮助、输出和续页，准备索引另列。缺失或答错的会话保留原回执。
+
 ## 本轮整改验收入口（2026-10-16）
 
 真实项目单轮脚本显式接收 `--graph-gate`、`--lifecycle-gate`、`--release-gate`，分别指向本轮完整 Native graph/lifecycle 与 release 回执。它核对完整用例清单、当前文件 SHA 和 release 输入，不再使用历史固定回执或用例数。`--deadline-seconds` 默认 3600。运行目录由产品组准备，性能阶段从 runtime manifest 的 binary_directory 读取并核对原 target/debug 路径，不依赖复制可执行文件或 runtime/target 链接。

@@ -4,6 +4,7 @@ mod historical;
 mod live;
 mod source;
 mod syntax;
+pub(super) mod text;
 
 use super::*;
 use crate::worker_service::WorkerService;
@@ -40,16 +41,18 @@ struct Page {
     patch: bool,
     previous_revision: Option<String>,
     project: String,
+    compact: bool,
 }
 impl Page {
     fn open(
         repo: &Repo,
         cmd: &Command,
-        cursor: &str,
+        req: &Request,
         project: String,
         check: &dyn Fn() -> bool,
     ) -> Result<Self> {
-        if cursor.is_empty() {
+        let compact = req.delivery.format() == OutputFormat::CompactText;
+        if req.cursor.is_empty() {
             return Ok(Self {
                 commits: Commits {
                     before: repo.pin(&cmd.before, check)?,
@@ -57,19 +60,26 @@ impl Page {
                 },
                 offset: 0,
                 patch: cmd.options.patch,
-                previous_revision: None,
+                previous_revision: (!req.revision.is_empty()).then(|| req.revision.clone()),
                 project,
+                compact,
             });
         }
-        let parts = cursor.split(':').collect::<Vec<_>>();
-        let ["compare1", owner, before, after, offset, patch, revision] = parts.as_slice() else {
+        let parts = req.cursor.split(':').collect::<Vec<_>>();
+        let [kind, owner, before, after, offset, patch, revision] = parts.as_slice() else {
             bail!(DomainError::new(
                 ErrorCode::InvalidCursor,
                 "invalid comparison cursor"
             ));
         };
         ensure!(
-            *owner == project
+            *kind
+                == if compact {
+                    codeana_model::compare::COMPACT_CURSOR
+                } else {
+                    "compare1"
+                }
+                && *owner == project
                 && is_oid(before)
                 && is_oid(after)
                 && matches!(*patch, "0" | "1")
@@ -97,12 +107,18 @@ impl Page {
             patch: *patch == "1",
             previous_revision: Some((*revision).into()),
             project,
+            compact,
         })
     }
 
     fn next(&self, offset: usize, graph: &live::Graph) -> String {
         format!(
-            "compare1:{}:{}:{}:{offset}:{}:{}",
+            "{}:{}:{}:{}:{offset}:{}:{}",
+            if self.compact {
+                codeana_model::compare::COMPACT_CURSOR
+            } else {
+                "compare1"
+            },
             self.project,
             self.commits.before,
             self.commits.after,
@@ -166,15 +182,29 @@ impl Comparison {
     fn open(
         root: &Path,
         cmd: &Command,
-        cursor: &str,
+        req: &Request,
         project: String,
         graph_read: Option<(&Store, &ResourceBudget)>,
         cancel: &CancellationToken,
     ) -> Result<(Self, Option<live::Live>)> {
         let check = || cancel.is_cancelled();
         let repo = Repo::open(root, &check).context("GIT_PROJECT_REQUIRED")?;
-        let page = Page::open(&repo, cmd, cursor, project.clone(), &check)?;
-        let changes = source::changes(&repo, &page.commits, &check)?;
+        let page = Page::open(&repo, cmd, req, project.clone(), &check)?;
+        let mut changes = source::changes(&repo, &page.commits, &check)?;
+        if let Some(path) = req.paths.first() {
+            changes.retain(|file| {
+                Endpoint::ALL
+                    .iter()
+                    .any(|endpoint| file.path(*endpoint) == Some(path))
+            });
+            ensure!(
+                changes.len() == 1,
+                DomainError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("--path matches {} changed files", changes.len())
+                )
+            );
+        }
         ensure!(
             page.offset <= changes.len(),
             DomainError::new(
@@ -203,6 +233,19 @@ impl Comparison {
         } else {
             Some("use_git_diff_for_patch_or_verify_a_call_or_reference")
         };
+        let summary = Summary {
+            kind: "comparison",
+            commits: &self.page.commits,
+            file_count: self.changes.len(),
+            git_root: self.repo.root(),
+            graph: &self.graph,
+            follow_up,
+        };
+        let summary = if self.page.compact {
+            text::summary(&summary, &self.repo.git_path(""), verification)?
+        } else {
+            Record::display(&summary)?
+        };
         let mut output = Output {
             revision: self.graph.revision.clone().unwrap_or_default(),
             producer: "git-compare-v1".into(),
@@ -212,14 +255,7 @@ impl Comparison {
                 reasons: vec!["branch_semantics_scoped".into()],
                 ..Default::default()
             },
-            records: vec![Record::display(&Summary {
-                kind: "comparison",
-                commits: &self.page.commits,
-                file_count: self.changes.len(),
-                git_root: self.repo.root(),
-                graph: &self.graph,
-                follow_up,
-            })?],
+            records: vec![summary],
             ..Default::default()
         };
         output.delivery.context.stale = self.graph.stale;
@@ -296,28 +332,51 @@ impl Comparison {
                     _ => record.evidence_limit = Some("graph_observation_unavailable"),
                 }
             }
-            let admit = |result: &mut TaskResult, record: &FileRecord| -> Result<bool> {
-                result.output.records.push(Record::display(record)?);
-                self.set_page(result, end + 1);
-                output::prepare(req, result);
-                if presentation::encode(req, result)?.len() > byte_limit(req) {
-                    result.output.records.pop();
-                    self.set_page(result, end);
-                    return Ok(false);
-                }
-                Ok(true)
-            };
-            if !admit(&mut result, &record)? {
+            let admit =
+                |result: &mut TaskResult, record: &FileRecord, omitted: &[&str]| -> Result<bool> {
+                    result.output.records.push(if self.page.compact {
+                        text::file(record, omitted)?
+                    } else {
+                        Record::display(record)?
+                    });
+                    self.set_page(result, end + 1);
+                    output::prepare(req, result);
+                    if presentation::encode(req, result)?.len() > byte_limit(req) {
+                        result.output.records.pop();
+                        self.set_page(result, end);
+                        return Ok(false);
+                    }
+                    Ok(true)
+                };
+            if !admit(&mut result, &record, &[])? {
                 if end != self.page.offset {
                     break;
                 }
-                record.declarations = None;
-                record.current = None;
-                record.patch = None;
+                let mut omitted = Vec::new();
+                if record.patch.take().is_some() {
+                    omitted.push("patch");
+                    record.patch_state = Some("use_git_diff");
+                    if self.page.compact && admit(&mut result, &record, &omitted)? {
+                        end += 1;
+                        continue;
+                    }
+                }
+                if record.declarations.take().is_some() {
+                    omitted.push("declarations");
+                    if self.page.compact && admit(&mut result, &record, &omitted)? {
+                        end += 1;
+                        continue;
+                    }
+                }
+                if record.current.take().is_some() {
+                    omitted.push("graph");
+                }
                 record.patch_state = self.page.patch.then_some("use_git_diff");
-                record.evidence_limit = Some("response_byte_limit");
+                if !self.page.compact {
+                    record.evidence_limit = Some("response_byte_limit");
+                }
                 ensure!(
-                    admit(&mut result, &record)?,
+                    admit(&mut result, &record, &omitted)?,
                     DomainError::new(
                         ErrorCode::RecordExceedsOutputBudget,
                         "raise --max-output-bytes"
@@ -466,7 +525,7 @@ fn byte_limit(req: &Request) -> usize {
 pub fn source_only(root: &Path, req: &Request, cancel: &CancellationToken) -> Result<TaskResult> {
     let command = validate(req)?;
     let project = codeana_config::identity(root).0;
-    let (comparison, _) = Comparison::open(root, &command, &req.cursor, project, None, cancel)?;
+    let (comparison, _) = Comparison::open(root, &command, req, project, None, cancel)?;
     if let Some(verify) = command.options.verify.as_ref() {
         let (before, after, correspondence) = comparison.anchors(verify, &|| cancel.is_cancelled());
         return with_verification(
@@ -520,7 +579,7 @@ impl Execution<'_> {
             deadline,
         } = self;
         let token = cancel.clone();
-        let cursor = req.cursor.clone();
+        let open_request = req.clone();
         let verify = command.options.verify.clone();
         let home = store.home.clone();
         let budget = ResourceBudget::new(limits);
@@ -528,7 +587,7 @@ impl Execution<'_> {
             Comparison::open(
                 &root,
                 &command,
-                &cursor,
+                &open_request,
                 project,
                 Some((&store, &budget)),
                 &token,
@@ -649,13 +708,18 @@ fn with_verification(
         _ => "unknown",
     };
     let mut result = comparison.result(true)?;
-    result.output.records.push(Record::display(&Verified {
+    let verified = Verified {
         kind: "verification",
         relation: request.kind,
         correspondence,
         before,
         after,
         outcome,
-    })?);
+    };
+    result.output.records.push(if comparison.page.compact {
+        text::verification(&verified)?
+    } else {
+        Record::display(&verified)?
+    });
     Ok(result)
 }

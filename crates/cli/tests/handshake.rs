@@ -84,6 +84,7 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
         r#"{"branches":[{"name":"method","operation":"resolve","selector":"method"}]}"#,
     )?;
     let batch = ["query-batch", batch.to_str().unwrap()];
+    let batch_json = [batch[0], batch[1], "--format", "json"];
     let complete = [
         "query-resources-v1",
         "call-recursion-v1",
@@ -96,21 +97,46 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
         "comment-search-v2",
     ];
     for (arguments, capabilities, expected, expected_submissions) in [
-        (comments, complete.as_slice(), "TEST_QUERY_REACHED", 1),
-        (pipeline, complete.as_slice(), "TEST_QUERY_REACHED", 1),
         (
-            pipeline,
+            comments.as_slice(),
+            complete.as_slice(),
+            "TEST_QUERY_REACHED",
+            1,
+        ),
+        (
+            pipeline.as_slice(),
+            complete.as_slice(),
+            "TEST_QUERY_REACHED",
+            1,
+        ),
+        (
+            pipeline.as_slice(),
             without_references.as_slice(),
             "DAEMON_REFERENCE_OPTIONS_UNSUPPORTED",
             0,
         ),
         (
-            batch,
+            batch.as_slice(),
+            &[
+                codeana_contracts::QUERY_BATCH_CAPABILITY,
+                codeana_contracts::COMPACT_OUTPUT_CAPABILITY,
+            ],
+            "TEST_BATCH_REACHED",
+            1,
+        ),
+        (
+            batch.as_slice(),
+            &[codeana_contracts::QUERY_BATCH_CAPABILITY],
+            "compact-output-v1",
+            0,
+        ),
+        (
+            batch_json.as_slice(),
             &[codeana_contracts::QUERY_BATCH_CAPABILITY],
             "TEST_BATCH_REACHED",
             1,
         ),
-        (batch, &[], "query-batch-v2", 0),
+        (batch.as_slice(), &[], "query-batch-v2", 0),
     ] {
         let daemon = Daemon {
             handshakes: Arc::new(AtomicUsize::new(0)),

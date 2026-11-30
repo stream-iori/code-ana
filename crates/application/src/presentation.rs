@@ -428,6 +428,10 @@ pub fn encode(request: &Request, result: &TaskResult) -> Result<Vec<u8>> {
 
 fn block(out: &mut String, path: &str, location: &str, language: &str, body: &str) {
     let _ = writeln!(out, "{}{}", scalar(path), location);
+    fenced_body(out, language, body);
+}
+
+pub(super) fn fenced_body(out: &mut String, language: &str, body: &str) {
     let longest = body.split(|c| c != '`').map(str::len).max().unwrap_or(0);
     let fence = "`".repeat(longest.saturating_add(1).max(3));
     let _ = writeln!(out, "{fence}{language}");
@@ -437,7 +441,7 @@ fn block(out: &mut String, path: &str, location: &str, language: &str, body: &st
     let _ = writeln!(out, "{fence}");
 }
 
-fn position(range: Option<&SourceRange>) -> String {
+pub(super) fn position(range: Option<&SourceRange>) -> String {
     let Some(r) = range else {
         return String::new();
     };
@@ -520,7 +524,7 @@ fn call_sites(out: &mut String, call: &CallRelation, grouped: bool) {
     }
 }
 
-fn value_text(out: &mut String, value: &Value, indent: usize) {
+pub(super) fn value_text(out: &mut String, value: &Value, indent: usize) {
     let pad = " ".repeat(indent);
     match value {
         Value::Object(fields) => {
@@ -618,12 +622,112 @@ pub fn record_text(request: &Request, record: Record) -> Result<Vec<u8>> {
         evidence: Evidence::complete(),
         ..Default::default()
     });
-    text_body(request, &result, false).map(String::into_bytes)
+    text_body(request, &result, &result.output.records, false, false).map(String::into_bytes)
 }
 fn text(request: &Request, result: &TaskResult) -> Result<String> {
-    text_body(request, result, true)
+    text_body(request, result, &result.output.records, true, false)
 }
-fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<String> {
+
+pub(super) fn batch_records(
+    request: &Request,
+    result: &TaskResult,
+    records: &[Record],
+    numbered: bool,
+) -> Result<String> {
+    text_body(request, result, records, false, numbered)
+}
+
+fn compact_call_site(out: &mut String, row: &FactRecord, label: &str) -> Result<()> {
+    let f = &row.fact;
+    let signature = [&*f.signature, &*f.name]
+        .into_iter()
+        .find(|value| !value.is_empty())
+        .unwrap_or(f.id.as_str());
+    let _ = writeln!(
+        out,
+        "  {label}call_site {}{} {}",
+        scalar(signature),
+        position(f.attributes.source_range.as_ref()),
+        scalar(f.id.as_str())
+    );
+    let mut site = declaration_attributes(f)?;
+    if let Some(fields) = site.as_object_mut() {
+        if fields.get("dispatch_kind").is_some()
+            && fields.get("dispatch_kind") == fields.get("dispatch")
+        {
+            fields.remove("dispatch_kind");
+        }
+        if fields.get("syntax_target").and_then(Value::as_str) == Some(signature) {
+            fields.remove("syntax_target");
+        }
+    }
+    if row.call_targets.is_empty() {
+        out.push_str("    binding: unknown\n");
+    }
+    for binding in &row.call_targets {
+        let _ = writeln!(
+            out,
+            "    target: {} ({}){}",
+            scalar(&binding.target),
+            binding.status,
+            external_note(binding.target_kind, binding.target_origin.as_ref())
+        );
+        let mut proof = public_value(serde_json::to_value(&binding.attributes)?, false);
+        if let Some(fields) = proof.as_object_mut() {
+            fields.remove("source_range");
+        }
+        compact_attributes(&mut proof);
+        if let Some(fields) = proof.as_object_mut() {
+            if fields.get("dispatch_kind").is_some()
+                && fields.get("dispatch_kind") == fields.get("dispatch")
+            {
+                fields.remove("dispatch_kind");
+            }
+            for key in ["dispatch", "receiver_static_type", "resolution_status"] {
+                if let Some(value) = fields.get(key)
+                    && site.get(key) == Some(value)
+                {
+                    fields.remove(key);
+                }
+            }
+            if !binding.target.starts_with("external:") {
+                for key in [
+                    "external_target_fqn",
+                    "external_target_language",
+                    "external_target_provider_id",
+                    "external_target_symbol",
+                ] {
+                    if fields.get(key).is_some_and(Value::is_null) {
+                        fields.remove(key);
+                    }
+                }
+            }
+        }
+        value_text(out, &proof, 6);
+    }
+    if !f.target.is_empty() {
+        let _ = writeln!(out, "    target: {}", scalar(&f.target));
+    }
+    if !f.relation.is_empty() {
+        let _ = writeln!(out, "    relation: {}", scalar(&f.relation));
+    }
+    if !f.evidence_complete {
+        out.push_str("    evidence: partial\n");
+    }
+    if let Some(depth) = row.depth {
+        let _ = writeln!(out, "    depth: {depth}");
+    }
+    value_text(out, &site, 4);
+    Ok(())
+}
+
+fn text_body(
+    request: &Request,
+    result: &TaskResult,
+    records: &[Record],
+    footer: bool,
+    numbered: bool,
+) -> Result<String> {
     let mut out = String::new();
     let graph_revision = result.revision.starts_with("rev_")
         && codeana_query::OPERATIONS.contains(&request.operation.as_str());
@@ -634,30 +738,67 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
     if let Some(manifest) = result.manifest.as_deref() {
         let _ = writeln!(out, "manifest: {manifest}");
     }
-    if result.output.delivery.context.stale {
+    if footer && result.output.delivery.context.stale {
         out.push_str("stale: Workspace changes confirmed. Change scope is unknown.\n");
     }
     let mut source_group = String::new();
     let mut caller_group = None;
     let mut caller_file = None;
-    let group_calls = footer && matches!(request.operation, Operation::Calls | Operation::Pipeline);
+    let compact = request.delivery.format() == OutputFormat::CompactText;
+    let batch_world = (!footer && compact).then_some(request.world.as_str());
+    let group_calls =
+        (footer || compact) && matches!(request.operation, Operation::Calls | Operation::Pipeline);
+    let mut site_group = None;
     let mut owner_group = String::new();
     let mut world_group = String::new();
-    let mut records = result.output.records.iter().peekable();
+    let compact_compare = request.operation == Operation::Compare && compact;
+    let records = if compact_compare {
+        crate::compare::text::append(records, &mut out)?;
+        &[][..]
+    } else {
+        records
+    };
+    let mut records = records.iter().peekable();
+    let mut numbers = numbered.then_some(1..);
     while let Some(record) = records.next() {
+        let label = numbers
+            .as_mut()
+            .and_then(Iterator::next)
+            .map_or_else(String::new, |number| format!("[{number}] "));
         if !matches!(record, Record::Call(_)) {
             caller_group = None;
             caller_file = None;
         }
+        if !matches!(record, Record::Fact(row) if row.fact.kind == FactKind::CallSite) {
+            site_group = None;
+        }
         match record {
             Record::Fact(row) => {
                 let f = &row.fact;
+                if compact && f.kind == FactKind::CallSite {
+                    let group = (f.owner.world.as_str(), f.source.as_str(), f.parent.as_str());
+                    if batch_world != Some(group.0)
+                        && site_group.is_none_or(|(world, _, _)| world != group.0)
+                    {
+                        let _ = writeln!(out, "world: {}", scalar(group.0));
+                    }
+                    if site_group.is_none_or(|(world, file, _)| (world, file) != (group.0, group.1))
+                    {
+                        let _ = writeln!(out, "file: {}", scalar(group.1));
+                    }
+                    if site_group != Some(group) {
+                        let _ = writeln!(out, "caller: {}", scalar(group.2));
+                    }
+                    site_group = Some(group);
+                    compact_call_site(&mut out, row, &label)?;
+                    continue;
+                }
                 let world = f.owner.world.as_str();
                 if world_group != world {
                     world_group = world.to_owned();
                     source_group.clear();
                     owner_group.clear();
-                    if !world.is_empty() {
+                    if !world.is_empty() && batch_world != Some(world) {
                         let _ = writeln!(out, "world: {}", scalar(world));
                     }
                 }
@@ -823,7 +964,7 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
                 let indent = if path.is_some() { "    " } else { "  " };
                 let _ = writeln!(
                     out,
-                    "{indent}{} {}{}",
+                    "{indent}{label}{} {}{}",
                     scalar(&call.kind),
                     scalar(&call.to),
                     external_note(call.target_kind, call.target_origin.as_ref())
@@ -1146,7 +1287,7 @@ fn text_body(request: &Request, result: &TaskResult, footer: bool) -> Result<Str
             let _ = writeln!(out, "current-revision: {}", scalar(&change.current));
         }
     }
-    if request.delivery.detail() || !request.revision.is_empty() {
+    if !compact_compare && (request.delivery.detail() || !request.revision.is_empty()) {
         if !show_revision && !result.revision.is_empty() {
             let _ = writeln!(out, "revision: {}", result.revision);
         }
@@ -1405,6 +1546,65 @@ mod tests {
             assert_eq!(rest.strip_suffix(&suffix).unwrap(), body);
         }
     }
+
+    #[test]
+    fn compact_sites_keep_unknown_bindings_and_differing_worlds_and_proof() {
+        let site = |world: &str, id: &str| {
+            serde_json::from_value::<Fact>(serde_json::json!({
+                "id": id, "kind": "call_site", "source": "A.java", "parent": "caller",
+                "name": "service.run", "owner": {"world": world, "producer": "p", "kind": "source", "id": "A.java"},
+                "attributes": {
+                    "dispatch": "INSTANCE", "dispatch_kind": "INSTANCE", "syntax_target": "service.run",
+                    "receiver_static_type": "Base", "resolution_status": "exact",
+                    "vendor": {"dispatch": "different evidence", "unknown": null, "value": false}
+                }
+            }))
+            .unwrap()
+        };
+        let binding = serde_json::from_value::<Fact>(serde_json::json!({
+            "id": "target", "kind": "call_target", "target": "Declared#run()", "status": "resolved",
+            "owner": {"world": "w1", "producer": "p", "kind": "source", "id": "A.java"},
+            "attributes": {"dispatch": "INSTANCE", "dispatch_kind": "INTERFACE",
+                           "receiver_static_type": "Concrete", "resolution_status": "exact"}
+        }))
+        .unwrap();
+        let mut first = Record::from(site("w1", "site1"));
+        if let Record::Fact(row) = &mut first {
+            row.call_targets.push(binding);
+        }
+        let request = Request {
+            operation: Operation::CallSites,
+            delivery: DeliveryOptions {
+                format: Some(OutputFormat::CompactText),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let result = TaskResult::success(Output {
+            records: vec![first, Record::from(site("w2", "site2"))],
+            evidence: Evidence::complete(),
+            ..Default::default()
+        });
+        let body = text(&request, &result).unwrap();
+        for expected in [
+            "world: w1",
+            "world: w2",
+            "target: Declared#run() (resolved)",
+            "binding: unknown",
+            "dispatch_kind: INTERFACE",
+            "receiver_static_type: Concrete",
+            "receiver_static_type: Base",
+            "dispatch: \"different evidence\"",
+            "unknown: null",
+            "value: false",
+        ] {
+            assert!(body.contains(expected), "{body}");
+        }
+        assert_eq!(body.matches("caller: caller").count(), 2);
+        assert_eq!(body.matches("resolution_status: exact").count(), 2);
+        assert!(!body.contains("syntax_target:"));
+    }
+
     #[test]
     fn declaration_projection_keeps_one_signature_and_preserves_richer_types_and_extensions() {
         let fact: Fact = serde_json::from_value(serde_json::json!({

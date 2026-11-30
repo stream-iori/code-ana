@@ -30,10 +30,10 @@ just package-python /absolute/new/package # Rust/Python Release 包；Java SDK �
 ```sh
 codeana-cli --project . doctor
 codeana-cli --project . index --prepare
-codeana-cli --project . report <report-id> --format markdown
+codeana-cli --project . report <report-id> --format markdown --export report.md
 ```
 
-同一 Git 项目只有一份活动图。比较分支用 `codeana-cli compare main feature --format json`，可从任一 worktree 发起。图证据与定向核验见 [版本、分支对比与源码](docs/modules/versioning.md)。
+同一 Git 项目只有一份活动图。比较分支用 `codeana-cli compare main feature --compact`，可从任一 worktree 发起。图证据与定向核验见 [版本、分支对比与源码](docs/modules/versioning.md)。
 
 多独立工作区、Python 环境和降级规则见 [统一输入准备](docs/modules/inputs.md)。普通 index 与原导出器保持可用。
 

@@ -86,7 +86,7 @@ enum Command {
     Pipeline(QueryArgs),
     QueryBatch {
         plan: PathBuf,
-        #[arg(long, value_parser = ["json"], default_value = "json")]
+        #[arg(long, hide = true, value_parser = ["text", "json"], default_value = "text")]
         format: String,
     },
     Report(ReportArgs),
@@ -144,8 +144,10 @@ struct ReportArgs {
     after_help = "Execution budgets: set max_work and max_payload_bytes in [resources.query]. Each field inherits project -> user -> default. Limited results retain completed evidence; --strict exits 3."
 )]
 struct QueryArgs {
-    #[arg(long, value_parser = ["text", "json", "markdown"])]
+    #[arg(long, hide = true, value_parser = ["text", "json", "markdown"])]
     format: Option<String>,
+    #[arg(long, conflicts_with_all = ["format", "detail", "background"], help = "Group shared call-site context and evidence")]
+    compact: bool,
     #[arg(
         long,
         help = "Make this checkout active by rebuilding the project's graph in place"
@@ -248,7 +250,7 @@ struct QueryArgs {
 }
 #[derive(Args, Clone, Default)]
 struct LocalOutputArgs {
-    #[arg(long, value_parser = ["text", "json"])]
+    #[arg(long, hide = true, value_parser = ["text", "json"])]
     format: Option<String>,
     #[arg(long)]
     detail: bool,
@@ -496,8 +498,8 @@ async fn run() -> Result<i32> {
     if let Some(query) = command_contract::query_mut(&mut cli.command) {
         output_io::preflight(query.export.as_deref())?;
     }
-    if let Command::QueryBatch { plan, .. } = &cli.command {
-        return query_batch::execute(&cli, plan).await;
+    if let Command::QueryBatch { plan, format } = &cli.command {
+        return query_batch::execute(&cli, plan, format == "text").await;
     }
     let markdown = matches!(&cli.command, Command::Report(args) if args.query.format.as_deref() == Some("markdown"));
     if let Command::Report(args) = &cli.command {
@@ -812,12 +814,15 @@ async fn run() -> Result<i32> {
         || stages.iter().any(|stage| stage.operation == "references");
     let mut req = Request {
         delivery: codeana_model::DeliveryOptions {
-            format: a
-                .format
-                .as_deref()
-                .filter(|s| *s != "markdown")
-                .map(str::parse)
-                .transpose()?,
+            format: if a.compact {
+                Some(codeana_model::OutputFormat::CompactText)
+            } else {
+                a.format
+                    .as_deref()
+                    .filter(|s| *s != "markdown")
+                    .map(str::parse)
+                    .transpose()?
+            },
             detail: a.supplied.iter().any(|s| s == "detail").then_some(a.detail),
             supplied: a.supplied.clone(),
             project_explicit: cli.project_explicit,

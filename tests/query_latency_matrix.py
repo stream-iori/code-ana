@@ -191,7 +191,7 @@ class MatrixTrial(Trial):
                 branch["direction"] = "in"
             path.write_text(json.dumps(dict(revision="", world=world, request_id=request_id,
                                            branches=branches, join={"calls": "calls", "call_sites": "call-sites"})))
-            value, row = self.invoke(["query-batch", str(path)], request_id,
+            value, row = self.invoke(["query-batch", str(path), "--format", "json"], request_id,
                                      batch=True, allow_updating=allow_updating)
             if row["updating"]:
                 return dict(row, operation=operation, selector_id=target)

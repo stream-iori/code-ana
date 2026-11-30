@@ -150,10 +150,12 @@ Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复
                                             ├─ HistoryService：快照、比较、冻结页
                                             ├─ DoctorService / ReportService
                                             └─ MaintenanceService：GC / recover
-类型化 Record / TaskResult → 持久事件 → 公共投影 → text / JSON → stdout / 原子导出
+类型化 Record / TaskResult → 持久事件 → 文本投影 → stdout / 原子导出
 ```
 
 查询核心继续只依赖窄读取接口。任务、发布和引用保护使用既有端口/事务，不随投影改动图库或公开 ID。旧 OutputChunk 不反向解析；无法确认正文的断流不使用 GetTask 伪造完整结果。
+
+前台 `compare` 和 `call-sites` 提供 `--compact`。批量查询默认使用精简文本，daemon 在发送前按最终字节数收敛记录和关联。CLI 在本地把批次的项目路径转换为绝对路径。
 
 `daemon stop` 先取消并 drain，`restart` 先 drain；CLI 依据 PID 与进程启动身份等待原实例退出，再确认 restart 的新 generation。默认等待 10 秒；超时返回未确认退出事实和 124，不盲杀。`task cancel` 返回取消已请求和当前事实，已发布不会变成回滚。
 

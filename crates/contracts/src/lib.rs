@@ -25,6 +25,7 @@ pub mod worker_diagnostics {
     pub const MAX_FRAME: usize = 4096;
 }
 pub const QUERY_BATCH_CAPABILITY: &str = "query-batch-v2";
+pub const COMPACT_OUTPUT_CAPABILITY: &str = "compact-output-v1";
 pub mod bundle;
 pub mod diagnostics;
 pub mod fixture_graph;

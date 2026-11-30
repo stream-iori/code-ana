@@ -1,4 +1,6 @@
 //! A bounded set of independent graph reads with one revision lease.
+mod text;
+
 use super::*;
 use codeana_contracts::diagnostics::{self, Clock, Trace};
 use codeana_storage::RevisionLease;
@@ -187,6 +189,7 @@ pub(super) async fn run(
             expiry.cancel();
         });
         let request_id = input.request_id.clone();
+        let compact_text = input.compact_text;
         let byte_limit = plan.byte_limit;
         let result = trace
             .clone()
@@ -196,7 +199,7 @@ pub(super) async fn run(
             .await;
         timer.abort();
         match result {
-            Ok(json) => Ok(p::QueryBatchReply { json, exit_code: 0 }),
+            Ok(bytes) => Ok(batch_reply(compact_text, bytes, 0)),
             Err(error) => {
                 let code = diagnostics::error_code(&error);
                 trace.terminal(started, trace_outcome(code), code, serde_json::Value::Null);
@@ -205,6 +208,7 @@ pub(super) async fn run(
                         &request_id,
                         &task_runner::task_failure(error),
                         byte_limit,
+                        compact_text,
                     );
                 }
                 Err(error)
@@ -212,6 +216,22 @@ pub(super) async fn run(
         }
     })
     .await?
+}
+
+fn batch_reply(compact_text: bool, bytes: Vec<u8>, exit_code: i32) -> p::QueryBatchReply {
+    if compact_text {
+        p::QueryBatchReply {
+            text: bytes,
+            exit_code,
+            ..Default::default()
+        }
+    } else {
+        p::QueryBatchReply {
+            json: bytes,
+            exit_code,
+            ..Default::default()
+        }
+    }
 }
 
 struct Bound {
@@ -357,6 +377,7 @@ async fn execute(
     let join = plan.join;
     let request_id = input.request_id.clone();
     let byte_limit = plan.byte_limit;
+    let compact_text = input.compact_text;
     let failures = results.iter().filter(|b| b.result.exit_code != 0).count();
     let interruption = [ErrorCode::Timeout, ErrorCode::Cancelled]
         .into_iter()
@@ -365,8 +386,19 @@ async fn execute(
         (trace_outcome(code.as_str()), code.as_str())
     });
     let encoding = Clock::start();
-    let (json, partial) = tokio::task::spawn_blocking(move || {
-        render(results, join, &id, &world, &request_id, byte_limit, stale)
+    let (bytes, partial) = tokio::task::spawn_blocking(move || {
+        render(
+            results,
+            join,
+            RenderContext {
+                revision: &id,
+                world: &world,
+                request_id: &request_id,
+                limit: byte_limit,
+                stale,
+                compact_text,
+            },
+        )
     })
     .await??;
     trace.phase("delivery_encode", encoding);
@@ -378,7 +410,7 @@ async fn execute(
             "partial": partial, "branches": count, "failed_branches": failures,
         }),
     );
-    Ok(json)
+    Ok(bytes)
 }
 
 enum BranchJob<T, F> {
@@ -670,15 +702,41 @@ fn join_rows(calls: &[Record], sites: &[Record]) -> Vec<Link> {
 struct Projected {
     branch: Branch,
     result: TaskResult,
-    rows: Vec<Box<RawValue>>,
+    rows: Rows,
     computed: usize,
+}
+
+enum Rows {
+    Json(Vec<Box<RawValue>>),
+    Text(Vec<Record>),
+}
+
+impl Rows {
+    fn len(&self) -> usize {
+        match self {
+            Self::Json(rows) => rows.len(),
+            Self::Text(rows) => rows.len(),
+        }
+    }
 }
 
 fn binding_failure(
     request_id: &str,
     result: &TaskResult,
     limit: usize,
+    compact_text: bool,
 ) -> Result<p::QueryBatchReply> {
+    if compact_text {
+        let bytes = text::binding_failure(request_id, result)?;
+        ensure!(
+            bytes.len() <= limit,
+            DomainError::new(
+                ErrorCode::BatchOutputBudget,
+                "batch binding failure exceeds the byte budget"
+            )
+        );
+        return Ok(batch_reply(true, bytes, result.exit_code));
+    }
     #[derive(Serialize)]
     struct Receipt<'a> {
         request_id: &'a str,
@@ -702,20 +760,33 @@ fn binding_failure(
         ErrorCode::BatchOutputBudget,
         "batch binding failure exceeds the byte budget",
     ))?;
-    Ok(p::QueryBatchReply {
-        json,
-        exit_code: result.exit_code,
-    })
+    Ok(batch_reply(false, json, result.exit_code))
+}
+
+struct RenderContext<'a> {
+    revision: &'a str,
+    world: &'a str,
+    request_id: &'a str,
+    limit: usize,
+    stale: bool,
+    compact_text: bool,
+}
+
+impl Projected {
+    fn delivery_limit(&self, count: usize) -> Option<&'static str> {
+        match (self.rows.len() < self.computed, count < self.rows.len()) {
+            (true, true) => Some("records_and_bytes"),
+            (true, false) => Some("records"),
+            (false, true) => Some("bytes"),
+            (false, false) => None,
+        }
+    }
 }
 
 fn render(
     mut finished: Vec<Finished>,
     join: Option<(usize, usize)>,
-    revision: &str,
-    world: &str,
-    request_id: &str,
-    limit: usize,
-    stale: bool,
+    context: RenderContext<'_>,
 ) -> Result<(Vec<u8>, bool)> {
     let mut projected = Vec::new();
     for entry in &mut finished {
@@ -739,15 +810,23 @@ fn render(
         .into_iter()
         .zip(projected)
         .map(|(mut entry, computed)| -> Result<_> {
-            let rows = std::mem::take(&mut entry.result.output.records)
-                .iter()
-                .map(|record| {
-                    RawValue::from_string(serde_json::to_string(&presentation::public_record(
-                        record, false,
-                    )?)?)
-                    .map_err(Into::into)
-                })
-                .collect::<Result<Vec<_>>>()?;
+            let records = std::mem::take(&mut entry.result.output.records);
+            let rows = if context.compact_text {
+                entry.branch.request.delivery.format = Some(OutputFormat::CompactText);
+                Rows::Text(records)
+            } else {
+                Rows::Json(
+                    records
+                        .iter()
+                        .map(|record| {
+                            RawValue::from_string(serde_json::to_string(
+                                &presentation::public_record(record, false)?,
+                            )?)
+                            .map_err(Into::into)
+                        })
+                        .collect::<Result<Vec<_>>>()?,
+                )
+            };
             output::prepare(&entry.branch.request, &mut entry.result);
             Ok(Projected {
                 branch: entry.branch,
@@ -803,42 +882,41 @@ fn render(
                 || !evidence.enumeration
                 || !evidence.semantic;
         }
+        let visible_links = match join {
+            Some((a, b)) => links
+                .iter()
+                .filter(|link| link.relation_index < counts[a] && link.site_index < counts[b])
+                .collect(),
+            None => Vec::new(),
+        };
+        if context.compact_text {
+            return text::render(&context, &branches, &counts, join, &visible_links, partial)
+                .map(|bytes| bytes.map(|bytes| (bytes, partial)));
+        }
         let receipt = Receipt {
-            request_id,
-            revision,
-            world,
-            stale,
+            request_id: context.request_id,
+            revision: context.revision,
+            world: context.world,
+            stale: context.stale,
             partial,
             branches: branches
                 .iter()
                 .zip(&counts)
-                .map(|(branch, &count)| Named {
-                    name: &branch.branch.name,
-                    operation: branch.branch.request.operation,
-                    delivery_limit: match (
-                        branch.rows.len() < branch.computed,
-                        count < branch.rows.len(),
-                    ) {
-                        (true, true) => Some("records_and_bytes"),
-                        (true, false) => Some("records"),
-                        (false, true) => Some("bytes"),
-                        (false, false) => None,
-                    },
-                    response: presentation::json_receipt(&branch.result, &branch.rows[..count]),
+                .map(|(branch, &count)| {
+                    let Rows::Json(rows) = &branch.rows else {
+                        unreachable!("batch format")
+                    };
+                    Named {
+                        name: &branch.branch.name,
+                        operation: branch.branch.request.operation,
+                        delivery_limit: branch.delivery_limit(count),
+                        response: presentation::json_receipt(&branch.result, &rows[..count]),
+                    }
                 })
                 .collect(),
-            links: join
-                .map(|(a, b)| {
-                    links
-                        .iter()
-                        .filter(|link| {
-                            link.relation_index < counts[a] && link.site_index < counts[b]
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
+            links: visible_links,
         };
-        bounded_json(&receipt, limit).map(|bytes| bytes.map(|bytes| (bytes, partial)))
+        bounded_json(&receipt, context.limit).map(|bytes| bytes.map(|bytes| (bytes, partial)))
     };
     if let Some(full) = encode(total)? {
         return Ok(full);

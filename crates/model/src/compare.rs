@@ -2,6 +2,29 @@
 use crate::{DomainError, ErrorCode, Request, safe_path};
 use serde::{Deserialize, Serialize};
 
+pub const COMPACT_CURSOR: &str = "compare2";
+
+pub fn restore_format(request: &mut Request) -> Result<(), DomainError> {
+    let compact_cursor = request
+        .cursor
+        .split_once(':')
+        .is_some_and(|(kind, _)| kind == COMPACT_CURSOR);
+    let compact_format = request.delivery.format() == crate::OutputFormat::CompactText;
+    if !request.cursor.is_empty()
+        && request.delivery.format.is_some()
+        && compact_cursor != compact_format
+    {
+        return Err(DomainError::new(
+            ErrorCode::CursorOptionsMismatch,
+            "comparison format differs",
+        ));
+    }
+    if compact_cursor {
+        request.delivery.format = Some(crate::OutputFormat::CompactText);
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Options {
@@ -73,9 +96,29 @@ impl TryFrom<&Request> for Command {
             || !request.target.is_empty()
             || options.patch
             || options.verify.is_some()
+            || !request.paths.is_empty()
+            || !request.revision.is_empty()
         {
             return Err(invalid(
-                "resume compare with --cursor and omit refs, --verify and --patch",
+                "resume compare with --cursor and omit refs, --verify, --patch, --path and --revision",
+            ));
+        }
+        if request.paths.len() > 1
+            || request.paths.iter().any(|path| {
+                path.len() > 4096
+                    || path.contains('\0')
+                    || path.split('/').any(|part| matches!(part, "" | "." | ".."))
+            })
+        {
+            return Err(invalid(
+                "compare --path requires one exact project-relative Git path",
+            ));
+        }
+        if (!request.paths.is_empty() && options.verify.is_some())
+            || (request.paths.is_empty() && !request.revision.is_empty())
+        {
+            return Err(invalid(
+                "--path conflicts with --verify and is required by --revision",
             ));
         }
         if request.background || request.strict {
@@ -104,5 +147,60 @@ impl TryFrom<&Request> for Command {
             after: request.target.clone(),
             options,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn targeted_compare_rejects_invalid_paths_and_mixed_requests() {
+        let refs = Request {
+            base: "before".into(),
+            target: "after".into(),
+            ..Default::default()
+        };
+        for paths in [
+            vec!["../other.java".into()],
+            vec!["one.java".into(), "two.java".into()],
+        ] {
+            let request = Request {
+                paths,
+                ..refs.clone()
+            };
+            let error = Command::try_from(&request).unwrap_err();
+            assert!(
+                error
+                    .to_string()
+                    .contains("one exact project-relative Git path")
+            );
+        }
+        let cursor = Request {
+            cursor: "compare2:cursor".into(),
+            paths: vec!["one.java".into()],
+            ..Default::default()
+        };
+        assert!(
+            Command::try_from(&cursor)
+                .unwrap_err()
+                .to_string()
+                .contains("omit refs")
+        );
+        let unscoped = Request {
+            revision: "rev_expected".into(),
+            ..refs.clone()
+        };
+        assert!(
+            Command::try_from(&unscoped)
+                .unwrap_err()
+                .to_string()
+                .contains("required by --revision")
+        );
+        let valid = Request {
+            paths: vec!["src/My [File].java".into()],
+            ..unscoped
+        };
+        assert!(Command::try_from(&valid).is_ok());
     }
 }

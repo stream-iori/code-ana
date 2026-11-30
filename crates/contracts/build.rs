@@ -27,6 +27,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             "codeana.v1.QueryBatchRequest",
             "#[serde(default, deny_unknown_fields)]",
         )
+        .field_attribute(
+            "codeana.v1.QueryBatchRequest.compact_text",
+            "#[serde(skip)]",
+        )
         .type_attribute(
             "codeana.v1.QueryBatchBranch",
             "#[serde(default, deny_unknown_fields)]",

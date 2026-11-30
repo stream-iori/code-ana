@@ -335,6 +335,7 @@ impl PagingService {
                     "max_records",
                     "max_output_bytes",
                     "format",
+                    "compact",
                     "detail",
                     "export",
                     "deadline_seconds",

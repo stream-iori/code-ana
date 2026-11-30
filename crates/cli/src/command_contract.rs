@@ -12,7 +12,7 @@ fn guidance(name: &str) -> Option<String> {
             "Each Git project has one active checkout in this home. Use --activate from another checkout to transfer it after a full rebuild. With --background, wait for the terminal revision and manifest."
         }
         "compare" => {
-            "Inspect Git changes and any matched active graph. Review each row's git_diff for a full patch, or use --verify REQUEST.json for a specific call or reference. Continue with --cursor and omit both refs."
+            "Use --compact to share pinned Git arguments and graph context. Use --path PATH for one changed file or --verify REQUEST for a specific call or reference. Continue with --cursor and omit both refs."
         }
         "source" => "On stale evidence, read the full declaration in the worktree.",
         "search-text" => {
@@ -98,8 +98,8 @@ pub fn command() -> clap::Command {
                             "scope" | "world" | "module" | "revision" | "expected_revision" => {
                                 a.help_heading("Scope and version")
                             }
-                            "format" | "detail" | "cursor" | "max_records" | "max_output_bytes"
-                            | "export" => a.help_heading("Delivery"),
+                            "format" | "compact" | "detail" | "cursor" | "max_records"
+                            | "max_output_bytes" | "export" => a.help_heading("Delivery"),
                             "strict" | "background" | "deadline_seconds" | "request_id"
                             | "execute" => a.help_heading("Execution"),
                             _ => a.help_heading("Query"),

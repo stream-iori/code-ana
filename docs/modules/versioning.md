@@ -13,18 +13,22 @@
 ## 对比两个提交
 
 ```sh
-codeana-cli compare main feature --format json
-codeana-cli compare main feature --patch
-codeana-cli compare --cursor "$CURSOR" --format json
-codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --verify verify.json --format json
+codeana-cli compare main feature --compact
+codeana-cli compare --cursor "$CURSOR"
+codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --compact --path src/p/App.java --patch
+codeana-cli compare "$BEFORE_SHA" "$AFTER_SHA" --compact --verify verify.json
 ```
 
-CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，按这两个端点比较。PR 风格对比将 `git merge-base main feature` 的结果作为 BEFORE。续页用首屏的项目与 SHA，不再解析分支名。Git 文件清单按项目子路径比较，提供增删改、检测到的 rename/相似度和模式变化。每个文件的 `git_diff` 是可在 `git_root` 执行的参数数组。`--patch` 将有界补丁放入记录，超限时按参数读取完整补丁。
+CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，按这两个端点比较。PR 风格对比将 `git merge-base main feature` 的结果作为 BEFORE。续页继承精简格式以及首屏的项目、SHA 和图版本。Git 文件清单按项目子路径比较，提供增删改、检测到的重命名、相似度和模式变化。
+
+精简文本每页输出一次 `patch-argv`。在 `git-root` 替换 BEFORE 和 AFTER 为固定 SHA，再按顺序附加旧路径和新路径。同路径只传一次，缺失侧省略。有 `git-prefix` 时给每个路径加上此前缀。双引号内的路径按字符串转义解码，每个路径作为独立参数传给 Git。`--patch` 可直接包含有界补丁。
+
+`file-evidence-omitted` 汇总本页证据缺口。文件行分别记录来源不全、计算受限及省略的声明、图观察或补丁。用 `--path PATH` 精确读取一个文件，重命名前后的路径均可匹配。零个或多个匹配会报错。对同一活动图补查时附上 `--revision REV`。换代时 Git 证据仍可读取，图状态为 `unknown revision_changed`。
 
 | 要确认的事 | 输出与下一步 |
 |---|---|
 | 文件、补丁、声明头变化 | `file` 记录给 Git 变化。Java、Rust、Python、JS/TS 支持语法声明差异。只改方法体时声明头可以保持相同。无法解析或超限时看 Git 补丁。 |
-| 一侧有哪些调用或引用 | `graph.state=observed_current` 时，`matched_endpoints` 和 `revision` 指定证据。文件可带改动声明的入边、文件出边及候选核验请求。关系有采样上限，未改文件的调用点也可能出现。 |
+| 一侧有哪些调用或引用 | `graph: observed_current` 给出匹配侧和 `revision`。文件可带改动声明的入边、文件出边及候选核验请求。关系有采样上限，未改文件的调用点也可能出现。 |
 | 一个调用或引用是否换了目标 | 从候选请求或源码取得坐标，再用 `--verify`。两侧均核实后给 `target_changed` 或 `same_target`。 |
 | 两侧都需要任意语义遍历 | 按固定 SHA 逐次在活动目录重建并保存需要的查询结果，或者缩小问题后逐个核验。 |
 

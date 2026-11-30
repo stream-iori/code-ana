@@ -94,6 +94,8 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 ## Agent 批量查询
 
+将计划保存为文件，用 `codeana-cli query-batch PLAN` 执行。
+
 ```json
 {
   "scope": "MAIN",
@@ -109,12 +111,14 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 | 项目 | 约束 |
 |---|---|
 | 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、历史 `source`。单批最多两个分支并发，共享重查执行槽、截止时间和预分配的 work／payload。默认一次执行一支，至少三个查询槽时可同时执行两支。 |
-| 交付 | JSON 包含 revision、world、按声明顺序排列的 branches 和 links。每个分支保留标准 records、result、evidence、delivery。单分支超时、失败或受限时，保留其他已完成分支并标记 partial。 |
-| 根级失败 | 活动图不存在或版本换代时，CLI 退出 1。根级 `result` 给出错误和可用的版本冲突详情，分支和 links 为空。 |
-| 组合 | links 按公开调用点 ID 关联调用关系和实际交付的调用点。同一关系的不同源码位置各有一条链接。链接身份由 from、to、kind、site_id 组成。 |
-| 限额 | `max_records` 默认且最多每分支 100 条。整体 `max_output_bytes` 默认 32 KiB，包含终态和 links。超限按分支声明顺序保留可交付前缀，`delivery_limit` 区分记录数与字节限制。批次无 cursor，按相同 revision 重发细化查询。 |
+| 交付 | 文本头共享 revision、world 和 stale，分支按声明顺序列出记录、证据及状态。单分支超时、失败或受限时，仍交付其他已完成分支，并标记批次 partial。 |
+| 根级失败 | 活动图不存在或版本换代时，CLI 退出 1，文本给出错误和可用的版本冲突详情。 |
+| 组合 | 如 `link: relations[1] -> sites[2]`，关联两端均为所在分支的已交付行。行号从 1 开始，同一关系的不同源码位置各有一条链接。 |
+| 限额 | `max_records` 默认且最多每分支 100 条。整体 `max_output_bytes` 默认 32 KiB，包含终态和关联。超限按声明顺序保留可交付前缀，`delivery-limit` 区分记录数和字节限制。按相同 revision 重发细化查询。 |
 
 批次不创建可重连任务。客户端断连会取消在途分支。依赖上一步查询结果的场景继续使用下面的 typed pipeline。
+
+`call-sites SELECTOR --compact` 按 world、文件和 caller 分组，并合并现场及绑定中值相同的已知字段。每次调用仍有独立 ID、位置和绑定状态。续页从 cursor 恢复精简投影，可按页导出。精简模式用于前台查询。
 
 ## 4. pipeline 与证据
 

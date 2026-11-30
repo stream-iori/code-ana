@@ -3,6 +3,7 @@
 from product_support import active_graph
 import json
 import os
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -18,7 +19,7 @@ class QueryBatch(MockProductHarness):
         path = self.root / filename
         path.write_text(json.dumps(plan))
         return [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-                'query-batch', str(path)]
+                'query-batch', str(path), '--format', 'json']
 
     def batch(self, plan, code=0):
         process = subprocess.run(self.request(plan), capture_output=True, timeout=15)
@@ -30,6 +31,61 @@ class QueryBatch(MockProductHarness):
             dict(name='first', operation='resolve', selector='greet'),
             dict(name='second', operation='source', selector='greet'),
         ], **options)
+
+    def test_default_text_binds_client_checkout_and_links_only_visible_rows(self):
+        revision = self.cli('index')[1]['revision']
+        plan = dict(revision=revision, branches=[
+            dict(name='related', operation='calls', selector='main', direction='out'),
+            dict(name='places', operation='call-sites', selector='main', direction='out'),
+        ], join=dict(calls='related', call_sites='places'))
+        legacy = self.batch(plan)
+        self.assertEqual(len(legacy['links']), 2)
+
+        def read(value, code=0):
+            # The daemon inherited the test runner cwd. The relative project
+            # belongs to this invocation, including when supplied in the plan.
+            argv = self.request(value)
+            result = subprocess.run(argv[:3] + argv[5:7], cwd=self.project,
+                                    capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, code, result.stderr)
+            self.assertEqual(result.stderr, '')
+            self.assertTrue(result.stdout.endswith('end\n'))
+            return result.stdout
+
+        text = read(plan)
+        self.assertEqual(text.count('revision: ' + revision), 1)
+        self.assertIn('branch related (calls): 1 / 1 complete', text)
+        self.assertIn('[1] resolved_call', text)
+        self.assertIn('branch places (call-sites): 2 / 2 complete', text)
+        self.assertIn('[2] call_site', text)
+        self.assertEqual({line for line in text.splitlines() if line.startswith('link:')},
+                         {'link: related[1] -> places[1]', 'link: related[1] -> places[2]'})
+        self.assertIn('branch related (calls):', read(dict(plan, project='.')))
+
+        limited = dict(plan, max_records=1)
+        bounded = read(limited)
+        self.assertIn('branch places (call-sites): 1 / 2 partial', bounded)
+        self.assertIn('delivery-limit: records', bounded)
+        self.assertIn('link: related[1] -> places[1]', bounded)
+        self.assertNotIn('places[2]', bounded)
+
+        broad = dict(plan, max_output_bytes=2048, branches=[
+            *plan['branches'],
+            *[dict(name=f'extra-{n}', operation='call-sites', selector='main') for n in range(6)],
+        ])
+        bounded = read(broad)
+        self.assertLessEqual(len(bounded.encode()), 2048)
+        self.assertIn('delivery-limit: bytes', bounded)
+        counts = {name: int(count) for name, count in
+                  re.findall(r'^branch (\S+) \([^)]*\): (\d+)', bounded, re.M)}
+        for left, a, right, b in re.findall(r'^link: (\w+)\[(\d+)\] -> (\w+)\[(\d+)\]', bounded, re.M):
+            self.assertLessEqual(int(a), counts[left])
+            self.assertLessEqual(int(b), counts[right])
+
+        failed = read(dict(plan, revision='rev_old'), code=1)
+        self.assertIn('error: REVISION_CHANGED', failed)
+        self.assertIn(f'current-revision: {revision}', failed)
+        self.assertNotIn('branch ', failed)
 
     def batch_in_progress(self, plan):
         self.require_debug_faults()
@@ -320,6 +376,12 @@ class QueryBatch(MockProductHarness):
         self.assertFalse(second['evidence']['enumeration'])
         self.assertIsNone(second['delivery']['total'])
         self.assertLessEqual(second['evidence']['resource_usage']['limits']['max_work'], 80)
+        text = subprocess.run(self.request(plan)[:-2], capture_output=True, text=True, timeout=15)
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn('branch first (resolve): 1 / 1 complete', text.stdout)
+        self.assertIn('enumeration: limited', text.stdout)
+        self.assertIn('resource-usage', text.stdout)
+        self.assertIn('COMPUTATION_LIMIT', text.stdout)
 
     def test_default_index_slot_is_shared_by_projects_and_batch_reads_remain_available(self):
         revision = self.cli('index')[1]['revision']

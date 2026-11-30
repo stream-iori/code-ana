@@ -46,6 +46,11 @@ impl RecordEndpoints {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DisplayRecord(serde_json::Value);
+impl DisplayRecord {
+    pub fn value(&self) -> &serde_json::Value {
+        &self.0
+    }
+}
 impl Record {
     /// All stored and transmitted records require the tagged schema.
     pub fn decode_current(bytes: &[u8]) -> Result<Self, serde_json::Error> {

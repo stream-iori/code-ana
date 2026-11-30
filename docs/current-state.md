@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期 2026-11-26。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-11-30。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -8,7 +8,7 @@
 | 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17／25 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
-| 输出 | 内部 GRA1 + protobuf Row；CLI 默认 text，显式 JSON 用于测试与结构化导出 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
+| 输出 | 内部 GRA1 + protobuf Row。CLI 默认文本，比较和调用现场可选精简文本，批次默认精简文本 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
 | 存储 | 每个 Git 项目一份活动 `facts.db`，图、活动目录、证明和回执一起提交 | [存储](modules/storage.md) |
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
@@ -17,6 +17,26 @@
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
+
+## CLI 精简输出（2026-11-30）
+
+`compare --compact` 共享 Git 参数和图上下文，并提供文件级证据缺口及定向补查。`call-sites --compact` 共享 world、文件和调用者，保留每次调用。`query-batch` 默认交付精简文本，分支关联指向已交付的编号行。公开帮助覆盖 74 个短、长入口。
+
+基线为 `9cafc59`。两套实际二进制使用相同固定 Git 和 Java fixture、独立 home、同一 SDK。计入命令、帮助、输入文件、stdout/stderr 及续页，准备索引单列。33 个默认入口均完成业务调用。批次完成文本迁移，其余 32 个入口仅归一化运行 ID、测试路径、创建时间和报告耗时后逐字节一致。
+
+| 固定任务 | token 基线 → 候选 | stdout 字节基线 → 候选 | 调用数基线 → 候选 |
+|---|---:|---:|---:|
+| 对比 73 个 Git 变更文件 | 11,937 → 1,564 | 35,588 → 5,779 | 3 → 2 |
+| 单文件对比并核验静态绑定 | 2,409 → 1,543 | 7,062 → 4,309 | 3 → 3 |
+| 读取 5 个调用现场 | 1,504 → 1,089 | 5,670 → 3,858 | 2 → 2 |
+| 批量读取并关联调用和现场 | 4,891 → 1,513 | 14,515 → 4,120 | 2 → 2 |
+| 合计 | 20,741 → 5,709（−72.5%） | 62,835 → 18,066 | 10 → 9 |
+
+默认 32 KiB 下，73 个文件从 2 页收敛到 1 页。12 个独立 Codex 会话重放实际 CLI 记录，使用固定 `gpt-6.2-sol` 与 low 推理强度。多文件对比的输入 token 中位数为 34,976 → 24,539，调用现场为 24,486 → 24,074。答案均通过断言，缓存输入与输出 token 分开保存。
+
+最终 CLI 原始输出、调用及摘要位于 `target/cli-compact/9cafc59/runtime-recheck/`。Codex 回放与用量位于同目录树的 `acceptance/`。前置测量保存了异路径启动 SIGKILL、仓库内 home 的历史源码不可分析、Maven fixture 缺显式版本及报告计时归一化缺项的原始回执。最终测量沿开发二进制路径运行并检查恢复结果。验证入口见 [CLI 输出与 token 复验](delivery.md#cli-输出与-token-复验)。
+
+`just test-java`、最终 `just test-pr 9cafc59` 和真实 TypeScript 多 world 批次用例通过。PR 覆盖 Rust workspace 556 项、快速组 104 项、真实后端冒烟 14 项，产物无漂移。改动行覆盖率为 application 91.77%、CLI 93.10%、model 100%。PR 回执在 `target/cli-compact/9cafc59/pr-04/receipt.json`，早期门禁计数、Clippy 和覆盖率失败回执保留。
 
 ## 当前支持与验收范围
 

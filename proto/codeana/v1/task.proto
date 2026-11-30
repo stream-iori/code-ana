@@ -24,6 +24,7 @@ message QueryBatchRequest {
  uint64 max_output_bytes = 9;
  uint32 max_records = 10;
  string request_id = 11;
+ bool compact_text = 12;
 }
 message QueryBatchBranch {
  string name = 1;
@@ -33,8 +34,8 @@ message QueryBatchBranch {
  bool unique = 5;
 }
 message QueryBatchJoin { string calls = 1; string call_sites = 2; }
-// The batch receipt is already projected and measured in its public JSON format.
-message QueryBatchReply { bytes json = 1; int32 exit_code = 2; }
+// The chosen batch receipt is projected and measured before transmission.
+message QueryBatchReply { bytes json = 1; int32 exit_code = 2; bytes text = 3; }
 message Stage { string operation = 1; string selector = 2; string direction = 3; string relation = 4; bool unique = 5; uint32 depth = 6; string endpoint = 7; bool meta = 8; string instantiability = 9; bool transitive = 10; string algorithm = 11; string analysis_world = 12; }
 message TaskRequest {
  string request_id = 1; string project = 2; string operation = 3; string selector = 4; string revision = 5;

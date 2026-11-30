@@ -12,12 +12,14 @@ pub enum OutputFormat {
     #[default]
     Text,
     Json,
+    CompactText,
 }
 impl fmt::Display for OutputFormat {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Text => "text",
             Self::Json => "json",
+            Self::CompactText => "compact_text",
         })
     }
 }
@@ -27,6 +29,7 @@ impl FromStr for OutputFormat {
         match value {
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
+            "compact_text" => Ok(Self::CompactText),
             _ => Err(crate::DomainError::new(
                 crate::ErrorCode::InvalidOutputFormat,
                 value,

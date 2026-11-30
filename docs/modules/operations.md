@@ -122,7 +122,7 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 ```sh
 export CODEANA_PERFORMANCE_TIMINGS_DIR=/tmp/codeana-timings
 target/debug/codeana-cli --home "$APP_HOME" --project "$PROJECT" resolve main \
-  --format json 2>/tmp/codeana-cli.jsonl
+  2>/tmp/codeana-cli.jsonl
 python3 scripts/summarize-diagnostics.py "$APP_HOME" /tmp/codeana-cli.jsonl \
   --operation resolve > /tmp/codeana-profile.json
 ```

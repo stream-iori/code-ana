@@ -39,6 +39,8 @@ pub(super) async fn direct_query(
     let (request, root, project) = tokio::task::spawn_blocking(move || {
         binding_trace.sync(|| {
             let mut request = if req.operation == Operation::Compare {
+                let mut req = req;
+                codeana_model::compare::restore_format(&mut req)?;
                 req
             } else {
                 paging.restore_request(&req)?

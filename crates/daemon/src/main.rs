@@ -96,6 +96,7 @@ impl task_service_server::TaskService for Service {
                 "cursor-request-v3".into(),
                 "query-resources-v1".into(),
                 codeana_contracts::QUERY_BATCH_CAPABILITY.into(),
+                codeana_contracts::COMPACT_OUTPUT_CAPABILITY.into(),
                 "call-recursion-v1".into(),
                 "text-search-options-v1".into(),
                 "comment-search-v2".into(),

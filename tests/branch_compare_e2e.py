@@ -1,6 +1,7 @@
 """Git-only comparison, immutable pages and verified Java bindings."""
 import json
 import os
+import re
 import shutil
 import signal
 import sqlite3
@@ -111,6 +112,69 @@ class GitCompare(unittest.TestCase):
             self.assertNotEqual(p.returncode, 0)
             self.assertIn(b'GIT_REF_UNAVAILABLE', p.stderr)
 
+    def test_compact_git_paths_pagination_and_missing_patch(self):
+        with tempfile.TemporaryDirectory(prefix='codeana-compact-compare-') as scratch:
+            root = Path(scratch)
+            project = root/'nested project'
+            project.mkdir()
+            git(root, 'init')
+            old, new = 'Old [file].java', 'New [file].java'
+            (project/old).write_text('class Other { }\n')
+            source = project/'Large.java'
+            source.write_text('class Large { String value() { return "' + 'a'*3000 + '"; } }\n')
+            before = commit(root, 'before')
+            (project/old).rename(project/new)
+            source.write_text(source.read_text().replace('a'*3000, 'b'*3000))
+            source.chmod(0o755)
+            after = commit(root, 'after')
+            argv = [str(BIN/'codeana-cli'), '--home', str(root/'unused'), '--project', str(project), 'compare']
+
+            def read(*args, code=0):
+                result = subprocess.run([*argv, *args], capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
+                return result.stdout if code == 0 else result.stdout + result.stderr
+
+            legacy = json.loads(read(before, after, '--format', 'json'))
+            first = read(before, after, '--compact', '--max-records', '2')
+            cursor = re.search(r'^cursor: (compare2:\S+)', first, re.M).group(1)
+            second = read('--cursor', cursor)
+            self.assertNotIn('cursor:', second)
+            self.assertIn('CURSOR_OPTIONS_MISMATCH', read('--cursor', cursor, '--format', 'json', code=2))
+            self.assertEqual((first + second).count('patch-argv:'), 2)
+            changed = [row for row in legacy['records'] if row['kind'] == 'file']
+            renamed = next(row for row in changed if row['status'] == 'R')
+            text = first + second
+            self.assertIn('R 100% "Old [file].java" -> "New [file].java"', text)
+            self.assertIn('M Large.java [mode 100644 -> 100755]', text)
+            prefix = json.loads(re.search(r'^git-prefix: (.*)$', first, re.M).group(1))
+            template = re.search(r'^patch-argv: (.*)$', first, re.M).group(1).split()
+            arguments = [before if arg == 'BEFORE' else after if arg == 'AFTER' else arg
+                         for arg in template] + [prefix + old, prefix + new]
+            self.assertEqual(arguments, renamed['git_diff'])
+            for path in (old, new):
+                targeted = read(before, after, '--compact', '--path', path)
+                self.assertIn('files: 1', targeted)
+                self.assertIn('R 100%', targeted)
+                self.assertNotIn('Large.java', targeted)
+            self.assertIn('matches 0 changed files',
+                          read(before, after, '--compact', '--path', 'Other.java', code=1))
+            bounded = read(before, after, '--compact', '--path', 'Large.java',
+                           '--patch', '--max-output-bytes', '2048')
+            self.assertLessEqual(len(bounded.encode()), 2048)
+            self.assertIn('file-evidence-omitted: 1', bounded)
+            self.assertIn('evidence-omitted: patch (response_byte_limit)', bounded)
+            self.assertIn('syntax: checked', bounded)
+            self.assertIn('patch: use patch-argv', bounded)
+            self.assertNotIn('cursor:', bounded)
+            self.assertTrue(bounded.endswith('end\n'))
+            legacy_bounded = json.loads(read(before, after, '--format', 'json', '--path', 'Large.java',
+                                             '--patch', '--max-output-bytes', '2048'))
+            file = legacy_bounded['records'][1]
+            self.assertEqual(file['evidence_limit'], 'response_byte_limit')
+            self.assertEqual(file['patch_state'], 'use_git_diff')
+            self.assertNotIn('declarations', file)
+            self.assertFalse((root/'unused').exists())
+
 
     def test_cancellation_and_git_only_verification_evidence(self):
         with tempfile.TemporaryDirectory(prefix='codeana-compare-cancel-') as scratch:
@@ -174,6 +238,14 @@ class GitCompare(unittest.TestCase):
             self.assertEqual(result['before']['reason'], 'daemon_unavailable')
             self.assertEqual(result['correspondence'], 'identical_git_blob')
             self.assertEqual(result['outcome'], 'unknown')
+            verification.write_text(json.dumps({'after': {
+                'path': 'src.py', 'line': 1, 'column': 20, 'world': 'fixture-world', 'module': 'fixture',
+            }}))
+            text = subprocess.run([*command[:-2], '--compact', '--verify', str(verification)],
+                                  capture_output=True, timeout=15, check=True).stdout
+            self.assertIn(b'verification: call unknown', text)
+            self.assertIn(b'before-binding: unknown daemon_unavailable', text)
+            self.assertIn(b'anchor: src.py @1:20 world fixture-world module fixture', text)
             verification.write_text('{"after":{"path":"../relative.py","line":0,"column":1}}')
             proc = subprocess.run([*command, '--verify', str(verification)], capture_output=True, timeout=15)
             self.assertEqual(proc.returncode, 2)
@@ -288,6 +360,29 @@ class JavaCompare(JavaProductHarness):
         self.assertEqual(status['before']['basis']['source'], 'historical_worker')
         self.assertIn('Object', status['before']['targets'][0]['id'])
         self.assertIn('String', status['after']['targets'][0]['id'])
+        def compact(*args):
+            result = subprocess.run(
+                [str(BIN/'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
+                 'compare', before, after, '--compact', *map(str, args)],
+                capture_output=True, text=True, timeout=90,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            return result.stdout
+
+        text = compact()
+        self.assertIn('graph: observed_current after', text)
+        self.assertIn(f'revision: {rev}', text)
+        self.assertIn('src/p/ReviewCaller.java @2:39', text)
+        self.assertIn('verify-candidate: call', text)
+        checked = compact('--verify', request)
+        self.assertIn('verification: call target_changed', checked)
+        for side in ('before', 'after'):
+            self.assertIn(f'{side}-binding: verified', checked)
+            self.assertIn(status[side]['targets'][0]['id'], checked)
+            self.assertIn(status[side]['basis']['source'], checked)
+        moved = compact('--path', 'src/p/ReviewTarget.java', '--revision', 'rev_other')
+        self.assertIn('graph: unknown revision_changed', moved)
+        self.assertIn('M src/p/ReviewTarget.java', moved)
         same = self.cli('compare', after, after, '--verify', request, timeout=90)[0][1]
         self.assertEqual(same['outcome'], 'same_target')
         self.assertEqual(stored(), state)

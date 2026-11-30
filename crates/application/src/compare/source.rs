@@ -109,21 +109,23 @@ pub(super) fn changes(
     Ok(result)
 }
 
+pub(super) const PATCH_PREFIX: &[&str] = &[
+    "git",
+    "--no-pager",
+    "--literal-pathspecs",
+    "diff",
+    "--no-ext-diff",
+    "--no-textconv",
+    "--no-color",
+    "--find-renames=50%",
+    "-l1000",
+];
+
 pub(super) fn patch_arguments(repo: &Repo, commits: &Commits, file: &FileChange) -> Vec<String> {
-    let mut args = vec![
-        "git",
-        "--no-pager",
-        "--literal-pathspecs",
-        "diff",
-        "--no-ext-diff",
-        "--no-textconv",
-        "--no-color",
-        "--find-renames=50%",
-        "-l1000",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect::<Vec<_>>();
+    let mut args = PATCH_PREFIX
+        .iter()
+        .map(|arg| (*arg).to_owned())
+        .collect::<Vec<_>>();
     args.extend([commits.before.clone(), commits.after.clone(), "--".into()]);
     args.extend(
         file.before_path

@@ -1,6 +1,9 @@
 //! Branch comparison needs a daemon only for graph evidence and worker verification.
 use super::*;
-use codeana_model::{DeliveryOptions, Operation, compare::Options};
+use codeana_model::{
+    DeliveryOptions, Operation, OutputFormat,
+    compare::{self, Options},
+};
 
 #[derive(clap::Args)]
 pub(super) struct Args {
@@ -12,10 +15,25 @@ pub(super) struct Args {
     patch: bool,
     #[arg(
         long,
-        value_name = "REQUEST.json",
+        value_name = "REQUEST",
         help = "Verify one call or reference at before/after UTF-16 anchors"
     )]
     verify: Option<PathBuf>,
+    #[arg(long, conflicts_with_all = ["format", "detail"], help = "Share Git arguments and graph context across changed files")]
+    compact: bool,
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Read one exact changed path, matching either side of a rename"
+    )]
+    path: Option<String>,
+    #[arg(
+        long,
+        value_name = "REVISION",
+        requires = "path",
+        help = "Expected active graph revision for a file lookup"
+    )]
+    revision: Option<String>,
     #[arg(long, help = "Continue a comparison with its pinned commits")]
     cursor: Option<String>,
     #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_RECORDS, value_parser = clap::value_parser!(u32).range(2..=1024), help = "Maximum rows including the comparison summary")]
@@ -37,13 +55,15 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
         })
         .transpose()?;
     let project = codeana_application::project_path(&cli.project)?;
-    let req = Request {
+    let mut req = Request {
         operation: Operation::Compare,
         project: project.to_str().context("NON_UTF8_PROJECT")?.into(),
         request_id: new_id("compare").into(),
         base: args.before.clone().unwrap_or_default(),
         target: args.after.clone().unwrap_or_default(),
         cursor: args.cursor.clone().unwrap_or_default(),
+        paths: args.path.iter().cloned().collect(),
+        revision: args.revision.clone().unwrap_or_default(),
         comparison: Some(Options {
             patch: args.patch,
             verify,
@@ -57,22 +77,27 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
         deadline_seconds: args.deadline_seconds,
         ..Default::default()
     };
-    if let Err(error) = codeana_application::preflight_request(&req) {
+    if args.compact {
+        req.delivery.format = Some(OutputFormat::CompactText);
+    }
+    if let Err(error) = compare::restore_format(&mut req)
+        .map_err(Into::into)
+        .and_then(|()| codeana_application::preflight_request(&req))
+    {
         eprintln!("{error:#}");
         return Ok(2);
     }
     let home = cli.home.clone().map_or_else(default_home, Ok)?;
     if (args.verify.is_some() || home.join("catalog.db").is_file())
         && let Ok(home) = private_home(&home)
-        && let Ok(Connection {
-            mut client,
-            endpoint,
-            ..
-        }) = connect(&home, true).await
+        && let Ok(mut connection) = connect(&home, true).await
     {
+        if req.delivery.format() == OutputFormat::CompactText || !req.paths.is_empty() {
+            connection.require_compact_output()?;
+        }
         return direct_query::execute(
-            &mut client,
-            &endpoint,
+            &mut connection.client,
+            &connection.endpoint,
             map(&req)?,
             &req,
             args.output.export.as_deref(),

@@ -17,7 +17,18 @@ pub(super) struct Connection {
 }
 
 impl Connection {
+    pub(super) fn require_compact_output(&self) -> Result<()> {
+        self.require(
+            codeana_contracts::COMPACT_OUTPUT_CAPABILITY,
+            ErrorCode::DaemonQueryCapabilityUnsupported,
+            codeana_contracts::COMPACT_OUTPUT_CAPABILITY,
+        )
+    }
+
     pub(super) fn check_capabilities(&self, req: &Request, reference_options: bool) -> Result<()> {
+        if req.delivery.format() == codeana_model::OutputFormat::CompactText {
+            self.require_compact_output()?;
+        }
         let budgeted_query = codeana_query_operation(req.operation);
         let runtime_candidates = req.operation == Operation::RuntimeImplementations
             || req

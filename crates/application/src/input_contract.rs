@@ -25,6 +25,8 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
                     "target",
                     "patch",
                     "verify",
+                    "paths",
+                    "revision",
                     "cursor",
                     "deadline_seconds",
                     "request_id",
@@ -54,6 +56,9 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     ]);
     if codeana_query::input_contract::input_fields(operation).is_some() {
         fields.push("cursor");
+    }
+    if operation == Operation::CallSites {
+        fields.push("compact");
     }
     Some(fields)
 }
@@ -122,6 +127,17 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
             "background and cursor are incompatible"
         )
     );
+    if request.delivery.format() == OutputFormat::CompactText {
+        ensure!(
+            matches!(request.operation, Operation::Compare | Operation::CallSites)
+                && !request.background
+                && !request.delivery.detail(),
+            DomainError::new(
+                ErrorCode::InvalidArgument,
+                "--compact is for foreground compare and call-sites without --detail"
+            )
+        );
+    }
     ensure!(
         request.max_output_bytes == 0 || request.max_output_bytes >= 2048,
         DomainError::new(ErrorCode::OutputBudgetTooSmall, "minimum 2048")

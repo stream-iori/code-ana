@@ -3,6 +3,7 @@
 import json
 import os
 import pathlib
+import re
 import sqlite3
 import subprocess
 import tempfile
@@ -38,20 +39,28 @@ class CliContract(MockProductHarness):
                          b'codeana-cli pipeline --cursor CURSOR'),
             'query-batch': (b'use the returned revision in the plan', b'REVISION_CHANGED'),
             'index': (b'one active checkout', b'--activate', b'terminal revision and manifest'),
-            'compare': (b'--verify <REQUEST.json>', b'Continue with --cursor', b'git_diff'),
+            'compare': (b'--verify <REQUEST>', b'Continue with --cursor', b'--compact'),
+            'call-sites': (b'--compact',),
+            'report': (b'--format markdown --export NEWPATH',),
         }
-        for command in COMMANDS:
+        for command in ['', 'daemon', 'task', 'java-inputs', *COMMANDS]:
             # Actions are positional; their shared command help describes action-specific options.
-            with self.subTest(command=command):
-                result = self.invoke(*command.split(), '--help', project=False)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                help_text = b' '.join(result.stdout.split())
-                for instruction in guidance.get(command, ()):
-                    self.assertIn(instruction, help_text)
-                self.assertNotIn(b'git status --short', help_text)
-                if command == 'pipeline':
-                    self.assertNotIn(b'[SELECTOR]', help_text)
-        root_help = b' '.join(self.invoke('--help', project=False).stdout.split())
+            for flag in ('-h', '--help'):
+                with self.subTest(command=command, flag=flag):
+                    result = self.invoke(*command.split(), flag, project=False)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    help_text = b' '.join(result.stdout.split())
+                    for instruction in guidance.get(command, ()):
+                        self.assertIn(instruction, help_text)
+                    self.assertNotIn(b'git status --short', help_text)
+                    self.assertNotRegex(result.stdout, rb'--format\s+json|(?:possible values:|default:)[^\n]*\bjson\b')
+                    if command == 'pipeline':
+                        self.assertNotIn(b'[SELECTOR]', help_text)
+        root = self.invoke('--help', project=False).stdout
+        menu = root.split(b'Commands:\n', 1)[1].split(b'Options:', 1)[0]
+        top_level = set(re.findall(rb'^  ([a-z-]+)\s{2,}', menu, re.M)) - {b'help'}
+        self.assertEqual(top_level, {name.split()[0].encode() for name in COMMANDS})
+        root_help = b' '.join(root.split())
         self.assertIn(b'unknown scope. Omission means no confirmed signal', root_help)
         self.assertIn(b'code-ana Skill', root_help)
         for args in [('calls', 'main', '--full'), ('overview', '--activate'), ('compare', 'HEAD'), ('diff', '--name', 'files'),
@@ -146,8 +155,44 @@ class CliContract(MockProductHarness):
         structured = json.loads(self.invoke('source', rows[0]['id'], '--format', 'json').stdout)
         self.assertEqual(len(structured['records']), 1)
         self.assertEqual(structured['delivery']['state'], 'complete')
-        # Reuse the public identity rather than selecting an ambiguous short name.
         self.assertIn('hello', structured['records'][0]['text'])
+
+    def test_compact_call_sites_keep_occurrence_ids_locations_and_frozen_pages(self):
+        self.cli('index')
+        args = ('call-sites', 'main', '--direction', 'out')
+        legacy = self.invoke(*args, '--format', 'json')
+        records = json.loads(legacy.stdout)['records']
+        self.assertGreater(len(records), 1)
+        full = self.invoke(*args, '--compact')
+        self.assertEqual(full.returncode, 0, full.stderr)
+        self.assertEqual(full.stdout.count(b'caller:'), 1)
+        for record in records:
+            self.assertIn(record['id'].encode(), full.stdout)
+            at = record['range']
+            position = f"@{at['begin_line']}:{at['begin_column']}–{at['end_line']}:{at['end_column']}"
+            self.assertIn(position.encode(), full.stdout)
+            for target in record.get('call_targets', []):
+                self.assertIn(target['target'].encode(), full.stdout)
+
+        first = self.invoke(*args, '--compact', '--max-records', '1')
+        cursor = re.search(rb'^cursor: (\S+)', first.stdout, re.M).group(1).decode()
+        mismatch = self.invoke('call-sites', '--cursor', cursor, '--format', 'json')
+        self.assertNotEqual(mismatch.returncode, 0)
+        self.assertIn(b'CURSOR_OPTIONS_MISMATCH', mismatch.stderr)
+        export = self.root / 'call-sites.txt'
+        rest = self.invoke('call-sites', '--cursor', cursor, '--export', export)
+        self.assertEqual(rest.returncode, 0, rest.stderr)
+        self.assertIn(b'exported:', rest.stdout)
+        next_page = export.read_text()
+        self.assertTrue(next_page.endswith('end\n'))
+        self.assertNotIn(records[0]['id'], next_page)
+        self.assertTrue(all(record['id'] in next_page for record in records[1:]))
+
+        for flags in (('--detail',), ('--background',), ('--format', 'json')):
+            invalid = self.invoke(*args, '--compact', *flags)
+            self.assertEqual(invalid.returncode, 2)
+            self.assertFalse(invalid.stdout)
+        # Reuse the public identity rather than selecting an ambiguous short name.
 
     def test_direct_query_bypasses_the_catalog_writer_and_background_is_replayable(self):
         revision = self.cli('index')[1]['revision']
