@@ -88,7 +88,7 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 | references / annotations | 引用、读写、注解、配置关系 | 配置绑定不能伪装成源码调用 |
 | type-relations / callable-relations / runtime-implementations | 语言关系与可实例化候选 | 命令名称不代表运行观察 |
 | trace | 有界路径与依据 | 深度耗尽不能证明更长路径不存在 |
-| source | 调用点/声明对应源码 | `--owner` 与目标方法体读取不同 |
+| source | 调用点/声明对应源码 | 调用点 ID 读取调用现场，声明 ID 读取声明正文 |
 | overview | 聚合视图 | 样例不是全部关系；项目摘要不支持否定结论 |
 | search-text | 配置范围文本搜索 | 独立能力，不自动补语义索引或扩张历史捕获 |
 
@@ -180,13 +180,13 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 外部符号使用稳定的 `external:` ID。`resolve`、调用关系、调用点的目标，以及普通关系在有外部目标时返回 `target_kind` 和 `target_origin`。来源包括 Java 的 JAR 和 JDK、Rust crate、Python 模块和桩、JS/TS 包和声明。Java JAR 来源带原始 SHA-256，有唯一 Maven 坐标时也返回坐标。限定 world 或 module 时，解析汇总该范围内的证据。证据缺失或互相冲突的字段返回 `unknown`。
 
-`overview --section modules|packages|dependencies` 从 SQL 投影聚合；默认 project 保持原摘要。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 按冻结定义只合并 type/reads/writes/config；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
+`overview` 直接查询项目摘要或用 `--section modules|packages|dependencies` 聚合索引。所有视图可用 scope、world、module。分组视图可用 `--package` 或 `--package-prefix`，其中 packages 和 dependencies 可用 `--package-depth`。packages 的默认文本将包名和声明数放在同一行，例如 `package app.storage declarations 12`。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 按冻结定义只合并 type/reads/writes/config；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
 
 `references` 默认读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 接受与 overview 相同的关系名和分组。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
 
 Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类型，可按名字/签名定位、search-code、structure 和 source 读取。语法、绑定、类型辅助 facet 不参与实体发现或结构树。配置节点的选择范围和属性从当前 Anatomist 逻辑投影读取；旧物理 schema 需要空 home 重建。raw type/binding/syntax 图查询不支持。
 
-`annotations ENTITY --meta` 在直接注解 occurrence 上展开元注解，保留 `direct`、`meta_depth` 和 `via`。同一 occurrence 的不同路径分别返回；路径内防环，固定最多 16 层，达到深度或工作预算明确披露枚举缺口。元注解先由直接 occurrence 的公开 hash/ordinal 定位主机记录的分析单元，再在该单元内按 annotation/meta 对合并跨 producer 重复记录；缓存按单元/world/producer 隔离，不按全项目同名 FQN 借用定义。直接注解未精确绑定时保留 possible 现场，不按名字扩展；任一元注解路径经过不确定边，后续精确边也不能恢复完整证据。属性值为 null，来源位置仍是直接注解现场。pipeline 对应 stage 设置 `meta: true`；其他操作设置 meta 拒绝。gRPC TaskRequest 字段 43、Stage 字段 8，以及 `annotations-meta-v1` 能力检查确保选项被传递。
+`annotations ENTITY --meta` 在直接注解 occurrence 上展开元注解，保留 `direct`、`meta_depth` 和 `via`。同一 occurrence 的不同路径分别返回；路径内防环，固定最多 16 层，达到深度或工作预算明确披露枚举缺口。元注解先由直接 occurrence 的公开 hash/ordinal 定位主机记录的分析单元，再在该单元内按 annotation/meta 对合并跨 producer 重复记录；缓存按单元/world/producer 隔离，不按全项目同名 FQN 借用定义。直接注解未精确绑定时保留 possible 现场，不按名字扩展；任一元注解路径经过不确定边，后续精确边也不能恢复完整证据。属性值为 null，来源位置仍是直接注解现场。pipeline 对应阶段使用 `--meta`；其他操作设置 meta 拒绝。gRPC TaskRequest 字段 43、Stage 字段 8，以及 `annotations-meta-v1` 能力检查确保选项被传递。
 
 
 ### Java 层级和静态派发
@@ -194,9 +194,9 @@ Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类�
 | 命令 | 参数与结果 | 边界 |
 |---|---|---|
 | runtime-implementations | 反向遍历 extends/implements；默认只返回可实例化的 entity，`--instantiability yes|unknown|all`。`runtime_implementation` 保存理由、深度和原关系 ID 的 proof。 | 不返回种子；穿过抽象类/接口；module/scope/world 选种子，不删除其他模块的后代。未知类型不能猜成 class。 |
-| type-relations / callable-relations | 默认一跳；显式 `--transitive --depth N` 逐层返回去重关系。 | 保留环边；边未枚举完时披露 depth，不能把已访问端点误当作所有边已返回。incoming 不过滤其他模块来源。 |
+| type-relations / callable-relations | 默认一跳。指定 `--depth N` 时须同时启用 `--transitive`，逐层返回去重关系。 | 保留环边；边未枚举完时披露 depth，不能把已访问端点误当作所有边已返回。incoming 不过滤其他模块来源。 |
 | dispatch | `--algorithm auto|exact|cha`；CHA 根据接收者类型、运行时具体类型和继承路径选择方法，最近的类声明优先，抽象声明遮蔽默认方法，子接口默认方法遮蔽父接口。 | 原确认绑定与 possible 候选分开；`proof` 是 callable 路径，`type_proof` 是类型路径。static/private/final/constructor/super 保留精确派发。 |
-| 两类候选命令 | `--analysis-world workspace-open|workspace-closed|classpath-open`；默认 workspace-open。 | 与捕获 world 的 `--world ID` 分开；closed 是显式的工作区穷尽假设，不是运行时观测。覆盖缺口和预算仍保留。 |
+| dispatch | `--analysis-world workspace-open|workspace-closed|classpath-open`；默认 workspace-open。 | 与捕获 world 的 `--world ID` 分开；closed 是显式的工作区穷尽假设，不是运行时观测。覆盖缺口和预算仍保留。 |
 
 层级邻接、声明和方法按最多 500 端点批读；CHA 的相关类型闭包预读后，各运行时类型的方法优先级在任务内缓存中计算。1200 个实现的独立固定图用例断言 1201 条结果及少于 60 次读取，避免按每个类型查询 SQL。最大 depth 为 32；工作/结果限制分别披露。pipeline stage 接受 instantiability/transitive/algorithm/analysis_world，非法命令组合预检失败。
 
@@ -219,9 +219,9 @@ Python 导航/结构/调用使用已发布声明、包含、引用和直接继�
 ## 源码注释查询（C1 已交付）
 
 ```sh
-codeana search-comments "库存不足"
-codeana search-code "库存不足" --in comments
-codeana search-code "库存不足" --in names,comments
+codeana-cli search-comments "库存不足"
+codeana-cli search-code "库存不足" --in comments
+codeana-cli search-code "库存不足" --in names,comments
 ```
 
 search-code 默认 names，沿用公开 ID 顺序和流式冻结；comments 路径目前有界计算后冻结，最多 10,000 条并披露截断。search-comments 返回类型化 CommentMatch，包含 comment、原源码命中范围、links；不附带 source 窗口；按文件、字节起止、world、comment ID 排序。公共分词模块固定词典，关键词 AND，FTS 候选必须经原正文复核。孤立注释可检索；代码投影只采用 documents/enclosing_callable 中实际存在的公开声明，保留所有注释证据。不计算前置／行尾语句关联。
@@ -232,12 +232,12 @@ prepared 输入降为 files_only 时，纯注释查询也必须披露 `comment_i
 
 ## CLI 投影 v2
 
-查询模块声明输入字段，应用组合执行和交付参数。CLI 将可写入类型化 Stage 的字段与各操作的查询字段取交集，同一结果用于帮助和本地校验。帮助按 Query、Scope and version、Delivery 和 Execution 展示选项，Git 核对和刷新指导见 [code-ana Skill](../skills/code-ana/SKILL.md)。
+查询模块声明输入字段，应用组合执行和交付参数。CLI 将可写入类型化 Stage 的字段与各操作的查询字段取交集，同一结果用于帮助和本地校验。用 `-h` 看常用选项，用 `--help` 看完整限制和阶段选项。Git 核对和刷新指导见 [code-ana Skill](../skills/code-ana/SKILL.md)。
 
 查询批量补充调用现场的源码范围。`calls` 和返回调用关系的 pipeline 在 text 页中为连续且同 caller、同文件的关系共享文件头。混合文件或位置缺失时按关系展开。现场 ID、次序、次数、坐标和递归标记随记录保留。call-sites 附带同 world 的既有绑定事实，未知不猜目标，不额外执行 CHA。原文按 UTF-8 边界分块，公开范围为 UTF-16 行列，text 合并连续块。最终编码计量完整页，每条关系整体交付，过大的单条关系可用 call-sites 查询现场。枚举状态随原始计算结果冻结。
 
 
-`source` 在一次读取中完成原文哈希校验、位置换算和片段输出。当前工作区先校验路径边界，指定当前 revision 的请求及批次读取归档源码。单次查询或单个批次分支可复用最近一份已校验源码及位置表，原文缓存最多 8 MiB。坐标检查点缺失或损坏时，查询按预算扫描原文。命中缓存也要检查来源和取消状态，并为位置查找和输出计费。
+`source` 在一次读取中完成原文哈希校验、位置换算和片段输出。默认先校验当前工作区路径和内容哈希。按需显式选择 `--source-mode archive` 或在批次分支设置 `source_mode`。版本守卫独立检查当前图库。单次查询或单个批次分支可复用最近一份已校验源码及位置表，原文缓存最多 8 MiB。坐标检查点缺失或损坏时，查询按预算扫描原文。命中缓存也要检查来源和取消状态，并为位置查找和输出计费。
 
 
 JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/实现、calls 的 in/out 方向、逐次 call-sites、源码和注释。实现、声明、外部和 unknown 保留各自证据；JS↔TS 关系不按标签裁掉。JSX 组件引用不表示运行时调用，CHA/runtime implementations 明确不支持；质量按单元实际 coverage 披露。

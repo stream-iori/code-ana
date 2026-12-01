@@ -253,7 +253,7 @@ class PreparedTypeScriptMatrix(PreparedHarness):
                 self.assertEqual(set(active_revisions(self.home))-before,{response[1]['revision']})
             return response[1]
         # Start the isolated daemon and catalog before counting publications.
-        self.cli('hello')
+        self.cli('daemon', 'start')
         first = publish('--prepare','--full')
         self.assertEqual({u['backend'] for u in self.catalog()['units']},{'java','rust','python','typescript'})
         self.assertEqual(len(self.catalog()['units']),4)

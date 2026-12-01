@@ -5,9 +5,9 @@
 
 > 对齐 2026-11-24。现行版本与支持范围见 [当前实现](../current-state.md)。
 
-`doctor` 的默认文本先显示 readiness。配置的输入清单缺失时，显示路径和 `codeana-cli index --prepare`。Java SDK、工具链及启用的 Python、JS/TS worker 按实际探测披露状态和错误。`present_unverified` 仅表示探测到文件或 SDK 元数据，索引仍负责核验。`--detail` 展开 generation、完整生效配置与字段来源。JSON 使用原有结构。
+`doctor` 前台读取项目和应用配置，探测 CLI 附近的安装文件。已有 daemon 时通过认证握手确认其状态。`--detail` 展开 daemon 实例和 CLI 检查路径、配置及字段来源。缺清单时显示路径和 `codeana-cli index --prepare`。Java 版本取自已识别的 SDK 清单。`present_unverified` 表示发现 SDK 元数据，真正的就绪性由索引核验。
 
-报告保存全局诊断计数、分组和可比指标差值。report 的 Markdown 通过 `--format markdown --export` 写入新路径。真实 javac 诊断进入图与报告。
+报告保存全局诊断计数、分组和可比指标差值。`report REPORT_ID --base BASE_REPORT_ID` 比较兼容的报告。`report REPORT_ID --format markdown --export NEWPATH` 将单份报告写入新路径。真实 javac 诊断进入图与报告。
 
 **执行、质量、门禁、发布和报告是五个独立结果。**
 
@@ -31,7 +31,7 @@
 |---|---|---|
 | DiagnosticCollector | producer 诊断事件 | 总量、分组、样例、被省略数量 |
 | HealthEvaluator | 原始质量事实、policy | assessment + gate，质量本身不变 |
-| DoctorService | revision、检查范围 | 配置、就绪性、能力、完整性和恢复动作；配置明细按语言/module/world 返回 EffectiveConfig、字段来源与生效 generation |
+| doctor | 项目、应用 home 和可用的认证握手 | 当前配置与来源、SDK 就绪性、daemon 实例 |
 | ReportStore | 提交身份、阶段状态、计时、诊断 | 版本化全局摘要，不保存文件级诊断明细 |
 | ReportReader / compare | 保存的报告 ID | 有界阅读和可比性结果，不重新执行索引 |
 

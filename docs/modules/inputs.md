@@ -1,6 +1,6 @@
 # 多语言输入准备
 
-`index --prepare` 在 CLI 本地准备配置中的入口，成功或明确降级后再提交索引。普通手动 `index` 消费冻结清单；`doctor` 展示静态计划，不运行 Maven/Cargo。
+`index --prepare` 在 CLI 本地准备配置中的入口，成功或明确降级后再提交索引。`--scope`、`--module` 和 `--world` 应用于后续索引。`--background` 会在提交索引后返回任务 ID。普通手动 `index` 消费冻结清单；`doctor` 展示静态计划，不运行 Maven/Cargo。
 
 
 Git 分析快照和显式配置的周期刷新可为声明式 Python、JS/TS 输入在任务目录执行静态准备。两者共用手动准备的 provider 和封存校验。Maven、Cargo 外部准备和独立输入清单按显式命令更新。
@@ -163,7 +163,7 @@ Java plain 使用已有显式模块根，不运行 Maven，仍需正确的 Java 
 
 失败、取消、strict 拒绝也保存可用摘要；global.measurements_available=false 表示最终分析计数不可得，零值不能解释成无问题。报告关闭仍有终态；报告失败不撤销发布。仅接受当前 schema 5 报告。
 
-无 inputs 配置时保持旧入口；新公共清单与启用语言的旧 inputs_manifest 互斥。原导出器、java-inputs export 保留，Python 原脚本默认不读 pyproject，显式 --pyproject 不变。独立导出器可只准备、不索引。
+无 inputs 配置时保持旧入口；新公共清单与启用语言的旧 inputs_manifest 互斥。用 `codeana-export-java-inputs` 单独导出 Maven 清单，用现有独立导出器准备 Rust 或 Python 输入。Python 导出器通过显式 `--pyproject` 读取其配置。
 
 报告以实际捕获和提交为准。分析 worker 和 Java SDK 按安装说明准备。协议和图库版本见 [现行契约](../contracts.md#现行版本)。
 

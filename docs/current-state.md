@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期 2026-11-30。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-12-01。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -17,6 +17,22 @@
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
+
+## CLI 命令和帮助（2026-12-01）
+
+公开菜单以项目、查询证据和运维动作组织。`codeana-export-java-inputs` 独立导出 Maven 清单。`doctor` 和 `daemon status` 可以在服务未启动时执行。无效的查询模式和缺失文本条件在本地拒绝。按包概览的默认文本在同一行交付包名和声明数。
+
+| 同一 Java fixture | 基线 `1a64bd6` → 改后 |
+|---|---:|
+| 根短帮助 token | 577 → 365 |
+| 全部短帮助 token | 9,440 → 6,984 |
+| 全部长帮助 token | 9,473 → 10,395 |
+| 两项固定工作流的本地 token | 2,154 → 1,643 |
+| Codex 两项输入 token 中位数之和 | 248,091 → 200,063 |
+| 按包概览的调用数中位数 | 7 → 4 |
+| 读调用现场的调用数中位数 | 5 → 5 |
+
+12 个实跑会话均答对。32 个公开动作和 70 份帮助均执行。30 个共有动作仅归一化运行 ID 和计时后输出相同。Maven schema 4 输入及两项工作流的结构化证据一致。长帮助加入了适用范围和完整示例。原始回执在 `target/cli-command/1a64bd6/measure-05/receipt.json`，前两轮会话的补查失败保留在 `measure-03` 和 `measure-04`。复验见 [CLI 命令与帮助复验](delivery.md#cli-命令与帮助复验)。
 
 ## 查询和比较的信息协议（2026-11-30）
 
@@ -48,7 +64,7 @@ daemon 15、公开投影 8 和 catalog 10 配套使用，新版在空 home 重�
 
 ## CLI 精简输出（历史回执，2026-11-30）
 
-`compare --compact` 共享 Git 参数和图上下文，并提供文件级证据缺口及定向补查。`call-sites --compact` 共享 world、文件和调用者，保留每次调用。`query-batch` 默认交付精简文本，分支关联指向已交付的编号行。公开帮助覆盖 74 个短、长入口。
+这轮历史回执中的 `compare --compact` 共享 Git 参数和图上下文，并提供文件级证据缺口及定向补查。`call-sites --compact` 共享 world、文件和调用者，保留每次调用。`query-batch` 默认交付精简文本，分支关联指向已交付的编号行。该回执覆盖当时的 74 个短、长帮助入口。
 
 基线为 `9cafc59`。两套实际二进制使用相同固定 Git 和 Java fixture、独立 home、同一 SDK。计入命令、帮助、输入文件、stdout/stderr 及续页，准备索引单列。33 个默认入口均完成业务调用。批次完成文本迁移，其余 32 个入口仅归一化运行 ID、测试路径、创建时间和报告耗时后逐字节一致。
 

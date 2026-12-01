@@ -112,6 +112,18 @@ Native 没有冷热分类。应用缓存状态与 worker 复用是独立条件�
 
 Maven schema 4 的导出协议与 Resolver fixture 走 `just test-java-maven`；图产品套件覆盖依赖失效/恢复、源码模式、严格门禁和增量/全量一致。真实 SIGSEGV 测试会临时替换已安装库，必须与其他产品测试串行；启动和替换前检查 `STOP_RUNTIME_BEFORE_NATIVE_FAULT_TEST`，禁止带活跃 runtime 注入。
 
+### CLI 命令与帮助复验
+
+在同机、同 SDK 上构建 `1a64bd6` 基线和待测版。每套用独立 home 索引同一 Java fixture。保存 32 个公开动作、70 个短长帮助、Maven 清单和查询证据。准备和索引在测量之外。Java 包在独立 home 验证自动启动、重建、查询、状态和 Maven 扩展定位。
+
+```sh
+just test-java-maven
+just test-pr 1a64bd6 "$PR_EVIDENCE"
+python3 tests/cli_command_budget.py --baseline "$BASE_BIN" --stage-baseline --codex --evidence "$NEW_EVIDENCE"
+```
+
+测量需要 `tiktoken 0.12.0` 和可运行的 Codex。对按包看概览和从调用现场读正文分别执行每套三个独立会话，保留原始 CLI 调用及 Codex 用量。答案和查询证据应一致，根帮助和短帮助的本地 token 应下降。两项工作流的输入 token 中位数之和应下降，各自的调用数中位数至多等于基线。
+
 ### CLI 输出与 token 复验
 
 在装好本仓 Java fixture 所需 SDK 的环境中，用两套实际二进制对照。基线目录须包含 CLI、daemon 和 Java worker。若本机只放行原开发路径，可用 `--stage-baseline`。脚本复用开发门禁的进程检查、路径锁和备份恢复。

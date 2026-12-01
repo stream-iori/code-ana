@@ -138,7 +138,7 @@ def reference(folder, project):
     return result
 
 def product(folder, project):
-    export=command([ROOT/'target/release/codeana-cli','--project',project,'java-inputs','export','--output',project/'.code-ana/fresh-inputs.json',
+    export=command([ROOT/'target/release/codeana-export-java-inputs','--project',project,'--output',project/'.code-ana/fresh-inputs.json',
         '--maven',MAVEN,'--java-home',JDK8,'--offline','--timeout','600','--extension',ROOT/'target/lib/java/maven-input-worker.jar'],
         project,folder/'export',environment())
     baseline=args.inputs_manifest.resolve()

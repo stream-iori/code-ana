@@ -44,7 +44,7 @@ if [[ "$custom_output" == true && -e "$package_dir" ]]; then
 fi
 if [[ "$custom_output" == false ]]; then rm -rf "$package_dir"; fi
 mkdir -p "$package_dir/bin" "$package_dir/lib/java/native" "$package_dir/include" "$package_dir/fixtures"
-for binary in codeana-cli codeana-daemon codeana-java-worker codeana-rust-worker; do
+for binary in codeana-cli codeana-daemon codeana-java-worker codeana-rust-worker codeana-export-java-inputs; do
   cp "target/release/$binary" "$package_dir/bin/"
 done
 cp lang-java-adaptor/target/native/libcodeana_java.dylib lang-java-adaptor/target/native/manifest.json "$package_dir/lib/java/native/"

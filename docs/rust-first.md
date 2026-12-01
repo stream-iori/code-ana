@@ -54,7 +54,7 @@ cli=./target/debug/codeana-cli
 |---|---|
 | index | `index --full` 强制全量，`--activate` 转移活动工作区，`--strict` 要求完整证据 |
 | compare | `compare BEFORE AFTER` 查看文件、声明和可用的单侧图证据。用 `--verify-ref REF` 核对回执中的候选，也可用 `--verify REQUEST` 提供锚点。 |
-| doctor | 输出生效 generation、有效配置、字段来源、模块与当前能力；无语言项目也可运行 |
+| doctor | 本地检查项目配置、可用文件和 daemon 状态。未启用语言的项目也可检查配置。 |
 | resolve / search-code | 精确身份优先；名称选择；`--unique` 拒绝歧义；search-code 为字面子串 |
 | structure | `structure app --depth 3` |
 | calls / call-sites | `calls main` 去重关系；`call-sites main` 保留每次调用；`--direction in` 反向 |

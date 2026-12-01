@@ -3,7 +3,8 @@ mod command_contract;
 mod connection;
 use connection::{Connection, authenticated, connect};
 mod direct_query;
-mod output_io;
+mod operations;
+use codeana_cli::{LocalOutputArgs, local_response, output_io};
 mod pipeline;
 mod query_batch;
 mod watch_output;
@@ -20,7 +21,7 @@ use std::{
 };
 use tonic::transport::Channel;
 #[derive(Parser)]
-#[command(version, about = "Code analysis via a local Rust daemon")]
+#[command(name = "codeana-cli", about = "Index and inspect source code")]
 struct Cli {
     #[arg(long, global = true)]
     home: Option<PathBuf>,
@@ -33,10 +34,7 @@ struct Cli {
 }
 #[derive(Subcommand)]
 enum Command {
-    JavaInputs {
-        #[command(subcommand)]
-        action: JavaInputsCommand,
-    },
+    #[command(hide = true, about = "Development gRPC smoke check")]
     Hello {
         #[command(flatten)]
         output: LocalOutputArgs,
@@ -44,21 +42,12 @@ enum Command {
         name: String,
     },
     Daemon {
-        #[command(flatten)]
-        output: LocalOutputArgs,
-        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(0..=codeana_model::MAX_TASK_DEADLINE_SECONDS))]
-        deadline_seconds: u64,
-        #[arg(value_parser=["status","drain","stop","restart"])]
-        action: String,
+        #[command(subcommand)]
+        action: operations::DaemonAction,
     },
     Task {
-        #[command(flatten)]
-        output: LocalOutputArgs,
-        #[arg(value_parser=["status","cancel","watch"])]
-        action: String,
-        id: String,
-        #[arg(long, default_value_t = 0)]
-        after_seq: u64,
+        #[command(subcommand)]
+        action: operations::TaskAction,
     },
     Index(IndexArgs),
     Compare(branch_compare::Args),
@@ -67,10 +56,6 @@ enum Command {
     SearchCode(QueryArgs),
     SearchComments(QueryArgs),
     Structure(QueryArgs),
-    #[command(
-        about = "Inspect static call relations",
-        long_about = "Inspect static call relations. recursion=direct marks a method calling itself. Check source for execution, termination and indirect recursion."
-    )]
     Calls(QueryArgs),
     CallSites(QueryArgs),
     References(QueryArgs),
@@ -85,6 +70,7 @@ enum Command {
     SearchText(QueryArgs),
     Pipeline(QueryArgs),
     QueryBatch {
+        #[arg(value_name = "PLAN")]
         plan: PathBuf,
         #[arg(long, hide = true, value_parser = ["text", "json"], default_value = "text")]
         format: String,
@@ -93,45 +79,11 @@ enum Command {
     Gc(QueryArgs),
     Recover(QueryArgs),
 }
-#[derive(Subcommand)]
-enum JavaInputsCommand {
-    Export(JavaInputsExport),
-}
-#[derive(Args)]
-struct JavaInputsExport {
-    #[command(flatten)]
-    response: LocalOutputArgs,
-    #[arg(long)]
-    output: PathBuf,
-    #[arg(long, default_value = "mvn")]
-    maven: String,
-    #[arg(long)]
-    settings: Option<PathBuf>,
-    #[arg(long = "profile")]
-    profiles: Vec<String>,
-    #[arg(long = "module")]
-    modules: Vec<String>,
-    #[arg(long = "scope", value_parser = ["MAIN", "TEST"], default_values = ["MAIN", "TEST"])]
-    scopes: Vec<String>,
-    #[arg(long)]
-    offline: bool,
-    #[arg(long)]
-    source_only: bool,
-    #[arg(long, default_value_t = 300, value_parser = clap::value_parser!(u64).range(1..=3600))]
-    timeout: u64,
-    #[arg(long)]
-    extension: Option<PathBuf>,
-    #[arg(long)]
-    java_home: Option<PathBuf>,
-}
 #[derive(Args)]
 struct IndexArgs {
     #[command(flatten)]
     query: QueryArgs,
-    #[arg(
-        long,
-        help = "Prepare configured Java, Rust, Python and JS/TS inputs, then index without target compilation"
-    )]
+    #[arg(long, help = "Prepare configured inputs before indexing")]
     prepare: bool,
 }
 #[derive(Args)]
@@ -140,9 +92,6 @@ struct ReportArgs {
     query: QueryArgs,
 }
 #[derive(Args, Default)]
-#[command(
-    after_help = "Execution budgets: set max_work and max_payload_bytes in [resources.query]. Each field inherits project -> user -> default. Limited results retain completed evidence; --strict exits 3."
-)]
 struct QueryArgs {
     #[arg(long, hide = true, value_parser = ["text", "json", "markdown"])]
     format: Option<String>,
@@ -249,40 +198,6 @@ struct QueryArgs {
     request_id: Option<String>,
     #[arg(long)]
     export: Option<PathBuf>,
-}
-#[derive(Args, Clone, Default)]
-struct LocalOutputArgs {
-    #[arg(long, hide = true, value_parser = ["text", "json"])]
-    format: Option<String>,
-    #[arg(long)]
-    detail: bool,
-    #[arg(long)]
-    export: Option<PathBuf>,
-    #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_OUTPUT_BYTES, value_parser = clap::value_parser!(u64).range(2048..=8388608))]
-    max_output_bytes: u64,
-}
-impl LocalOutputArgs {
-    fn request(&self) -> Result<Request> {
-        Ok(Request {
-            delivery: codeana_model::DeliveryOptions {
-                format: self.format.as_deref().map(str::parse).transpose()?,
-                detail: Some(self.detail),
-                ..Default::default()
-            },
-            max_output_bytes: self.max_output_bytes,
-            ..Default::default()
-        })
-    }
-}
-fn local_response<T: serde::Serialize>(value: &T, output: &LocalOutputArgs) -> Result<i32> {
-    let request = output.request()?;
-    let mut result = codeana_model::TaskResult::success(codeana_model::Output {
-        records: vec![codeana_model::Record::display(value)?],
-        evidence: codeana_model::Evidence::complete(),
-        ..Default::default()
-    });
-    let bytes = codeana_application::render_response(&request, &mut result)?;
-    output_io::emit(&request, &result, &bytes, output.export.as_deref())
 }
 struct WatchOptions<'a> {
     after_seq: u64,
@@ -485,18 +400,6 @@ async fn run() -> Result<i32> {
     if let Command::Compare(args) = &cli.command {
         return branch_compare::execute(&cli, args).await;
     }
-    {
-        let export = match &cli.command {
-            Command::Hello { output, .. }
-            | Command::Daemon { output, .. }
-            | Command::Task { output, .. } => output.export.as_deref(),
-            Command::JavaInputs {
-                action: JavaInputsCommand::Export(a),
-            } => a.response.export.as_deref(),
-            _ => None,
-        };
-        output_io::preflight(export)?;
-    }
     if let Some(query) = command_contract::query_mut(&mut cli.command) {
         output_io::preflight(query.export.as_deref())?;
     }
@@ -504,277 +407,27 @@ async fn run() -> Result<i32> {
         return query_batch::execute(&cli, plan, format == "text").await;
     }
     let markdown = matches!(&cli.command, Command::Report(args) if args.query.format.as_deref() == Some("markdown"));
-    if let Command::Report(args) = &cli.command {
-        ensure!(
-            !markdown || args.query.base.is_empty(),
-            "--format markdown does not support --base"
-        );
-    }
-    if let Command::Index(args) = &cli.command
-        && args.prepare
-    {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-        let project = cli.project.clone();
-        let cancel = Arc::new(AtomicBool::new(false));
-        let task_cancel = cancel.clone();
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let mut task = tokio::task::spawn_blocking(move || {
-            codeana_application::inputs::prepare(&project, &task_cancel)
-        });
-        let prepared = tokio::select! {
-            result = &mut task => result?,
-            _ = tokio::signal::ctrl_c() => { cancel.store(true, Ordering::Release); task.await? },
-            _ = term.recv() => { cancel.store(true, Ordering::Release); task.await? },
-        };
-        if cancel.load(Ordering::Acquire) {
-            if let Err(error) = prepared {
-                eprintln!("{error:#}");
-            }
-            return Ok(130);
-        }
-        let prepared = prepared?;
-        if args.query.detail {
-            eprintln!(
-                "input preparation: {}; units={}; report={}",
-                prepared.status,
-                prepared.units.len(),
-                prepared.report
-            );
-        }
-    }
-    if let Command::JavaInputs {
-        action: JavaInputsCommand::Export(args),
-    } = &cli.command
-    {
-        use codeana_application::maven_inputs::{ExportOptions, export};
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
-        let options = ExportOptions {
-            project: cli.project.clone(),
-            manifest: None,
-            output: args.output.clone(),
-            maven: args.maven.clone(),
-            settings: args.settings.clone(),
-            profiles: args.profiles.clone(),
-            modules: args.modules.clone(),
-            scopes: args.scopes.clone(),
-            offline: args.offline,
-            source_only: args.source_only,
-            timeout: args.timeout,
-            extension: args.extension.clone(),
-            java_home: args.java_home.clone(),
-        };
-        let cancel = Arc::new(AtomicBool::new(false));
-        let task_cancel = cancel.clone();
-        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
-        let mut task = tokio::task::spawn_blocking(move || export(&options, &task_cancel));
-        let result = tokio::select! {
-            result = &mut task => result??,
-            _ = tokio::signal::ctrl_c() => { cancel.store(true, Ordering::Release); task.await?? },
-            _ = term.recv() => { cancel.store(true, Ordering::Release); task.await?? },
-        };
-        let value = serde_json::json!({"manifest":args.output,"modules":result.modules.len(), "analysis_mode":if result.resolved_classpath { "semantic" } else { "source_only" }, "classpath_status":if result.resolved_classpath { "available" } else { "unavailable" }, "dependency_mode":result.dependency_mode, "dependency_failure":result.dependency_failure});
-        return local_response(&value, &args.response);
-    }
-
-    if let Command::Hello { name, output } = &cli.command
-        && let Ok(port) = std::env::var("CODEANA_PORT")
-    {
-        let port: u16 = port.parse()?;
-        let mut client = p::hello_service_client::HelloServiceClient::connect(format!(
-            "http://127.0.0.1:{port}"
-        ))
-        .await?;
-        let response = client
-            .say_hello(p::HelloRequest { name: name.clone() })
-            .await?
-            .into_inner();
-        return local_response(&serde_json::json!({"hello":response.message}), output);
-    }
-
-    let home = private_home(&cli.home.unwrap_or(default_home()?))?;
+    let prepare = matches!(&cli.command, Command::Index(args) if args.prepare);
+    let home = cli.home.map_or_else(default_home, Ok)?;
     let (operation, a) = match cli.command {
         Command::QueryBatch { .. } => unreachable!("batch has its own input syntax"),
-        Command::JavaInputs { .. } => {
-            unreachable!("explicit Maven export returned before daemon connection")
-        }
         Command::Hello { name, output } => {
-            let e = connect(&home, true).await?.endpoint;
-            let mut c = p::hello_service_client::HelloServiceClient::connect(e.address).await?;
-            let response = c.say_hello(p::HelloRequest { name }).await?.into_inner();
-            return local_response(&serde_json::json!({"hello":response.message}), &output);
-        }
-        Command::Daemon {
-            action,
-            output,
-            deadline_seconds,
-        } => {
-            let Connection {
-                mut client,
-                endpoint: e,
-                ..
-            } = connect(&home, false).await?;
-            if action == "restart" {
-                ensure!(
-                    !e.mock,
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::MockRestartRequiresExplicitFixture,
-                        ""
-                    )
-                );
-            }
-            let manage_action = if action == "restart" {
-                "drain"
-            } else {
-                &action
-            };
+            output_io::preflight(output.export.as_deref())?;
+            let port: u16 = std::env::var("CODEANA_PORT")
+                .context("development hello requires CODEANA_PORT")?
+                .parse()?;
+            let mut client = p::hello_service_client::HelloServiceClient::connect(format!(
+                "http://127.0.0.1:{port}"
+            ))
+            .await?;
             let response = client
-                .manage(authenticated(
-                    p::ManageRequest {
-                        action: manage_action.into(),
-                    },
-                    &e,
-                )?)
+                .say_hello(p::HelloRequest { name })
                 .await?
                 .into_inner();
-            if action == "stop" || action == "restart" {
-                ensure!(
-                    e.pid != 0 && !e.process_started.is_empty(),
-                    "PROCESS_STATE_UNAVAILABLE: service identity not recorded"
-                );
-                let deadline = std::time::Instant::now() + Duration::from_secs(deadline_seconds);
-                loop {
-                    let exited = match codeana_application::process_identity(e.pid)? {
-                        None => true,
-                        Some((started, zombie)) => zombie || started != e.process_started,
-                    };
-                    if exited {
-                        break;
-                    }
-                    if std::time::Instant::now() >= deadline {
-                        let request = output.request()?;
-                        let mut result = codeana_model::TaskResult::failure(
-                            "TIMEOUT",
-                            "Original service exit was not confirmed",
-                            124,
-                        );
-                        result.publication = codeana_model::PublicationState::NotRequested;
-                        result.output.records = vec![codeana_model::Record::display(
-                            &serde_json::json!({"daemon":response.state,"active_tasks":response.active_tasks}),
-                        )?];
-                        let bytes = codeana_application::render_response(&request, &mut result)?;
-                        return output_io::emit(
-                            &request,
-                            &result,
-                            &bytes,
-                            output.export.as_deref(),
-                        );
-                    }
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-                if action == "restart" {
-                    let next = connect(&home, true).await?.endpoint;
-                    ensure!(
-                        next.generation != e.generation,
-                        "STALE_ENDPOINT: restart did not create a new instance"
-                    );
-                }
-                return local_response(
-                    &serde_json::json!({"daemon":if action == "stop" {"stopped"} else {"restarted"}}),
-                    &output,
-                );
-            }
-            return local_response(&response, &output);
+            return local_response(&serde_json::json!({"hello":response.message}), &output);
         }
-        Command::Task {
-            action,
-            id,
-            after_seq,
-            output,
-        } => {
-            let Connection {
-                mut client,
-                endpoint: e,
-                ..
-            } = connect(&home, false).await?;
-            if action == "watch" {
-                let mut request = output.request()?;
-                let status = client
-                    .get_task(authenticated(
-                        p::TaskId {
-                            task_id: id.clone(),
-                        },
-                        &e,
-                    )?)
-                    .await?
-                    .into_inner();
-                request.operation = status.operation.parse()?;
-                return watch(
-                    &mut client,
-                    &e,
-                    &id,
-                    WatchOptions {
-                        after_seq,
-                        export: output.export.as_deref(),
-                        markdown: false,
-                        requested: &request,
-                        observing: true,
-                    },
-                )
-                .await;
-            }
-            let r = if action == "cancel" {
-                client
-                    .cancel_task(authenticated(p::TaskId { task_id: id }, &e)?)
-                    .await?
-            } else {
-                client
-                    .get_task(authenticated(p::TaskId { task_id: id }, &e)?)
-                    .await?
-            };
-            if output.format.as_deref().unwrap_or("text") == "text" && !output.detail {
-                let status = r.get_ref();
-                let mut view = serde_json::json!({"task":status.task_id,"state":status.state,"last-seq":status.last_seq});
-                if action == "cancel" {
-                    view["cancel"] = "requested".into();
-                }
-                if let Some(terminal) = &status.terminal {
-                    let result = codeana_contracts::task_result(terminal)?;
-                    view["publication"] = serde_json::to_value(result.publication)?;
-                    if result.assessment != codeana_model::Assessment::Complete {
-                        view["assessment"] = serde_json::to_value(result.assessment)?;
-                    }
-                    if matches!(
-                        result.gate,
-                        codeana_model::GateState::Rejected | codeana_model::GateState::Unknown
-                    ) {
-                        view["gate"] = serde_json::to_value(result.gate)?;
-                    }
-
-                    if result.exit_code != 0 {
-                        view["task-error"] = serde_json::to_value(result.code)?;
-                        view["reason"] = result.message.into();
-                    }
-                    if matches!(result.report.as_str(), "pending" | "failed" | "unknown") {
-                        view["report"] = result.report.to_string().into();
-                    }
-                }
-                return local_response(&view, &output);
-            }
-            let mut value = serde_json::to_value(r.get_ref())?;
-            if action == "cancel" {
-                value
-                    .as_object_mut()
-                    .expect("task status")
-                    .insert("cancel".into(), "requested".into());
-            }
-            return local_response(&value, &output);
-        }
+        Command::Daemon { action } => return operations::daemon(&home, action).await,
+        Command::Task { action } => return operations::task(&home, action).await,
         Command::Index(a) => ("index", a.query),
         Command::Compare(_) => unreachable!("comparison handled before daemon discovery"),
         Command::Doctor(a) => ("doctor", a),
@@ -931,6 +584,51 @@ async fn run() -> Result<i32> {
         eprintln!("{}", pipeline::diagnostic(&error, &req, &stage_lines));
         return Ok(2);
     }
+    if req.operation == codeana_model::Operation::Doctor {
+        let home = codeana_application::inspect_home(&home)?.unwrap_or(home);
+        let runtime = operations::doctor_runtime(&home).await;
+        let output = codeana_application::doctor(&home, Path::new(&req.project), &req, &runtime)?;
+        return codeana_cli::emit_local(
+            &req,
+            codeana_model::TaskResult::success(output),
+            a.export.as_deref(),
+        );
+    }
+    if prepare {
+        let show_details = a.detail;
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        };
+        let project = cli.project.clone();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let task_cancel = cancel.clone();
+        let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
+        let mut task = tokio::task::spawn_blocking(move || {
+            codeana_application::inputs::prepare(&project, &task_cancel)
+        });
+        let prepared = tokio::select! {
+            result = &mut task => result?,
+            _ = tokio::signal::ctrl_c() => { cancel.store(true, Ordering::Release); task.await? },
+            _ = term.recv() => { cancel.store(true, Ordering::Release); task.await? },
+        };
+        if cancel.load(Ordering::Acquire) {
+            if let Err(error) = prepared {
+                eprintln!("{error:#}");
+            }
+            return Ok(130);
+        }
+        let prepared = prepared?;
+        if show_details {
+            eprintln!(
+                "input preparation: {}; units={}; report={}",
+                prepared.status,
+                prepared.units.len(),
+                prepared.report
+            );
+        }
+    }
+    let home = private_home(&home)?;
     let connection = connect(&home, true).await?;
     connection.check_capabilities(&req, reference_options)?;
     let Connection {

@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Agent CLI contract: real processes, explicit codecs, delivery and durable effects."""
+import fcntl
 import json
 import os
 import pathlib
 import re
+import socket
 import sqlite3
 import subprocess
 import tempfile
@@ -12,8 +14,8 @@ import unittest
 from unittest.mock import patch
 from product_support import MockProductHarness, BIN, ROOT
 
-COMMANDS = ['hello', 'daemon status', 'daemon drain', 'daemon stop', 'daemon restart',
-            'task status', 'task watch', 'task cancel', 'java-inputs export',
+COMMANDS = ['daemon start', 'daemon status', 'daemon drain', 'daemon stop', 'daemon restart',
+            'task status', 'task watch', 'task cancel',
             'index', 'compare', 'doctor', 'resolve', 'search-code', 'search-comments', 'structure',
             'calls', 'call-sites', 'references', 'source', 'annotations', 'type-relations',
             'callable-relations', 'runtime-implementations', 'dispatch', 'trace', 'overview',
@@ -29,53 +31,82 @@ class CliContract(MockProductHarness):
 
     def test_all_command_help_and_local_rejection_without_task_or_daemon(self):
         guidance = {
-            'calls': (b'Query:', b'Scope and version:', b'Delivery:', b'Execution:',
-                      b'guard with the returned --revision', b'Stage options: --direction'),
-            'source': (b'read the full declaration in the worktree',),
-            'search-text': (b'Search the current worktree', b'--revision to guard the graph version'),
-            'search-code': (b'read the current worktree',),
-            'pipeline': (b'[FILE]', b'resolve main --unique', b'source --from entity',
-                         b'Set --target on the trace stage.',
-                         b'codeana-cli pipeline --cursor CURSOR'),
-            'query-batch': (b'use the returned revision in the plan', b'REVISION_CHANGED'),
-            'index': (b'one active checkout', b'--activate', b'terminal revision and manifest'),
-            'compare': (b'--verify <REQUEST>', b'Continue with --cursor', b'--verify-ref <REF>'),
-            'call-sites': (b'--compact',),
-            'report': (b'--format markdown --export NEWPATH',),
+            'calls': (b'grouped static caller/callee', b'Pipeline stage options:', b'--direction'),
+            'source': (b'read the full declaration in the worktree', b'--revision guards the graph'),
+            'search-text': (b'Search a fresh worktree capture', b'--revision to guard the graph version'),
+            'search-comments': (b'Pipeline first stage only',),
+            'pipeline': (b'pipeline FILE', b'calls main', b'source --from site',
+                         b'Set --target on the trace stage.', b'pipeline --cursor CURSOR'),
+            'query-batch': (b'one-hop calls, call-sites and source', b'REVISION_CHANGED'),
+            'index': (b'one active checkout', b'--activate', b'--background starts when that index is submitted'),
+            'compare': (b'--verify <REQUEST>', b'compare --cursor CURSOR', b'compare --verify-ref REF'),
+            'overview': (b'--section modules, packages, dependencies', b'--section packages, dependencies',
+                         b'--section dependencies', b'overview --cursor CURSOR'),
+            'annotations': (b'Java annotation occurrences',),
+            'runtime-implementations': (b'statically inferred Java implementation candidates',),
+            'report': (b'<REPORT_ID>', b'--format markdown --export NEWPATH'),
         }
-        for command in ['', 'daemon', 'task', 'java-inputs', *COMMANDS]:
-            # Actions are positional; their shared command help describes action-specific options.
+        helps = {}
+        for command in ['', 'daemon', 'task', *COMMANDS]:
             for flag in ('-h', '--help'):
                 with self.subTest(command=command, flag=flag):
                     result = self.invoke(*command.split(), flag, project=False)
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    helps[(command, flag)] = result.stdout
                     help_text = b' '.join(result.stdout.split())
-                    for instruction in guidance.get(command, ()):
-                        self.assertIn(instruction, help_text)
+                    if flag == '--help':
+                        for instruction in guidance.get(command, ()):
+                            self.assertIn(instruction, help_text)
                     self.assertNotIn(b'git status --short', help_text)
                     self.assertNotRegex(result.stdout, rb'--format\s+json|(?:possible values:|default:)[^\n]*\bjson\b')
-                    if command == 'pipeline':
-                        self.assertNotIn(b'[SELECTOR]', help_text)
-        root = self.invoke('--help', project=False).stdout
+        self.assertEqual(len(COMMANDS), 32)
+        self.assertEqual(len(helps), 70)
+        root = helps[('', '--help')]
         menu = root.split(b'Commands:\n', 1)[1].split(b'Options:', 1)[0]
         top_level = set(re.findall(rb'^  ([a-z-]+)\s{2,}', menu, re.M)) - {b'help'}
         self.assertEqual(top_level, {name.split()[0].encode() for name in COMMANDS})
-        root_help = b' '.join(root.split())
-        self.assertIn(b'unknown scope. Omission means no confirmed signal', root_help)
-        self.assertIn(b'code-ana Skill', root_help)
-        for args in [('calls', 'main', '--full'), ('overview', '--activate'), ('compare', 'HEAD'), ('diff', '--name', 'files'),
-                     ('diff', '--base', 'before', '--target', 'after', '--world', 'ignored'),
-                     ('snapshot', 'before', '--name', 'analysis'),
-                     ('index', '--background', '--export', self.root / 'bad'),
-                     ('report', 'missing', '--format', 'markdown'),
-                     ('snapshot', 'before', '--kind', 'files', '--full'),
-                     ('search-text', '[', '--regex'),
-                     ('task', 'status', 'missing', '--after-seq', '1'),
-                     ('pipeline',), ('pipeline', 'a.txt', '--cursor', 'page:1')]:
-            result = self.invoke(*args, project=False)
-            self.assertEqual(result.returncode, 2, result.stderr)
-            self.assertEqual(result.stdout, b'')
+        self.assertNotIn(b'java', menu.lower())
+        self.assertNotIn(b'hello', menu)
+        self.assertIn(b'code-ana skill', root)
+        for flag in ('-h', '--help'):
+            for command in [name for name in COMMANDS if name.startswith(('daemon ', 'task '))]:
+                self.assertEqual(b'--after-seq' in helps[(command, flag)], command == 'task watch')
+                self.assertEqual(b'--deadline-seconds' in helps[(command, flag)],
+                                 command in ('daemon stop', 'daemon restart'))
+                self.assertNotIn(b'--project', helps[(command, flag)])
+            self.assertNotIn(b'--compact', helps[('compare', flag)])
+            self.assertIn(b'--compact', helps[('call-sites', flag)])
+            self.assertNotIn(b'SELECTOR', helps[('overview', flag)])
+        for command in ('overview', 'pipeline', 'source', 'calls', 'search-text'):
+            self.assertLess(len(helps[(command, '-h')]), len(helps[(command, '--help')]))
         unused_home = self.root / 'unused-home'
+        for args in [
+            ('calls', 'main', '--full'), ('overview', '--activate'), ('compare', 'HEAD'),
+            ('diff', '--name', 'files'), ('snapshot', 'before', '--name', 'analysis'),
+            ('index', '--background', '--export', self.root / 'bad'),
+            ('report',), ('report', 'missing', '--format', 'markdown'),
+            ('report', 'one', '--base', 'two', '--format', 'markdown', '--export', self.root/'bad'),
+            ('search-text', '[', '--regex'), ('search-text',), ('search-text', ''),
+            ('search-comments',), ('search-comments', '!!!___'),
+            ('task', 'status', 'missing', '--after-seq', '1'),
+            ('daemon', 'status', '--deadline-seconds', '1'), ('doctor', '--background'),
+            ('pipeline',), ('pipeline', 'a.txt', '--cursor', 'page:1'),
+            ('overview', 'App'), ('overview', '--section', 'packages', 'App'),
+            ('overview', '--package', 'p'), ('overview', '--section', 'project', '--package-prefix', 'p'),
+            ('overview', '--section', 'modules', '--package-depth', '0'),
+            ('overview', '--section', 'packages', '--direction', 'out'),
+            ('overview', '--section', 'project', '--relation', 'calls'),
+            ('type-relations', 'p.App', '--depth', '1'),
+            ('callable-relations', 'main', '--depth', '1'),
+            ('compare', '--compact', 'HEAD~1', 'HEAD'), ('java-inputs', 'export'),
+        ]:
+            with self.subTest(args=args):
+                result = subprocess.run([str(BIN/'codeana-cli'), '--home', str(unused_home),
+                                         '--project', str(self.project), *map(str, args)],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(result.stdout, b'')
+                self.assertFalse(unused_home.exists())
         command = [str(BIN / 'codeana-cli'), '--home', str(unused_home),
                    '--project', str(self.project), 'pipeline']
         spec = self.root / 'invalid-pipeline.txt'
@@ -93,6 +124,11 @@ class CliContract(MockProductHarness):
             (b'calls main\n\nsource\n', (b'line 3 (source)', b'--from')),
             (b'resolve main\nsource --from site\n', (b'line 2 (source)', b'--from')),
             (b'overview\nsource\n', (b'line 2 (source)', b'no navigable endpoints')),
+            (b'resolve main --from entity\n', (b'line 1 (resolve)', b'preceding stage')),
+            (b'resolve main\n\nsearch-text hi --from entity\n', (b'line 3 (search-text)', b'first stage')),
+            (b'overview App\n', (b'line 1 (overview)', b'selector')),
+            (b'search-comments !!!\n', (b'line 1 (search-comments)', b'COMMENT_QUERY_EMPTY')),
+            (b'type-relations App --depth 1\n', (b'line 1 (type-relations)', b'--transitive')),
             (b'trace main --target greet\nsource --from site\n', (b'line 2 (source)', b'--from site')),
             (b'resolve main\n\ntrace\n', (b'line 3 (trace)', b'--target', b'trace stage')),
             (b'source\n', (b'line 1 (source)', b'selector')),
@@ -116,8 +152,7 @@ class CliContract(MockProductHarness):
         self.assertEqual(missing.stdout, b'')
         self.assertIn(b'read pipeline file', missing.stderr)
         self.assertIn(b'invalid-pipeline.txt', missing.stderr)
-        self.assertFalse((unused_home / 'endpoint.json').exists(), 'local rejection must precede daemon startup')
-        self.assertFalse((unused_home / 'catalog.db').exists(), 'local rejection must leave no task catalog')
+        self.assertFalse(unused_home.exists(), 'local rejection must leave the home absent')
         with sqlite3.connect(self.home / 'catalog.db') as db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 0)
 
@@ -398,6 +433,36 @@ class CliContract(MockProductHarness):
         self.assertIn(b'mock_fixture_only', readiness.stdout)
         self.assertNotIn(b'effective:', readiness.stdout)
         self.assertTrue(readiness.stdout.endswith(b'end\n'))
+        runtime = self.cli_record('doctor')['runtime']
+        self.assertEqual(runtime['state'], 'running')
+        self.assertEqual(runtime['pid'], self.daemon.pid)
+        self.assertEqual(pathlib.Path(runtime['executable']), (BIN/'codeana-daemon').resolve())
+        endpoint = self.home/'endpoint.json'
+        original = endpoint.read_bytes()
+        try:
+            endpoint.write_text(json.dumps(dict(json.loads(original), token='wrong-token')))
+            unavailable = self.cli_record('doctor')['runtime']
+            self.assertEqual(unavailable['state'], 'authentication_failed')
+            self.assertIn('AUTH_REQUIRED', unavailable['error'])
+            self.assertIsNone(unavailable['generation'])
+        finally:
+            endpoint.write_bytes(original)
+        with sqlite3.connect(self.home/'catalog.db') as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
+        packages, _ = self.cli('overview', '--section', 'packages', '--package-depth', '1')
+        self.assertEqual({row['package'] for row in packages}, {''})
+        text = self.invoke('overview', '--section', 'packages')
+        self.assertEqual(text.returncode, 0, text.stderr)
+        self.assertIn(f'package "" declarations {packages[0]["count"]}\n'.encode(), text.stdout)
+        self.assertEqual(self.cli('overview', '--section', 'modules', '--package', 'missing')[0], [])
+        self.assertTrue(self.cli('search-text', ' ')[0])
+        offline = self.root/'offline-doctor-home'
+        result = subprocess.run([str(BIN/'codeana-cli'), '--home', str(offline),
+                                 '--project', str(self.project), 'doctor'],
+                                capture_output=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(b'daemon: stopped', result.stdout)
+        self.assertFalse(offline.exists())
         preview = self.cli_record('gc')
         self.assertFalse(preview['execute'])
         self.assertIn(revision, preview['protected'])
@@ -547,6 +612,9 @@ class CliContract(MockProductHarness):
             self.assertNotIn(b'daemon: stopped', stopped.stdout)
             self.assertIn(b'TIMEOUT', stopped.stdout)
             self.assertIsNone(self.daemon.poll())
+            starting = self.invoke('daemon', 'start', project=False)
+            self.assertEqual(starting.returncode, 1, starting.stdout + starting.stderr)
+            self.assertIn(b'DAEMON_DRAINING', starting.stderr)
         finally:
             (self.home / 'test-fault-release').write_text('release')
             self.daemon.wait(timeout=15)
@@ -594,22 +662,83 @@ class CliContract(MockProductHarness):
 
 
 class ServiceLifecycle(unittest.TestCase):
+    def setUp(self):
+        workspace = tempfile.TemporaryDirectory(prefix='codeana-cli-service-')
+        self.addCleanup(workspace.cleanup)
+        self.home = pathlib.Path(workspace.name) / 'home'
+        self.command = [str(BIN/'codeana-cli'), '--home', str(self.home)]
+
+    def invoke(self, *args, code=0):
+        result = subprocess.run([*self.command, *args], capture_output=True, timeout=20)
+        self.assertEqual(result.returncode, code, result.stdout + result.stderr)
+        return result
+
+    def test_probe_distinguishes_stopped_starting_and_unreachable_without_writes(self):
+        self.assertIn(b'state: stopped', self.invoke('daemon', 'status').stdout)
+        self.assertIn(b'daemon: stopped', self.invoke('daemon', 'stop').stdout)
+        self.assertIn(b'DAEMON_UNAVAILABLE', self.invoke('daemon', 'drain', code=1).stderr)
+        self.assertIn(b'DAEMON_UNAVAILABLE', self.invoke('task', 'status', 'missing', code=1).stderr)
+        self.assertFalse(self.home.exists())
+        self.home.mkdir(mode=0o755)
+        with (self.home/'daemon.lock').open('w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            self.assertIn(b'state: starting', self.invoke('daemon', 'status').stdout)
+            self.assertIn(b'DAEMON_STARTING', self.invoke('daemon', 'stop', code=1).stderr)
+        self.assertEqual(self.home.stat().st_mode & 0o777, 0o755)
+        self.assertEqual([path.name for path in self.home.iterdir()], ['daemon.lock'])
+        endpoint = self.home/'endpoint.json'
+        endpoint.write_text('malformed')
+        self.assertIn(b'INVALID_LOCAL_ENDPOINT', self.invoke('daemon', 'status', code=1).stderr)
+        with socket.socket() as listener:
+            listener.bind(('127.0.0.1', 0))
+            value = dict(address=f'http://127.0.0.1:{listener.getsockname()[1]}',
+                         token='test-private-token', generation='g', mock=False)
+            endpoint.write_text(json.dumps(value))
+            unreachable = self.invoke('daemon', 'status', code=1)
+            self.assertIn(b'DAEMON_UNAVAILABLE', unreachable.stderr)
+            self.assertNotIn(b'test-private-token', unreachable.stderr)
+            value.update(pid=os.getpid(), process_started='incorrect')
+            endpoint.write_text(json.dumps(value))
+            self.assertIn(b'STALE_ENDPOINT', self.invoke('daemon', 'status', code=1).stderr)
+            self.assertFalse((self.home/'catalog.db').exists())
+
     def test_restart_confirms_a_different_instance(self):
-        with tempfile.TemporaryDirectory(prefix='codeana-cli-service-') as directory:
-            home = pathlib.Path(directory) / 'home'
-            command = [str(BIN / 'codeana-cli'), '--home', str(home)]
+        endpoint = self.home/'endpoint.json'
+        try:
+            started = self.invoke('daemon', 'restart')
+            self.assertIn(b'daemon: started', started.stdout)
+            before = json.loads(endpoint.read_text())
+            smoke = subprocess.run([*self.command, 'hello'], capture_output=True, timeout=10,
+                                   env=dict(os.environ, CODEANA_PORT=before['address'].rsplit(':', 1)[1]))
+            self.assertEqual(smoke.returncode, 0, smoke.stderr)
+            self.assertEqual(smoke.stdout, b'hello: "Hello, world!"\nend\n')
+            self.assertIn(b'state: running', self.invoke('daemon', 'start').stdout)
+            self.assertEqual(json.loads(endpoint.read_text())['generation'], before['generation'])
+            version = self.invoke('--version').stdout
+            self.assertRegex(version, rb'commit ([0-9a-f]{40,64}|unknown) / \w+ / daemon protocol \d+')
+            details = self.invoke('daemon', 'status', '--detail', '--format', 'json')
+            record = json.loads(details.stdout)['records'][0]
+            self.assertEqual(record['generation'], before['generation'])
+            self.assertEqual(record['pid'], before['pid'])
+            self.assertEqual(pathlib.Path(record['executable']), (BIN/'codeana-daemon').resolve())
+            self.assertIn(record['build_commit'].encode(), version)
+            self.assertIn(record['build_profile'].encode(), version)
+            original = endpoint.read_bytes()
             try:
-                # hello starts a normal service without analyzing a target project.
-                hello = subprocess.run(command + ['hello'], capture_output=True, timeout=15)
-                self.assertEqual(hello.returncode, 0, hello.stderr)
-                before = json.loads((home / 'endpoint.json').read_text())
-                restarted = subprocess.run(command + ['daemon', 'restart'], capture_output=True, timeout=20)
-                self.assertEqual(restarted.returncode, 0, restarted.stderr)
-                after = json.loads((home / 'endpoint.json').read_text())
-                self.assertNotEqual(before['generation'], after['generation'])
-                self.assertIn(b'daemon: restarted', restarted.stdout)
+                endpoint.write_text(json.dumps(dict(before, token='wrong-token')))
+                self.assertIn(b'AUTH_REQUIRED', self.invoke('daemon', 'status', code=1).stderr)
+                old_format = {k: v for k, v in before.items() if k != 'build'}
+                endpoint.write_text(json.dumps(old_format))
+                old = self.invoke('daemon', 'status', '--detail')
+                self.assertIn(b'build_commit: unknown', old.stdout)
             finally:
-                subprocess.run(command + ['daemon', 'stop'], capture_output=True, timeout=15)
+                endpoint.write_bytes(original)
+            restarted = self.invoke('daemon', 'restart')
+            after = json.loads(endpoint.read_text())
+            self.assertNotEqual(before['generation'], after['generation'])
+            self.assertIn(b'daemon: restarted', restarted.stdout)
+        finally:
+            self.invoke('daemon', 'stop')
 
 
 if __name__ == '__main__':

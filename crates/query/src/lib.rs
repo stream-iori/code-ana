@@ -204,6 +204,9 @@ fn preflight_query(request: &Request) -> Result<()> {
     if request.operation == codeana_model::Operation::SearchText {
         text_matcher(request)?;
     }
+    if request.operation == Operation::SearchComments {
+        codeana_comment_search::validate_query(&request.selector)?;
+    }
     ensure!(
         request.package.is_empty() || request.package_prefix.is_empty(),
         codeana_model::DomainError::new(codeana_model::ErrorCode::PackageFilterConflict, "")

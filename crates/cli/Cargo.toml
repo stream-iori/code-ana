@@ -1,5 +1,6 @@
 [package]
 name = "codeana-cli"
+default-run = "codeana-cli"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

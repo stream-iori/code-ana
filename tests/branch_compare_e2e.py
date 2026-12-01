@@ -135,7 +135,7 @@ class GitCompare(unittest.TestCase):
                 return result.stdout if code == 0 else result.stdout + result.stderr
 
             legacy = json.loads(read(before, after, '--format', 'json'))
-            first = read(before, after, '--compact', '--max-records', '2')
+            first = read(before, after, '--max-records', '2')
             cursor = re.search(r'^cursor: (compare3:\S+)', first, re.M).group(1)
             second = read('--cursor', cursor)
             self.assertNotIn('cursor:', second)
@@ -152,13 +152,13 @@ class GitCompare(unittest.TestCase):
                          for arg in template] + [prefix + old, prefix + new]
             self.assertEqual(arguments, renamed['git_diff'])
             for path in (old, new):
-                targeted = read(before, after, '--compact', '--path', path)
+                targeted = read(before, after, '--path', path)
                 self.assertIn('files: 1', targeted)
                 self.assertIn('R 100%', targeted)
                 self.assertNotIn('Large.java', targeted)
             self.assertIn('matches 0 changed files',
-                          read(before, after, '--compact', '--path', 'Other.java', code=1))
-            bounded = read(before, after, '--compact', '--path', 'Large.java',
+                          read(before, after, '--path', 'Other.java', code=1))
+            bounded = read(before, after, '--path', 'Large.java',
                            '--patch', '--max-output-bytes', '2048')
             self.assertLessEqual(len(bounded.encode()), 2048)
             self.assertIn('file-evidence-omitted: 1', bounded)
@@ -241,7 +241,7 @@ class GitCompare(unittest.TestCase):
             verification.write_text(json.dumps({'after': {
                 'path': 'src.py', 'line': 1, 'column': 20, 'world': 'fixture-world', 'module': 'fixture',
             }}))
-            text = subprocess.run([*command[:-2], '--compact', '--verify', str(verification)],
+            text = subprocess.run([*command[:-2], '--verify', str(verification)],
                                   capture_output=True, timeout=15, check=True).stdout
             self.assertIn(b'verification: call unknown', text)
             self.assertIn(b'before-binding: unknown daemon_unavailable', text)
@@ -363,7 +363,7 @@ class JavaCompare(JavaProductHarness):
         def compact(*args):
             result = subprocess.run(
                 [str(BIN/'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-                 'compare', before, after, '--compact', *map(str, args)],
+                 'compare', before, after, *map(str, args)],
                 capture_output=True, text=True, timeout=90,
             )
             self.assertEqual(result.returncode, 0, result.stderr)

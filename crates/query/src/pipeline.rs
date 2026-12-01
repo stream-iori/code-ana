@@ -145,13 +145,7 @@ fn validate_stage(
     );
     if let Some(input) = input {
         ensure!(
-            !matches!(
-                operation,
-                Operation::SearchCode
-                    | Operation::SearchComments
-                    | Operation::Overview
-                    | Operation::SearchText
-            ),
+            input_contract::stage_consumes_input(operation),
             DomainError::new(
                 ErrorCode::PipelineStageDoesNotConsumeInput,
                 "use this operation as the first stage"
@@ -166,6 +160,25 @@ fn validate_stage(
             )
         );
     } else {
+        match operation {
+            Operation::SearchText => {
+                text_matcher(&Request {
+                    selector: stage.selector.clone(),
+                    text_regex: request.text_regex,
+                    text_ignore_case: request.text_ignore_case,
+                    ..Default::default()
+                })?;
+            }
+            Operation::SearchComments => codeana_comment_search::validate_query(&stage.selector)?,
+            Operation::Overview => ensure!(
+                stage.selector.is_empty(),
+                DomainError::new(
+                    ErrorCode::InvalidArgument,
+                    "overview does not accept a selector"
+                )
+            ),
+            _ => {}
+        }
         ensure!(
             !stage.selector.is_empty()
                 || matches!(operation, Operation::SearchCode | Operation::Overview)
@@ -402,7 +415,28 @@ mod tests {
                 ErrorCode::UnsupportedStage,
                 Some(0),
             ),
-            (vec![search.clone()], ErrorCode::SelectorRequired, Some(0)),
+            (
+                vec![search.clone()],
+                ErrorCode::TextPatternRequired,
+                Some(0),
+            ),
+            (
+                vec![Stage {
+                    operation: Operation::SearchComments,
+                    selector: "!!!".into(),
+                    ..Default::default()
+                }],
+                ErrorCode::CommentQueryEmpty,
+                Some(0),
+            ),
+            (
+                vec![Stage {
+                    operation: Operation::Overview,
+                    ..resolve.clone()
+                }],
+                ErrorCode::InvalidArgument,
+                Some(0),
+            ),
             (
                 vec![Stage {
                     endpoint: Endpoint::Site,

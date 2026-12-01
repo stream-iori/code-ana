@@ -21,7 +21,7 @@ def package(output):
     with tempfile.TemporaryDirectory(prefix='.python-package-', dir=output.parent) as temporary:
         stage = pathlib.Path(temporary)/'package'
         (stage/'bin').mkdir(parents=True)
-        for name in ('codeana-cli', 'codeana-daemon', 'codeana-java-worker', 'codeana-rust-worker', 'codeana-python-worker'):
+        for name in ('codeana-cli', 'codeana-daemon', 'codeana-java-worker', 'codeana-rust-worker', 'codeana-python-worker', 'codeana-export-java-inputs'):
             shutil.copy2(ROOT/'target/release'/name, stage/'bin'/name)
         for language in ('rust', 'python'):
             shutil.copy2(ROOT/'scripts'/f'export-{language}-inputs.py', stage/'bin'/f'codeana-export-{language}-inputs')

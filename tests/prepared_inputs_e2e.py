@@ -127,6 +127,8 @@ class PreparedInputs(PreparedHarness):
         self.assertFalse((self.project/'.code-ana/inputs.json').exists())
         doctor = self.cli('doctor')[0][0]
         self.assertEqual(doctor['preparation']['catalog_state'], 'missing')
+        self.assertEqual(doctor['runtime']['state'], 'stopped')
+        self.assertFalse((self.home/'catalog.db').exists())
         readiness = self.cli('doctor', '--format', 'text', raw=True)
         self.assertTrue(readiness.startswith('readiness\n  preparation\n    catalog_state: missing\n'))
         self.assertIn('next: "codeana-cli index --prepare"', readiness)
@@ -139,6 +141,8 @@ class PreparedInputs(PreparedHarness):
         first = result['revision']
         prepared = self.cli('doctor', '--format', 'text', raw=True)
         self.assertIn('catalog_state: present_unverified', prepared)
+        self.assertIn('daemon: running', prepared)
+        self.assertNotIn('generation', prepared)
         self.assertNotIn('next:', prepared)
         comments,_=self.cli('search-comments','准备库存文档','--strict')
         self.assertEqual({r['comment']['module'] for r in comments},{'app-a','app-b'})

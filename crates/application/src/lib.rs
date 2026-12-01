@@ -2,6 +2,7 @@
 mod analysis_unit;
 mod compare;
 mod doctor;
+pub use doctor::{DoctorRuntime, doctor};
 mod foreground_query;
 mod index_plan;
 mod indexing;
@@ -23,7 +24,10 @@ mod query_batch;
 mod reports;
 mod typescript_inputs;
 pub use codeana_query::PipelineStageIndex;
-pub use codeana_query::input_contract::input_fields as query_input_fields;
+pub use codeana_query::input_contract::{
+    depth_requires_transitive, input_fields as query_input_fields, overview_sections_for,
+    stage_consumes_input,
+};
 pub use reports::report_markdown;
 mod input_contract;
 mod operation_router;
@@ -78,6 +82,15 @@ pub struct Endpoint {
     pub pid: u32,
     #[serde(default)]
     pub process_started: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub build: Option<DaemonBuild>,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+pub struct DaemonBuild {
+    pub executable: PathBuf,
+    pub commit: String,
+    pub profile: String,
 }
 
 /// Private local-process identity used only for confirming management effects.
@@ -113,22 +126,34 @@ pub fn default_home() -> Result<PathBuf> {
     )
     .join(".code-ana"))
 }
+pub fn inspect_home(path: &Path) -> Result<Option<PathBuf>> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = match std::fs::symlink_metadata(path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
+    ensure!(
+        metadata.is_dir(),
+        DomainError::new(ErrorCode::HomeMustBeDirectory, "")
+    );
+    ensure!(
+        metadata.uid() == unsafe { libc::geteuid() },
+        DomainError::new(ErrorCode::HomeOwnerMismatch, "")
+    );
+    Ok(Some(path.canonicalize()?))
+}
+
 pub fn private_home(path: &Path) -> Result<PathBuf> {
-    use std::os::unix::fs::{MetadataExt, PermissionsExt};
-    if path.exists() {
-        let m = std::fs::symlink_metadata(path)?;
-        ensure!(
-            !m.file_type().is_symlink() && m.is_dir(),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::HomeMustBeDirectory, "")
-        );
-        ensure!(
-            m.uid() == unsafe { libc::geteuid() },
-            codeana_model::DomainError::new(codeana_model::ErrorCode::HomeOwnerMismatch, "")
-        );
-    }
-    std::fs::create_dir_all(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))?;
-    Ok(path.canonicalize()?)
+    use std::os::unix::fs::PermissionsExt;
+    let home = if let Some(home) = inspect_home(path)? {
+        home
+    } else {
+        std::fs::create_dir_all(path)?;
+        inspect_home(path)?.context("application home disappeared")?
+    };
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700))?;
+    Ok(home)
 }
 #[derive(Serialize, Deserialize, Clone)]
 pub enum Event {

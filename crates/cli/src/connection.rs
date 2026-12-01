@@ -7,7 +7,20 @@ use codeana_contracts::{
 };
 use codeana_model::{DomainError, ErrorCode, Operation, Request, SearchIn};
 use p::task_service_client::TaskServiceClient;
-use std::{os::unix::process::CommandExt, path::Path, time::Duration};
+use std::{
+    fs::{File, OpenOptions},
+    io::{self, Read},
+    net::SocketAddrV4,
+    os::{
+        fd::AsRawFd,
+        unix::{
+            fs::{MetadataExt, OpenOptionsExt},
+            process::CommandExt,
+        },
+    },
+    path::Path,
+    time::Duration,
+};
 use tonic::{metadata::MetadataValue, transport::Channel};
 
 pub(super) struct Connection {
@@ -148,45 +161,112 @@ pub(super) async fn client_phase<F: Future>(name: &'static str, future: F) -> F:
     value
 }
 
-async fn try_connect(home: &Path) -> Result<Connection> {
+fn open_runtime_file(path: &Path) -> io::Result<File> {
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(path)?;
+    let metadata = file.metadata()?;
+    if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "invalid runtime file",
+        ));
+    }
+    Ok(file)
+}
+
+fn read_endpoint(home: &Path) -> Result<Option<Endpoint>> {
     let started = diagnostics::client().map(|_| Clock::sync());
-    let endpoint = std::fs::read(home.join("endpoint.json"))
-        .map_err(anyhow::Error::from)
-        .and_then(|bytes| Ok(serde_json::from_slice::<Endpoint>(&bytes)?));
+    let endpoint = (|| -> Result<Option<Endpoint>> {
+        const LIMIT: u64 = 64 * 1024;
+        let file = match open_runtime_file(&home.join("endpoint.json")) {
+            Ok(file) => file,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(error).context(DomainError::new(
+                    ErrorCode::InvalidLocalEndpoint,
+                    "endpoint.json",
+                ));
+            }
+        };
+        let mut bytes = Vec::new();
+        file.take(LIMIT + 1)
+            .read_to_end(&mut bytes)
+            .context(DomainError::new(
+                ErrorCode::InvalidLocalEndpoint,
+                "read endpoint.json",
+            ))?;
+        ensure!(
+            bytes.len() as u64 <= LIMIT,
+            DomainError::new(
+                ErrorCode::InvalidLocalEndpoint,
+                "endpoint.json exceeds size limit"
+            )
+        );
+        let endpoint = serde_json::from_slice(&bytes).map_err(|_| {
+            DomainError::new(ErrorCode::InvalidLocalEndpoint, "malformed endpoint.json")
+        })?;
+        Ok(Some(endpoint))
+    })();
     if let Some(clock) = started {
         diagnostics::client_event(
             "phase",
             Some("cli_discovery"),
             clock,
-            serde_json::json!({"found": endpoint.is_ok()}),
+            serde_json::json!({"found": matches!(endpoint, Ok(Some(_)))}),
         );
     }
-    let endpoint = endpoint?;
+    endpoint
+}
+
+async fn try_connect(home: &Path) -> Result<Connection> {
+    let endpoint =
+        read_endpoint(home)?.context(DomainError::new(ErrorCode::DaemonUnavailable, ""))?;
+    connect_endpoint(endpoint).await
+}
+
+async fn connect_endpoint(endpoint: Endpoint) -> Result<Connection> {
     ensure!(
-        endpoint.address.starts_with("http://127.0.0.1:"),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidLocalEndpoint, "")
+        endpoint
+            .address
+            .strip_prefix("http://")
+            .and_then(|address| address.parse::<SocketAddrV4>().ok())
+            .is_some_and(
+                |address| *address.ip() == std::net::Ipv4Addr::LOCALHOST && address.port() != 0
+            ),
+        DomainError::new(
+            ErrorCode::InvalidLocalEndpoint,
+            "expected a loopback endpoint"
+        )
     );
-    let mut client = client_phase(
-        "cli_connect",
-        TaskServiceClient::connect(endpoint.address.clone()),
+    let transport = tonic::transport::Endpoint::from_shared(endpoint.address.clone())?
+        .connect_timeout(Duration::from_secs(2));
+    let mut client = client_phase("cli_connect", TaskServiceClient::connect(transport))
+        .await?
+        .max_decoding_message_size(codeana_model::MAX_FRAME);
+    let mut request = authenticated(
+        p::HandshakeRequest {
+            protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
+        },
+        &endpoint,
     )
-    .await?
-    .max_decoding_message_size(codeana_model::MAX_FRAME);
-    let hello = client_phase(
-        "cli_handshake",
-        client.handshake(authenticated(
-            p::HandshakeRequest {
-                protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
-            },
-            &endpoint,
-        )?),
-    )
-    .await?
-    .into_inner();
+    .map_err(|_| {
+        DomainError::new(
+            ErrorCode::InvalidLocalEndpoint,
+            "invalid authentication metadata",
+        )
+    })?;
+    request.set_timeout(Duration::from_secs(2));
+    let hello = client_phase("cli_handshake", client.handshake(request))
+        .await?
+        .into_inner();
     ensure!(
-        hello.protocol == codeana_model::DAEMON_PROTOCOL_VERSION
-            && hello.generation == endpoint.generation
-            && hello.mock == endpoint.mock,
+        hello.protocol == codeana_model::DAEMON_PROTOCOL_VERSION,
+        DomainError::new(ErrorCode::UnsupportedProtocol, "daemon handshake")
+    );
+    ensure!(
+        hello.generation == endpoint.generation && hello.mock == endpoint.mock,
         codeana_model::DomainError::new(codeana_model::ErrorCode::StaleEndpoint, "")
     );
     Ok(Connection {
@@ -195,34 +275,96 @@ async fn try_connect(home: &Path) -> Result<Connection> {
         capabilities: hello.capabilities,
     })
 }
+
+pub(super) enum DaemonProbe {
+    Stopped,
+    Starting,
+    Ready(Box<Connection>),
+}
+
+fn daemon_lock_held(home: &Path) -> Result<bool> {
+    let lock = match open_runtime_file(&home.join("daemon.lock")) {
+        Ok(lock) => lock,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("inspect daemon.lock"),
+    };
+    // The file owns the descriptor and dropping it releases the shared probe lock.
+    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
+        return Ok(false);
+    }
+    let error = io::Error::last_os_error();
+    if error.kind() == io::ErrorKind::WouldBlock {
+        Ok(true)
+    } else {
+        Err(error).context("probe daemon.lock")
+    }
+}
+
+pub(super) fn verified_process(endpoint: &Endpoint) -> Result<Option<bool>> {
+    if endpoint.pid == 0 || endpoint.process_started.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(
+        codeana_application::process_identity(endpoint.pid)?
+            .is_some_and(|(started, zombie)| !zombie && started == endpoint.process_started),
+    ))
+}
+
+pub(super) async fn probe(home: &Path) -> Result<DaemonProbe> {
+    let Some(home) = codeana_application::inspect_home(home)? else {
+        return Ok(DaemonProbe::Stopped);
+    };
+    let Some(endpoint) = read_endpoint(&home)? else {
+        return Ok(if daemon_lock_held(&home)? {
+            DaemonProbe::Starting
+        } else {
+            DaemonProbe::Stopped
+        });
+    };
+    match connect_endpoint(endpoint.clone()).await {
+        Ok(connection) => Ok(DaemonProbe::Ready(Box::new(connection))),
+        Err(error) if refuses_start(&error) => Err(error),
+        Err(error) => {
+            if verified_process(&endpoint)? == Some(false) {
+                // A graceful shutdown removes its endpoint before releasing the lock.
+                if read_endpoint(&home)?.is_none() && !daemon_lock_held(&home)? {
+                    return Ok(DaemonProbe::Stopped);
+                }
+                bail!(DomainError::new(
+                    ErrorCode::StaleEndpoint,
+                    "recorded daemon process exited"
+                ));
+            }
+            Err(error).context(DomainError::new(
+                ErrorCode::DaemonUnavailable,
+                "daemon endpoint is unreachable",
+            ))
+        }
+    }
+}
+
+fn refuses_start(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<tonic::Status>().is_some_and(|status| {
+        matches!(
+            status.code(),
+            tonic::Code::FailedPrecondition
+                | tonic::Code::Unauthenticated
+                | tonic::Code::PermissionDenied
+        )
+    }) || error.downcast_ref::<DomainError>().is_some_and(|error| {
+        matches!(
+            error.code,
+            ErrorCode::StaleEndpoint
+                | ErrorCode::InvalidLocalEndpoint
+                | ErrorCode::UnsupportedProtocol
+        )
+    })
+}
+
 pub(super) async fn connect(home: &Path, start: bool) -> Result<Connection> {
     match try_connect(home).await {
         Ok(connection) => return Ok(connection),
-        Err(error)
-            if error.downcast_ref::<tonic::Status>().is_some_and(|status| {
-                matches!(
-                    status.code(),
-                    tonic::Code::FailedPrecondition
-                        | tonic::Code::Unauthenticated
-                        | tonic::Code::PermissionDenied
-                )
-            }) =>
-        {
-            return Err(error);
-        }
-        Err(error)
-            if error
-                .downcast_ref::<codeana_model::DomainError>()
-                .is_some_and(|error| {
-                    matches!(
-                        error.code,
-                        codeana_model::ErrorCode::StaleEndpoint
-                            | codeana_model::ErrorCode::InvalidLocalEndpoint
-                    )
-                }) =>
-        {
-            return Err(error);
-        }
+        Err(error) if refuses_start(&error) => return Err(error),
         Err(_) => {}
     }
     ensure!(
@@ -253,18 +395,17 @@ pub(super) async fn connect(home: &Path, start: bool) -> Result<Connection> {
             codeana_model::ErrorCode::DaemonNotInstalled,
             "",
         ))?;
-    for _ in 0..100 {
-        if let Ok(c) = try_connect(home).await {
-            return Ok(c);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    while tokio::time::Instant::now() < deadline {
+        match try_connect(home).await {
+            Ok(connection) => return Ok(connection),
+            Err(error) if refuses_start(&error) => return Err(error),
+            Err(_) => {}
         }
         if let Some(status) = child.try_wait()?
             && !status.success()
+            && !daemon_lock_held(home)?
         {
-            // A concurrent CLI may have won the singleton lock.
-            tokio::time::sleep(Duration::from_millis(100)).await;
-            if let Ok(c) = try_connect(home).await {
-                return Ok(c);
-            }
             bail!(codeana_model::DomainError::new(
                 codeana_model::ErrorCode::DaemonStartFailed,
                 format!("exit={status}; see {}/daemon.log", home.display())

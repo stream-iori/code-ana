@@ -145,10 +145,11 @@ Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复
 ## CLI 投影与运行边界
 
 ```text
-命令输入契约 → 本地校验 → 原请求恢复/任务准入 → OperationRouter
+命令输入契约 → 本地校验 → doctor / daemon 只读探测
+                      └→ 原请求恢复/任务准入 → OperationRouter
                                             ├─ QueryService：固定上下文求解
                                             ├─ HistoryService：快照、比较、冻结页
-                                            ├─ DoctorService / ReportService
+                                            ├─ ReportService
                                             └─ MaintenanceService：GC / recover
 类型化 Record / TaskResult ┬→ 前台最终回执字节 → stdout / 原子导出
                          └→ 持久事件 → watch 回放
@@ -158,7 +159,17 @@ Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复
 
 前台 `compare` 默认精简，可用 `--detail` 展开。`call-sites` 可用 `--compact`，批次默认精简，daemon 在发送前按最终字节数收敛记录和关联。CLI 在本地把批次的项目路径转换为绝对路径。
 
-`daemon stop` 先取消并 drain，`restart` 先 drain；CLI 依据 PID 与进程启动身份等待原实例退出，再确认 restart 的新 generation。默认等待 10 秒；超时返回未确认退出事实和 124，不盲杀。`task cancel` 返回取消已请求和当前事实，已发布不会变成回滚。
+| 命令 | 行为 |
+|---|---|
+| `daemon start` | 启动本 home 的服务，或确认已有认证实例可用。正在排空时返回 `DAEMON_DRAINING`。 |
+| `daemon status` | 只读探测。空 home 报 `stopped`，启动锁已持有且端点未发布时报 `starting`。连接失败、过期端点、认证和协议错误各自披露。 |
+| `daemon status --detail` | 显示已认证实例的 generation、PID、可执行文件、构建提交、Cargo profile 和 daemon 协议。历史实例缺少的字段显示 `unknown`。 |
+| `daemon drain` | 停止接收新任务，等待现有任务结束 |
+| `daemon stop` / `daemon restart` | stop 请求取消，restart 先 drain。用 PID 与进程启动身份核对旧实例退出。停止态下，stop 直接确认，restart 启动实例。 |
+| `task status TASK_ID` / `task cancel TASK_ID` | 读取状态或请求取消。请求取消后的回执保留已有发布事实。 |
+| `task watch TASK_ID --after-seq N` | 续看 N 之后的任务事件。默认从 0 开始。 |
+
+stop 和 restart 的 `--deadline-seconds` 默认 10 秒。未确认旧实例退出时返回 124，保留已知状态。restart 还会核对新 generation。`codeana-cli --version` 显示编译时 Git HEAD、Cargo profile 和 daemon 协议。开发 smoke 使用显式端口检查 gRPC Hello。
 
 应用层的现行启动工厂为 WorkerService::launch：普通和 prepared 的每个 RunningUnit 先拥有冻结输入及 guard，再请求装配 LaunchSpec。Java 健康池 rediscover 也在该工厂内，失败直接返回且不另发 grant；其他后端启动新进程。mock 输入只允许显式 Fixture 且须匹配服务的 fixtures 配置。账户及 scratch 已结束、进程仍健康的 Java 单元可在提交后交给池，owner 随即进入 Released；错误回执或活跃任务不能移交。进程监督、输入租约和停止确认继续由 supervisor 负责。
 

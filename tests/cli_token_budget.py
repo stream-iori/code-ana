@@ -188,7 +188,7 @@ def java_tasks(trial, project, endpoints, plan, verify):
     return sorted(links), indexed['result']['report'], legacy_sites[0]['id']
 
 
-def audit(trial, project, endpoints, plan, report, site):
+def audit(trial, project, endpoints, plan, report, site, *, new_commands=False):
     spec = trial.root/'pipeline.txt'
     spec.write_text('resolve main --unique\nsource --from entity\n')
     background = trial.run('audit-setup', project, 'index', '--background')
@@ -216,6 +216,9 @@ def audit(trial, project, endpoints, plan, report, site):
         ('report', report), ('gc',), ('recover',), java_inputs,
         ('daemon', 'restart'), ('daemon', 'drain'), ('daemon', 'stop'),
     ]
+    if new_commands:
+        commands = [('daemon', 'start') if command == ('hello',) else command
+                    for command in commands if command != java_inputs]
     result = {}
     for command in commands:
         name = ' '.join(command[:2]) if command[0] in {'daemon', 'task', 'java-inputs'} else command[0]
@@ -226,18 +229,22 @@ def audit(trial, project, endpoints, plan, report, site):
         else:
             assert output.endswith('end\n'), name
         result[name] = dict(bytes=len(output.encode()), file=trial.calls['audit'][-1]['file'])
-    assert manifest.is_file()
-    assert len(result) == 33
+    if not new_commands:
+        assert manifest.is_file()
+    assert len(result) == (32 if new_commands else 33)
     return result
 
 
-def verify_audit(root, stats, changed=("query-batch",)):
+def verify_audit(root, stats, changed=("query-batch",), removed=(), added=()):
     audits = {side: stats[side]['audit'] for side in ('base', 'head')}
-    assert audits['base'].keys() == audits['head'].keys()
+    assert audits['base'].keys() - audits['head'].keys() == set(removed)
+    assert audits['head'].keys() - audits['base'].keys() == set(added)
 
     def normalized(data, side, command):
         data = data.replace(str(root/side), '<trial>')
-        data = re.sub(r'\b(task|rev)_[0-9a-f]{32}\b', r'\1_<id>', data)
+        data = re.sub(r'\b(task|rev|query)_[0-9a-f]{32}\b', r'\1_<id>', data)
+        if command == 'compare':
+            data = re.sub(r'(?m)^(  verify-ref: )verify_[A-Za-z0-9_-]+$', r'\1verify_<id>', data)
         if command == 'report':
             data = re.sub(
                 r'^([ ]*(?:created|[a-z_]+_ms): )\d+$',
@@ -250,7 +257,7 @@ def verify_audit(root, stats, changed=("query-batch",)):
 
     checked = []
     for command in audits['base']:
-        if command in changed:
+        if command in changed or command in removed:
             continue
         for channel in ('stdout', 'stderr'):
             before, after = (normalized(

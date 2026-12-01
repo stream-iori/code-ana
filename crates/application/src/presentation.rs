@@ -608,6 +608,14 @@ fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
         out.push_str("  preparation\n");
         value_text(out, &Value::Object(summary), 4);
     }
+    if let Some(Value::Object(mut runtime)) = fields.remove("runtime") {
+        let mut summary = take_fields(&mut runtime, &["state", "error"]);
+        if let Some(state) = summary.remove("state") {
+            summary.insert("daemon".into(), state);
+        }
+        summary.retain(|_, value| !value.is_null());
+        value_text(out, &Value::Object(summary), 2);
+    }
     if fields
         .get("effective")
         .and_then(|effective| effective.pointer("/config/languages/java/enabled"))
@@ -617,7 +625,12 @@ fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
     {
         let mut java = take_fields(
             fields,
-            &["java_sdk_state", "java_sdk_error", "java_toolchain_error"],
+            &[
+                "java_sdk_state",
+                "java_sdk_error",
+                "java_supported_versions",
+                "java_toolchain_error",
+            ],
         );
         java.retain(|_, value| !value.is_null());
         value_text(out, &Value::Object(java), 2);
@@ -1155,11 +1168,28 @@ fn text_body(
                     let _ = writeln!(out, "{kind}: {count}");
                 }
             }
-            Record::Group(group) => value_text(
-                &mut out,
-                &public_record(&Record::Group(group.clone()), request.delivery.detail())?,
-                0,
-            ),
+            Record::Group(group) => {
+                if let Some(package) = &group.package
+                    && group.module.is_none()
+                    && group.target_package.is_none()
+                    && group.relation.is_none()
+                    && group.extra.is_empty()
+                    && !request.delivery.detail()
+                {
+                    let _ = writeln!(
+                        out,
+                        "package {} declarations {}",
+                        scalar(package),
+                        group.count
+                    );
+                } else {
+                    value_text(
+                        &mut out,
+                        &public_record(record, request.delivery.detail())?,
+                        0,
+                    );
+                }
+            }
             Record::Display(_) | Record::Compare(_) => {
                 let mut value = public_operation_record(request, record)?;
                 if request.operation == Operation::Index
@@ -1185,7 +1215,7 @@ fn text_body(
                     match request.operation {
                         Operation::Doctor => {
                             doctor_readiness(&mut out, fields);
-                            for key in ["generation", "effective", "java_bundle"] {
+                            for key in ["effective", "inspected_executable", "java_bundle"] {
                                 fields.remove(key);
                             }
                         }
@@ -1664,7 +1694,8 @@ mod tests {
     #[test]
     fn doctor_text_prioritizes_observed_readiness_and_keeps_the_detail_projection() {
         let mut report = serde_json::json!({
-            "generation": "generation-1",
+            "runtime": {"generation": "generation-1", "state": "running", "pid": 42},
+            "inspected_executable": "/fixture/bin/codeana-cli",
             "effective": {"config": {"languages": {"java": {"enabled": true}}}},
             "preparation": {
                 "manifest": ".code-ana/inputs.json",
@@ -1700,6 +1731,7 @@ mod tests {
         let summary = brief.split("\ncapabilities\n").next().unwrap();
         for detail in [
             "next: \"codeana-cli index --prepare\"",
+            "daemon: running",
             "java_sdk_state: invalid",
             "java_sdk_error: SDK_PLATFORM_MISMATCH",
             "java_toolchain_error: JDK_REQUIRED",
@@ -1711,11 +1743,13 @@ mod tests {
         }
         assert_eq!(brief.matches("index --prepare").count(), 1);
         assert!(!brief.contains("generation-1"));
+        assert!(!brief.contains("inspected_executable"));
 
         request.delivery.detail = Some(true);
         let detail = text(&request, &result).unwrap();
         assert!(!detail.starts_with("readiness\n"));
         assert!(detail.contains("generation-1"));
+        assert!(detail.contains("inspected_executable: /fixture/bin/codeana-cli"));
         assert!(detail.contains("external metadata only"));
         request.delivery.format = Some(OutputFormat::Json);
         let json: Value = serde_json::from_slice(&encode(&request, &result).unwrap()).unwrap();

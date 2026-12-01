@@ -683,11 +683,16 @@ fn extension(options: &ExportOptions) -> Result<PathBuf> {
     for p in [
         base.join("lib/java/maven-input-worker.jar"),
         base.join("../lib/java/maven-input-worker.jar"),
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../lang-java-adaptor/target/maven-input-worker.jar"),
     ] {
         if p.is_file() {
             return Ok(p.canonicalize()?);
+        }
+    }
+    if cfg!(debug_assertions) {
+        let dev = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../lang-java-adaptor/target/maven-input-worker.jar");
+        if dev.is_file() {
+            return Ok(dev.canonicalize()?);
         }
     }
     bail!("Maven extension missing; run scripts/build-java-maven.sh")
@@ -725,10 +730,30 @@ pub fn export(options: &ExportOptions, cancel: &AtomicBool) -> Result<JavaInputs
     write_export(&output, &result, &session, cancel)?;
     Ok(result)
 }
+
+pub fn preflight_destinations(output: &Path, receipt: Option<&Path>) -> Result<()> {
+    let output = new_output_path(output)?;
+    if let Some(receipt) = receipt {
+        ensure!(
+            output != resolve(receipt)?,
+            "--output and --export require distinct destinations"
+        );
+    }
+    Ok(())
+}
+
+fn new_output_path(path: &Path) -> Result<PathBuf> {
+    let output = resolve(path)?;
+    match fs::symlink_metadata(&output) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(output),
+        Err(error) => Err(error.into()),
+        Ok(_) => bail!("output must not exist: {}", output.display()),
+    }
+}
+
 fn prepare_export(options: &ExportOptions) -> Result<PreparedExport> {
     let root = options.project.canonicalize()?;
-    let output = resolve(&options.output)?;
-    ensure!(!output.exists(), "output must not exist");
+    let output = new_output_path(&options.output)?;
     let manifest = options
         .manifest
         .clone()
@@ -1357,15 +1382,7 @@ fn write_export(
         fs::create_dir_all(p)?;
     }
     session.check(cancel)?;
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(output)?;
-    if let Err(error) = file.write_all(&encoded).and_then(|()| file.sync_all()) {
-        let _ = fs::remove_file(output);
-        return Err(error.into());
-    }
-    Ok(())
+    crate::presentation::export_file(output, &encoded)
 }
 
 #[cfg(test)]

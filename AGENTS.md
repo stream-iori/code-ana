@@ -53,7 +53,7 @@
 
 ```sh
 cargo build --workspace --locked
-cargo run -p codeana-cli -- hello
+cargo run -p codeana-cli -- daemon start
 ./scripts/build-java-native.sh --build-only
 python3 scripts/install-java-native.py
 ```

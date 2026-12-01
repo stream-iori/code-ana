@@ -38,7 +38,17 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
                     "export",
                 ]);
             }
-            Operation::Doctor => vec!["source_version", "toolchain", "suggestions"],
+            Operation::Doctor => {
+                return Some(vec![
+                    "source_version",
+                    "toolchain",
+                    "suggestions",
+                    "max_output_bytes",
+                    "format",
+                    "detail",
+                    "export",
+                ]);
+            }
             Operation::Report => vec!["selector", "base"],
             Operation::Gc | Operation::Recover => vec!["execute"],
             _ => return None,
@@ -64,6 +74,8 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     Some(fields)
 }
 pub(crate) fn validate(request: &Request) -> Result<()> {
+    use codeana_query::input_contract::{depth_requires_transitive, overview_sections_for};
+
     let fields = input_fields(request.operation).ok_or_else(|| {
         DomainError::new(
             ErrorCode::UnsupportedOperation,
@@ -80,6 +92,7 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         );
     }
     for (present, field) in [
+        (!request.selector.is_empty(), "selector"),
         (request.source_mode.is_some(), "source_mode"),
         (request.full, "full"),
         (request.activate, "activate"),
@@ -122,6 +135,37 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
             )
         );
     }
+    let supplied = |field: &str| request.delivery.supplied.iter().any(|id| id == field);
+    if request.operation == Operation::Overview {
+        for (field, present) in [
+            ("package", !request.package.is_empty()),
+            ("package_prefix", !request.package_prefix.is_empty()),
+            ("package_depth", request.overview_depth > 0),
+            (
+                "direction",
+                matches!(request.direction, Direction::Incoming | Direction::Both),
+            ),
+            ("relation", !request.relation.is_empty()),
+        ] {
+            let sections = overview_sections_for(field).expect("overview mode field");
+            ensure!(
+                !(present || supplied(field))
+                    || sections.contains(&request.overview_section.as_str()),
+                DomainError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "overview --{} requires --section {}",
+                        field.replace('_', "-"),
+                        sections.join("|")
+                    )
+                )
+            );
+        }
+    }
+    ensure!(
+        !(supplied("depth") && depth_requires_transitive(request.operation)) || request.transitive,
+        DomainError::new(ErrorCode::InvalidArgument, "--depth requires --transitive")
+    );
     ensure!(
         !request.background || request.cursor.is_empty(),
         DomainError::new(
@@ -136,7 +180,7 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
                 && !request.delivery.detail(),
             DomainError::new(
                 ErrorCode::InvalidArgument,
-                "--compact is for foreground compare and call-sites without --detail"
+                "compact text requires foreground compare or call-sites without --detail"
             )
         );
     }

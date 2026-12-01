@@ -83,7 +83,6 @@ impl task_service_server::TaskService for Service {
         &self,
         r: Request<HandshakeRequest>,
     ) -> Result<Response<HandshakeReply>, Status> {
-        self.0.touch();
         if r.into_inner().protocol != codeana_model::DAEMON_PROTOCOL_VERSION {
             return Err(Status::failed_precondition("UNSUPPORTED_PROTOCOL"));
         }
@@ -329,7 +328,6 @@ impl task_service_server::TaskService for Service {
         Ok(Response::new(self.status(&id)?))
     }
     async fn manage(&self, r: Request<ManageRequest>) -> Result<Response<ManageReply>, Status> {
-        self.0.touch();
         match r.into_inner().action.as_str() {
             "status" => {}
             "drain" => {
@@ -440,6 +438,13 @@ async fn main() -> Result<()> {
         process_started: codeana_application::process_identity(std::process::id())?
             .context("PROCESS_STATE_UNAVAILABLE")?
             .0,
+        build: std::env::current_exe()
+            .ok()
+            .map(|executable| codeana_application::DaemonBuild {
+                executable,
+                commit: env!("CODEANA_BUILD_COMMIT").into(),
+                profile: env!("CODEANA_BUILD_PROFILE").into(),
+            }),
     };
     codeana_storage::durable_write(&home.join("endpoint.json"), &serde_json::to_vec(&endpoint)?)?;
     let token = endpoint.token;

@@ -103,7 +103,7 @@ enabled=false
         def export(selected=False):
             output=self.project/'.code-ana/next-inputs.json'
             self.assertTrue(MAVEN.is_file(), 'Maven fixture tool required; set CODEANA_TEST_MAVEN')
-            args=[str(BIN/'codeana-cli'),'--project',str(self.project),'java-inputs','export','--maven',str(MAVEN),'--output',str(output),'--settings',str(settings),'--offline','--scope','MAIN']
+            args=[str(BIN/'codeana-export-java-inputs'),'--project',str(self.project),'--maven',str(MAVEN),'--output',str(output),'--settings',str(settings),'--offline','--scope','MAIN']
             if bundle:=os.environ.get('CODEANA_TEST_JAVA_BUNDLE'):
                 # JVM's descriptor names its bundle directory; Native's names native/.
                 extension=os.path.join(bundle,'..' if os.environ.get('CODEANA_JAVA_BACKEND')=='native' else '.', 'maven-input-worker.jar')

@@ -192,6 +192,7 @@ async fn run_cli(
         mock: false,
         pid: std::process::id(),
         process_started: String::new(),
+        build: None,
     };
     std::fs::write(home.join("endpoint.json"), serde_json::to_vec(&endpoint)?)?;
     let server = tokio::spawn(
@@ -199,20 +200,36 @@ async fn run_cli(
             .add_service(task_service_server::TaskServiceServer::new(daemon.clone()))
             .serve_with_incoming(TcpListenerStream::new(listener)),
     );
+    let mut command = tokio::process::Command::new(env!("CARGO_BIN_EXE_codeana-cli"));
+    command.kill_on_drop(true).arg("--home").arg(home);
+    if arguments.first() != Some(&"daemon") {
+        command.arg("--project").arg(home);
+    }
     let output = tokio::time::timeout(
         std::time::Duration::from_secs(10),
-        tokio::process::Command::new(env!("CARGO_BIN_EXE_codeana-cli"))
-            .kill_on_drop(true)
-            .arg("--home")
-            .arg(home)
-            .arg("--project")
-            .arg(home)
-            .args(arguments)
-            .output(),
+        command.args(arguments).output(),
     )
     .await;
     server.abort();
     Ok(output??)
+}
+
+#[tokio::test]
+async fn daemon_probe_preserves_an_authenticated_protocol_error() -> anyhow::Result<()> {
+    let home = tempfile::tempdir()?;
+    let daemon = Daemon {
+        handshakes: Arc::new(AtomicUsize::new(0)),
+        submissions: Arc::new(AtomicUsize::new(0)),
+        capabilities: vec![],
+        reject_protocol: true,
+        query_frames: None,
+    };
+    let output = run_cli(&daemon, home.path(), &["daemon", "status"]).await?;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("UNSUPPORTED_PROTOCOL"));
+    assert!(output.stdout.is_empty());
+    assert!(!home.path().join("catalog.db").exists());
+    Ok(())
 }
 
 #[tokio::test]

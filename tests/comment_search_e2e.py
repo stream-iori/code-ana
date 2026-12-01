@@ -46,7 +46,7 @@ class CommentSearch(JavaProductHarness):
         self.assertTrue(all('comment_hits' not in r for r in names))
         empty, _ = self.cli('search-code', '文件头', '--in', 'names,comments')
         self.assertFalse(empty)
-        _, error = self.cli('search-comments', '!!!', code=1)
+        _, error = self.cli('search-comments', '!!!', code=2)
         self.assertIn('COMMENT_QUERY_EMPTY', str(error))
 
     def test_complete_long_callable_source_is_read_separately_at_the_same_revision(self):

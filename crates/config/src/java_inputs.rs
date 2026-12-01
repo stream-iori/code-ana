@@ -547,7 +547,7 @@ pub fn missing_inputs(root: &Path, path: &str, suggestions: bool) -> anyhow::Err
     let advice = BuildAdvice {
         missing: vec![path.into()],
         cwd: root.to_string_lossy().into_owned(),
-        argv: if suggestions { vec!["codeana-cli".into(),"java-inputs".into(),"export".into(),"--project".into(),root.to_string_lossy().into_owned(),"--output".into(),root.join(path).to_string_lossy().into_owned()] } else { vec![] },
+        argv: if suggestions { vec!["codeana-export-java-inputs".into(),"--project".into(),root.to_string_lossy().into_owned(),"--output".into(),root.join(path).to_string_lossy().into_owned()] } else { vec![] },
         purpose: "Externally export the effective Maven model and ordered classpath".into(),
         expected: vec![path.into()],
         impact: "The explicit exporter runs Maven extensions and may download dependencies; index never executes it".into(),

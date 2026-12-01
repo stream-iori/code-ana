@@ -6,7 +6,10 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     if !super::OPERATIONS.contains(&operation.as_str()) {
         return None;
     }
-    let mut fields = vec!["selector", "revision", "scope", "world", "module"];
+    let mut fields = vec!["revision", "scope", "world", "module"];
+    if operation != Operation::Overview {
+        fields.insert(0, "selector");
+    }
     let specific: &[&str] = match operation {
         Operation::Resolve => &["unique"],
         Operation::SearchCode => &[
@@ -60,6 +63,32 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     };
     fields.extend_from_slice(specific);
     Some(fields)
+}
+
+pub fn overview_sections_for(field: &str) -> Option<&'static [&'static str]> {
+    match field {
+        "package" | "package_prefix" => Some(&["modules", "packages", "dependencies"]),
+        "package_depth" => Some(&["packages", "dependencies"]),
+        "direction" | "relation" => Some(&["dependencies"]),
+        _ => None,
+    }
+}
+
+pub fn depth_requires_transitive(operation: Operation) -> bool {
+    matches!(
+        operation,
+        Operation::TypeRelations | Operation::CallableRelations
+    )
+}
+
+pub fn stage_consumes_input(operation: Operation) -> bool {
+    !matches!(
+        operation,
+        Operation::SearchCode
+            | Operation::SearchComments
+            | Operation::Overview
+            | Operation::SearchText
+    )
 }
 
 #[cfg(test)]

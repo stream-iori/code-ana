@@ -87,12 +87,26 @@ fn tokens(
 
 fn push_token(tokens: &mut Vec<Token>, text: &str, start: usize, end: usize) {
     let word = &text[start..end];
-    if word.chars().any(char::is_alphanumeric) {
+    if has_word(word) {
         tokens.push(Token {
             term: word.to_lowercase(),
             start,
             end,
         });
+    }
+}
+
+fn has_word(text: &str) -> bool {
+    text.chars().any(char::is_alphanumeric)
+}
+
+/// Default tokenization covers every character. An input yields a term exactly when
+/// a token passes the same alphanumeric filter used by the index and matcher.
+pub fn validate_query(query: &str) -> Result<(), DomainError> {
+    if has_word(query) {
+        Ok(())
+    } else {
+        Err(DomainError::new(ErrorCode::CommentQueryEmpty, ""))
     }
 }
 
@@ -247,9 +261,17 @@ mod tests {
         let admit = |work, bytes| budget.charge(work, bytes);
         for query in ["", " \r\n", "😀，！_ + - \" : *"] {
             assert_eq!(
+                validate_query(query).unwrap_err().code,
+                ErrorCode::CommentQueryEmpty
+            );
+            assert_eq!(
                 query_terms(query, &admit).unwrap_err().code,
                 ErrorCode::CommentQueryEmpty
             );
+        }
+        for query in ["库存", "_call_", "にほん", "é", "Ⅷ", "a\u{301}"] {
+            validate_query(query).unwrap();
+            assert!(!query_terms(query, &admit).unwrap().is_empty());
         }
         assert_eq!(query_terms("库存 库存", &admit).unwrap(), ["库存"]);
         let terms = query_terms("OR", &admit).unwrap();

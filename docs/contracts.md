@@ -172,11 +172,11 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 收尾或重启时仅能核实持久提交，保留 `publication=published`、`revision` 和 `manifest`。执行与交付记为 `failed`，质量、门禁与报告为 `unknown`。进程内收尾中断用 `POST_PUBLICATION_INTERRUPTED`，重启恢复用 `DAEMON_RESTARTED`，均退出 1。`No matches.` 仅在语义充分、计算及交付完整时成立。未完成枚举时省略结果总数。
 
-数据入口用 `--detail` 展开详情，用 `--export NEWPATH` 导出。导出预检先于任务受理。同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出。`java-inputs export --output` 是准备产物，`--export` 是 CLI 回执。后台与导出和查询 cursor 互斥。
+数据入口用 `--detail` 展开详情，用 `--export NEWPATH` 导出。导出预检先于任务受理。同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出。`codeana-export-java-inputs --output` 是准备产物，`--export` 是 CLI 回执。后台与导出和查询 cursor 互斥。
 
 `compare` 使用前台 Query RPC。TaskRequest 字段 55 为 `activate`，字段 56 为类型化比较选项。Git-only 无需 daemon。续页按项目、两个固定 SHA、扫描位置和首屏图版本继续，cursor 继承投影。默认精简文本，`--detail` 展开类型化证据。比较回执可携带 `verify-ref`，用 `compare --verify-ref REF` 打开本 home、同一项目和相同活动图上的核验请求。图无法固定时继续交付 Git 记录。`--path` 匹配任一侧的精确变更路径，可用 `--revision` 校验活动图。定向核验、证据缺口和补查见 [版本与源码](modules/versioning.md)。daemon、task 与 recover 以 home 为范围。
 
-`pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。`--from entity|caller|callee|site|target|parent` 选取类型化端点。版本、作用域和分页选项写在外层命令。trace 的 `--target` 以及正文操作的 `--source-mode` 写在对应阶段。CLI 在连接 daemon 前把语法和参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
+`pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。后续消费阶段用 `--from entity|caller|callee|site|target|parent` 选取前一阶段支持的端点。search-code、search-comments、overview 和 search-text 只可作首阶段。版本、作用域和分页选项写在外层命令。trace 的 `--target` 以及正文操作的 `--source-mode` 写在对应阶段。CLI 在创建 home、准备输入或连接 daemon 前完成本地语法和参数校验。参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
 
 
 TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。

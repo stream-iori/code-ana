@@ -3,47 +3,139 @@
 use super::{Cli, Command, QueryArgs};
 use clap::{ArgMatches, CommandFactory, FromArgMatches, parser::ValueSource};
 
-const PIPELINE_EXAMPLE: &str = "Example query.txt\n  resolve main --unique\n  source --from entity\n  Run with codeana-cli pipeline query.txt";
+const COMMAND_ORDER: &[&str] = &[
+    "index",
+    "compare",
+    "overview",
+    "doctor",
+    "resolve",
+    "search-code",
+    "search-comments",
+    "search-text",
+    "structure",
+    "calls",
+    "call-sites",
+    "references",
+    "source",
+    "annotations",
+    "type-relations",
+    "callable-relations",
+    "runtime-implementations",
+    "dispatch",
+    "trace",
+    "pipeline",
+    "query-batch",
+    "report",
+    "task",
+    "daemon",
+    "gc",
+    "recover",
+];
 
-fn guidance(name: &str) -> Option<String> {
-    let stage = name.parse().ok().and_then(super::pipeline::stage_options);
-    let instructions = match name {
+const PIPELINE_EXAMPLE: &str = "Put these lines in query.txt, then run codeana-cli pipeline query.txt.\n  calls main\n  source --from site";
+const OVERVIEW_EXAMPLE: &str = "Count declarations by package\n  codeana-cli overview --section packages --package-prefix app\nA prefix includes that package and its descendants. Each row gives the declaration count for its package.";
+const REVISION_GUIDANCE: &str = "On stale evidence, check the worktree. Refresh for current graph relations and guard follow-up reads with the returned --revision.";
+const SITE_HANDOFF: &str = "Read call-site text with call-sites CALLER, then source SITE_ID.";
+
+fn guidance(name: &str) -> String {
+    let core = match name {
         "index" => {
-            "Each Git project has one active checkout in this home. Use --activate from another checkout to transfer it after a full rebuild. With --background, wait for the terminal revision and manifest."
+            "Enable languages in the project config. Each project has one active checkout per home. --activate transfers it after a full rebuild. --prepare reads configured inputs without target compilation. Scope, world and module filter the subsequent index. --background starts when that index is submitted."
         }
         "compare" => {
-            "Use --verify-ref REF to check a retained candidate, --verify REQUEST for manual anchors, or --path PATH for one changed file. Continue with --cursor and omit both refs."
+            "Scan two Git refs and retain candidates for --verify-ref. Use --verify REQUEST with both refs for manual anchors, or --path PATH for one changed file. --cursor restores the pinned refs and layout."
         }
-        "source" => "On stale evidence, read the full declaration in the worktree.",
+        "doctor" => {
+            "Check local project configuration, toolchains and files near this CLI. Show the authenticated runtime when available. SDK presence still requires index validation."
+        }
+        "resolve" => {
+            "Use a public ID, canonical selector or name. --unique requires exactly one match."
+        }
+        "search-code" => {
+            "Search declaration and configuration names by default. --in comments finds declarations with matching comment evidence. Use search-comments for the comment occurrences themselves."
+        }
+        "search-comments" => {
+            "Find captured comment occurrences with ranges and declaration links. Each query term must match."
+        }
+        "structure" => {
+            "Read contained declarations from the selected entity. The default depth is 1."
+        }
+        "calls" => {
+            "Read grouped static caller/callee relations with their call-site IDs. Use call-sites for individual occurrences. recursion=direct marks a method calling itself."
+        }
+        "call-sites" => {
+            "Return each static call occurrence with its own source location and target evidence. --compact shares repeated context within the page."
+        }
+        "references" => {
+            "Return typed reference occurrences. Direction defaults to in. Use calls or call-sites for invocations."
+        }
+        "source" => {
+            "The default worktree mode verifies indexed source bytes. Use --source-mode archive for captured bytes. --revision guards the graph in either mode. On stale evidence, read the full declaration in the worktree."
+        }
+        "annotations" => {
+            "Java annotation occurrences on the selected declaration. --meta includes meta-annotation paths."
+        }
+        "type-relations" => {
+            "Inspect inheritance and implementation. --transitive enables bounded traversal."
+        }
+        "callable-relations" => {
+            "Inspect overrides and implementations. --transitive enables bounded traversal."
+        }
+        "runtime-implementations" => {
+            "List statically inferred Java implementation candidates with instantiability evidence. Use source to verify the binding context."
+        }
+        "dispatch" => {
+            "Read call target evidence. CHA and --analysis-world apply to Java. Exact bindings follow the indexed language's evidence."
+        }
+        "trace" => {
+            "Locate a bounded static path. --target names the destination, and direction defaults to out."
+        }
+        "overview" => "Scope, world and module work in every section.",
         "search-text" => {
-            "Search the current worktree by default. Use --source-mode archive for captured text and --revision to guard the graph version."
-        }
-        "query-batch" => {
-            "On stale evidence, refresh for current relations and use the returned revision in the plan. Rerun dependent queries on REVISION_CHANGED."
+            "Search a fresh worktree capture by default, with no semantic index needed. Use --source-mode archive for captured text and --revision to guard the graph version."
         }
         "pipeline" => {
-            "Put --revision, scope, and page limits on the outer command. Set --target on the trace stage. Each query's help lists its stage options.\nOn stale evidence, refresh for current relations and guard with the returned --revision.\nResume with codeana-cli pipeline --cursor CURSOR."
+            "Run one typed query per line. Start with a selector or search. Later stages consume an endpoint from the prior stage. Set --target on the trace stage. Put scope, revision, filters and page limits on the outer command."
         }
-        "calls"
-        | "call-sites"
-        | "references"
-        | "type-relations"
-        | "callable-relations"
-        | "runtime-implementations"
-        | "dispatch"
-        | "trace"
-        | "annotations" => {
-            "On stale evidence, refresh for current relations and guard with the returned --revision. Rerun dependent queries on REVISION_CHANGED."
+        "query-batch" => {
+            r#"Branches support resolve, one-hop calls, call-sites and source. Share scope and revision across branches. Pass a plan such as the following.
+  {"branches":[{"name":"sites","operation":"call-sites","selector":"main"},{"name":"body","operation":"source","selector":"main"}]}
+Use the returned revision in a follow-up plan. Rerun dependent reads on REVISION_CHANGED."#
         }
-        _ if stage.is_some() => {
-            "On stale evidence or after local edits, use the index to locate candidates and read the current worktree."
+        "report" => {
+            "Use --base BASE_REPORT_ID for comparable reports. Export Markdown with --format markdown --export NEWPATH."
         }
-        _ => return None,
+        "gc" => {
+            "Preview unreferenced assets in the selected project. Add --execute to collect them."
+        }
+        "recover" => {
+            "Preview remnants in this home's storage. Add --execute to repair while tasks are idle."
+        }
+        _ => "",
     };
-    Some(match stage {
-        Some(flags) => format!("{instructions}\nStage options: {flags}"),
-        None => instructions.into(),
-    })
+    let mut instructions = core.to_owned();
+    if let Ok(operation) = name.parse() {
+        if let Some(options) = super::pipeline::stage_options(operation) {
+            if !instructions.is_empty() {
+                instructions.push('\n');
+            }
+            if codeana_application::stage_consumes_input(operation) {
+                instructions.push_str("Pipeline stage options: ");
+                instructions.push_str(&options);
+            } else {
+                instructions
+                    .push_str("Pipeline first stage only. Set filters on the outer command.");
+            }
+        }
+        if matches!(
+            name,
+            "calls" | "call-sites" | "references" | "pipeline" | "trace"
+        ) {
+            instructions.push('\n');
+            instructions.push_str(REVISION_GUIDANCE);
+        }
+    }
+    instructions
 }
 
 pub fn fields(name: &str) -> Option<Vec<&'static str>> {
@@ -53,74 +145,82 @@ pub fn fields(name: &str) -> Option<Vec<&'static str>> {
     codeana_application::command_input_fields(name.parse().ok()?)
 }
 
+fn version() -> &'static str {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION.get_or_init(|| {
+        format!(
+            "{} (commit {} / {} / daemon protocol {})",
+            env!("CARGO_PKG_VERSION"),
+            env!("CODEANA_BUILD_COMMIT"),
+            env!("CODEANA_BUILD_PROFILE"),
+            codeana_model::DAEMON_PROTOCOL_VERSION,
+        )
+    })
+}
+
 pub fn command() -> clap::Command {
     let mut root = Cli::command()
-        .after_help("Stale confirms workspace input changes of unknown scope. Omission means no confirmed signal. See the code-ana Skill for Git checks and refresh steps.")
-        .mut_arg("home", |a| a.help_heading("Scope and version"))
-        .mut_arg("project", |a| {
-            a.help("Project commands only. Task, daemon and recover use the current home.")
-                .help_heading("Scope and version")
-        });
+        .version(version())
+        .after_help(SITE_HANDOFF)
+        .after_long_help(format!("{SITE_HANDOFF}\nStale confirms workspace input changes of unknown scope. Omission means no confirmed signal. See the code-ana skill for refresh steps."))
+        .mut_arg("home", |a| a.value_name("DIR").help("Application home"))
+        .mut_arg("project", |a| a.value_name("DIR").help("Project root for project commands"));
+    let hidden_project = root
+        .get_arguments()
+        .find(|a| a.get_id() == "project")
+        .expect("global project option")
+        .clone()
+        .hide(true);
     let names: Vec<_> = root
         .get_subcommands()
         .map(|s| s.get_name().to_owned())
         .collect();
     for name in names {
-        root = root.mut_subcommand(&name, |sub| {
-            let mut sub = sub.about(description(&name));
-            if let Some(text) = guidance(&name) {
-                sub = sub.after_help(text);
-            }
-            if name == "pipeline" {
-                sub = sub.before_help(PIPELINE_EXAMPLE);
-            }
-            sub
-        });
-        let Some(allowed) = fields(&name) else {
-            continue;
-        };
         root = root.mut_subcommand(&name, |mut sub| {
-            let ids: Vec<_> = sub
-                .get_arguments()
-                .map(|a| a.get_id().to_string())
-                .collect();
+            if matches!(name.as_str(), "daemon" | "task" | "recover" | "hello") {
+                sub = sub.arg(hidden_project.clone());
+            }
+            if let Some(order) = COMMAND_ORDER.iter().position(|&entry| entry == name) {
+                sub = sub.display_order(order).about(description(&name));
+            }
+            let long = guidance(&name);
+            if !long.is_empty() {
+                sub = sub.after_long_help(long);
+            }
+            match name.as_str() {
+                "pipeline" => sub = sub.after_help(PIPELINE_EXAMPLE).after_long_help(format!("{PIPELINE_EXAMPLE}\n\n{}", guidance(&name))),
+                "report" => sub = sub.after_help("Export Markdown with --format markdown --export NEWPATH."),
+                "overview" => sub = sub.after_help(OVERVIEW_EXAMPLE).after_long_help(format!("{OVERVIEW_EXAMPLE}\n{}", guidance(&name))),
+                "call-sites" => sub = sub.after_help("Read exact site text with codeana-cli source SITE_ID."),
+                "query-batch" => sub = sub.after_help("Branches support resolve, one-hop calls, call-sites and source."),
+                "compare" => {
+                    sub = sub.override_usage("codeana-cli compare BEFORE AFTER [OPTIONS]\n       codeana-cli compare --verify-ref REF [OPTIONS]\n       codeana-cli compare --cursor CURSOR [OPTIONS]");
+                }
+                _ => {}
+            }
+            let Some(allowed) = fields(&name) else {
+                return sub;
+            };
+            let selector = selector_name(&name);
+            if allowed.contains(&"cursor") {
+                let mut input = match name.as_str() {
+                    "overview" => "",
+                    "search-code" => " [PATTERN]",
+                    "trace" => " SYMBOL --target SYMBOL",
+                    _ => selector.map_or("", |(_, usage)| usage),
+                };
+                if name == "pipeline" {
+                    input = " FILE";
+                }
+                sub = sub.override_usage(format!("codeana-cli {name}{input} [OPTIONS]\n       codeana-cli {name} --cursor CURSOR [OPTIONS]"));
+            }
+            let ids: Vec<_> = sub.get_arguments().map(|a| a.get_id().to_string()).collect();
             for id in ids {
                 if !allowed.contains(&id.as_str()) && id != "help" {
                     sub = sub.mut_arg(id, |a| a.hide(true));
                 } else if id != "help" {
-                    sub = sub.mut_arg(&id, |mut a| {
-                        if a.get_default_values().iter().any(|value| value.is_empty()) {
-                            a = a.hide_default_value(true);
-                        }
-                        match id.as_str() {
-                            "selector" if name == "pipeline" => a.value_name("FILE"),
-                            "selector" => a,
-                            "scope" | "world" | "module" | "revision" | "expected_revision" => {
-                                a.help_heading("Scope and version")
-                            }
-                            "format" | "compact" | "detail" | "cursor" | "max_records"
-                            | "max_output_bytes" | "export" => a.help_heading("Delivery"),
-                            "strict" | "background" | "deadline_seconds" | "request_id"
-                            | "execute" => a.help_heading("Execution"),
-                            _ => a.help_heading("Query"),
-                        }
-                    });
+                    sub = sub.mut_arg(&id, |a| configure_arg(a, &name, &id, selector));
                 }
-            }
-            if allowed.contains(&"direction") {
-                sub = sub.mut_arg("direction", |a| {
-                    if name == "overview" {
-                        a
-                    } else {
-                        a.value_parser(["in", "out"])
-                    }
-                });
-            }
-            if allowed.contains(&"revision") {
-                sub = sub.mut_arg("revision", |a| a.help("Expected active revision ID"));
-            }
-            if allowed.contains(&"format") && name != "report" {
-                sub = sub.mut_arg("format", |a| a.value_parser(["text", "json"]));
             }
             sub
         });
@@ -128,58 +228,152 @@ pub fn command() -> clap::Command {
     root
 }
 
+fn selector_name(name: &str) -> Option<(&'static str, &'static str)> {
+    match name {
+        "pipeline" => Some(("FILE", " FILE")),
+        "report" => Some(("REPORT_ID", " REPORT_ID")),
+        "search-code" => Some(("PATTERN", " [PATTERN]")),
+        "search-text" => Some(("PATTERN", " PATTERN")),
+        "search-comments" => Some(("TERMS", " TERMS")),
+        "source" => Some(("SYMBOL_OR_SITE", " SYMBOL_OR_SITE")),
+        _ => Some(("SYMBOL", " SYMBOL")),
+    }
+}
+
+fn configure_arg(
+    mut arg: clap::Arg,
+    name: &str,
+    id: &str,
+    selector: Option<(&'static str, &'static str)>,
+) -> clap::Arg {
+    if arg
+        .get_default_values()
+        .iter()
+        .any(|value| value.is_empty())
+    {
+        arg = arg.hide_default_value(true);
+    }
+    let operation = name.parse().ok();
+    let long_only = matches!(
+        id,
+        "max_output_bytes"
+            | "deadline_seconds"
+            | "request_id"
+            | "source_version"
+            | "toolchain"
+            | "suggestions"
+            | "expected_revision"
+            | "synthetic"
+            | "visibility"
+    );
+    arg = arg.hide_short_help(long_only);
+    if name == "overview"
+        && let Some(sections) = codeana_application::overview_sections_for(id)
+    {
+        let mode = format!("For --section {}", sections.join(", "));
+        return if id == "direction" {
+            arg.hide_possible_values(true)
+                .help(format!("{mode} (in|out|both, default out)"))
+        } else {
+            arg.help(mode)
+        };
+    }
+    match id {
+        "selector" if name == "report" => arg
+            .value_name("REPORT_ID")
+            .default_value(clap::builder::Resettable::Reset)
+            .required(true),
+        "selector" => arg.value_name(selector.expect("selector name").0),
+        "section" => arg
+            .hide_possible_values(true)
+            .help("project (default), modules, packages, or dependencies"),
+        "depth" if operation.is_some_and(codeana_application::depth_requires_transitive) => {
+            arg.help("Maximum hops with --transitive")
+        }
+        "depth" => arg.help("Maximum traversal depth"),
+        "direction" => arg
+            .value_parser(["in", "out"])
+            .help(if name == "references" {
+                "Defaults to in"
+            } else {
+                "Defaults to out"
+            }),
+        "revision" => arg
+            .value_name("REV")
+            .help("Require this graph revision")
+            .help_heading("Scope"),
+        "scope" => arg.help("Source scope").help_heading("Scope"),
+        "world" => arg.help("Analysis world ID").help_heading("Scope"),
+        "module" => arg.help("Module ID").help_heading("Scope"),
+        "expected_revision" => arg.help("Require this revision before replacing the index"),
+        "source_version" => arg.help("Override the Java source version"),
+        "toolchain" => arg.help("Select a configured Java JDK"),
+        "suggestions" => arg.help("Enable or suppress build suggestions"),
+        "algorithm" => arg.help("Binding algorithm. CHA is Java-only"),
+        "analysis_world" => arg.help("Java CHA world assumption"),
+        "instantiability" => arg.help("Filter Java candidates by instantiability evidence"),
+        "source_mode" => arg.help(if name == "source" {
+            "Verified worktree (default) or archived bytes"
+        } else {
+            "Worktree capture (default) or archived bytes"
+        }),
+        "search_in" => arg.help("Declaration names or linked comment evidence"),
+        "base" => arg
+            .value_name("BASE_REPORT_ID")
+            .help("Compare with a compatible stored report"),
+        "target" => arg
+            .value_name("SYMBOL")
+            .help("Target of the static call path"),
+        "package" => arg.help("Match an exact package"),
+        "package_prefix" => arg.help("Match a package and its descendants"),
+        "paths" => arg.value_name("GLOB").help("Project-relative path filter"),
+        "unique" => arg.help("Require a unique selector match"),
+        "strict" => arg.help("Exit 3 on incomplete evidence"),
+        "background" => arg.help("Submit and return a task ID"),
+        "deadline_seconds" => arg.help("Execution deadline in seconds"),
+        "request_id" => arg.help("Caller-supplied idempotency key"),
+        "cursor" => arg
+            .help("Continue the frozen result")
+            .help_heading("Delivery"),
+        "detail" => arg.help("Show expanded evidence").help_heading("Delivery"),
+        "compact" | "max_records" | "max_output_bytes" => arg.help_heading("Delivery"),
+        "export" => arg
+            .value_name("NEWPATH")
+            .help("Save the response to a new file")
+            .help_heading("Delivery"),
+        "format" if name != "report" => arg.value_parser(["text", "json"]),
+        _ => arg,
+    }
+}
+
 fn description(name: &str) -> &'static str {
     match name {
-        "hello" => "Check local service connectivity",
-        "daemon" => {
-            "Manage this home's service and all its tasks; stop/restart wait up to --deadline-seconds (10s)"
-        }
-        "task" => "Observe or request cancellation by task ID; --after-seq applies only to watch",
-        "java-inputs" => {
-            "Explicitly export prepared Maven inputs; --output is the input artifact, --export the receipt"
-        }
-        "index" => {
-            "Generate and atomically publish this project's semantic index; languages must be enabled"
-        }
-        "compare" => "Compare Git commits and optionally verify a static binding",
-        "doctor" => "Inspect project inputs, installed capabilities and readiness without indexing",
-        "resolve" => {
-            "Locate exact entities by public ID or canonical selector; multiple matches remain explicit"
-        }
-        "search-code" => {
-            "Find declarations/configuration entities in a published index (names and/or comments)"
-        }
-        "search-comments" => "Find captured comment text with source ranges and declaration links",
-        "structure" => "Inspect declarations contained by an entity",
-        "calls" => "Inspect static caller/callee relations, preserving all call sites",
-        "call-sites" => {
-            "Locate individual call occurrences; equal targets do not merge occurrences"
-        }
-        "references" => "Inspect typed references and their actual source occurrences",
-        "source" => "Read exact captured source; current queries verify workspace hashes",
-        "annotations" => "Inspect Java annotation occurrences and optional meta-annotation paths",
-        "type-relations" => {
-            "Inspect inheritance/implementation relations and optional transitive closure"
-        }
-        "callable-relations" => "Inspect method override/implementation relations",
-        "runtime-implementations" => {
-            "Inspect Java implementation candidates with instantiability evidence"
-        }
-        "dispatch" => "Inspect binding/dispatch candidates with proof and world assumptions",
-        "trace" => "Find a bounded static call path from selector to --target",
-        "overview" => {
-            "Summarize project/module/package/dependency structure from a published index"
-        }
-        "search-text" => "Search workspace or captured text without requiring a semantic index",
-        "pipeline" => {
-            "Run a text file of typed query stages; one stage per line, --from selects an endpoint"
-        }
-        "query-batch" => "Run independent queries against one revision and combine their evidence",
-        "report" => "Read a stored report; Markdown requires --format markdown --export NEWPATH",
-        "gc" => "Preview unreferenced project assets; --execute performs collection",
-        "recover" => {
-            "Preview this home's storage remnants; --execute repairs them when tasks are idle"
-        }
+        "index" => "Build and publish a project index",
+        "compare" => "Compare Git refs and verify changed bindings",
+        "overview" => "Summarize indexed packages, modules and dependencies",
+        "doctor" => "Check project inputs and local readiness",
+        "resolve" => "Find the IDs of matching entities",
+        "search-code" => "Find indexed declarations",
+        "search-comments" => "Find indexed comment occurrences",
+        "search-text" => "Find matching lines in files",
+        "structure" => "List declarations inside an entity",
+        "calls" => "Group static caller and callee relations",
+        "call-sites" => "List individual static calls and their site IDs",
+        "references" => "Locate typed reference occurrences",
+        "source" => "Read source for a declaration or call site",
+        "annotations" => "Inspect annotation occurrences",
+        "type-relations" => "Inspect inheritance and implementation",
+        "callable-relations" => "Inspect override and implementation relations",
+        "runtime-implementations" => "Find static implementation candidates",
+        "dispatch" => "Inspect call target evidence",
+        "trace" => "Find a static call path",
+        "pipeline" => "Run dependent queries in one revision",
+        "query-batch" => "Run independent queries in one revision",
+        "report" => "Read or export a stored report",
+        "task" => "Observe or cancel a submitted task",
+        "daemon" => "Manage this home's service",
+        "gc" => "Collect unreferenced project assets",
+        "recover" => "Inspect or repair this home's storage",
         _ => "",
     }
 }
@@ -234,39 +428,14 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
             "{name} acts on the current home; --project does not scope this command"
         )));
     }
-    if sub
-        .try_get_one::<u64>("max_output_bytes")
-        .ok()
-        .flatten()
-        .is_some_and(|n| *n < 2048 || *n > 8388608)
-    {
-        return Err(invalid(
-            "--max-output-bytes must be between 2048 and 8388608",
-        ));
-    }
-    if name == "task"
-        && sub
-            .get_one::<String>("action")
-            .is_some_and(|s| s != "watch")
-        && explicit(sub).iter().any(|s| s == "after_seq")
-    {
-        return Err(invalid("--after-seq requires task watch"));
-    }
-    if name == "daemon"
-        && sub
-            .get_one::<String>("action")
-            .is_some_and(|s| s != "stop" && s != "restart")
-        && explicit(sub).iter().any(|s| s == "deadline_seconds")
-    {
-        return Err(invalid(
-            "--deadline-seconds requires daemon stop or restart",
-        ));
-    }
     let Some(allowed) = fields(name) else {
         return Ok(());
     };
     for field in explicit(sub) {
         if !allowed.contains(&field.as_str()) && !matches!(field.as_str(), "home" | "project") {
+            if field == "selector" {
+                return Err(invalid(format!("{name} takes no positional selector")));
+            }
             return Err(invalid(format!(
                 "{name} does not accept --{}",
                 field.replace('_', "-")
@@ -344,9 +513,15 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         && sub
             .get_one::<String>("format")
             .is_some_and(|s| s == "markdown")
-        && !export
     {
-        return Err(invalid("report --format markdown requires --export"));
+        if !export {
+            return Err(invalid("report --format markdown requires --export"));
+        }
+        if sub.get_one::<String>("base").is_some_and(|s| !s.is_empty()) {
+            return Err(invalid(
+                "report --format markdown requires a single report. Omit --base",
+            ));
+        }
     }
     Ok(())
 }
@@ -409,10 +584,9 @@ mod tests {
         assert!(
             parse_from([
                 "codeana-cli",
-                "java-inputs",
-                "export",
-                "--output",
-                "new.json",
+                "doctor",
+                "--export",
+                "new.txt",
                 "--max-output-bytes",
                 "1"
             ])

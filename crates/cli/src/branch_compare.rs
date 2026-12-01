@@ -25,8 +25,6 @@ pub(super) struct Args {
         help = "Verify a retained comparison candidate"
     )]
     verify_ref: Option<String>,
-    #[arg(long, conflicts_with_all = ["format", "detail"], help = "Share Git arguments and graph context across changed files")]
-    compact: bool,
     #[arg(
         long,
         value_name = "PATH",
@@ -44,7 +42,7 @@ pub(super) struct Args {
     cursor: Option<String>,
     #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_RECORDS, value_parser = clap::value_parser!(u32).range(2..=1024), help = "Maximum rows including the comparison summary")]
     max_records: u32,
-    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=codeana_model::MAX_TASK_DEADLINE_SECONDS))]
+    #[arg(long, hide_short_help = true, default_value_t = 120, value_parser = clap::value_parser!(u64).range(1..=codeana_model::MAX_TASK_DEADLINE_SECONDS), help = "Execution deadline in seconds")]
     deadline_seconds: u64,
     #[command(flatten)]
     output: LocalOutputArgs,
@@ -84,8 +82,7 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
         deadline_seconds: args.deadline_seconds,
         ..Default::default()
     };
-    if args.compact || args.cursor.is_none() && args.output.format.is_none() && !args.output.detail
-    {
+    if args.cursor.is_none() && args.output.format.is_none() && !args.output.detail {
         req.delivery.format = Some(OutputFormat::CompactText);
     }
     if let Err(error) = compare::restore_format(&mut req)

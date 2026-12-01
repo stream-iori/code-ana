@@ -20,7 +20,8 @@ from graph_product_support import canonical_graph
 from typescript_release_layout import release_layout, stage_files
 
 ROOT=Path(__file__).resolve().parents[1]
-NAMES=('codeana-cli','codeana-daemon','codeana-java-worker','codeana-rust-worker','codeana-python-worker','codeana-typescript-worker')
+NAMES=('codeana-cli','codeana-daemon','codeana-java-worker','codeana-rust-worker','codeana-python-worker',
+       'codeana-typescript-worker','codeana-export-java-inputs')
 REJECTIONS = {
     'missing-worker': 'WORKER_NOT_INSTALLED',
     'missing-sdk': 'TYPESCRIPT_SDK_REQUIRED',

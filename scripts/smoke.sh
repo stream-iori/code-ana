@@ -30,7 +30,7 @@ for _ in {1..40}; do
   fi
   sleep 0.1
 done
-if [[ "${grpc_reply:-}" != "Hello, world!" ]]; then
+if [[ "${grpc_reply:-}" != $'hello: "Hello, world!"\nend' ]]; then
   cat "$daemon_log" >&2
   echo "gRPC Hello failed" >&2
   exit 1

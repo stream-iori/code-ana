@@ -15,8 +15,8 @@ java-native:
 daemon: build
   ./target/debug/codeana-daemon
 
-hello: build
-  ./target/debug/codeana-cli hello
+daemon-start: build
+  ./target/debug/codeana-cli daemon start
 
 worker: build java-native
   ./target/debug/codeana-java-worker ./lang-java-adaptor/target/native/libcodeana_java.dylib
@@ -127,9 +127,10 @@ java-reference:
   python3 scripts/build-java-reference.py
 
 test-java-maven:
-  ./scripts/build-java-maven.sh
-  python3 tests/java_maven_export.py
-  python3 tests/java_maven_alignment.py
+  cargo build --locked -p codeana-cli
+  ./scripts/build-java-maven.sh "$PWD/target/java-maven-fixture"
+  CODEANA_TEST_MAVEN_WORKER="$PWD/target/java-maven-fixture/maven-input-worker.jar" python3 tests/java_maven_export.py
+  CODEANA_TEST_MAVEN_WORKER="$PWD/target/java-maven-fixture/maven-input-worker.jar" python3 tests/java_maven_alignment.py
 
 test-java-native:
   ./scripts/build-java-native.sh --build-only

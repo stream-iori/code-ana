@@ -27,7 +27,7 @@ from coverage_support import (JAVA_MODULES, ROOT, changes, coverage_summary,
 from gate_processes import Command, process_table
 from gate_shards import (GateFailure, GateInterrupted, attempt_dir, plan_for, previous_attempts, product_jobs,
                          read_json, recover_attempts, require, run_shards, verify_evidence)
-from java_release import atomic_binary_copy
+from java_release import JAVA_BINARIES, atomic_binary_copy
 from scenario_support import (BACKENDS, PLATFORM, TS_COMPONENT_GROUPS, group_cases,
                               registered_cases, scenarios, verify_required)
 
@@ -48,7 +48,8 @@ CARGO = ['cargo', 'test', '--workspace', '--locked']
 TARGET = ROOT/'target'
 RUST_COVERAGE = TARGET/'coverage-build/rust'
 RUNTIME_NAMES = tuple(f'codeana-{name}' for name in
-                      ('cli', 'daemon', 'mock-worker', 'java-worker', 'rust-worker', 'typescript-worker'))
+                      ('cli', 'daemon', 'mock-worker', 'java-worker', 'rust-worker', 'typescript-worker',
+                       'export-java-inputs'))
 JAVA_FIXTURE_JOBS = 2
 STAGE_JOURNAL = TARGET/'.local-gate-staged.json'
 CLI_CONTRACT_PATHS = {
@@ -599,6 +600,16 @@ class LocalGate:
                 pr_backends = backend_scope(self.pr[1])
                 if pr_backends:
                     covered = self.suites('smoke', pr_backends)
+                if {'crates/cli/src/bin/codeana-export-java-inputs.rs',
+                    'crates/application/src/maven_inputs.rs'} & set(self.pr[1]):
+                    environment = dict(self.env)
+                    if self.product_profile:
+                        environment['LLVM_PROFILE_FILE'] = '{attempt}/profiles/maven-%p-%m.profraw'
+                    artifacts = ('{attempt}/profiles',) if self.product_profile else ()
+                    log = self.python('pr-java-maven-export', 'tests/java_maven_export.py',
+                                      env=environment, outputs=artifacts)
+                    if self.product_profile:
+                        self.raw_profiles.extend(str(path) for path in (log.parent/'profiles').glob('*.profraw'))
                 self.check_pr_coverage(coverage)
             if self.args.profile not in ('full', 'verify'):
                 return
@@ -899,8 +910,7 @@ class LocalGate:
         self.python_evidence('typescript-package-matrix', 'tests/typescript_package_matrix.py',
                              '--package', self.args.ts_package.resolve(), '--java-sdk', java_sdk,
                              timeout=1500)
-        with self.staged_paths(TARGET/'debug'/f'codeana-{name}'
-                               for name in ('cli', 'daemon', 'java-worker', 'rust-worker')):
+        with self.staged_paths(TARGET/'debug'/name for name in JAVA_BINARIES):
             self.python_evidence('java-package', 'tests/java_release.py', '--bin-root', TARGET/'debug',
                                  '--stage-release', timeout=1500)
 

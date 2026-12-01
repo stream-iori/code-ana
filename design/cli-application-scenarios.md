@@ -125,8 +125,8 @@ C01–C31 保留为可复用能力和操作覆盖项，不再称为 31 个产品
 
 | 命令路径 | 服务的产品场景 | 支撑能力 | 关键变体/限制 |
 |---|---|---|---|
-| java-inputs export | P02/P03/P11 | C03 | 独立准备；resolved/source-only、失败/取消 |
-| hello | P01/P12/P15 | C25 | 实际连通性；不代表分析能力通过 |
+| codeana-export-java-inputs | P02/P03/P11 | C03 | 独立导出 Maven 输入，包括降级、失败和取消 |
+| daemon start | P01/P12/P15 | C25 | 启动或确认服务就绪 |
 | daemon status | P12/P15 | C25 | 服务状态和活动任务 |
 | daemon drain | P12/P15 | C26 | 请求与实际排空结果分开 |
 | daemon stop | P12 | C27 | 取消并排空，确认原进程退出；超时不报 stopped |

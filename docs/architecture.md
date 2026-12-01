@@ -143,7 +143,7 @@ NoCode 签名缓存已经接入：公共 derived-cache crate 管理持久目录�
 | 查询 | pipeline 固定版本，冻结页复用原记录和缺口 |
 | source | 普通入口验证当前文件，显式守卫当前 revision 时可读归档正文 |
 
-本产品不自动运行 Maven/Gradle/Cargo 编译、注解处理器或业务代码。独立 `codeana-cli java-inputs export` 是用户显式调用的外部准备命令，会启动 Maven 并可能下载依赖；索引只读取已导出的 metadata。
+本产品不自动运行 Maven/Gradle/Cargo 编译、注解处理器或业务代码。独立 `codeana-export-java-inputs` 是用户显式调用的外部准备命令，会启动 Maven 并可能下载依赖；索引只读取已导出的 metadata。
 
 ## 5. 验证边界
 

@@ -6,7 +6,8 @@ use std::{io::Write, path::Path};
 pub fn preflight(path: Option<&Path>) -> Result<()> {
     if let Some(path) = path {
         anyhow::ensure!(
-            !path.exists(),
+            std::fs::symlink_metadata(path)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound),
             DomainError::new(
                 ErrorCode::ExportPathExistsOrUnavailable,
                 path.display().to_string()

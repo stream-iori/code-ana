@@ -106,6 +106,7 @@ codes! {
     DaemonReferenceOptionsUnsupported = "DAEMON_REFERENCE_OPTIONS_UNSUPPORTED",
     DaemonStartFailed = "DAEMON_START_FAILED",
     DaemonStartTimeout = "DAEMON_START_TIMEOUT",
+    DaemonStarting = "DAEMON_STARTING",
     DaemonTextOptionsUnsupported = "DAEMON_TEXT_OPTIONS_UNSUPPORTED",
     DaemonUnavailable = "DAEMON_UNAVAILABLE",
     DeadlineBudget = "DEADLINE_BUDGET",

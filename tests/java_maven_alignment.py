@@ -13,10 +13,13 @@ import zipfile
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 WORKER = pathlib.Path(os.environ.get('CODEANA_TEST_MAVEN_WORKER', ROOT/'lang-java-adaptor/target/maven-input-worker.jar'))
 import subprocess
+from product_support import BIN
+
+
 class Exporter:
     @staticmethod
     def export(project, output, maven='mvn', **options):
-        args=[str(ROOT/'target/debug/codeana-cli'),'--project',str(project),'java-inputs','export','--output',str(output),'--maven',maven]
+        args=[str(BIN/'codeana-export-java-inputs'),'--project',str(project),'--output',str(output),'--maven',maven]
         for key,value in options.items():
             flag='--'+{'profiles':'profile','modules':'module','scopes':'scope'}.get(key,key.replace('_','-'))
             if isinstance(value,bool):

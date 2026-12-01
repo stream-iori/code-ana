@@ -33,11 +33,14 @@ def atomic_binary_copy(source, destination):
         stage.unlink(missing_ok=True)
 
 
+JAVA_BINARIES = ('codeana-cli', 'codeana-daemon', 'codeana-java-worker',
+                 'codeana-rust-worker', 'codeana-export-java-inputs')
+
+
 def release_artifacts():
     """Freeze the actual packaging inputs, including the migrated adapter bundle."""
     root = alignment.ROOT
-    files = [root / 'target/release' / name for name in
-             ('codeana-cli', 'codeana-daemon', 'codeana-java-worker', 'codeana-rust-worker')]
+    files = [root / 'target/release' / name for name in JAVA_BINARIES]
     files += [root / 'lang-java-adaptor/target' / name for name in
               (*JAVA_COMPILER_BRIDGES.values(), 'maven-input-worker.jar',
                'native/libcodeana_java.dylib', 'native/manifest.json')]
@@ -52,15 +55,38 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
         jdk=pathlib.Path(os.environ.get('CODEANA_JAVA8_HOME', pathlib.Path.home()/'.sdkman/candidates/java/8.0.492-zulu'))
         (home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\n'
             '[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(str(jdk))+'\n')
-        command=[str((binaries or package/'bin')/'codeana-cli'),'--home',str(home),'--project',str(project)]
+        binary_dir = binaries or package/'bin'
+        command=[str(binary_dir/'codeana-cli'),'--home',str(home),'--project',str(project)]
         steps=[]
         primary_failure = None
         try:
+            stopped = subprocess.run(command[:3]+['daemon', 'status'], capture_output=True, text=True, timeout=15)
+            (evidence/'initial-status.stdout').write_text(stopped.stdout)
+            stopped.check_returncode()
+            assert 'state: stopped' in stopped.stdout and not (home/'catalog.db').exists()
+            maven = workspace/'maven'
+            maven.mkdir()
+            (maven/'pom.xml').write_text('<project><modelVersion>4.0.0</modelVersion>'
+                '<groupId>dev.codeana.fixture</groupId><artifactId>packaged-export</artifactId><version>1</version>'
+                '<properties><maven.compiler.source>1.8</maven.compiler.source></properties></project>\n')
+            manifest = maven/'inputs.json'
+            exported = subprocess.run([binary_dir/'codeana-export-java-inputs', '--project', maven,
+                                      '--output', manifest, '--offline', '--java-home', jdk],
+                                      capture_output=True, text=True, timeout=180)
+            (evidence/'maven.stdout').write_text(exported.stdout)
+            (evidence/'maven.stderr').write_text(exported.stderr)
+            exported.check_returncode()
+            data = json.loads(manifest.read_text())
+            assert data['schema_version'] == 4
+            assert data['receipt']['extension_sha256'] == sha256(package/'lib/java/maven-input-worker.jar')
+            steps.append(dict(name='maven-export', schema_version=4, exit_code=0))
             for name in ('index','calls','source'):
                 result=subprocess.run(command+[name, '--format', 'json', '--detail']+([] if name=='index' else ['main']),
                     capture_output=True,text=True,timeout=180)
                 (evidence/(name+'.stdout')).write_text(result.stdout)
                 (evidence/(name+'.stderr')).write_text(result.stderr)
+                if result.returncode:
+                    raise ValueError('PACKAGED_FIXTURE_QUERY_FAILED: '+name+' '+result.stdout[-2000:]+' '+result.stderr[-2000:])
                 records = decode_response(result.stdout)[0]
                 terminals = [decode_response(result.stdout)[1]]
                 if result.returncode or len(terminals)!=1 or terminals[0]['execution']!='completed' or not records:
@@ -69,6 +95,13 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
                     or terminals[0]['evidence'].get('semantic') is not True or records[0].get('facts',0)<=0):
                     raise ValueError('PACKAGED_FIXTURE_EMPTY_OR_INCOMPLETE_INDEX')
                 steps.append(dict(name=name,records=len(records),exit_code=result.returncode))
+            running = subprocess.run(command[:3]+['daemon', 'status', '--detail', '--format', 'json'],
+                                     capture_output=True, text=True, timeout=15)
+            (evidence/'running-status.json').write_text(running.stdout)
+            running.check_returncode()
+            [state] = decode_response(running.stdout)[0]
+            assert state['state'] == 'running' and state['build_profile'] == 'release'
+            assert pathlib.Path(state['executable']) == (binary_dir/'codeana-daemon').resolve()
         except BaseException as error:
             primary_failure = error
             raise
@@ -128,14 +161,14 @@ def main():
                 if len(fields)==2 and fields[1].startswith(str(binaries)+'/codeana-'):
                     raise ValueError('STOP_RUNTIME_BEFORE_RELEASE_TEST: '+fields[0])
             saved=base/'original-binaries';saved.mkdir()
-            for name in ('codeana-cli','codeana-daemon','codeana-java-worker','codeana-rust-worker'):
+            for name in JAVA_BINARIES:
                 path=binaries/name
                 shutil.copy2(path,saved/name)
                 original_binaries[path]=saved/name
                 atomic_binary_copy(package/'bin'/name,path)
             report['temporarily_staged_release']=True
         if args.bin_root:
-            for name in ('codeana-cli','codeana-daemon','codeana-java-worker','codeana-rust-worker'):
+            for name in JAVA_BINARIES:
                 if sha256(binaries/name) != sha256(package/'bin'/name):
                     raise ValueError('PACKAGE_STABLE_BINARY_MISMATCH: '+name)
             for name in ('native/libcodeana_java.dylib', *JAVA_COMPILER_BRIDGES.values(), 'maven-input-worker.jar', 'native/manifest.json'):

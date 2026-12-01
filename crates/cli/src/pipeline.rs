@@ -26,7 +26,13 @@ fn stage_fields(operation: Operation) -> Option<Vec<&'static str>> {
     }
     let mut fields = codeana_application::query_input_fields(operation)?;
     fields.retain(|field| STAGE_FIELDS.contains(field));
-    fields.push("from");
+    if codeana_application::stage_consumes_input(operation) {
+        fields.push("from");
+    }
+    if operation == Operation::Overview {
+        // The stage projects only the project section. Mode options belong to single queries.
+        fields.clear();
+    }
     Some(fields)
 }
 
@@ -69,7 +75,7 @@ fn parse(text: &str) -> Result<(Vec<Stage>, Vec<usize>)> {
                 format!("{}: maximum 16 stages", location())
             )
         );
-        stages.push(parse_stage(line).with_context(location)?);
+        stages.push(parse_stage(line, stages.is_empty()).with_context(location)?);
         lines.push(index + 1);
     }
     ensure!(
@@ -94,7 +100,7 @@ pub fn diagnostic(error: &anyhow::Error, request: &Request, lines: &[usize]) -> 
     format!("{error:#}")
 }
 
-fn parse_stage(line: &str) -> Result<Stage> {
+fn parse_stage(line: &str, first: bool) -> Result<Stage> {
     let words = words(line)?;
     let operation: Operation = words[0].parse()?;
     let fields = stage_fields(operation).context(DomainError::new(
@@ -112,6 +118,28 @@ fn parse_stage(line: &str) -> Result<Stage> {
     );
     let matches = command.try_get_matches_from_mut(words.iter())?;
     for field in super::command_contract::explicit(&matches) {
+        if field == "from" {
+            ensure!(
+                codeana_application::stage_consumes_input(operation),
+                DomainError::new(
+                    ErrorCode::PipelineStageDoesNotConsumeInput,
+                    "use this operation as the first stage without --from"
+                )
+            );
+            ensure!(
+                !first,
+                DomainError::new(
+                    ErrorCode::PipelineInvalidEndpoint,
+                    "--from requires a preceding stage"
+                )
+            );
+        }
+        if field == "depth" && codeana_application::depth_requires_transitive(operation) {
+            ensure!(
+                matches.get_flag("transitive"),
+                DomainError::new(ErrorCode::InvalidArgument, "--depth requires --transitive")
+            );
+        }
         if !fields.contains(&field.as_str()) {
             let flag = command
                 .get_arguments()

@@ -33,20 +33,19 @@ codeana-cli --project . index --prepare
 codeana-cli --project . report <report-id> --format markdown --export report.md
 ```
 
-同一 Git 项目只有一份活动图。比较分支用 `codeana-cli compare main feature --compact`，可从任一 worktree 发起。图证据与定向核验见 [版本、分支对比与源码](docs/modules/versioning.md)。
+同一 Git 项目只有一份活动图。比较分支用 `codeana-cli compare main feature`，可从任一 worktree 发起。图证据与定向核验见 [版本、分支对比与源码](docs/modules/versioning.md)。
 
-多独立工作区、Python 环境和降级规则见 [统一输入准备](docs/modules/inputs.md)。普通 index 与原导出器保持可用。
+多独立工作区、Python 环境和降级规则见 [统一输入准备](docs/modules/inputs.md)。Maven 清单也可用独立的 `codeana-export-java-inputs` 导出。
 
-生产 home 默认 `~/.code-ana`，普通 CLI 自动启动 daemon。mock 必须通过 daemon 的 `--dev-mock-fixtures` 和独立 `--home` 显式启用，只接受已知 fixture 的准确输入哈希。
+生产 home 默认 `~/.code-ana`。索引和查询按需启动 daemon，`doctor` 与 `daemon status` 可在停止时查看状态。mock 必须通过 daemon 的 `--dev-mock-fixtures` 和独立 `--home` 显式启用，只接受已知 fixture 的准确输入哈希。
 
-保留原有 Hello 链路：
+本地检查 CLI 和 daemon。
 
 ```sh
 cargo build --workspace --locked
-cargo run -p codeana-cli -- hello
-cd lang-java-adaptor && sdk env && cd ..
-./scripts/build-java-native.sh --build-only
-cargo run -p codeana-java-worker -- lang-java-adaptor/target/native/libcodeana_java.dylib
+cargo run -p codeana-cli -- --version
+cargo run -p codeana-cli -- daemon start
+cargo run -p codeana-cli -- daemon status --detail
 ```
 
 `just smoke` 验证 gRPC Hello 和 Java FFI Hello；它调用正式 Native 构建，需固定 GraalVM JDK 25 和有效 JVM 验收回执。开发回归使用 `just test-java-native`。它不能代替真实 javac 分析验收。
