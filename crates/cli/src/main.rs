@@ -118,6 +118,8 @@ struct QueryArgs {
     package_prefix: String,
     #[arg(long = "path")]
     paths: Vec<String>,
+    #[arg(long, value_name = "START:END", value_parser = parse_source_lines)]
+    lines: Option<(u32, u32)>,
     #[arg(long = "kind", default_value = "")]
     entity_kind: String,
     #[arg(long, default_value = "")]
@@ -199,6 +201,14 @@ struct QueryArgs {
     #[arg(long)]
     export: Option<PathBuf>,
 }
+fn parse_source_lines(value: &str) -> Result<(u32, u32), &'static str> {
+    let range = value
+        .split_once(':')
+        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+        .filter(|&(start, end)| start > 0 && start <= end);
+    range.ok_or("use START:END with 1 <= START <= END")
+}
+
 struct WatchOptions<'a> {
     after_seq: u64,
     export: Option<&'a Path>,
@@ -467,8 +477,17 @@ async fn run() -> Result<i32> {
     let reference_options = (operation == "references"
         && (a.direction.is_some() || !a.relation.is_empty()))
         || stages.iter().any(|stage| stage.operation == "references");
+    let mut paths = a.paths;
+    let worktree_source = a
+        .lines
+        .map(|(start_line, end_line)| codeana_model::WorktreeSource {
+            path: paths.pop().expect("source --path validated with --lines"),
+            start_line,
+            end_line,
+        });
     let mut req = Request {
         source_mode: a.source_mode.as_deref().map(str::parse).transpose()?,
+        worktree_source,
         delivery: codeana_model::DeliveryOptions {
             format: if a.compact {
                 Some(codeana_model::OutputFormat::CompactText)
@@ -492,7 +511,7 @@ async fn run() -> Result<i32> {
         signature: a.signature,
         package: a.package,
         package_prefix: a.package_prefix,
-        paths: a.paths,
+        paths,
         entity_kind: a.entity_kind,
         annotation: a.annotation,
         visibility: a.visibility,

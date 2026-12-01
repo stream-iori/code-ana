@@ -330,10 +330,10 @@ impl PagingService {
             )
         );
         ensure!(
-            incoming.selector.is_empty(),
+            incoming.selector.is_empty() && incoming.worktree_source.is_none(),
             DomainError::new(
                 ErrorCode::CursorOptionsMismatch,
-                "omit selector when resuming"
+                "omit selector and file range when resuming"
             )
         );
         for supplied in &incoming.delivery.supplied {

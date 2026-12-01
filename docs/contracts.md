@@ -179,7 +179,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 `pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。后续消费阶段用 `--from entity|caller|callee|site|target|parent` 选取前一阶段支持的端点。search-code、search-comments、overview 和 search-text 只可作首阶段。版本、作用域和分页选项写在外层命令。trace 的 `--target` 以及正文操作的 `--source-mode` 写在对应阶段。CLI 在创建 home、准备输入或连接 daemon 前完成本地语法和参数校验。参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
 
 
-TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。
+TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。字段 58 为前台工作区文件行范围，CLI 通过 `worktree-source-range-v1` 核对 daemon 能力。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。
 
 前台图库查询、文本查询、pipeline、独立批次和续页调用 `Query(QueryInput)`。其 oneof 选取单查询请求或批次计划；CLI 先校验参数，再按相同的模型映射到 protobuf。服务器按序返回最终回执的 `QueryChunk` 和一个带原始总字节数的 `QueryEnd`。块按原始字节寻址，每块至多 256 KiB，超过或等于 1 KiB 且 zstd 压缩更小时使用压缩编码。前台解码总量至多 64 MiB。CLI 校验块偏移、解码长度、终态版本、总长度、原始字节预算及 gRPC 正常闭合，再写 stdout 或原子导出。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
 
@@ -192,6 +192,8 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 查询 cursor 保存投影/排序版本、原请求、项目、格式与详情以及冻结输出和保护引用；只凭 cursor 续页，可调整页大小/字节预算，不能重复 selector/筛选或切换格式。过期或不兼容页显式拒绝，不自动重新执行。普通查询默认每页 100 条、32 KiB。分页器按最终编码计入 header、完整记录、必要状态、cursor 和 end。
 
 pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求冻结的结果，原规格文件可以删除。默认 `source` 校验工作区正文的索引哈希，默认 `search-text` 捕获请求目录正文。`--source-mode archive` 显式读取活动图归档。`--revision` 只守卫活动图。正文回执披露实际来源、图版本、捕获身份和可用的 scope、world、module。
+
+前台 `source --path FILE --lines START:END` 读取显式的工作区文件，路径相对项目根，行号与 `search-text` 一致，两端包含。终点可裁到 EOF，起点超界报错。支持未跟踪或被忽略的普通 UTF-8 文件，路径逐级锚定且拒绝符号链接。回执带工作区捕获身份，续页交付冻结的字节。该模式独立于图和项目配置，图版本、语义范围、`--source-mode` 与后台模式不适用。
 
 `calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。`call-sites --compact` 合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。组头 `site-fields` 适用于随后同组行，遇到新组头或 world、文件、caller 变化时结束。`trace` 的 `@n` 引用本路径的第 n 个节点。`dispatch` 的 `@pN` 引用本调用组的证据，`proof` 与 `type-proof` 区分角色。`search-text` 的 `matches` 可用闭区间表示连续命中。
 

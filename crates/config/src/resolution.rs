@@ -97,7 +97,7 @@ pub(crate) fn resolve_text(
 ) -> Result<Effective> {
     resolve_text_using(root, request, language_required, text, catalog, &LiveInputs)
 }
-fn resolve_text_using(
+pub(crate) fn resolve_text_using(
     root: &Path,
     request: &Request,
     language_required: bool,

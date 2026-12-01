@@ -35,6 +35,14 @@ impl FromStr for SourceMode {
 }
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeSource {
+    pub path: String,
+    pub start_line: u32,
+    pub end_line: u32,
+}
+
+#[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub struct ReadBasis {
     pub source_mode: SourceMode,
     #[serde(default, skip_serializing_if = "String::is_empty")]

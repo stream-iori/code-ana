@@ -479,6 +479,14 @@ impl From<&m::Request> for v1::TaskRequest {
     fn from(value: &m::Request) -> Self {
         Self {
             source_mode: value.source_mode.map(|mode| mode.to_string()),
+            worktree_source: value
+                .worktree_source
+                .as_ref()
+                .map(|source| v1::WorktreeSource {
+                    path: source.path.clone(),
+                    start_line: source.start_line,
+                    end_line: source.end_line,
+                }),
             output_format: value.delivery.format.map(|v| v.to_string()),
             detail: value.delivery.detail,
             explicit_options: value.delivery.supplied.clone(),
@@ -541,6 +549,14 @@ impl TryFrom<&v1::TaskRequest> for m::Request {
     fn try_from(value: &v1::TaskRequest) -> Result<Self, Self::Error> {
         Ok(Self {
             source_mode: value.source_mode.as_deref().map(str::parse).transpose()?,
+            worktree_source: value
+                .worktree_source
+                .as_ref()
+                .map(|source| m::WorktreeSource {
+                    path: source.path.clone(),
+                    start_line: source.start_line,
+                    end_line: source.end_line,
+                }),
             delivery: m::DeliveryOptions {
                 format: value.output_format.as_deref().map(str::parse).transpose()?,
                 detail: value.detail,

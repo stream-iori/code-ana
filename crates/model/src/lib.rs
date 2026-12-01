@@ -719,6 +719,8 @@ pub struct Stage {
 #[serde(default, deny_unknown_fields)]
 pub struct Request {
     pub source_mode: Option<SourceMode>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree_source: Option<WorktreeSource>,
     #[serde(default, skip_serializing_if = "DeliveryOptions::is_default")]
     pub delivery: DeliveryOptions,
     pub request_id: RequestId,

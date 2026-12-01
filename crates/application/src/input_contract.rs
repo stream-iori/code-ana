@@ -71,6 +71,9 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     if operation == Operation::CallSites {
         fields.push("compact");
     }
+    if operation == Operation::Source {
+        fields.extend(["paths", "lines"]);
+    }
     Some(fields)
 }
 pub(crate) fn validate(request: &Request) -> Result<()> {
@@ -136,6 +139,54 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         );
     }
     let supplied = |field: &str| request.delivery.supplied.iter().any(|id| id == field);
+    if let Some(source) = &request.worktree_source {
+        ensure!(
+            request.operation == Operation::Source
+                && request.selector.is_empty()
+                && request.paths.is_empty()
+                && request.source_mode.is_none()
+                && request.revision.is_empty()
+                && request.world.is_empty()
+                && request.module.is_empty()
+                && (request.scope.is_empty() || request.scope == "ALL")
+                && !request.unique
+                && !request.background
+                && ![
+                    "source_mode",
+                    "revision",
+                    "scope",
+                    "world",
+                    "module",
+                    "unique",
+                    "background"
+                ]
+                .into_iter()
+                .any(supplied),
+            DomainError::new(
+                ErrorCode::InvalidArgument,
+                "source --path --lines uses a foreground worktree file without a selector, source mode, or graph options"
+            )
+        );
+        ensure!(
+            safe_path(&source.path),
+            DomainError::new(ErrorCode::UnsafePath, "")
+        );
+        ensure!(
+            source.start_line > 0 && source.start_line <= source.end_line,
+            DomainError::new(
+                ErrorCode::SourceRangeInvalid,
+                "use --lines START:END with 1 <= START <= END"
+            )
+        );
+    } else if request.operation == Operation::Source {
+        ensure!(
+            request.paths.is_empty() && !supplied("lines") && !supplied("paths"),
+            DomainError::new(
+                ErrorCode::InvalidArgument,
+                "source --path and --lines are required together"
+            )
+        );
+    }
     if request.operation == Operation::Overview {
         for (field, present) in [
             ("package", !request.package.is_empty()),

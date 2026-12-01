@@ -25,7 +25,7 @@ fn work_limit(r: &dyn SourceContext) -> usize {
 
 #[cfg(test)]
 use serde_json::{Value, json};
-pub use source::{SourceLocation, SourceReader};
+pub use source::{SourceLocation, SourceReader, worktree_snippets};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use text::text_matcher;
 pub use text::{stream_text, stream_text_candidates};

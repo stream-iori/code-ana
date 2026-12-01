@@ -4,6 +4,7 @@ use crate::{DomainError, ErrorCode};
 pub enum SourceLineBreaks {
     Standard,
     EcmaScript,
+    Lf,
 }
 impl SourceLineBreaks {
     pub fn for_language(language: &str) -> Self {
@@ -17,6 +18,7 @@ impl SourceLineBreaks {
         match self {
             Self::Standard => "utf16-standard-v1",
             Self::EcmaScript => "utf16-ecmascript-v1",
+            Self::Lf => "utf16-lf-v1",
         }
     }
 }
@@ -185,7 +187,9 @@ pub fn advance(
     column: &mut u32,
 ) -> Result<(), DomainError> {
     if ch == '\n'
-        || ch == '\r' && source.as_bytes().get(offset + 1) != Some(&b'\n')
+        || line_breaks != SourceLineBreaks::Lf
+            && ch == '\r'
+            && source.as_bytes().get(offset + 1) != Some(&b'\n')
         || line_breaks == SourceLineBreaks::EcmaScript && matches!(ch, '\u{2028}' | '\u{2029}')
     {
         *line = line.checked_add(1).ok_or_else(invalid)?;

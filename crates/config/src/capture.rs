@@ -314,6 +314,30 @@ pub fn capture_controlled(
 ) -> Result<Capture> {
     capture_metered(root, request, budget, Some(cancelled), None, None)
 }
+
+pub fn capture_worktree_file(
+    root: &Path,
+    path: &str,
+    budget: &ResourceBudget,
+    deadline: std::time::Instant,
+    cancelled: CaptureCancellation,
+) -> Result<(Vec<u8>, String)> {
+    ensure!(safe_path(path), DomainError::new(ErrorCode::UnsafePath, ""));
+    let started = std::time::Instant::now();
+    let spool = std::sync::Arc::new(tempfile::tempdir()?);
+    let mut reader = CaptureReader::new(
+        root,
+        spool,
+        started,
+        deadline.saturating_duration_since(started),
+        Some(budget.clone()),
+        Some(cancelled),
+    )?;
+    let (blob, hash, _) = reader.file(&root.join(path), MAX_FRAME)?;
+    reader.seal()?;
+    Ok((blob.read(MAX_FRAME)?, hash))
+}
+
 pub fn capture_index(
     root: &Path,
     request: &Request,
@@ -373,7 +397,27 @@ fn capture_metered(
     if let Some(private) = private {
         reader.borrow_mut().use_private(private);
     }
-    let effective = if files_only {
+    let config_path = root.join(".code-ana/config.toml");
+    let default_text_config = if text_search
+        && std::fs::symlink_metadata(&config_path)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        // Seal the absence along with the scanned files. An existing but
+        // broken control path must still fail through normal config checks.
+        reader.borrow_mut().entry_kind(&config_path)?.is_none()
+    } else {
+        false
+    };
+    let effective = if default_text_config {
+        resolution::resolve_text_using(
+            &root,
+            request,
+            false,
+            "schema_version = 1\nkind = \"project\"\n",
+            false,
+            &reader,
+        )?
+    } else if files_only {
         resolution::resolve_using(&root, request, false, &reader)?
     } else {
         resolution::resolve_using(&root, request, true, &reader)?
@@ -411,30 +455,32 @@ fn capture_metered(
         BTreeMap::new()
     };
     let excludes = &policy.excludes;
-    // Validate the control input on every capture. Persist it for FILES/analysis;
-    // current text search only exposes paths selected by its own include policy.
-    ensure!(
-        !excludes.is_match(".code-ana/config.toml"),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::ControlInputExcluded, "")
-    );
-    let (config_hash, config_size) = reader
-        .borrow_mut()
-        .file_identity(&root.join(".code-ana/config.toml"), 1024 * 1024)?;
-    ensure!(
-        config_hash == effective.input_hash,
-        codeana_model::DomainError::new(codeana_model::ErrorCode::ConfigChangedDuringCapture, "")
-    );
-    if !text_search {
-        manifest.register(SourceUnit {
-            auxiliary: false,
-            path: ".code-ana/config.toml".into(),
-            hash: config_hash,
-            size: config_size as u64,
-            module: String::new(),
-            world: "files".into(),
-            scope: "CONTROL".into(),
-            language: String::new(),
-        })?;
+    // Persist the control for FILES/analysis. Text search exposes only paths
+    // selected by its own include policy.
+    if !default_text_config {
+        ensure!(
+            !excludes.is_match(".code-ana/config.toml"),
+            DomainError::new(ErrorCode::ControlInputExcluded, "")
+        );
+        let (config_hash, config_size) = reader
+            .borrow_mut()
+            .file_identity(&config_path, 1024 * 1024)?;
+        ensure!(
+            config_hash == effective.input_hash,
+            DomainError::new(ErrorCode::ConfigChangedDuringCapture, "")
+        );
+        if !text_search {
+            manifest.register(SourceUnit {
+                auxiliary: false,
+                path: ".code-ana/config.toml".into(),
+                hash: config_hash,
+                size: config_size as u64,
+                module: String::new(),
+                world: "files".into(),
+                scope: "CONTROL".into(),
+                language: String::new(),
+            })?;
+        }
     }
     if !files_only
         && private.is_none()

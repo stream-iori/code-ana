@@ -47,6 +47,7 @@ impl QueryClass {
     pub(super) fn of(req: &Request) -> Self {
         if !req.background
             && req.cursor.is_empty()
+            && req.worktree_source.is_none()
             && req.max_records <= 100
             && req.max_output_bytes <= 128 * 1024
             && (matches!(

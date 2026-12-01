@@ -63,4 +63,4 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 
 ## 源码读取
 
-`source` 默认从活动目录读取并校验索引记录的内容哈希。`search-text` 默认搜索请求目录冻结捕获的正文。显式使用 `--source-mode archive` 读取活动图保留的正文。`--revision` 只校验当前活动图。看到 `stale` 时先用 `rg` 或 `search-text` 找工作区现行定义。配置、回归和分发检查见 [实施与验收](../delivery.md)。
+`source` 默认从活动目录读取并校验索引记录的内容哈希。`search-text` 默认搜索请求目录冻结捕获的正文。显式使用 `--source-mode archive` 读取活动图保留的正文。`--revision` 只校验当前活动图。看到 `stale` 时先用 `rg` 或 `search-text` 找工作区现行定义，再用 `source --path FILE --lines START:END` 读当前行范围。配置、回归和分发检查见 [实施与验收](../delivery.md)。

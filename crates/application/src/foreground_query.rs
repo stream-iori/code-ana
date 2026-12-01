@@ -74,7 +74,7 @@ pub(super) async fn direct_query(
                 command: comparison.as_ref().clone(),
                 store: runtime.query_store(),
                 workers: &execution.workers,
-                limits: execution.comparison_limits,
+                limits: execution.user_query_limits,
                 cancel: &cancel,
                 deadline: deadline.into_std(),
             }
@@ -89,16 +89,46 @@ pub(super) async fn direct_query(
         let worker_trace = trace.clone();
         let store = runtime.query_store();
         let live_text = query_service::uses_live_text(&command, &request);
-        let capture_permit = if live_text {
+        let live_source = request.cursor.is_empty() && request.worktree_source.is_some();
+        let capture_permit = if live_text || live_source {
             Some(runtime.scheduler.capture(&cancel).await?)
         } else {
             None
         };
+        let user_query_limits = execution.user_query_limits;
         let blocking = Clock::start();
         let mut result = tokio::task::spawn_blocking(move || {
             worker_trace.phase("blocking_wait", blocking);
             timings::source_scope(worker_trace, || {
                 if let Some(_capture_permit) = capture_permit {
+                    if let Some(selection) = worker_request.worktree_source.as_ref() {
+                        let budget = ResourceBudget::new(user_query_limits);
+                        let token = check.clone();
+                        let capture = diagnostics::measure("capture_work", || {
+                            codeana_config::capture_worktree_file(
+                                &root,
+                                &selection.path,
+                                &budget,
+                                deadline.into_std(),
+                                Arc::new(move || token.is_cancelled()),
+                            )
+                        });
+                        return match capture {
+                            Ok((bytes, hash)) => query_service::execute_worktree_source(
+                                &paging,
+                                &worker_request,
+                                &project,
+                                selection,
+                                (bytes, hash),
+                                &budget,
+                                &check,
+                            ),
+                            Err(error) if resource_error(&error) => {
+                                paging.resource_page(&worker_request, &project, None, &budget)
+                            }
+                            Err(error) => Err(error),
+                        };
+                    }
                     let budget =
                         ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
                     let binding =

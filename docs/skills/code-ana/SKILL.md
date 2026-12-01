@@ -35,7 +35,7 @@ Use `resolve` to establish the exact symbol and `calls` or `call-sites SELECTOR 
 
 For `codeana-cli pipeline query.txt`, put one typed query on each line. For example, use `resolve main --unique` followed by `source --from entity`. Use `--help` for stage options. `--from` selects a previous stage’s endpoint. For call-site text, put `calls main` and then `source --from site` on separate lines. Pass scope, revision, and page limits on the outer command. Put `--target` on its trace line. Put `--source-mode archive` on a source or text-search line when reading archived bodies. Use `codeana-cli pipeline --cursor CURSOR` to continue the frozen sequence.
 
-`source` defaults to worktree bytes verified against the index. `search-text` defaults to a worktree capture. Use the reported source basis with the graph revision. To filter an overview by package, choose `--section packages` and pass `--package` or `--package-prefix`. If a stage was limited or skipped, follow the reported action before treating an empty result as evidence.
+`source` defaults to worktree bytes verified against the index. `search-text` defaults to a worktree capture. To read current text after an edit or before indexing, pass its project-relative path and line range to `source --path FILE --lines START:END`. The range is 1-based and inclusive. Use the reported source basis with the graph revision. To filter an overview by package, choose `--section packages` and pass `--package` or `--package-prefix`. If a stage was limited or skipped, follow the reported action before treating an empty result as evidence.
 
 `stale` confirms that the workspace inputs differ from the queried revision. The change scope is unknown. An omitted flag means the daemon has no confirmed stale signal.
 

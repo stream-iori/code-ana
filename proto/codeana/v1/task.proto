@@ -56,7 +56,9 @@ message TaskRequest {
  repeated string explicit_options = 53; bool project_explicit = 54;
  bool activate = 55;
  ComparisonOptions comparison = 56; optional string source_mode = 57;
+ WorktreeSource worktree_source = 58;
 }
+message WorktreeSource { string path = 1; uint32 start_line = 2; uint32 end_line = 3; }
 message ComparisonOptions { bool patch = 1; Verification verification = 2; string verify_ref = 3; }
 message Verification { string kind = 1; ComparisonAnchor before = 2; ComparisonAnchor after = 3; }
 message ComparisonAnchor { string path = 1; uint32 line = 2; uint32 column = 3; string world = 4; string module = 5; }

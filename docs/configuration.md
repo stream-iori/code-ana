@@ -45,6 +45,8 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 
 每个任务根据明确 project root 只选择一份项目配置；首版不递归读取子目录配置、不隐式向父目录找配置、不支持任意 `include` 配置链。monorepo 的差异在 `modules` 中表达。
 
+缺少项目配置时，工作区 `search-text` 使用默认扫描范围、Git ignore 和查询预算。存在的配置仍须有效。`source --path FILE --lines START:END` 直接读取项目内指定文件，使用 daemon 启动时加载的用户查询预算。
+
 用户文件不存语言语义默认值，避免不同机器悄悄改变项目分析。项目也不能覆盖 daemon 的监听范围、安装产物位置或用户资源硬上限。配置中不提供 worker 可执行文件/共享库任意路径；这些由安装 manifest 决定。
 
 | 用户配置键 | 类型与语义 |

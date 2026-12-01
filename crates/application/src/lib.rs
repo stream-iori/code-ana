@@ -248,7 +248,7 @@ impl Engine {
         diagnostics: Option<worker_diagnostics::Incoming>,
     ) -> Result<Arc<Self>> {
         let user = codeana_config::load_user(home)?;
-        let comparison_limits = codeana_config::user_query_limits(&user)?;
+        let user_query_limits = codeana_config::user_query_limits(&user)?;
         let store = Store::open(home)?
             .with_query_readers(user.limits.max_query_tasks.unwrap_or(2))
             .with_blob_compression(
@@ -273,7 +273,7 @@ impl Engine {
         );
         let index = ports::storage::IndexAdapter(store);
         let execution = task_execution::TaskExecution {
-            comparison_limits,
+            user_query_limits,
             index: IndexService::new(index.clone()),
             index_worktree: Arc::new(index),
             workers,

@@ -88,6 +88,7 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
     std::fs::write(&spec, "search-comments method\nreferences --from entity\n")?;
     let pipeline = ["pipeline", spec.to_str().unwrap()];
     let comments = ["search-comments", "method"];
+    let worktree_source = ["source", "--path", "README.md", "--lines", "1:3"];
     let batch = temp.path().join("batch.json");
     std::fs::write(
         &batch,
@@ -123,6 +124,21 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
             pipeline.as_slice(),
             without_references.as_slice(),
             "DAEMON_REFERENCE_OPTIONS_UNSUPPORTED",
+            0,
+        ),
+        (
+            worktree_source.as_slice(),
+            &[
+                "query-resources-v1",
+                codeana_contracts::WORKTREE_SOURCE_CAPABILITY,
+            ],
+            "TEST_QUERY_REACHED",
+            1,
+        ),
+        (
+            worktree_source.as_slice(),
+            &["query-resources-v1"],
+            codeana_contracts::WORKTREE_SOURCE_CAPABILITY,
             0,
         ),
         (

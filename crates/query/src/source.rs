@@ -327,75 +327,144 @@ pub(super) fn snippets(
             }
             Err(error) => return Err(error),
         };
-        let full_text = file.text.as_str();
-        let positions = &file.positions;
-        let location = |start: u64, end: u64| -> Result<SourceRange> {
-            let (bl, bc) = positions.position(full_text, start as usize, &|w, p| r.charge(w, p))?;
-            let (el, ec) = positions.position(full_text, end as usize, &|w, p| r.charge(w, p))?;
-            Ok(SourceRange {
-                begin_line: Some(bl.into()),
-                begin_column: Some(bc.into()),
-                end_line: Some(el.into()),
-                end_column: Some(ec.into()),
-            })
-        };
         let range = selected.bytes(r, file)?;
-        let bytes = full_text
-            .as_bytes()
+        let text = file
+            .text
             .get(range.start as usize..range.end as usize)
             .ok_or_else(|| DomainError::new(ErrorCode::InvalidSourceSpan, ""))?;
-        // Range endpoints also have to be UTF-8 boundaries.
-        let text = full_text
-            .get(range.start as usize..range.end as usize)
-            .map_or_else(|| std::str::from_utf8(bytes), Ok)?;
-        let chunk_limit = if req.max_output_bytes == 0 {
-            4096
-        } else {
-            (req.max_output_bytes as usize)
-                .saturating_sub(1800)
-                .saturating_div(6)
-                .clamp(16, 4096)
-        };
-        if text.is_empty() {
-            records.push(Record::Source(SourceSnippet {
-                range: Some(location(range.start, range.end)?),
-                language: s.language.clone(),
-                path: s.path.clone(),
-                hash: s.hash.clone(),
-                span: range.clone(),
-                text: String::new(),
-            }));
-        }
-        let mut offset = 0;
-        while offset < text.len() {
-            let mut end = (offset + chunk_limit).min(text.len());
-            while !text.is_char_boundary(end) {
-                end -= 1;
-            }
-            if r.charge(1, (end - offset + s.path.len() + s.hash.len()) as u64)
-                .is_err()
-            {
-                session.release_large();
-                return Ok(records);
-            }
-            records.push(Record::Source(SourceSnippet {
-                range: Some(location(
-                    range.start + offset as u64,
-                    range.start + end as u64,
-                )?),
-                language: s.language.clone(),
-                path: s.path.clone(),
-                hash: s.hash.clone(),
-                span: Span {
-                    start: range.start + offset as u64,
-                    end: range.start + end as u64,
-                },
-                text: text[offset..end].to_owned(),
-            }));
-            offset = end;
-        }
+        let admit = &|w, p| r.charge(w, p);
+        append_snippets(
+            &mut records,
+            &s,
+            text,
+            range.start,
+            req.max_output_bytes,
+            &|offset| {
+                file.positions
+                    .position(&file.text, range.start as usize + offset, admit)
+            },
+            admit,
+        )?;
         session.release_large();
+        if r.resource_exhausted() {
+            break;
+        }
     }
+    Ok(records)
+}
+
+fn append_snippets(
+    records: &mut Vec<Record>,
+    unit: &SourceUnit,
+    text: &str,
+    start: u64,
+    max_output_bytes: u64,
+    position: &dyn Fn(usize) -> Result<(u32, u32), DomainError>,
+    admit: &dyn Fn(u64, u64) -> Result<(), DomainError>,
+) -> Result<()> {
+    let chunk_limit = if max_output_bytes == 0 {
+        4096
+    } else {
+        (max_output_bytes as usize)
+            .saturating_sub(1800)
+            .saturating_div(6)
+            .clamp(16, 4096)
+    };
+    let mut offset = 0;
+    loop {
+        let mut end = (offset + chunk_limit).min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        if !text.is_empty()
+            && admit(1, (end - offset + unit.path.len() + unit.hash.len()) as u64).is_err()
+        {
+            break;
+        }
+        let (begin_line, begin_column) = position(offset)?;
+        let (end_line, end_column) = position(end)?;
+        records.push(Record::Source(SourceSnippet {
+            range: Some(SourceRange {
+                begin_line: Some(begin_line.into()),
+                begin_column: Some(begin_column.into()),
+                end_line: Some(end_line.into()),
+                end_column: Some(end_column.into()),
+            }),
+            language: unit.language.clone(),
+            path: unit.path.clone(),
+            hash: unit.hash.clone(),
+            span: Span {
+                start: start + offset as u64,
+                end: start + end as u64,
+            },
+            text: text[offset..end].to_owned(),
+        }));
+        if end == text.len() {
+            break;
+        }
+        offset = end;
+    }
+    Ok(())
+}
+
+pub fn worktree_snippets(
+    selection: &WorktreeSource,
+    bytes: &[u8],
+    hash: String,
+    max_output_bytes: u64,
+    admit: &dyn Fn(u64, u64) -> Result<(), DomainError>,
+) -> Result<Vec<Record>> {
+    let text = std::str::from_utf8(bytes).map_err(|error| {
+        DomainError::new(
+            ErrorCode::SourceUnavailable,
+            format!("invalid UTF-8: {error}"),
+        )
+    })?;
+    // Match the line numbering used by search-text and preserve line endings.
+    let mut start = None;
+    let mut end = 0;
+    for (index, line) in text
+        .split_inclusive('\n')
+        .take(selection.end_line as usize)
+        .enumerate()
+    {
+        admit(1, 0)?;
+        if index + 1 == selection.start_line as usize {
+            start = Some(end);
+        }
+        end += line.len();
+    }
+    let start = start.ok_or_else(|| {
+        DomainError::new(
+            ErrorCode::SourceRangeLine,
+            "starting line is past end of file",
+        )
+    })?;
+    let text = &text[start..end];
+    let positions = SourcePositions::new(text, SourceLineBreaks::Lf, admit)?;
+    let unit = SourceUnit {
+        path: selection.path.clone(),
+        hash,
+        size: bytes.len() as u64,
+        module: String::new(),
+        world: String::new(),
+        scope: String::new(),
+        language: String::new(),
+        auxiliary: false,
+    };
+    let mut records = Vec::new();
+    append_snippets(
+        &mut records,
+        &unit,
+        text,
+        start as u64,
+        max_output_bytes,
+        &|offset| {
+            let (line, column) = positions.position(text, offset, admit)?;
+            Ok((line + selection.start_line - 1, column))
+        },
+        admit,
+    )?;
     Ok(records)
 }
 

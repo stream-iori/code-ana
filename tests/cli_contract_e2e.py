@@ -92,6 +92,17 @@ class CliContract(MockProductHarness):
             ('search-code', '--scope', 'ALL'),
             ('search-code', '--path', 'src/App.java', '--in', 'comments'),
             ('search-code', '--in', 'names,comments'),
+            ('source', '--path', 'src/App.java'), ('source', '--lines', '1:3'),
+            ('source', '--path', 'src/App.java', '--lines', '0:3'),
+            ('source', '--path', 'src/App.java', '--lines', '3:1'),
+            ('source', '--path', '../outside', '--lines', '1:1'),
+            ('source', '--path', '/outside', '--lines', '1:1'),
+            ('source', '--path', 'a', '--path', 'b', '--lines', '1:1'),
+            ('source', 'main', '--path', 'a', '--lines', '1:1'),
+            ('source', '--path', 'a', '--lines', '1:1', '--revision', 'rev_1'),
+            ('source', '--path', 'a', '--lines', '1:1', '--scope', 'ALL'),
+            ('source', '--path', 'a', '--lines', '1:1', '--source-mode', 'archive'),
+            ('source', '--path', 'a', '--lines', '1:1', '--background'),
             ('task', 'status', 'missing', '--after-seq', '1'),
             ('daemon', 'status', '--deadline-seconds', '1'), ('doctor', '--background'),
             ('pipeline',), ('pipeline', 'a.txt', '--cursor', 'page:1'),
@@ -290,6 +301,76 @@ class CliContract(MockProductHarness):
         self.assertEqual(archive['records'], json.loads(single.stdout)['records'])
         self.assertEqual(archive['evidence']['basis']['source_mode'], 'archive')
         self.assertEqual(worktree['result']['code'], 'SOURCE_HASH_MISMATCH')
+
+    def test_worktree_search_and_source_ranges_need_no_graph_or_config(self):
+        config = self.project / '.code-ana/config.toml'
+        config.unlink()
+        subprocess.run(['git', 'init', '--quiet'], cwd=self.project, check=True, capture_output=True)
+        (self.project / '.gitignore').write_text('ignored.txt\n')
+        (self.project / 'ignored.txt').write_bytes(b'fallback ignored\r\n')
+        new_file = self.project / 'new.txt'
+        new_file.write_bytes('first\r\nfallback 😀\r\nlast'.encode())
+
+        search, _ = self.cli('search-text', 'fallback')
+        self.assertEqual([(row['path'], row['line']) for row in search], [('new.txt', 2)])
+        selection = ('source', '--path', 'new.txt', '--lines', '2:99')
+        result = json.loads(self.invoke(*selection, '--format', 'json').stdout)
+        records = result['records']
+        self.assertEqual(''.join(row['text'] for row in records), 'fallback 😀\r\nlast')
+        self.assertEqual(records[0]['range']['begin_line'], 2)
+        self.assertEqual(records[-1]['range']['end_column'], 5)
+        self.assertEqual(result['result']['revision'], '')
+        self.assertEqual(result['evidence']['basis']['source_mode'], 'worktree')
+        self.assertTrue(result['evidence']['basis']['capture'].startswith('worktree_file_'))
+        self.assertIn(b'source: worktree capture', self.invoke(*selection).stdout)
+        self.assertEqual(self.cli_record('source', '--path', 'ignored.txt', '--lines', '1:1')['text'],
+                         'fallback ignored\r\n')
+        self.assertEqual(self.cli('source', 'new.txt', code=1)[1]['code'], 'NO_INDEX')
+        self.assertEqual(self.cli('source', '--path', 'new.txt', '--lines', '4:4', code=1)[1]['code'],
+                         'SOURCE_RANGE_LINE')
+
+        outside = self.root / 'outside.txt'
+        outside.write_text('outside worktree\n')
+        (self.project / 'link.txt').symlink_to(outside)
+        (self.project / 'local-link.txt').symlink_to(new_file)
+        for path in ('link.txt', 'local-link.txt', 'src'):
+            rows, _ = self.cli('source', '--path', path, '--lines', '1:1', code=1)
+            self.assertEqual(rows, [])
+
+        # A broken control is an error for scans. Explicit range reads still work.
+        config.write_text('[broken')
+        self.cli('search-text', 'fallback', code=1)
+        self.assertEqual(self.cli_record(*selection)['text'], 'fallback 😀\r\nlast')
+
+    def test_worktree_source_ranges_freeze_bytes_and_obey_budgets(self):
+        path = self.project / 'large.txt'
+        raw = '前😀\r\n' + 'a' * 5000
+        path.write_bytes(raw.encode())
+        options = ('--format', 'json', '--max-output-bytes', '2048')
+        page = self.invoke('source', '--path', path.name, '--lines', '1:2', *options)
+        self.assertEqual(page.returncode, 0, page.stdout + page.stderr)
+        data = json.loads(page.stdout)
+        self.assertTrue(data['delivery']['cursor'])
+        self.assertLessEqual(len(page.stdout), 2048)
+        capture = data['evidence']['basis']['capture']
+        records = list(data['records'])
+        path.write_text('edited since first page\n')
+        while cursor := data['delivery']['cursor']:
+            page = self.invoke('source', '--cursor', cursor)
+            self.assertEqual(page.returncode, 0, page.stderr)
+            self.assertLessEqual(len(page.stdout), 2048)
+            data = json.loads(page.stdout)
+            self.assertEqual(data['evidence']['basis']['capture'], capture)
+            records.extend(data['records'])
+        self.assertEqual(''.join(row['text'] for row in records), raw)
+
+        self.stop()
+        (self.home / 'config.toml').write_text('schema_version=1\nkind="user"\n[resources.query]\nmax_work=1\n')
+        self.start()
+        rows, limited = self.cli('source', '--path', path.name, '--lines', '1:1')
+        self.assertEqual(rows, [])
+        self.assertEqual(limited['code'], 'COMPUTATION_LIMIT')
+        self.assertFalse(limited['evidence']['enumeration'])
 
     def test_compact_call_sites_keep_occurrence_ids_locations_and_frozen_pages(self):
         self.cli('index')

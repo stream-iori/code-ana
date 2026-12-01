@@ -2,7 +2,7 @@
 use super::*;
 #[derive(Clone)]
 pub(super) struct TaskExecution {
-    pub comparison_limits: ResourceLimits,
+    pub user_query_limits: ResourceLimits,
     pub index: IndexService<ports::storage::IndexAdapter>,
     pub index_worktree: Arc<dyn ports::IndexWorktree>,
     pub workers: Arc<worker_service::WorkerService>,

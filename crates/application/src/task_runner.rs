@@ -100,6 +100,13 @@ impl TaskRunner {
                 "compare uses the foreground Query RPC"
             )
         );
+        ensure!(
+            req.worktree_source.is_none(),
+            DomainError::new(
+                ErrorCode::UnsupportedOperation,
+                "source --path --lines uses the foreground Query RPC"
+            )
+        );
         let started = Clock::start();
         ensure!(
             req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,

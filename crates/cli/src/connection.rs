@@ -39,6 +39,13 @@ impl Connection {
     }
 
     pub(super) fn check_capabilities(&self, req: &Request, reference_options: bool) -> Result<()> {
+        if req.worktree_source.is_some() {
+            self.require(
+                codeana_contracts::WORKTREE_SOURCE_CAPABILITY,
+                ErrorCode::DaemonQueryCapabilityUnsupported,
+                codeana_contracts::WORKTREE_SOURCE_CAPABILITY,
+            )?;
+        }
         if req.delivery.format() == codeana_model::OutputFormat::CompactText {
             self.require_compact_output()?;
         }

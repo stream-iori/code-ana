@@ -212,7 +212,12 @@ pub fn command() -> clap::Command {
                 if name == "pipeline" {
                     input = " FILE";
                 }
-                sub = sub.override_usage(format!("codeana-cli {name}{input} [OPTIONS]\n       codeana-cli {name} --cursor CURSOR [OPTIONS]"));
+                let file_range = if name == "source" {
+                    "\n       codeana-cli source --path FILE --lines START:END [OPTIONS]"
+                } else {
+                    ""
+                };
+                sub = sub.override_usage(format!("codeana-cli {name}{input} [OPTIONS]{file_range}\n       codeana-cli {name} --cursor CURSOR [OPTIONS]"));
             }
             let ids: Vec<_> = sub.get_arguments().map(|a| a.get_id().to_string()).collect();
             for id in ids {
@@ -326,7 +331,11 @@ fn configure_arg(
             .help("Target of the static call path"),
         "package" => arg.help("Match an exact package"),
         "package_prefix" => arg.help("Match a package and its descendants"),
+        "paths" if name == "source" => arg
+            .value_name("FILE")
+            .help("Read this project-relative worktree file"),
         "paths" => arg.value_name("GLOB").help("Project-relative path filter"),
+        "lines" => arg.help("Read an inclusive worktree line range starting at 1"),
         "unique" => arg.help("Require a unique selector match"),
         "strict" => arg.help("Exit 3 on incomplete evidence"),
         "background" => arg.help("Submit and return a task ID"),
@@ -451,6 +460,20 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         let selector = sub
             .get_one::<String>("selector")
             .is_some_and(|s| !s.is_empty());
+        let source_range = if name == "source" {
+            let paths = sub
+                .get_many::<String>("paths")
+                .map_or(0, |paths| paths.len());
+            let lines = sub.contains_id("lines");
+            if (paths != 0 || lines) && (paths != 1 || !lines) {
+                return Err(invalid(
+                    "source requires one --path FILE with --lines START:END",
+                ));
+            }
+            lines
+        } else {
+            false
+        };
         if name == "pipeline" && !selector {
             return Err(invalid("pipeline requires FILE or --cursor"));
         }
@@ -471,6 +494,7 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         ]
         .contains(&name)
             && !selector
+            && !source_range
         {
             return Err(invalid(format!(
                 "{name} requires a selector (or --cursor where supported)"

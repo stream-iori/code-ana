@@ -200,6 +200,50 @@ pub(super) fn live_text_binding(
     )?))
 }
 
+pub(super) fn execute_worktree_source(
+    paging: &paging::PagingService,
+    req: &Request,
+    project: &str,
+    selection: &WorktreeSource,
+    (bytes, hash): (Vec<u8>, String),
+    budget: &ResourceBudget,
+    cancel: &CancellationToken,
+) -> Result<TaskResult> {
+    let capture = key("worktree_file", &[&selection.path, &hash]);
+    let records = match codeana_query::worktree_snippets(
+        selection,
+        &bytes,
+        hash,
+        req.max_output_bytes,
+        &|work, payload| {
+            if cancel.is_cancelled() {
+                return Err(DomainError::new(ErrorCode::Cancelled, ""));
+            }
+            budget.charge(work, payload)
+        },
+    ) {
+        Ok(records) => records,
+        Err(error) if resource_error(&error) => Vec::new(),
+        Err(error) => return Err(error),
+    };
+    ensure!(
+        !cancel.is_cancelled(),
+        DomainError::new(ErrorCode::Cancelled, "")
+    );
+    let mut evidence = Evidence::complete();
+    evidence.basis = Some(read_basis(req, SourceMode::Worktree, capture));
+    budget.apply(&mut evidence);
+    paging.page(
+        req,
+        project,
+        Output {
+            records,
+            evidence,
+            ..Default::default()
+        },
+    )
+}
+
 pub(super) fn execute_live_text(
     paging: &paging::PagingService,
     req: &Request,
