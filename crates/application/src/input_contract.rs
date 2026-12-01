@@ -244,3 +244,34 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn worktree_source_rejects_invalid_wire_inputs() {
+        let mut request = Request {
+            operation: Operation::Source,
+            worktree_source: Some(WorktreeSource {
+                path: "src/App.java".into(),
+                start_line: 5,
+                end_line: 1,
+            }),
+            ..Default::default()
+        };
+        let invalid_range = validate(&request).unwrap_err();
+        assert_eq!(
+            invalid_range.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::SourceRangeInvalid
+        );
+
+        request.worktree_source = None;
+        request.paths = vec!["src/App.java".into()];
+        let missing_range = validate(&request).unwrap_err();
+        assert_eq!(
+            missing_range.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::InvalidArgument
+        );
+    }
+}
