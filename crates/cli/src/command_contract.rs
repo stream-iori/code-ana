@@ -2,40 +2,48 @@
 //! from help and rejected locally before daemon discovery or task submission.
 use super::{Cli, Command, QueryArgs};
 use clap::{ArgMatches, CommandFactory, FromArgMatches, parser::ValueSource};
+use std::fmt::Write;
 
-const COMMAND_ORDER: &[&str] = &[
-    "index",
-    "compare",
-    "overview",
-    "doctor",
-    "resolve",
-    "search-code",
-    "search-comments",
-    "search-text",
-    "structure",
-    "calls",
-    "call-sites",
-    "references",
-    "source",
-    "annotations",
-    "type-relations",
-    "callable-relations",
-    "runtime-implementations",
-    "dispatch",
-    "trace",
-    "pipeline",
-    "query-batch",
-    "report",
-    "task",
-    "daemon",
-    "gc",
-    "recover",
+const COMMAND_GROUPS: &[(&str, &[&str])] = &[
+    (
+        "Find and read",
+        &[
+            "search-code",
+            "search-text",
+            "search-comments",
+            "resolve",
+            "structure",
+            "source",
+            "overview",
+            "annotations",
+        ],
+    ),
+    (
+        "Calls and relations",
+        &[
+            "calls",
+            "call-sites",
+            "dispatch",
+            "trace",
+            "references",
+            "type-relations",
+            "callable-relations",
+            "runtime-implementations",
+        ],
+    ),
+    ("Index and compare", &["index", "compare"]),
+    ("Compose queries", &["pipeline", "query-batch"]),
+    (
+        "Diagnostics and maintenance",
+        &["doctor", "report", "daemon", "task", "gc", "recover"],
+    ),
 ];
 
 const PIPELINE_EXAMPLE: &str = "Put these lines in query.txt, then run codeana-cli pipeline query.txt.\n  calls main\n  source --from site";
 const OVERVIEW_EXAMPLE: &str = "Count declarations by package\n  codeana-cli overview --section packages --package-prefix app\nA prefix includes that package and its descendants. Each row gives the declaration count for its package.";
 const REVISION_GUIDANCE: &str = "On stale evidence, check the worktree. Refresh for current graph relations and guard follow-up reads with the returned --revision.";
 const SITE_HANDOFF: &str = "Read call-site text with call-sites CALLER, then source SITE_ID.";
+const COMMAND_HELP: &str = "Use codeana-cli <command> --help for details.";
 
 fn guidance(name: &str) -> String {
     let core = match name {
@@ -158,11 +166,26 @@ fn version() -> &'static str {
     })
 }
 
+fn root_help_template() -> String {
+    let mut template = String::from("{about-with-newline}\n{usage-heading} {usage}\n\n");
+    for &(heading, names) in COMMAND_GROUPS {
+        let width = names.iter().map(|name| name.len()).max().unwrap_or(0);
+        writeln!(template, "{heading}:").unwrap();
+        for name in names {
+            writeln!(template, "  {name:<width$}  {}", description(name)).unwrap();
+        }
+        template.push('\n');
+    }
+    template.push_str("Options:\n{options}{after-help}");
+    template
+}
+
 pub fn command() -> clap::Command {
     let mut root = Cli::command()
         .version(version())
-        .after_help(SITE_HANDOFF)
-        .after_long_help(format!("{SITE_HANDOFF}\nStale confirms workspace input changes of unknown scope. Omission means no confirmed signal. See the code-ana skill for refresh steps."))
+        .help_template(root_help_template())
+        .after_help(COMMAND_HELP)
+        .after_long_help(format!("{COMMAND_HELP}\n{SITE_HANDOFF}\nStale confirms workspace input changes of unknown scope. Omission means no confirmed signal. See the code-ana skill for refresh steps."))
         .mut_arg("home", |a| a.value_name("DIR").help("Application home"))
         .mut_arg("project", |a| a.value_name("DIR").help("Project root for project commands"));
     let hidden_project = root
@@ -180,7 +203,11 @@ pub fn command() -> clap::Command {
             if matches!(name.as_str(), "daemon" | "task" | "recover" | "hello") {
                 sub = sub.arg(hidden_project.clone());
             }
-            if let Some(order) = COMMAND_ORDER.iter().position(|&entry| entry == name) {
+            if let Some(order) = COMMAND_GROUPS
+                .iter()
+                .flat_map(|(_, names)| names.iter())
+                .position(|&entry| entry == name)
+            {
                 sub = sub.display_order(order).about(description(&name));
             }
             let long = guidance(&name);

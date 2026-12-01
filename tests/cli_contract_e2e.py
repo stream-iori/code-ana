@@ -62,13 +62,32 @@ class CliContract(MockProductHarness):
                     self.assertEqual(b'--format json' in help_text, flag == '--help' and command in COMMANDS)
         self.assertEqual(len(COMMANDS), 32)
         self.assertEqual(len(helps), 70)
-        root = helps[('', '--help')]
-        menu = root.split(b'Commands:\n', 1)[1].split(b'Options:', 1)[0]
-        top_level = set(re.findall(rb'^  ([a-z-]+)\s{2,}', menu, re.M)) - {b'help'}
-        self.assertEqual(top_level, {name.split()[0].encode() for name in COMMANDS})
-        self.assertNotIn(b'java', menu.lower())
-        self.assertNotIn(b'hello', menu)
-        self.assertIn(b'code-ana skill', root)
+        groups = [
+            (b'Find and read:', b'search-code search-text search-comments resolve structure source overview annotations'),
+            (b'Calls and relations:', b'calls call-sites dispatch trace references type-relations callable-relations runtime-implementations'),
+            (b'Index and compare:', b'index compare'),
+            (b'Compose queries:', b'pipeline query-batch'),
+            (b'Diagnostics and maintenance:', b'doctor report daemon task gc recover'),
+        ]
+        for flag in ('-h', '--help'):
+            root = helps[('', flag)]
+            menu = root.split(b'\n\n', 2)[2].split(b'\n\nOptions:\n', 1)[0]
+            actual_groups = []
+            top_level = []
+            for section in menu.split(b'\n\n'):
+                heading, *rows = section.splitlines()
+                names = [row.split(maxsplit=1)[0] for row in rows]
+                actual_groups.append((heading, b' '.join(names)))
+                top_level.extend(names)
+            self.assertEqual(actual_groups, groups)
+            self.assertCountEqual(top_level, {name.split()[0].encode() for name in COMMANDS})
+            self.assertNotIn(b'java', menu.lower())
+            self.assertNotIn(b'hello', menu)
+            self.assertIn(b'--home <DIR>', root)
+            self.assertIn(b'--project <DIR>', root)
+            self.assertIn(b'Use codeana-cli <command> --help for details.', root)
+        self.assertIn(b'code-ana skill', helps[('', '--help')])
+        self.assertIn(b'then source SITE_ID.', helps[('', '--help')])
         for flag in ('-h', '--help'):
             for command in [name for name in COMMANDS if name.startswith(('daemon ', 'task '))]:
                 self.assertEqual(b'--after-seq' in helps[(command, flag)], command == 'task watch')
@@ -81,6 +100,24 @@ class CliContract(MockProductHarness):
         for command in ('overview', 'pipeline', 'source', 'calls', 'search-text'):
             self.assertLess(len(helps[(command, '-h')]), len(helps[(command, '--help')]))
         unused_home = self.root / 'unused-home'
+        for args, expected_help in [(('-h',), helps[('', '-h')]),
+                                    (('--help',), helps[('', '--help')]),
+                                    (('help',), helps[('', '--help')]),
+                                    (('help', 'calls'), helps[('calls', '--help')])]:
+            with self.subTest(args=args):
+                result = subprocess.run([str(BIN / 'codeana-cli'), '--home', str(unused_home), *args],
+                                        capture_output=True, timeout=5)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(result.stdout, expected_help)
+                self.assertEqual(result.stderr, b'')
+                self.assertFalse(unused_home.exists())
+        result = subprocess.run([str(BIN / 'codeana-cli')],
+                                capture_output=True, timeout=5,
+                                env=dict(os.environ, HOME=str(unused_home)))
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(result.stderr, helps[('', '-h')])
+        self.assertEqual(result.stdout, b'')
+        self.assertFalse(unused_home.exists())
         for args in [
             ('calls', 'main', '--full'), ('overview', '--activate'), ('compare', 'HEAD'),
             ('diff', '--name', 'files'), ('snapshot', 'before', '--name', 'analysis'),
