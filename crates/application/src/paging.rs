@@ -95,6 +95,7 @@ impl PagingService {
         let limit = page_record_limit(req)?;
         let bytes_limit = page_byte_limit(req)?;
         let mut result = TaskResult::success(output);
+        crate::task_runner::enforce_strict(req, &mut result);
         let count = result.output.records.len();
         if count <= limit {
             set_delivery_page(&mut result, "", 0, count);
@@ -457,6 +458,7 @@ fn slice_page(
     let bytes_limit = page_byte_limit(req)?;
     let count = output.records.len();
     let mut result = TaskResult::success(output);
+    crate::task_runner::enforce_strict(req, &mut result);
     set_delivery_page(&mut result, id, offset, total);
     crate::output::prepare(req, &mut result);
     let fits_all = crate::presentation::encode(req, &result)?.len() <= bytes_limit;

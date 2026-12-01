@@ -911,13 +911,12 @@ fn recovered_publication(
 }
 
 pub(super) fn enforce_strict(req: &Request, result: &mut TaskResult) {
-    if req.strict && (!result.output.evidence.semantic || !result.output.evidence.enumeration) {
-        result.gate = codeana_model::GateState::Rejected;
-        result.exit_code = 3;
-        if result.code.as_str().is_empty() {
-            result.code = "QUALITY_GATE_REJECTED".into();
-            result.message = "Result does not satisfy --strict analysis requirements".into();
-        }
+    if req.strict
+        && result.exit_code == 0
+        && result.execution == ExecutionState::Completed
+        && (!result.output.evidence.semantic || !result.output.evidence.enumeration)
+    {
+        result.reject_quality();
     }
 }
 

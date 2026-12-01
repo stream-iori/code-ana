@@ -16,7 +16,7 @@ use anyhow::{Result, ensure};
 use codeana_config::Capture;
 use codeana_model::{
     AnalysisMode, ArchiveStats, BuildContext, CandidateStatistics, DomainError, ErrorCode,
-    Evidence, GateState, GraphStagingContext, IndexCommand, IndexPublicationOutcome, IndexSummary,
+    Evidence, GraphStagingContext, IndexCommand, IndexPublicationOutcome, IndexSummary,
     IndexTarget, Output, PublicationState, Record, Revision, TaskResult, UNIT_OWNERSHIP_VERSION,
     UnitAvailability, now,
 };
@@ -227,9 +227,8 @@ impl IndexTask {
                     evidence: summary.evidence.clone(),
                     ..Default::default()
                 });
-                result.gate = GateState::Rejected;
+                result.reject_quality();
                 result.publication = PublicationState::Retained;
-                result.exit_code = 3;
                 CandidateOutcome::Rejected(Box::new(result))
             }
         })

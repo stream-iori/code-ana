@@ -800,6 +800,15 @@ pub struct TaskResult {
     pub output: Output,
 }
 impl TaskResult {
+    pub fn reject_quality(&mut self) {
+        self.gate = GateState::Rejected;
+        self.exit_code = 3;
+        if self.code == ErrorCode::Ok || self.code.as_str().is_empty() {
+            self.code = ErrorCode::QualityGateRejected;
+            self.message = "Result does not satisfy --strict analysis requirements".into();
+        }
+    }
+
     pub fn success(output: Output) -> Self {
         let resource_limited = output
             .evidence

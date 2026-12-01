@@ -798,6 +798,56 @@ fn compact_call_site(
     Ok(())
 }
 
+fn empty_result_text(request: &Request, result: &TaskResult) -> &'static str {
+    let output = &result.output;
+    let delivery = &output.delivery;
+    if result.execution != ExecutionState::Completed
+        || !output.records.is_empty()
+        || delivery.returned != 0
+        || delivery.offset != 0
+    {
+        return "";
+    }
+    let complete = result.exit_code == 0
+        && delivery.state == DeliveryState::Complete
+        && output.cursor.is_empty()
+        && output.evidence.enumeration
+        && output.evidence.semantic;
+    let operation = request
+        .stages
+        .last()
+        .filter(|_| request.operation == Operation::Pipeline)
+        .map_or(request.operation, |stage| stage.operation);
+    match operation {
+        Operation::SearchCode | Operation::SearchComments | Operation::Resolve if complete => {
+            "No matches in the current index.\n"
+        }
+        Operation::SearchText if complete => match output.evidence.basis.as_ref() {
+            Some(basis) if basis.source_mode == SourceMode::Archive => {
+                "No matches in the archived source.\n"
+            }
+            Some(_) => "No matches in the worktree capture.\n",
+            None => "No matches.\n",
+        },
+        Operation::Calls
+        | Operation::CallSites
+        | Operation::References
+        | Operation::Annotations
+        | Operation::TypeRelations
+        | Operation::CallableRelations
+        | Operation::RuntimeImplementations
+        | Operation::Dispatch
+        | Operation::Trace => {
+            if complete {
+                "No relations in the current index.\n"
+            } else {
+                "No relations returned (evidence incomplete).\n"
+            }
+        }
+        _ => "",
+    }
+}
+
 fn text_body(
     request: &Request,
     result: &TaskResult,
@@ -1242,26 +1292,7 @@ fn text_body(
     if !footer {
         return Ok(out);
     }
-    if result.output.records.is_empty()
-        && result.output.delivery.state == DeliveryState::Complete
-        && result.output.evidence.enumeration
-        && result.output.evidence.semantic
-        && result.output.delivery.returned == 0
-        && result.exit_code == 0
-        && matches!(
-            request.operation,
-            Operation::SearchCode
-                | Operation::SearchComments
-                | Operation::SearchText
-                | Operation::Resolve
-        )
-    {
-        out.push_str(if result.output.delivery.context.stale {
-            "No matches in the current index.\n"
-        } else {
-            "No matches.\n"
-        });
-    }
+    out.push_str(empty_result_text(request, result));
     if matches!(request.operation, Operation::Index)
         || result.publication == PublicationState::Published
     {
@@ -1365,7 +1396,9 @@ fn text_body(
         if result.execution == ExecutionState::Completed {
             out.push_str("execution: completed\n");
         }
-        let _ = writeln!(out, "error: {}: {}", result.code, scalar(&result.message));
+        if result.code != ErrorCode::QualityGateRejected {
+            let _ = writeln!(out, "error: {}: {}", result.code, scalar(&result.message));
+        }
         if let Some(change) = &result.revision_change {
             let _ = writeln!(out, "expected-revision: {}", scalar(&change.expected));
             let _ = writeln!(out, "current-revision: {}", scalar(&change.current));

@@ -95,8 +95,7 @@ impl IndexTask {
                     && (!result.output.evidence.semantic || !result.output.evidence.enumeration)
                 {
                     result.publication = codeana_model::PublicationState::Retained;
-                    result.gate = codeana_model::GateState::Rejected;
-                    result.exit_code = 3;
+                    result.reject_quality();
                 } else {
                     result.publication = codeana_model::PublicationState::Unchanged;
                     result.manifest = Some(old.manifest.id());

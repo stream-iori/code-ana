@@ -475,6 +475,7 @@ codes! {
     ObjectNotFound = "OBJECT_NOT_FOUND",
     ObjectNotFoundOrExpired = "OBJECT_NOT_FOUND_OR_EXPIRED",
     Ok = "OK",
+    QualityGateRejected = "QUALITY_GATE_REJECTED",
     OutputBudget = "OUTPUT_BUDGET",
     OutputBudgetTooSmall = "OUTPUT_BUDGET_TOO_SMALL",
     OutputRecordBudget = "OUTPUT_RECORD_BUDGET",

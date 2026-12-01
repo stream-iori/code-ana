@@ -168,7 +168,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 预算按留存对象计量。活动图库引用归档正文。过期时间在读取时检查，删除由后台分批执行。周期刷新确认未变时，每项目只更新一条最近检查摘要和累计次数。
 
-语义证据、计算边界、执行、门禁、发布、报告与交付状态独立。分页不修改 `evidence.enumeration`；交付 strict 拒绝不覆盖分析门禁或已提交事实。stdout 放结果/必要观察事件，stderr 放未形成回执的参数/连接/断流错误，不重复打印终态错误。退出码 0 成功、1 错误、2 参数错误、3 strict 拒绝、124 超时、130 取消。
+语义证据、计算边界、执行、门禁、发布、报告与交付状态独立。分页不修改 `evidence.enumeration`；交付 strict 拒绝不覆盖分析门禁或已提交事实。单纯的质量拒绝使用 `QUALITY_GATE_REJECTED`，默认文本报告门禁和证据原因。计算受限时保留 `COMPUTATION_LIMIT`。stdout 放结果/必要观察事件，stderr 放未形成回执的参数/连接/断流错误，不重复打印终态错误。退出码 0 成功、1 错误、2 参数错误、3 strict 拒绝、124 超时、130 取消。
 
 收尾或重启时仅能核实持久提交，保留 `publication=published`、`revision` 和 `manifest`。执行与交付记为 `failed`，质量、门禁与报告为 `unknown`。进程内收尾中断用 `POST_PUBLICATION_INTERRUPTED`，重启恢复用 `DAEMON_RESTARTED`，均退出 1。`No matches.` 仅在语义充分、计算及交付完整时成立。未完成枚举时省略结果总数。
 
@@ -185,7 +185,7 @@ TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。Outp
 
 工作区语义查询固定绑定时已提交的活动图。`--revision R` 校验当前版本。守卫冲突返回 `REVISION_CHANGED`、退出码 1、空记录及期望和当前版本。首次提交前返回 `NO_INDEX`。写入和排空期间 `INDEX_UPDATING` 返回退出码 1 和空记录，可以重试。查询和批次在文本头报告 revision。
 
-工作区语义查询绑定的图已确认与工作区输入有差异时，文本头输出一次 `stale: Workspace changes confirmed. Change scope is unknown.`。该标记和版本一起绑定，空结果和绑定后的预算受限结果沿用所绑定的元数据。冻结页复用首屏元数据。绑定前失败省略标记。字段省略表示目前没有已确认的过期信号。过期图上完整的空匹配显示 `No matches in the current index.`。
+工作区语义查询绑定的图已确认与工作区输入有差异时，文本头输出一次 `stale: Workspace changes confirmed. Change scope is unknown.`。该标记和版本一起绑定，空结果和绑定后的预算受限结果沿用所绑定的元数据。冻结页复用首屏元数据。绑定前失败省略标记。字段省略表示目前没有已确认的过期信号。完整的空匹配按实际读取来源指向图库、工作区捕获或归档。关系查询区分索引内确认为零与证据不足时返回零条。
 
 索引终态的 `publication=published` 表示新图已提交，`unchanged` 表示已验证输入等价并复用，`retained` 表示本次没有通过这两项确认。已发布或验证未变的终态带 `result.revision` 和 `result.manifest`。两者对应可读图库的身份和捕获清单摘要，文本回执各显示一次。收尾失败和启动恢复按持久提交事实保留已发布状态及其身份。
 

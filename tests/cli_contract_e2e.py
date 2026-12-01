@@ -185,6 +185,40 @@ class CliContract(MockProductHarness):
         pipeline, _ = self.cli('pipeline', plan, '--path', path)
         self.assertCountEqual([row['id'] for row in pipeline], paged_ids)
 
+    def test_empty_relationships_and_strict_rejections_keep_their_evidence(self):
+        clean = self.cli('index')[1]['revision']
+        complete = self.invoke('calls', 'greet', '--strict')
+        self.assertEqual(complete.returncode, 0, complete.stderr)
+        self.assertIn(b'No relations in the current index.', complete.stdout)
+        page = self.invoke('call-sites', 'main', '--strict', '--max-records', '1')
+        self.assertEqual(page.returncode, 0, page.stderr)
+        self.assertIn(b'cursor: ', page.stdout)
+
+        self.state('partial')
+        _, rejected = self.cli('index', '--strict', code=3)
+        self.assertEqual(rejected['code'], 'QUALITY_GATE_REJECTED')
+        self.assertEqual(rejected['publication'], 'retained')
+        self.assertEqual(rejected['execution'], 'completed')
+        self.assertEqual(self.cli('overview')[1]['revision'], clean)
+        partial = self.cli('index')[1]['revision']
+        self.assertNotEqual(partial, clean)
+        _, rejected = self.cli('index', '--strict', code=3)
+        self.assertEqual(rejected['code'], 'QUALITY_GATE_REJECTED')
+        self.assertEqual(self.cli('overview')[1]['revision'], partial)
+
+        scoped = ('calls', 'greet', '--revision', partial)
+        incomplete = self.invoke(*scoped)
+        self.assertEqual(incomplete.returncode, 0, incomplete.stderr)
+        self.assertIn(b'No relations returned (evidence incomplete).', incomplete.stdout)
+        strict = self.invoke(*scoped, '--strict')
+        self.assertEqual(strict.returncode, 3, strict.stderr)
+        self.assertEqual(strict.stdout.count(b'gate: rejected\n'), 1)
+        self.assertIn(b'semantic: partial', strict.stdout)
+        self.assertNotIn(b'error:', strict.stdout)
+        missing = self.invoke('calls', 'noSuchSymbol', '--strict')
+        self.assertEqual(missing.returncode, 1, missing.stderr)
+        self.assertIn(b'SYMBOL_NOT_FOUND', missing.stdout)
+
     def test_text_source_grouping_closure_and_explicit_json(self):
         indexed = self.invoke('index')
         self.assertEqual(indexed.returncode, 0, indexed.stderr)

@@ -99,6 +99,14 @@ class WorktreeIndex(MockProductHarness):
         self.assertEqual(empty_text.splitlines()[:2], [f'revision: {old}', stale_line])
         self.assertEqual(empty_text.count('stale:'), 1)
         self.assertIn('No matches in the current index.', empty_text)
+        live_empty = self.cli('search-text', 'absolutelyMissing', '--revision', old,
+                              '--format', 'text', raw=True)
+        self.assertIn(stale_line, live_empty)
+        self.assertIn('No matches in the worktree capture.', live_empty)
+        self.assertNotIn('No matches in the current index.', live_empty)
+        archived_empty = self.cli('search-text', 'absolutelyMissing', '--revision', old,
+                                  '--source-mode', 'archive', '--format', 'text', raw=True)
+        self.assertIn('No matches in the archived source.', archived_empty)
         config = self.project / '.code-ana/config.toml'
         original = config.read_text()
         config.write_text(original + '\n[resources.query]\nmax_work=1\n')
