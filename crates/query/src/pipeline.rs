@@ -170,6 +170,7 @@ fn validate_stage(
                 })?;
             }
             Operation::SearchComments => codeana_comment_search::validate_query(&stage.selector)?,
+            Operation::SearchCode => super::validate_code_search(&stage.selector, request)?,
             Operation::Overview => ensure!(
                 stage.selector.is_empty(),
                 DomainError::new(

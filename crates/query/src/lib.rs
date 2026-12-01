@@ -207,6 +207,9 @@ fn preflight_query(request: &Request) -> Result<()> {
     if request.operation == Operation::SearchComments {
         codeana_comment_search::validate_query(&request.selector)?;
     }
+    if request.operation == Operation::SearchCode {
+        validate_code_search(&request.selector, request)?;
+    }
     ensure!(
         request.package.is_empty() || request.package_prefix.is_empty(),
         codeana_model::DomainError::new(codeana_model::ErrorCode::PackageFilterConflict, "")
@@ -263,6 +266,35 @@ fn preflight_query(request: &Request) -> Result<()> {
     if request.operation == Operation::Pipeline {
         pipeline::preflight(request)?;
     }
+    Ok(())
+}
+
+fn validate_code_search(pattern: &str, request: &Request) -> Result<()> {
+    if request.search_in != SearchIn::Names {
+        return Ok(codeana_comment_search::validate_query(pattern)?);
+    }
+    let has_filter = !request.paths.is_empty()
+        || request.synthetic.is_some()
+        || (!request.scope.is_empty() && request.scope != "ALL")
+        || [
+            &request.signature,
+            &request.package,
+            &request.package_prefix,
+            &request.entity_kind,
+            &request.annotation,
+            &request.visibility,
+            &request.module,
+            &request.world,
+        ]
+        .iter()
+        .any(|value| !value.trim().is_empty());
+    ensure!(
+        !pattern.trim().is_empty() || has_filter,
+        DomainError::new(
+            ErrorCode::SelectorRequired,
+            "search-code requires a pattern or a declaration filter such as --path"
+        )
+    );
     Ok(())
 }
 pub fn resolve(r: &dyn GraphAccess, selector: &str, unique: bool) -> Result<Vec<Fact>> {

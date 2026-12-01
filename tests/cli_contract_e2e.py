@@ -88,6 +88,10 @@ class CliContract(MockProductHarness):
             ('report', 'one', '--base', 'two', '--format', 'markdown', '--export', self.root/'bad'),
             ('search-text', '[', '--regex'), ('search-text',), ('search-text', ''),
             ('search-comments',), ('search-comments', '!!!___'),
+            ('search-code',), ('search-code', '--max-records', '1'),
+            ('search-code', '--scope', 'ALL'),
+            ('search-code', '--path', 'src/App.java', '--in', 'comments'),
+            ('search-code', '--in', 'names,comments'),
             ('task', 'status', 'missing', '--after-seq', '1'),
             ('daemon', 'status', '--deadline-seconds', '1'), ('doctor', '--background'),
             ('pipeline',), ('pipeline', 'a.txt', '--cursor', 'page:1'),
@@ -128,6 +132,7 @@ class CliContract(MockProductHarness):
             (b'resolve main\n\nsearch-text hi --from entity\n', (b'line 3 (search-text)', b'first stage')),
             (b'overview App\n', (b'line 1 (overview)', b'selector')),
             (b'search-comments !!!\n', (b'line 1 (search-comments)', b'COMMENT_QUERY_EMPTY')),
+            (b'search-code\n', (b'line 1 (search-code)', b'pattern or a declaration filter')),
             (b'type-relations App --depth 1\n', (b'line 1 (type-relations)', b'--transitive')),
             (b'trace main --target greet\nsource --from site\n', (b'line 2 (source)', b'--from site')),
             (b'resolve main\n\ntrace\n', (b'line 3 (trace)', b'--target', b'trace stage')),
@@ -155,6 +160,30 @@ class CliContract(MockProductHarness):
         self.assertFalse(unused_home.exists(), 'local rejection must leave the home absent')
         with sqlite3.connect(self.home / 'catalog.db') as db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 0)
+
+    def test_search_code_filters_without_a_pattern(self):
+        self.cli('index')
+        path = 'src/App.java'
+        all_rows, _ = self.cli('search-code', '--path', path)
+        self.assertGreater(len(all_rows), 1)
+        self.assertTrue(all(row['source'] == path for row in all_rows))
+        expected = next(row for row in all_rows if row['name'] == 'greet')
+        selected, _ = self.cli('search-code', '--path', path, '--signature', expected['signature'])
+        self.assertEqual([row['id'] for row in selected], [expected['id']])
+        self.assertEqual(self.cli('search-code', '--path', 'missing.java')[0], [])
+
+        args = ('search-code', '--format', 'json', '--max-records', '1')
+        page = json.loads(self.invoke(*args, '--path', path).stdout)
+        paged_ids = [row['id'] for row in page['records']]
+        while cursor := page['delivery']['cursor']:
+            page = json.loads(self.invoke(*args, '--cursor', cursor).stdout)
+            paged_ids.extend(row['id'] for row in page['records'])
+        self.assertEqual(paged_ids, [row['id'] for row in all_rows])
+
+        plan = self.root / 'filter.plan'
+        plan.write_text('search-code\n')
+        pipeline, _ = self.cli('pipeline', plan, '--path', path)
+        self.assertCountEqual([row['id'] for row in pipeline], paged_ids)
 
     def test_text_source_grouping_closure_and_explicit_json(self):
         indexed = self.invoke('index')

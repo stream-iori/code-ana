@@ -174,6 +174,8 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 ### 当前新增查询选项
 
+`search-code` 的名称模式可只用声明筛选，例如 `search-code --path 'src/**' --kind method`。省略搜索词时至少提供一个有效筛选。`--in comments` 和 `--in names,comments` 均要求搜索词。pipeline 首阶段遵循同一规则，筛选写在外层命令。
+
 `search-text PATTERN --regex --ignore-case --path GLOB --context N` 在捕获 UTF-8 字节上匹配，默认仍为区分大小写的字面量；正则采用 Rust regex 语法，模式最多 16 KiB、上下文最多 100 行。匹配和取消按有界批次执行，结果流入 SQLite 固定页；续页不重新捕获工作区。字面量至少 3 个字符时可使用内容校验的 FTS5 trigram 派生缓存，随后逐行复核捕获字节；短词、正则、忽略大小写及超过 16 MiB 的捕获走扫描路径。缓存最多占用现有派生缓存的 256 MiB 磁盘配额，任务内索引上限约 128 MiB；缓存不可用不会改变匹配语义，取消与源码 hash 漂移仍拒绝。无效 UTF-8 文件始终保留在候选中，避免丢失编码缺口。
 
 单查和 pipeline 在正文操作上使用 `--source-mode worktree|archive`，批次在正文分支中使用 `source_mode`。默认 `source` 验证工作区字节是否匹配索引哈希，默认 `search-text` 搜索请求目录的冻结捕获。`--revision` 只检查当前活动图。显式读取归档时，`source` 对未留存正文返回 `SOURCE_UNAVAILABLE`，`search-text` 对缺失正文返回 `enumeration=false` 和 `body_not_archived`。

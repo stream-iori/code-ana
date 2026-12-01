@@ -52,7 +52,7 @@ fn guidance(name: &str) -> String {
             "Use a public ID, canonical selector or name. --unique requires exactly one match."
         }
         "search-code" => {
-            "Search declaration and configuration names by default. --in comments finds declarations with matching comment evidence. Use search-comments for the comment occurrences themselves."
+            "Search declaration and configuration names by default. Supply a pattern or a declaration filter such as --path. --in comments requires search terms and returns linked declarations. Use search-comments for the comment occurrences themselves."
         }
         "search-comments" => {
             "Find captured comment occurrences with ranges and declaration links. Each query term must match."

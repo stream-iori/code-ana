@@ -1231,7 +1231,7 @@ impl GraphAccess for ReadContext {
     ) -> std::result::Result<Vec<Fact>, DomainError> {
         let mut f = f.clone();
         f.kinds = vec![FactKind::Declaration];
-        self.graph_scan(&f, after, limit, Some(text))
+        self.graph_scan(&f, after, limit, (!text.trim().is_empty()).then_some(text))
             .map_err(codeana_contracts::read_error)
     }
     fn search_symbols(&self, text: &str) -> std::result::Result<Vec<Fact>, DomainError> {
