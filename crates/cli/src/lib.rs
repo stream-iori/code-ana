@@ -8,7 +8,7 @@ pub mod output_io;
 
 #[derive(Args, Clone, Default)]
 pub struct LocalOutputArgs {
-    #[arg(long, hide = true, value_parser = ["text", "json"])]
+    #[arg(long, hide_short_help = true, value_parser = ["text", "json"], help = "Text output by default. Use --format json for structured output")]
     pub format: Option<String>,
     #[arg(long, help = "Show additional response details")]
     pub detail: bool,

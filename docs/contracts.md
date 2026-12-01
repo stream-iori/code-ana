@@ -172,7 +172,7 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 
 收尾或重启时仅能核实持久提交，保留 `publication=published`、`revision` 和 `manifest`。执行与交付记为 `failed`，质量、门禁与报告为 `unknown`。进程内收尾中断用 `POST_PUBLICATION_INTERRUPTED`，重启恢复用 `DAEMON_RESTARTED`，均退出 1。`No matches.` 仅在语义充分、计算及交付完整时成立。未完成枚举时省略结果总数。
 
-数据入口用 `--detail` 展开详情，用 `--export NEWPATH` 导出。导出预检先于任务受理。同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出。`codeana-export-java-inputs --output` 是准备产物，`--export` 是 CLI 回执。后台与导出和查询 cursor 互斥。
+数据入口用 `--detail` 展开详情，用 `--format json` 读取结构化回执，用 `--export NEWPATH` 导出。JSON 选项列在长帮助。导出预检先于任务受理。同目录临时文件 fsync 后原子不覆盖发布，stdout 仅返回导出回执。`report --format markdown` 必须显式导出。`codeana-export-java-inputs --output` 是准备产物，`--export` 是 CLI 回执。后台与导出和查询 cursor 互斥。
 
 `compare` 使用前台 Query RPC。TaskRequest 字段 55 为 `activate`，字段 56 为类型化比较选项。Git-only 无需 daemon。续页按项目、两个固定 SHA、扫描位置和首屏图版本继续，cursor 继承投影。默认精简文本，`--detail` 展开类型化证据。比较回执可携带 `verify-ref`，用 `compare --verify-ref REF` 打开本 home、同一项目和相同活动图上的核验请求。图无法固定时继续交付 Git 记录。`--path` 匹配任一侧的精确变更路径，可用 `--revision` 校验活动图。定向核验、证据缺口和补查见 [版本与源码](modules/versioning.md)。daemon、task 与 recover 以 home 为范围。
 
@@ -195,9 +195,9 @@ pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求�
 
 前台 `source --path FILE --lines START:END` 读取显式的工作区文件，路径相对项目根，行号与 `search-text` 一致，两端包含。终点可裁到 EOF，起点超界报错。支持未跟踪或被忽略的普通 UTF-8 文件，路径逐级锚定且拒绝符号链接。回执带工作区捕获身份，续页交付冻结的字节。该模式独立于图和项目配置，图版本、语义范围、`--source-mode` 与后台模式不适用。
 
-`calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。`call-sites --compact` 合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。组头 `site-fields` 适用于随后同组行，遇到新组头或 world、文件、caller 变化时结束。`trace` 的 `@n` 引用本路径的第 n 个节点。`dispatch` 的 `@pN` 引用本调用组的证据，`proof` 与 `type-proof` 区分角色。`search-text` 的 `matches` 可用闭区间表示连续命中。
+`resolve` 默认文本交付可复用的公开 ID。`--unique` 歧义时保留 `AMBIGUOUS_SELECTOR`，同时给出最多三个候选 ID。`calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。前台 `call-sites` 的默认文本合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。`--compact` 和显式 `--format text` 可同时使用，`--detail` 展开证明。组头 `site-fields` 适用于随后同组行，遇到新组头或 world、文件、caller 变化时结束。`trace` 的 `@n` 引用本路径的第 n 个节点。`dispatch` 的 `@pN` 引用本调用组的证据，`proof` 与 `type-proof` 区分角色。`search-text` 的 `matches` 可用闭区间表示连续命中。
 
-批次经同一只读 Query RPC，CLI 检查批次和精简投影能力。精简文本用于默认 `compare`、`compare --path` 和显式 `call-sites --compact`。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。分支的计算、语义、枚举和交付各自披露，`next` 指示缩小分支。pipeline 显示受限或跳过的阶段，需重试时给计划动作；冻结页仍由 cursor 续读。举例见 [查询模块](modules/query.md#agent-批量查询)。
+批次经同一只读 Query RPC，CLI 检查批次和精简投影能力。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。分支的计算、语义、枚举和交付各自披露，`next` 指示缩小分支。pipeline 显示受限或跳过的阶段，需重试时给计划动作；冻结页仍由 cursor 续读。举例见 [查询模块](modules/query.md#agent-批量查询)。
 
 新查询按业务字段稳定排序，不将整条记录序列化为 JSON 比较。查询记录族顺序为 Fact、Call、Trace、Dispatch、Source、Text、Project、Group、Display；同键保留原顺序与重复次数，可选字段 None 在 Some 之前。
 

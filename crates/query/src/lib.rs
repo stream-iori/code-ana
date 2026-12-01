@@ -448,13 +448,16 @@ fn resolve_scoped(r: &dyn GraphAccess, req: &Request) -> Result<Vec<Fact>> {
     if internal {
         facts.retain(|fact| fact.kind != FactKind::ExternalSymbol);
     }
-    ensure!(
-        !req.unique || facts.len() == 1,
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::AmbiguousSelector,
-            req.selector.to_string()
-        )
-    );
+    if req.unique && facts.len() != 1 {
+        let detail = if req.operation == Operation::Resolve {
+            let ids: BTreeSet<_> = facts.iter().map(|fact| fact.id.as_str()).collect();
+            let candidates = ids.into_iter().take(3).collect::<Vec<_>>().join(", ");
+            format!("{selector}. Candidate IDs: {candidates}. Omit --unique to list matches.")
+        } else {
+            selector.to_owned()
+        };
+        bail!(DomainError::new(ErrorCode::AmbiguousSelector, detail));
+    }
     Ok(facts)
 }
 fn selection_evidence(r: &dyn SourceContext, req: &Request) -> Evidence {
@@ -2147,7 +2150,7 @@ mod tests {
     impl DependencyReader for MemoryReader {}
     #[test]
     fn resolve_unique_is_checked_inside_selected_module() {
-        let units = ["a", "b"].map(|module| SourceUnit {
+        let units = ["d", "b", "a", "c"].map(|module| SourceUnit {
             path: format!("{module}/Api.java"),
             hash: hash("source"),
             size: 6,
@@ -2178,18 +2181,25 @@ mod tests {
             },
             facts,
         };
-        let result = run(
-            &reader,
-            &Request {
-                operation: codeana_model::Operation::Resolve,
-                selector: "Api".into(),
-                module: "b".into(),
-                unique: true,
-                ..Default::default()
-            },
-            &|_| bail!("no source"),
-        )
-        .unwrap();
+        let mut request = Request {
+            operation: Operation::Resolve,
+            selector: "Api".into(),
+            unique: true,
+            ..Default::default()
+        };
+        let ambiguous = resolve_scoped(&reader, &request).unwrap_err();
+        assert_eq!(
+            ambiguous.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::AmbiguousSelector
+        );
+        assert!(
+            ambiguous
+                .to_string()
+                .contains("Candidate IDs: a, b, c. Omit --unique")
+        );
+
+        request.module = "b".into();
+        let result = run(&reader, &request, &|_| bail!("no source")).unwrap();
         assert_eq!(result.records.len(), 1);
         assert_eq!(result.records[0].wire().unwrap()["id"], "b");
     }

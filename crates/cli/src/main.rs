@@ -72,7 +72,7 @@ enum Command {
     QueryBatch {
         #[arg(value_name = "PLAN")]
         plan: PathBuf,
-        #[arg(long, hide = true, value_parser = ["text", "json"], default_value = "text")]
+        #[arg(long, hide_short_help = true, value_parser = ["text", "json"], default_value = "text", help = "Text output by default. Use --format json for structured output")]
         format: String,
     },
     Report(ReportArgs),
@@ -93,9 +93,9 @@ struct ReportArgs {
 }
 #[derive(Args, Default)]
 struct QueryArgs {
-    #[arg(long, hide = true, value_parser = ["text", "json", "markdown"])]
+    #[arg(long, value_parser = ["text", "json", "markdown"])]
     format: Option<String>,
-    #[arg(long, conflicts_with_all = ["format", "detail", "background"], help = "Group shared call-site context and evidence")]
+    #[arg(long, conflicts_with_all = ["detail", "background"], help = "Explicitly select the default compact call-site text")]
     compact: bool,
     #[arg(
         long,
@@ -485,11 +485,16 @@ async fn run() -> Result<i32> {
             start_line,
             end_line,
         });
+    let compact_sites = operation == "call-sites"
+        && a.cursor.is_empty()
+        && !a.detail
+        && !a.background
+        && a.format.as_deref() != Some("json");
     let mut req = Request {
         source_mode: a.source_mode.as_deref().map(str::parse).transpose()?,
         worktree_source,
         delivery: codeana_model::DeliveryOptions {
-            format: if a.compact {
+            format: if a.compact || compact_sites {
                 Some(codeana_model::OutputFormat::CompactText)
             } else {
                 a.format

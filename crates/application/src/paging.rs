@@ -365,8 +365,12 @@ impl PagingService {
             );
         }
         if let Some(format) = incoming.delivery.format {
+            let stored_format = original.delivery.format();
             ensure!(
-                format == original.delivery.format(),
+                format == stored_format
+                    || (incoming.operation == Operation::CallSites
+                        && format == OutputFormat::Text
+                        && stored_format == OutputFormat::CompactText),
                 DomainError::new(ErrorCode::CursorOptionsMismatch, "format differs")
             );
         }

@@ -8,7 +8,7 @@
 | 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17／25 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
-| 输出 | 内部 GRA1 + protobuf Row。CLI 默认文本，比较和批次默认精简，调用现场可选精简 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
+| 输出 | 内部 GRA1 + protobuf Row。CLI 默认文本，比较、批次和前台调用现场默认精简 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
 | 存储 | 每个 Git 项目一份活动 `facts.db`，图、活动目录、证明和回执一起提交 | [存储](modules/storage.md) |
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |

@@ -49,7 +49,7 @@ fn guidance(name: &str) -> String {
             "Check local project configuration, toolchains and files near this CLI. Show the authenticated runtime when available. SDK presence still requires index validation."
         }
         "resolve" => {
-            "Use a public ID, canonical selector or name. --unique requires exactly one match."
+            "Use a public ID, canonical selector or name. Copy the returned ID into a follow-up query. --unique requires exactly one match and shows a few candidate IDs when ambiguous."
         }
         "search-code" => {
             "Search declaration and configuration names by default. Supply a pattern or a declaration filter such as --path. --in comments requires search terms and returns linked declarations. Use search-comments for the comment occurrences themselves."
@@ -64,13 +64,13 @@ fn guidance(name: &str) -> String {
             "Read grouped static caller/callee relations with their call-site IDs. Use call-sites for individual occurrences. recursion=direct marks a method calling itself."
         }
         "call-sites" => {
-            "Return each static call occurrence with its own source location and target evidence. --compact shares repeated context within the page."
+            "Return each static call occurrence with its own location and binding. Foreground text groups shared context by default. Use --detail for expanded proof."
         }
         "references" => {
             "Return typed reference occurrences. Direction defaults to in. Use calls or call-sites for invocations."
         }
         "source" => {
-            "The default worktree mode verifies indexed source bytes. Use --source-mode archive for captured bytes. --revision guards the graph in either mode. On stale evidence, read the full declaration in the worktree."
+            "Use a declaration, call-site ID, reference ID, or captured project-relative file path to read verified indexed bytes. Use --source-mode archive for archived bytes. --revision guards the graph in either mode. Read the full declaration in the worktree after an edit with --path FILE --lines START:END, which works before indexing."
         }
         "annotations" => {
             "Java annotation occurrences on the selected declaration. --meta includes meta-annotation paths."
@@ -92,7 +92,7 @@ fn guidance(name: &str) -> String {
         }
         "overview" => "Scope, world and module work in every section.",
         "search-text" => {
-            "Search a fresh worktree capture by default, with no semantic index needed. Use --source-mode archive for captured text and --revision to guard the graph version."
+            "Search a fresh worktree capture by default. With no project config, built-in scan rules apply. Use --source-mode archive for captured text and --revision to guard the graph version."
         }
         "pipeline" => {
             "Run one typed query per line. Start with a selector or search. Later stages consume an endpoint from the prior stage. Set --target on the trace stage. Put scope, revision, filters and page limits on the outer command."
@@ -240,7 +240,7 @@ fn selector_name(name: &str) -> Option<(&'static str, &'static str)> {
         "search-code" => Some(("PATTERN", " [PATTERN]")),
         "search-text" => Some(("PATTERN", " PATTERN")),
         "search-comments" => Some(("TERMS", " TERMS")),
-        "source" => Some(("SYMBOL_OR_SITE", " SYMBOL_OR_SITE")),
+        "source" => Some(("SYMBOL_SITE_OR_PATH", " SYMBOL_SITE_OR_PATH")),
         _ => Some(("SYMBOL", " SYMBOL")),
     }
 }
@@ -270,6 +270,8 @@ fn configure_arg(
             | "expected_revision"
             | "synthetic"
             | "visibility"
+            | "format"
+            | "compact"
     );
     arg = arg.hide_short_help(long_only);
     if name == "overview"
@@ -350,7 +352,16 @@ fn configure_arg(
             .value_name("NEWPATH")
             .help("Save the response to a new file")
             .help_heading("Delivery"),
-        "format" if name != "report" => arg.value_parser(["text", "json"]),
+        "format" => {
+            let arg = arg
+                .help("Text output by default. Use --format json for structured output")
+                .help_heading("Delivery");
+            if name == "report" {
+                arg
+            } else {
+                arg.value_parser(["text", "json"])
+            }
+        }
         _ => arg,
     }
 }
@@ -369,7 +380,7 @@ fn description(name: &str) -> &'static str {
         "calls" => "Group static caller and callee relations",
         "call-sites" => "List individual static calls and their site IDs",
         "references" => "Locate typed reference occurrences",
-        "source" => "Read source for a declaration or call site",
+        "source" => "Read indexed source or worktree lines",
         "annotations" => "Inspect annotation occurrences",
         "type-relations" => "Inspect inheritance and implementation",
         "callable-relations" => "Inspect override and implementation relations",
@@ -450,6 +461,14 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
                 field.replace('_', "-")
             )));
         }
+    }
+    if name == "call-sites"
+        && sub.get_flag("compact")
+        && sub
+            .get_one::<String>("format")
+            .is_some_and(|format| format != "text")
+    {
+        return Err(invalid("--compact requires text output"));
     }
     let cursor = sub
         .try_get_one::<String>("cursor")

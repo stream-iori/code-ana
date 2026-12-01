@@ -986,10 +986,11 @@ fn text_body(
                     position(f.attributes.source_range.as_ref()),
                     external_note(f.target_kind, f.target_origin.as_ref())
                 );
-                if signature != f.id.as_str()
-                    && (matches!(f.kind, FactKind::CallSite | FactKind::Reference)
-                        || !f.declaration_resolved
-                        || request.delivery.detail())
+                if request.operation == Operation::Resolve
+                    || (signature != f.id.as_str()
+                        && (matches!(f.kind, FactKind::CallSite | FactKind::Reference)
+                            || !f.declaration_resolved
+                            || request.delivery.detail()))
                 {
                     let _ = writeln!(out, "{indent}  id: {}", scalar(f.id.as_str()));
                 }
@@ -1054,6 +1055,11 @@ fn text_body(
                 if let Value::Object(fields) = &mut attributes {
                     for key in ["source_range", "element_kind", "entity_kind", "metadata"] {
                         fields.remove(key);
+                    }
+                    if request.operation == Operation::Resolve
+                        && fields.get("id").and_then(Value::as_str) == Some(f.id.as_str())
+                    {
+                        fields.remove("id");
                     }
                 }
                 if !request.delivery.detail() {

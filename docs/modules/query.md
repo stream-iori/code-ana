@@ -118,7 +118,7 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 批次不创建可重连任务。客户端断连会取消在途分支。依赖上一步查询结果的场景继续使用下面的 typed pipeline。
 
-`call-sites SELECTOR --compact` 按 world、文件和 caller 分组，并合并现场及绑定中值相同的已知字段。组头 `site-fields` 共享连续现场中的完全同值字段。每次调用仍有独立 ID、位置和绑定状态。续页从 cursor 恢复精简投影，可按页导出。精简模式用于前台查询。
+前台 `call-sites SELECTOR` 默认按 world、文件和 caller 分组，并合并现场及绑定中值相同的已知字段。组头 `site-fields` 共享连续现场中的完全同值字段。每次调用仍有独立 ID、位置和绑定状态。`--detail` 展开证明。续页恢复初始投影，可按页导出。
 
 ## 4. pipeline 与证据
 

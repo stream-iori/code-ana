@@ -32,7 +32,8 @@ class CliContract(MockProductHarness):
     def test_all_command_help_and_local_rejection_without_task_or_daemon(self):
         guidance = {
             'calls': (b'grouped static caller/callee', b'Pipeline stage options:', b'--direction'),
-            'source': (b'read the full declaration in the worktree', b'--revision guards the graph'),
+            'source': (b'reference ID', b'captured project-relative file path',
+                       b'--path FILE --lines START:END', b'--revision guards the graph'),
             'search-text': (b'Search a fresh worktree capture', b'--revision to guard the graph version'),
             'search-comments': (b'Pipeline first stage only',),
             'pipeline': (b'pipeline FILE', b'calls main', b'source --from site',
@@ -58,7 +59,7 @@ class CliContract(MockProductHarness):
                         for instruction in guidance.get(command, ()):
                             self.assertIn(instruction, help_text)
                     self.assertNotIn(b'git status --short', help_text)
-                    self.assertNotRegex(result.stdout, rb'--format\s+json|(?:possible values:|default:)[^\n]*\bjson\b')
+                    self.assertEqual(b'--format json' in help_text, flag == '--help' and command in COMMANDS)
         self.assertEqual(len(COMMANDS), 32)
         self.assertEqual(len(helps), 70)
         root = helps[('', '--help')]
@@ -75,7 +76,7 @@ class CliContract(MockProductHarness):
                                  command in ('daemon stop', 'daemon restart'))
                 self.assertNotIn(b'--project', helps[(command, flag)])
             self.assertNotIn(b'--compact', helps[('compare', flag)])
-            self.assertIn(b'--compact', helps[('call-sites', flag)])
+            self.assertEqual(b'--compact' in helps[('call-sites', flag)], flag == '--help')
             self.assertNotIn(b'SELECTOR', helps[('overview', flag)])
         for command in ('overview', 'pipeline', 'source', 'calls', 'search-text'):
             self.assertLess(len(helps[(command, '-h')]), len(helps[(command, '--help')]))
@@ -256,10 +257,14 @@ class CliContract(MockProductHarness):
         self.assertEqual(rendered.count('src/App.java'), 1)
         self.assertNotIn('display_name', rendered)
         self.assertNotIn('package: \"\"', rendered)
+        resolved = self.invoke('resolve', 'greet', '--unique').stdout.decode()
+        id_lines = re.findall(r'^\s+id: (\S+)$', resolved, re.M)
+        self.assertEqual(id_lines, [rows[0]['id']])
+        self.assertEqual(self.invoke('source', id_lines[0]).stdout, source.stdout)
         sites = self.invoke('call-sites', 'main').stdout.decode()
         self.assertIn('target: greet', sites)
         self.assertNotIn('stable_hash:', sites)
-        self.assertEqual(sites.count('call-site:'), 2)
+        self.assertEqual(len(re.findall(r'^  call_site ', sites, re.M)), 2)
         structured = json.loads(self.invoke('source', rows[0]['id'], '--format', 'json').stdout)
         self.assertEqual(len(structured['records']), 1)
         self.assertEqual(structured['delivery']['state'], 'complete')
@@ -336,6 +341,9 @@ class CliContract(MockProductHarness):
         for path in ('link.txt', 'local-link.txt', 'src'):
             rows, _ = self.cli('source', '--path', path, '--lines', '1:1', code=1)
             self.assertEqual(rows, [])
+        (self.project / 'binary.txt').write_bytes(b'\xff')
+        _, encoded = self.cli('source', '--path', 'binary.txt', '--lines', '1:1', code=1)
+        self.assertEqual(encoded['code'], 'SOURCE_UNAVAILABLE')
 
         # A broken control is an error for scans. Explicit range reads still work.
         config.write_text('[broken')
@@ -364,6 +372,13 @@ class CliContract(MockProductHarness):
             records.extend(data['records'])
         self.assertEqual(''.join(row['text'] for row in records), raw)
 
+        path.write_text('a' * 120_000)
+        limited_page = json.loads(self.invoke('source', '--path', path.name, '--lines', '1:1',
+                                             '--format', 'json').stdout)
+        self.assertEqual(limited_page['result']['code'], 'COMPUTATION_LIMIT')
+        self.assertEqual(limited_page['evidence']['basis']['source_mode'], 'worktree')
+        self.assertFalse(limited_page['evidence']['enumeration'])
+
         self.stop()
         (self.home / 'config.toml').write_text('schema_version=1\nkind="user"\n[resources.query]\nmax_work=1\n')
         self.start()
@@ -381,6 +396,10 @@ class CliContract(MockProductHarness):
         full = self.invoke(*args, '--compact')
         self.assertEqual(full.returncode, 0, full.stderr)
         self.assertEqual(full.stdout.count(b'caller:'), 1)
+        self.assertEqual(self.invoke(*args).stdout, full.stdout)
+        self.assertEqual(self.invoke(*args, '--format', 'text').stdout, full.stdout)
+        self.assertEqual(self.invoke(*args, '--compact', '--format', 'text').stdout, full.stdout)
+        self.assertGreater(len(self.invoke(*args, '--detail').stdout), len(full.stdout))
         for record in records:
             self.assertIn(record['id'].encode(), full.stdout)
             at = record['range']
@@ -394,6 +413,9 @@ class CliContract(MockProductHarness):
         mismatch = self.invoke('call-sites', '--cursor', cursor, '--format', 'json')
         self.assertNotEqual(mismatch.returncode, 0)
         self.assertIn(b'CURSOR_OPTIONS_MISMATCH', mismatch.stderr)
+        explicit_text = self.invoke('call-sites', '--cursor', cursor, '--format', 'text')
+        self.assertEqual(explicit_text.returncode, 0, explicit_text.stderr)
+        self.assertEqual(explicit_text.stdout, self.invoke('call-sites', '--cursor', cursor).stdout)
         export = self.root / 'call-sites.txt'
         rest = self.invoke('call-sites', '--cursor', cursor, '--export', export)
         self.assertEqual(rest.returncode, 0, rest.stderr)
