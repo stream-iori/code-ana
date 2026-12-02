@@ -23,11 +23,12 @@ pub(super) fn options(
 
 pub(super) fn run(
     r: &dyn GraphAccess,
-    req: &Request,
+    selection: &Selection,
+    req: &DispatchOptions,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
-    for root in resolve_scoped(r, req)? {
+    for root in resolve_scoped(r, selection, false)? {
         ensure!(
             root.kind == FactKind::CallSite,
             DomainError::new(ErrorCode::DispatchRequiresCallSite, "")
@@ -81,7 +82,9 @@ pub(super) fn run(
                 }));
             }
         } else {
-            records.extend(java_dispatch::dispatch(r, req, &root, targets, evidence)?);
+            records.extend(java_dispatch::dispatch(
+                r, selection, req, &root, targets, evidence,
+            )?);
         }
     }
     Ok(records)

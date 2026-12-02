@@ -112,6 +112,32 @@ class ModeledPolyArgumentTest {
         }
     }
 
+    @Test
+    void nestedInferenceRestoresExpectedTypeAndCacheEvenOnFailure() {
+        var context = new JavaAnalysisContext("fixture", SourceScope.MAIN, List.of(), Set.of(), List.of(), "");
+        try (var model = new JavaModel(context)) {
+            var recovery = new JavaModeledCallRecovery(model, null);
+            var base = recovery.resultCache();
+            var first = ModeledTypeOps.namedType("java.lang.String");
+            var second = ModeledTypeOps.namedType("java.lang.Integer");
+            try (var outer = recovery.expect(1, first)) {
+                var outerCache = recovery.resultCache();
+                assertNotSame(base, outerCache);
+                assertThrows(IllegalStateException.class, () -> {
+                    try (var inner = recovery.expect(1, second)) {
+                        assertSame(second, recovery.expectedOverride(1));
+                        assertNotSame(outerCache, recovery.resultCache());
+                        throw new IllegalStateException();
+                    }
+                });
+                assertSame(first, recovery.expectedOverride(1));
+                assertSame(outerCache, recovery.resultCache());
+            }
+            assertNull(recovery.expectedOverride(1));
+            assertSame(base, recovery.resultCache());
+        }
+    }
+
     private static JavaModeledCallRecovery.Use withComponent(
             JavaType.Kind kind, String elementName, int lowerBound, int component) {
         var element = ModeledTypeOps.namedType(elementName).type();

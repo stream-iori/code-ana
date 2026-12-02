@@ -201,37 +201,53 @@ fn validate_stage(
     Ok(output)
 }
 
+pub(super) fn compile(req: &Request) -> Result<Vec<CompiledStage>> {
+    req.stages
+        .iter()
+        .enumerate()
+        .map(|(i, stage)| {
+            let mut s = req.clone();
+            s.operation = stage.operation;
+            s.selector.clone_from(&stage.selector);
+            s.source_mode = stage.source_mode;
+            s.target.clone_from(&stage.target);
+            s.search_in = if stage.operation == Operation::SearchCode {
+                req.search_in
+            } else {
+                SearchIn::Names
+            };
+            s.direction = stage.direction;
+            s.relation = stage.relation.clone();
+            s.depth = stage.depth;
+            s.meta = stage.meta;
+            s.instantiability = stage.instantiability;
+            s.transitive = stage.transitive;
+            s.algorithm = stage.algorithm;
+            s.analysis_world = stage.analysis_world;
+            s.unique = stage.unique;
+            s.stages.clear();
+            s.max_records = 10000;
+            let query = CompiledQuery::compile(s).with_context(|| PipelineStageIndex(i))?;
+            Ok(CompiledStage {
+                operation: stage.operation,
+                endpoint: stage.endpoint,
+                query,
+            })
+        })
+        .collect()
+}
+
 pub(super) fn run(
     r: &dyn GraphReader,
-    req: &Request,
+    stages: &[CompiledStage],
     source: &mut source::SourceSession<'_>,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut input: Vec<Record> = Vec::new();
     let mut records = Vec::new();
-    for (i, stage) in req.stages.iter().enumerate() {
-        let mut s = req.clone();
-        s.operation = stage.operation;
-        s.source_mode = stage.source_mode;
-        s.target.clone_from(&stage.target);
-        s.search_in = if stage.operation == Operation::SearchCode {
-            req.search_in
-        } else {
-            SearchIn::Names
-        };
-        s.direction = stage.direction;
-        s.relation = stage.relation.clone();
-        s.depth = stage.depth;
-        s.meta = stage.meta;
-        s.instantiability = stage.instantiability;
-        s.transitive = stage.transitive;
-        s.algorithm = stage.algorithm;
-        s.analysis_world = stage.analysis_world;
-        s.unique = stage.unique;
-        s.stages.clear();
-        s.max_records = 10000;
+    for (i, stage) in stages.iter().enumerate() {
         let selectors = if i == 0 {
-            vec![stage.selector.clone()]
+            vec![stage.query.selection.selector.clone()]
         } else {
             let mut selectors = BTreeSet::new();
             for record in &input {
@@ -248,7 +264,7 @@ pub(super) fn run(
         if selectors.is_empty() {
             evidence.stages.push(StageEvidence {
                 stage: (i + 1) as u32,
-                operation: s.operation,
+                operation: stage.operation,
                 skipped: true,
                 enumeration: evidence.enumeration,
                 semantic: evidence.semantic,
@@ -260,12 +276,17 @@ pub(super) fn run(
             continue;
         }
         let mut stage_evidence = Evidence::complete();
+        let mut selection = stage.query.selection.clone();
         for selector in selectors {
             if r.charge(1, selector.len() as u64).is_err() {
                 break;
             }
-            s.selector = selector;
-            let out = super::run_query(r, &s, source).with_context(|| PipelineStageIndex(i))?;
+            selection.selector = selector;
+            let out = resource_output(
+                r,
+                super::run_query_inner(r, &stage.query, &selection, source),
+            )
+            .with_context(|| PipelineStageIndex(i))?;
             stage_evidence.merge(&out.evidence);
             evidence.merge(&out.evidence);
             let remaining = 10000usize.saturating_sub(records.len());
@@ -276,9 +297,9 @@ pub(super) fn run(
                 evidence.limits.push("records".into());
                 stage_evidence.enumeration = false;
                 stage_evidence.limits.push("records".into());
-                record_stage(evidence, &stage_evidence, i, s.operation);
-                skip_after(evidence, req, i);
-                return Ok(if i + 1 == req.stages.len() {
+                record_stage(evidence, &stage_evidence, i, stage.operation);
+                skip_after(evidence, stages, i);
+                return Ok(if i + 1 == stages.len() {
                     records
                 } else {
                     Vec::new()
@@ -290,15 +311,15 @@ pub(super) fn run(
                 b.apply(evidence);
                 b.apply(&mut stage_evidence);
             }
-            record_stage(evidence, &stage_evidence, i, s.operation);
-            skip_after(evidence, req, i);
-            return Ok(if i + 1 == req.stages.len() {
+            record_stage(evidence, &stage_evidence, i, stage.operation);
+            skip_after(evidence, stages, i);
+            return Ok(if i + 1 == stages.len() {
                 records
             } else {
                 Vec::new()
             });
         }
-        record_stage(evidence, &stage_evidence, i, s.operation);
+        record_stage(evidence, &stage_evidence, i, stage.operation);
         input = std::mem::take(&mut records);
     }
     Ok(input)
@@ -324,8 +345,8 @@ fn record_stage(evidence: &mut Evidence, stage: &Evidence, position: usize, oper
     }
 }
 
-fn skip_after(evidence: &mut Evidence, request: &Request, position: usize) {
-    for (i, stage) in request.stages.iter().enumerate().skip(position + 1) {
+fn skip_after(evidence: &mut Evidence, stages: &[CompiledStage], position: usize) {
+    for (i, stage) in stages.iter().enumerate().skip(position + 1) {
         evidence.stages.push(StageEvidence {
             stage: (i + 1) as u32,
             operation: stage.operation,

@@ -4,6 +4,7 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.anatomist.framework.JavaFrameworkContext;
 import com.anatomist.framework.JavaFrameworkPlugin;
+import com.anatomist.framework.JavaModelAnalyzerRegistry;
 
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
@@ -44,11 +45,24 @@ class FrameworkPluginsTest {
                         .map(com.anatomist.framework.ExtensionPoint::id)
                         .toList());
         assertNotEquals(registry.fingerprint(), augmented.fingerprint());
-        assertThrows(
-                UnsupportedOperationException.class,
-                () ->
-                        new FrameworkPlugins(List.of(plugin("unported", List.of())))
-                                .prepareDetached(context));
+    }
+
+    @Test
+    void compilerRequiresDetachedAnalyzers(@TempDir Path root) throws Exception {
+        var file = root.resolve("IncompletePlugin.java");
+        java.nio.file.Files.writeString(file, """
+                import com.anatomist.framework.JavaFrameworkPlugin;
+                final class IncompletePlugin implements JavaFrameworkPlugin {
+                    public String id() { return "test"; }
+                    public String version() { return "1"; }
+                }
+                """);
+        var errors = new java.io.ByteArrayOutputStream();
+        var classes = JavaFrameworkPlugin.class.getProtectionDomain().getCodeSource().getLocation();
+        int exit = javax.tools.ToolProvider.getSystemJavaCompiler().run(null, null, errors,
+                "-proc:none", "-classpath", Path.of(classes.toURI()).toString(), file.toString());
+        assertEquals(1, exit);
+        assertTrue(errors.toString().contains("detachedAnalyzers"), errors::toString);
     }
 
     @Test
@@ -66,6 +80,10 @@ class FrameworkPluginsTest {
 
     private static JavaFrameworkPlugin plugin(String id, List<String> requires) {
         return new JavaFrameworkPlugin() {
+            public JavaModelAnalyzerRegistry detachedAnalyzers(JavaFrameworkContext context) {
+                return JavaModelAnalyzerRegistry.NONE;
+            }
+
             @Override
             public String id() {
                 return id;

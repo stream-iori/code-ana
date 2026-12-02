@@ -114,6 +114,10 @@ def rust_violations(path, source):
         match = re.search(r'pub\s+struct\s+Engine\s*\{([^}]+)\}', code)
         if match and re.search(r'\b(?:Store|Mutex|BTreeMap|HashMap|Semaphore|AtomicBool|TaskRepository|ResourceBudget)\b', match[1]):
             failures.append('Engine must assemble services, not own runtime state')
+    if filename == 'task_runner.rs':
+        context = re.search(r'struct\s+TaskContext\s*\{([^}]+)\}', code)
+        if context and 'TaskRepository' in context[1]:
+            failures.append('TaskContext depends on the progress event writer')
     if filename == 'ports.rs':
         match = re.search(r'trait\s+IndexBaselineReader\b[^\{]*\{([^}]+)\}', code)
         if match and 'rust_' in match[1]:

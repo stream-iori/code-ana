@@ -6,6 +6,55 @@ pub const PUBLIC_PROJECTION_VERSION: u32 = 8;
 pub const DEFAULT_MAX_RECORDS: u32 = 100;
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 32 * 1024;
 
+/// Requested page size. Zero selects the public default in either transport.
+#[derive(Debug, Clone, Copy)]
+pub struct QueryPageLimits {
+    pub max_records: u32,
+    pub max_output_bytes: u64,
+}
+
+impl From<&crate::Request> for QueryPageLimits {
+    fn from(req: &crate::Request) -> Self {
+        Self {
+            max_records: req.max_records,
+            max_output_bytes: req.max_output_bytes,
+        }
+    }
+}
+
+impl From<&crate::QueryRequest> for QueryPageLimits {
+    fn from(req: &crate::QueryRequest) -> Self {
+        Self {
+            max_records: req.max_records,
+            max_output_bytes: req.max_output_bytes,
+        }
+    }
+}
+
+impl QueryPageLimits {
+    pub fn records(self) -> Result<usize, crate::DomainError> {
+        match self.max_records {
+            0 => Ok(DEFAULT_MAX_RECORDS as usize),
+            n @ 1..=10_000 => Ok(n as usize),
+            _ => Err(crate::DomainError::new(
+                crate::ErrorCode::RecordBudget,
+                "maximum 10000",
+            )),
+        }
+    }
+    pub fn bytes(self) -> Result<usize, crate::DomainError> {
+        match self.max_output_bytes {
+            0 => Ok(DEFAULT_MAX_OUTPUT_BYTES as usize),
+            n @ 2048.. => usize::try_from(n)
+                .map_err(|_| crate::DomainError::new(crate::ErrorCode::OutputBudget, "")),
+            _ => Err(crate::DomainError::new(
+                crate::ErrorCode::OutputBudgetTooSmall,
+                "",
+            )),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OutputFormat {
@@ -138,5 +187,54 @@ mod tests {
         let value: DeliveryStatus = serde_json::from_str("{}").unwrap();
         assert_eq!(value.projection_version, 0);
         assert_eq!(value.state, DeliveryState::Complete);
+    }
+}
+
+#[cfg(test)]
+mod page_limit_tests {
+    use super::*;
+
+    #[test]
+    fn transport_and_executor_use_identical_page_boundaries() {
+        for (records, bytes) in [(0, 0), (10_000, 2048), (10_001, 2047)] {
+            let request = crate::Request {
+                max_records: records,
+                max_output_bytes: bytes,
+                ..Default::default()
+            };
+            let query = crate::QueryRequest::from(&request);
+            for limit in [
+                QueryPageLimits::from(&request),
+                QueryPageLimits::from(&query),
+            ] {
+                if records == 10_001 {
+                    assert_eq!(
+                        limit.records().unwrap_err().code,
+                        crate::ErrorCode::RecordBudget
+                    );
+                    assert_eq!(
+                        limit.bytes().unwrap_err().code,
+                        crate::ErrorCode::OutputBudgetTooSmall
+                    );
+                } else {
+                    assert_eq!(
+                        limit.records().unwrap(),
+                        if records == 0 {
+                            DEFAULT_MAX_RECORDS as usize
+                        } else {
+                            10_000
+                        }
+                    );
+                    assert_eq!(
+                        limit.bytes().unwrap(),
+                        if bytes == 0 {
+                            DEFAULT_MAX_OUTPUT_BYTES as usize
+                        } else {
+                            2048
+                        }
+                    );
+                }
+            }
+        }
     }
 }

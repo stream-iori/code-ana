@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn run(
     graph: &dyn GraphAccess,
-    req: &Request,
+    req: &Selection,
     read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
 ) -> Result<Output> {
     let selected = selector_filter(graph, req)?;
@@ -173,7 +173,7 @@ pub(super) fn run(
 
 fn unavailable_input_evidence(
     reader: &dyn CommentReader,
-    req: &Request,
+    req: &Selection,
     filter: &CommentFilter,
     evidence: &mut Evidence,
 ) -> Result<()> {
@@ -234,14 +234,15 @@ fn unavailable_input_evidence(
 
 pub(super) fn search_code(
     graph: &dyn GraphAccess,
-    req: &Request,
+    req: &Selection,
+    search_in: SearchIn,
     read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
 ) -> Result<Output> {
     let mut comments = run(graph, req, read_source)?;
-    comments.evidence.merge(&coverage(graph, req)?);
+    comments.evidence.merge(&coverage(graph, req, false)?);
     let mut records = BTreeMap::<FactId, Record>::new();
     let filter = selector_filter(graph, req)?;
-    if req.search_in == SearchIn::NamesComments {
+    if search_in == SearchIn::NamesComments {
         for fact in graph.search_symbols_filtered(&req.selector, &filter)? {
             records.insert(fact.id.clone(), fact.into());
         }

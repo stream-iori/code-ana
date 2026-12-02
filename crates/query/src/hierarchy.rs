@@ -53,7 +53,7 @@ pub(super) fn instantiability(fact: &Fact) -> (&'static str, &'static str) {
 
 pub(super) fn runtime(
     reader: &dyn GraphAccess,
-    req: &Request,
+    req: &RuntimeOptions,
     roots: Vec<Fact>,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
@@ -64,10 +64,6 @@ pub(super) fn runtime(
     } else {
         &req.instantiability
     };
-    ensure!(
-        req.relation.is_empty(),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::RuntimeRelationNotSupported, "")
-    );
     let world = if req.analysis_world.is_empty() {
         "workspace-open"
     } else {
@@ -189,19 +185,16 @@ pub(super) fn runtime(
 
 pub(super) fn relations(
     reader: &dyn GraphAccess,
-    req: &Request,
+    selection: &Selection,
+    req: &Hierarchy,
     roots: Vec<Fact>,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
-    let kinds: &[&str] = match req.operation.as_str() {
-        "type-relations" if req.relation == "wires_possible" => &["wires_possible"],
-        "type-relations" => &["extends", "implements"],
+    let kinds: &[&str] = match req.type_relations {
+        true if req.relation == "wires_possible" => &["wires_possible"],
+        true => &["extends", "implements"],
         _ => &["overrides", "implements_method"],
     };
-    ensure!(
-        req.relation.is_empty() || kinds.contains(&req.relation.as_str()),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::HierarchyRelationInvalid, "")
-    );
     let selected = if req.relation.is_empty() {
         kinds.to_vec()
     } else {
@@ -228,7 +221,7 @@ pub(super) fn relations(
         }
         let mut next = BTreeSet::new();
         for edge in edges {
-            if !incoming && !allowed(reader, req, &edge) {
+            if !incoming && !allowed(reader, selection, &edge) {
                 continue;
             }
             if output.len() >= 10000 && !output.contains_key(edge.id.as_str()) {
@@ -273,7 +266,8 @@ pub(super) fn relations(
         if adjacent(reader, &ids, incoming, &selected)?
             .iter()
             .any(|edge| {
-                (incoming || allowed(reader, req, edge)) && !output.contains_key(edge.id.as_str())
+                (incoming || allowed(reader, selection, edge))
+                    && !output.contains_key(edge.id.as_str())
             })
         {
             limit(evidence, "depth");

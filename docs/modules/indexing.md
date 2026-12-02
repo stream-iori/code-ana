@@ -204,3 +204,5 @@ Java 的未变判定比较该单元历史 inputs，避免将全项目 FILES 与�
 
 
 TypeScript 单元只用 Full / Reuse：输入、观察、依赖、工具链、规则或 profile 任一变化保守全量；完全相等则认证复用。Removed/FilesOnly、禁用标签、空输出及多单元合并仍由唯一公共执行器处理，不写入 Rust SOURCE_STATE/ANALYSIS_DEPENDENCY。原始归档验证失败、任一单元失败或 strict partial 均不切 head；带 revision 守卫的源码读取与注释证据使用归档正文，续页读取冻结结果。
+
+Java、Python 和 JS/TS 单元直接借用冻结捕获的清单。Rust 单元可以选择子集，准备时按路径和 world 建立索引，再逐条核对完整 SourceUnit，包括内容哈希和模块归属。

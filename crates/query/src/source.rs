@@ -198,7 +198,8 @@ impl<'a> SourceSession<'a> {
 
 pub(super) fn run(
     r: &dyn GraphAccess,
-    req: &Request,
+    req: &Selection,
+    options: SourceOptions,
     session: &mut SourceSession<'_>,
 ) -> Result<Vec<Record>> {
     let files = || r.manifest().files.iter().filter(|s| s.path == req.selector);
@@ -216,12 +217,12 @@ pub(super) fn run(
             .ok_or_else(|| DomainError::new(ErrorCode::SourceUnavailable, ""))?;
         vec![(unit.clone(), Range::Whole)]
     } else {
-        resolve_scoped(r, req)?
+        resolve_scoped(r, req, false)?
             .into_iter()
             .map(|f| fact_source(r, &f))
             .collect::<Result<Vec<_>>>()?
     };
-    snippets(r, req, sources, session)
+    snippets(r, options, sources, session)
 }
 
 fn fact_source(r: &dyn GraphAccess, f: &Fact) -> Result<(SourceUnit, Range)> {
@@ -309,13 +310,13 @@ fn fact_source(r: &dyn GraphAccess, f: &Fact) -> Result<(SourceUnit, Range)> {
 
 pub(super) fn snippets(
     r: &dyn SourceContext,
-    req: &Request,
+    options: SourceOptions,
     sources: Vec<(SourceUnit, Range)>,
     session: &mut SourceSession<'_>,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
     for (s, selected) in sources {
-        let file = match session.prepare(r, &s, &selected, req.source_mode.unwrap_or_default()) {
+        let file = match session.prepare(r, &s, &selected, options.mode) {
             Ok(file) => file,
             Err(error)
                 if r.resource_exhausted()
@@ -338,7 +339,7 @@ pub(super) fn snippets(
             &s,
             text,
             range.start,
-            req.max_output_bytes,
+            options.page.max_output_bytes,
             &|offset| {
                 file.positions
                     .position(&file.text, range.start as usize + offset, admit)
@@ -509,13 +510,19 @@ mod tests {
         let (result, stats) = source_metrics::measure(|| {
             let first = snippets(
                 &reader,
-                &request,
+                SourceOptions {
+                    mode: request.source_mode.unwrap_or_default(),
+                    page: QueryPageLimits::from(&request),
+                },
                 vec![(unit.clone(), Range::Coordinates([2, 1, 2, 6]))],
                 &mut session,
             )?;
             let last = snippets(
                 &reader,
-                &request,
+                SourceOptions {
+                    mode: request.source_mode.unwrap_or_default(),
+                    page: QueryPageLimits::from(&request),
+                },
                 vec![(unit, Range::Coordinates([3, 1, 3, 5]))],
                 &mut session,
             )?;

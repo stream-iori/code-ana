@@ -3,27 +3,28 @@ use super::*;
 
 pub(super) fn run(
     r: &dyn OverviewReader,
-    req: &Request,
+    req: &Selection,
+    options: &OverviewOptions,
     _evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
     if matches!(
-        req.overview_section.as_str(),
+        options.section.as_str(),
         "modules" | "packages" | "dependencies"
     ) {
         let filter = selector_filter(r, req)?;
-        let relations = overview_relations(&req.relation)?;
+        let relations = overview_relations(&options.relation)?;
         let mut groups = r
-            .overview_groups(&filter, &req.overview_section, &req.direction, &relations)
+            .overview_groups(&filter, &options.section, &options.direction, &relations)
             .map_err(anyhow::Error::new)?;
-        if req.overview_depth > 0 && req.overview_section != "modules" {
+        if options.depth > 0 && options.section != "modules" {
             let mut counts = BTreeMap::<(String, String, String), u64>::new();
             for row in groups {
                 let package = |value: Option<String>| {
                     value
                         .unwrap_or_default()
                         .split('.')
-                        .take(req.overview_depth as usize)
+                        .take(options.depth as usize)
                         .collect::<Vec<_>>()
                         .join(".")
                 };
@@ -40,8 +41,8 @@ pub(super) fn run(
                 .map(|((package, target, relation), count)| OverviewGroup {
                     package: Some(package),
                     count,
-                    target_package: (req.overview_section == "dependencies").then_some(target),
-                    relation: (req.overview_section == "dependencies").then_some(relation),
+                    target_package: (options.section == "dependencies").then_some(target),
+                    relation: (options.section == "dependencies").then_some(relation),
                     ..Default::default()
                 })
                 .collect();

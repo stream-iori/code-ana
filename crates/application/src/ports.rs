@@ -40,11 +40,13 @@ impl TaskPhase {
         })
     }
 }
-pub trait TaskRepository: Send + Sync {
+pub trait TaskEventWriter: Send + Sync {
+    fn event(&self, id: &TaskId, event: &Event) -> Result<u64>;
+}
+pub trait TaskRepository: TaskEventWriter {
     fn find(&self, request: &Request) -> Result<Option<TaskId>>;
     fn register(&self, id: &TaskId, request: &Request) -> Result<(TaskId, bool)>;
     fn running(&self, id: &TaskId, event: &Event) -> Result<()>;
-    fn event(&self, id: &TaskId, event: &Event) -> Result<u64>;
     fn finish(
         &self,
         id: &TaskId,
@@ -400,6 +402,11 @@ pub(super) mod storage {
             ReadContext::rust_baseline_summary_for(self, unit)
         }
     }
+    impl TaskEventWriter for Store {
+        fn event(&self, id: &TaskId, event: &Event) -> Result<u64> {
+            Store::event(self, id, event)
+        }
+    }
     impl TaskRepository for Store {
         fn find(&self, request: &Request) -> Result<Option<TaskId>> {
             Ok(self.find_task(request)?.map(Into::into))
@@ -422,9 +429,6 @@ pub(super) mod storage {
         }
         fn running(&self, id: &TaskId, event: &Event) -> Result<()> {
             Store::running(self, id, event)
-        }
-        fn event(&self, id: &TaskId, event: &Event) -> Result<u64> {
-            Store::event(self, id, event)
         }
         fn finish(
             &self,

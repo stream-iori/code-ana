@@ -3,25 +3,23 @@ use super::*;
 
 pub(super) fn trace(
     r: &dyn GraphAccess,
-    req: &Request,
+    req: &Selection,
+    traversal: Traversal,
+    target: &str,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
-    ensure!(
-        !req.target.is_empty(),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::TraceTargetRequired, "")
-    );
-    let roots = resolve_scoped(r, req)?;
+    let roots = resolve_scoped(r, req, false)?;
     ensure!(
         roots.len() == 1,
         codeana_model::DomainError::new(codeana_model::ErrorCode::TraceUniqueStartRequired, "")
     );
     let mut target_request = req.clone();
-    target_request.selector = req.target.clone();
+    target_request.selector = target.to_owned();
     target_request.module.clear();
     target_request.scope.clear();
     target_request.world.clear();
-    let targets = resolve_scoped(r, &target_request)?;
+    let targets = resolve_scoped(r, &target_request, false)?;
     ensure!(
         targets.len() == 1,
         codeana_model::DomainError::new(codeana_model::ErrorCode::TraceUniqueTargetRequired, "")
@@ -33,7 +31,7 @@ pub(super) fn trace(
     let mut frontier = vec![start.clone()];
     let mut reached = start == target;
     let mut work = 0usize;
-    for depth in 0..=req.depth.max(1) {
+    for depth in 0..=traversal.depth.max(1) {
         if reached || frontier.is_empty() {
             break;
         }
@@ -42,7 +40,7 @@ pub(super) fn trace(
             let edges = call_edges_many(
                 r,
                 batch,
-                req.direction == codeana_model::Direction::Incoming,
+                traversal.direction == codeana_model::Direction::Incoming,
                 evidence,
             )?;
             work += batch.len() + edges.len();
@@ -52,7 +50,8 @@ pub(super) fn trace(
                 break;
             }
             for ((from, to), links) in edges {
-                let (previous, node) = if req.direction == codeana_model::Direction::Incoming {
+                let (previous, node) = if traversal.direction == codeana_model::Direction::Incoming
+                {
                     (&to, &from)
                 } else {
                     (&from, &to)
@@ -60,7 +59,7 @@ pub(super) fn trace(
                 if visited.contains(node) {
                     continue;
                 }
-                if depth == req.depth.max(1) {
+                if depth == traversal.depth.max(1) {
                     evidence.enumeration = false;
                     evidence.limits.push("depth".into());
                     continue;
@@ -115,16 +114,17 @@ pub(super) fn trace(
 
 pub(super) fn run(
     r: &dyn GraphAccess,
-    req: &Request,
+    req: &Selection,
+    traversal: Traversal,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
-    let roots = resolve_scoped(r, req)?;
+    let roots = resolve_scoped(r, req, false)?;
     let mut visited = BTreeSet::new();
     let mut emitted = BTreeSet::new();
     let mut frontier: Vec<_> = roots.into_iter().map(|f| f.id.to_string()).collect();
     let mut work = 0;
-    'layers: for depth in 0..req.depth.max(1) {
+    'layers: for depth in 0..traversal.depth.max(1) {
         frontier.retain(|id| visited.insert(id.clone()));
         if frontier.is_empty() {
             break;
@@ -134,7 +134,7 @@ pub(super) fn run(
             let edges = call_edges_many(
                 r,
                 batch,
-                req.direction == codeana_model::Direction::Incoming,
+                traversal.direction == codeana_model::Direction::Incoming,
                 evidence,
             )?;
             work += batch.len() + edges.len();
@@ -144,12 +144,14 @@ pub(super) fn run(
                 break 'layers;
             }
             for ((from, to), links) in edges {
-                if depth + 1 < req.depth.max(1) {
-                    next.insert(if req.direction == codeana_model::Direction::Incoming {
-                        from.clone()
-                    } else {
-                        to.clone()
-                    });
+                if depth + 1 < traversal.depth.max(1) {
+                    next.insert(
+                        if traversal.direction == codeana_model::Direction::Incoming {
+                            from.clone()
+                        } else {
+                            to.clone()
+                        },
+                    );
                 }
                 if emitted.insert((from.clone(), to.clone())) {
                     records.push(Record::Call(call_relation(

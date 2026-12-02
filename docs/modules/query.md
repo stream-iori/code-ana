@@ -247,3 +247,5 @@ prepared 输入降为 files_only 时，纯注释查询也必须披露 `comment_i
 JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/实现、calls 的 in/out 方向、逐次 call-sites、源码和注释。实现、声明、外部和 unknown 保留各自证据；JS↔TS 关系不按标签裁掉。JSX 组件引用不表示运行时调用，CHA/runtime implementations 明确不支持；质量按单元实际 coverage 披露。
 
 前台、后台和单段 pipeline 的工作区文本搜索先校验指定的活动图版本，再冻结工作区文件。捕获与搜索共用预算。版本冲突在捕获之前返回，已绑定版本的预算回执保留版本与 stale 状态。
+
+图查询和 batch 分支在读图前把请求转换为对应操作的参数。pipeline 在第一段读图前编译所有阶段，每段只替换前一段产出的选择器。范围过滤和分页预算共用同一套类型。游标继续序列化原请求。

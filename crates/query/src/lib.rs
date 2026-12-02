@@ -3,6 +3,8 @@ pub mod input_contract;
 use anyhow::{Result, bail, ensure};
 mod annotations;
 mod calls;
+mod command;
+use command::*;
 mod comments;
 mod dispatch;
 mod hierarchy;
@@ -201,9 +203,6 @@ fn preflight_query(request: &Request) -> Result<()> {
             )
         );
     }
-    if request.operation == codeana_model::Operation::SearchText {
-        text_matcher(request)?;
-    }
     if request.operation == Operation::SearchComments {
         codeana_comment_search::validate_query(&request.selector)?;
     }
@@ -245,13 +244,7 @@ fn preflight_query(request: &Request) -> Result<()> {
             "maximum 32".to_string()
         )
     );
-    ensure!(
-        request.max_records <= 10000,
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::RecordBudget,
-            "maximum 10000".to_string()
-        )
-    );
+    QueryPageLimits::from(request).records()?;
     ensure!(
         request.stages.len() <= 16,
         codeana_model::DomainError::new(codeana_model::ErrorCode::PipelineStageBudget, "")
@@ -332,7 +325,7 @@ pub fn resolve(r: &dyn GraphAccess, selector: &str, unique: bool) -> Result<Vec<
         return Err(ResourceBudget::error().into());
     }
     if facts.is_empty() {
-        require_available_inputs(r, &Request::default(), selector)?;
+        require_available_inputs(r, &Selection::default(), selector)?;
     }
     ensure!(
         !facts.is_empty(),
@@ -350,7 +343,7 @@ pub fn resolve(r: &dyn GraphAccess, selector: &str, unique: bool) -> Result<Vec<
     );
     Ok(facts)
 }
-fn scope_filter(req: &Request) -> FactFilter {
+fn scope_filter(req: &Selection) -> FactFilter {
     FactFilter {
         world: (!req.world.is_empty()).then(|| req.world.clone()),
         module: (!req.module.is_empty()).then(|| req.module.clone()),
@@ -358,7 +351,7 @@ fn scope_filter(req: &Request) -> FactFilter {
         ..Default::default()
     }
 }
-fn selector_filter(r: &dyn GraphAccess, req: &Request) -> Result<FactFilter> {
+fn selector_filter(r: &dyn GraphAccess, req: &Selection) -> Result<FactFilter> {
     let mut filter = scope_filter(req);
     filter.name = (!req.name.is_empty()).then(|| req.name.clone());
     filter.signature = (!req.signature.is_empty()).then(|| req.signature.clone());
@@ -395,7 +388,11 @@ fn selector_filter(r: &dyn GraphAccess, req: &Request) -> Result<FactFilter> {
     }
     Ok(filter)
 }
-fn resolve_scoped(r: &dyn GraphAccess, req: &Request) -> Result<Vec<Fact>> {
+fn resolve_scoped(
+    r: &dyn GraphAccess,
+    req: &Selection,
+    list_candidates: bool,
+) -> Result<Vec<Fact>> {
     ensure!(
         !req.selector.is_empty() || !req.signature.is_empty(),
         codeana_model::DomainError::new(codeana_model::ErrorCode::SelectorRequired, "")
@@ -449,7 +446,7 @@ fn resolve_scoped(r: &dyn GraphAccess, req: &Request) -> Result<Vec<Fact>> {
         facts.retain(|fact| fact.kind != FactKind::ExternalSymbol);
     }
     if req.unique && facts.len() != 1 {
-        let detail = if req.operation == Operation::Resolve {
+        let detail = if list_candidates {
             let ids: BTreeSet<_> = facts.iter().map(|fact| fact.id.as_str()).collect();
             let candidates = ids.into_iter().take(3).collect::<Vec<_>>().join(", ");
             format!("{selector}. Candidate IDs: {candidates}. Omit --unique to list matches.")
@@ -460,7 +457,7 @@ fn resolve_scoped(r: &dyn GraphAccess, req: &Request) -> Result<Vec<Fact>> {
     }
     Ok(facts)
 }
-fn selection_evidence(r: &dyn SourceContext, req: &Request) -> Evidence {
+fn selection_evidence(r: &dyn SourceContext, req: &Selection) -> Evidence {
     let mut e = Evidence::complete();
     if r.charge(r.manifest().files.len() as u64, 0).is_err() {
         return e;
@@ -478,7 +475,7 @@ fn selection_evidence(r: &dyn SourceContext, req: &Request) -> Evidence {
 
     e
 }
-fn require_available_inputs(r: &dyn GraphAccess, req: &Request, selector: &str) -> Result<()> {
+fn require_available_inputs(r: &dyn GraphAccess, req: &Selection, selector: &str) -> Result<()> {
     let mut filter = scope_filter(req);
     filter.kinds = vec![FactKind::Coverage];
     let unavailable = select(r, filter)?
@@ -495,23 +492,12 @@ fn require_available_inputs(r: &dyn GraphAccess, req: &Request, selector: &str) 
     );
     Ok(())
 }
-fn coverage(r: &dyn GraphAccess, req: &Request) -> Result<Evidence> {
+fn coverage(r: &dyn GraphAccess, req: &Selection, all_scopes: bool) -> Result<Evidence> {
     let mut e = selection_evidence(r, req);
     let mut filter = scope_filter(req);
     filter.kinds = vec![FactKind::Coverage];
     // Incoming callers can originate in any captured module. Their coverage matters too.
-    if req.operation == codeana_model::Operation::RuntimeImplementations
-        || (req.direction == codeana_model::Direction::Incoming
-            && matches!(
-                req.operation.as_str(),
-                "calls"
-                    | "call-sites"
-                    | "references"
-                    | "type-relations"
-                    | "callable-relations"
-                    | "trace"
-            ))
-    {
+    if all_scopes {
         filter.module = None;
         filter.scope = None;
         filter.world = None;
@@ -526,7 +512,7 @@ fn coverage(r: &dyn GraphAccess, req: &Request) -> Result<Evidence> {
     }
     Ok(e)
 }
-fn allowed(r: &dyn GraphAccess, req: &Request, f: &Fact) -> bool {
+fn allowed(r: &dyn GraphAccess, req: &Selection, f: &Fact) -> bool {
     if !req.world.is_empty() && f.owner.world != req.world {
         return false;
     }
@@ -666,18 +652,10 @@ fn call_edges_many(
 /// Freeze a search in bounded batches; IDs are the stable, unique sort key.
 fn stream_search_query(
     r: &dyn GraphReader,
-    req: &Request,
+    req: &Selection,
     sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
 ) -> Result<Output> {
-    preflight_query(req)?;
-    ensure!(
-        req.operation == codeana_model::Operation::SearchCode,
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::StreamSearchOperationRequired,
-            ""
-        )
-    );
-    let evidence = coverage(r, req)?;
+    let evidence = coverage(r, req, false)?;
     let filter = selector_filter(r, req)?;
     let mut after = String::new();
     loop {
@@ -738,96 +716,81 @@ pub fn resource_output(r: &dyn SourceContext, result: Result<Output>) -> Result<
 }
 fn run_query(
     r: &dyn GraphReader,
-    req: &Request,
+    req: Request,
     source: &mut source::SourceSession<'_>,
 ) -> Result<Output> {
-    resource_output(r, run_query_inner(r, req, source))
+    let plan = CompiledQuery::compile(req)?;
+    resource_output(r, run_query_inner(r, &plan, &plan.selection, source))
 }
+
 fn run_query_inner(
     r: &dyn GraphReader,
-    req: &Request,
+    plan: &CompiledQuery,
+    selection: &Selection,
     source: &mut source::SourceSession<'_>,
 ) -> Result<Output> {
     let input = source.input;
-    let read_source = &|unit: &SourceUnit| input.bytes(req.source_mode.unwrap_or_default(), unit);
-    if req.operation == codeana_model::Operation::SearchText {
-        let mut records = Vec::new();
-        let mut output = stream_text(r, req, read_source, &mut |batch| {
-            ensure!(
-                records.len() + batch.len() <= MAX_FACTS,
-                codeana_model::DomainError::new(codeana_model::ErrorCode::TextWorkBudget, "")
-            );
-            records.extend(batch);
-            Ok(())
-        })?;
-        output.records = records;
-        return Ok(output);
-    }
-    if req.operation == Operation::SearchComments
-        || req.operation == Operation::SearchCode && req.search_in != SearchIn::Names
-    {
-        preflight_query(req)?;
-        return if req.operation == Operation::SearchComments {
-            comments::run(r, req, read_source)
-        } else {
-            comments::search_code(r, req, read_source)
-        };
-    }
-    if req.operation == codeana_model::Operation::SearchCode {
-        let mut records = Vec::new();
-        let mut output = stream_search_query(r, req, &mut |batch| {
-            records.extend(batch);
-            Ok(())
-        })?;
-        output.records = records;
-        return Ok(output);
-    }
-    preflight_query(req)?;
-    let mut evidence = coverage(r, req)?;
-    let mut records;
-    if req.operation == codeana_model::Operation::Pipeline {
-        records = pipeline::run(r, req, source, &mut evidence)?;
-    } else {
-        match req.operation {
-            Operation::Resolve => {
-                records = navigation::resolve(r, req, &mut evidence)?;
-            }
-            Operation::Overview => {
-                records = overview::run(r, req, &mut evidence)?;
-            }
-            Operation::Source => {
-                records = source::run(r, req, source)?;
-            }
-            Operation::SearchText | Operation::SearchCode => {
-                unreachable!("search operations return from their dedicated entries")
-            }
-            Operation::Structure => {
-                records = navigation::structure(r, req, &mut evidence)?;
-            }
-            Operation::References | Operation::CallSites | Operation::Annotations => {
-                records = navigation::occurrences(r, req, &mut evidence)?;
-            }
-            Operation::Trace => {
-                records = calls::trace(r, req, &mut evidence)?;
-            }
-            Operation::Calls => {
-                records = calls::run(r, req, &mut evidence)?;
-            }
-            Operation::RuntimeImplementations => {
-                records = hierarchy::runtime(r, req, resolve_scoped(r, req)?, &mut evidence)?;
-            }
-            Operation::TypeRelations | Operation::CallableRelations => {
-                records = hierarchy::relations(r, req, resolve_scoped(r, req)?, &mut evidence)?;
-            }
-            Operation::Dispatch => {
-                records = dispatch::run(r, req, &mut evidence)?;
-            }
-            _ => bail!(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::UnsupportedOperation,
-                format!("{}", req.operation)
-            )),
+    let read_source = &|unit: &SourceUnit| input.bytes(plan.source.mode, unit);
+    let graph = match &plan.action {
+        QueryExecution::SearchText(pattern) => {
+            let mut records = Vec::new();
+            let mut output = text::scan(r, selection, pattern, read_source, None, &mut |batch| {
+                ensure!(
+                    records.len() + batch.len() <= MAX_FACTS,
+                    DomainError::new(ErrorCode::TextWorkBudget, "")
+                );
+                records.extend(batch);
+                Ok(())
+            })?;
+            output.records = records;
+            return Ok(output);
         }
-    }
+        QueryExecution::SearchComments => return comments::run(r, selection, read_source),
+        QueryExecution::SearchCode(search_in) if *search_in != SearchIn::Names => {
+            return comments::search_code(r, selection, *search_in, read_source);
+        }
+        QueryExecution::SearchCode(_) => {
+            let mut records = Vec::new();
+            let mut output = stream_search_query(r, selection, &mut |batch| {
+                records.extend(batch);
+                Ok(())
+            })?;
+            output.records = records;
+            return Ok(output);
+        }
+        QueryExecution::Graph(graph) => graph,
+    };
+    let mut evidence = coverage(r, selection, plan.all_coverage)?;
+    let mut records = match graph {
+        GraphOperation::Resolve => navigation::resolve(r, selection, &mut evidence)?,
+        GraphOperation::Overview(options) => overview::run(r, selection, options, &mut evidence)?,
+        GraphOperation::Source => source::run(r, selection, plan.source, source)?,
+        GraphOperation::Structure(depth) => {
+            navigation::structure(r, selection, *depth, &mut evidence)?
+        }
+        GraphOperation::Occurrences(kind) => {
+            navigation::occurrences(r, selection, kind, &mut evidence)?
+        }
+        GraphOperation::Trace { traversal, target } => {
+            calls::trace(r, selection, *traversal, target, &mut evidence)?
+        }
+        GraphOperation::Calls(traversal) => calls::run(r, selection, *traversal, &mut evidence)?,
+        GraphOperation::Runtime(options) => hierarchy::runtime(
+            r,
+            options,
+            resolve_scoped(r, selection, false)?,
+            &mut evidence,
+        )?,
+        GraphOperation::Relations(options) => hierarchy::relations(
+            r,
+            selection,
+            options,
+            resolve_scoped(r, selection, false)?,
+            &mut evidence,
+        )?,
+        GraphOperation::Dispatch(options) => dispatch::run(r, selection, options, &mut evidence)?,
+        GraphOperation::Pipeline(stages) => pipeline::run(r, stages, source, &mut evidence)?,
+    };
     calls::locate(r, &mut records)?;
     calls::bindings(r, &mut records)?;
     records.sort_by(Record::query_cmp);
@@ -855,7 +818,12 @@ pub fn preflight<'a, R>(request: &'a R) -> Result<()>
 where
     Request: From<&'a R>,
 {
-    preflight_query(&Request::from(request))
+    let request = Request::from(request);
+    if OPERATIONS.contains(&request.operation.as_str()) {
+        CompiledQuery::compile(request).map(drop)
+    } else {
+        preflight_query(&request)
+    }
 }
 pub fn run<'a, R>(
     reader: &dyn GraphReader,
@@ -867,7 +835,7 @@ where
 {
     run_query(
         reader,
-        &Request::from(request),
+        Request::from(request),
         &mut source::SourceSession::new(source::Input::Raw(source)),
     )
 }
@@ -881,7 +849,7 @@ where
 {
     run_query(
         reader,
-        &Request::from(request),
+        Request::from(request),
         &mut source::SourceSession::new(source::Input::Verified(source)),
     )
 }
@@ -893,10 +861,12 @@ pub fn stream_search<'a, R>(
 where
     Request: From<&'a R>,
 {
-    resource_output(
-        reader,
-        stream_search_query(reader, &Request::from(request), sink),
-    )
+    let plan = CompiledQuery::compile(Request::from(request))?;
+    ensure!(
+        matches!(plan.action, QueryExecution::SearchCode(_)),
+        DomainError::new(ErrorCode::StreamSearchOperationRequired, "")
+    );
+    resource_output(reader, stream_search_query(reader, &plan.selection, sink))
 }
 
 /// FILES snapshots expose captured bytes without implementing a semantic graph port.
@@ -2187,7 +2157,12 @@ mod tests {
             unique: true,
             ..Default::default()
         };
-        let ambiguous = resolve_scoped(&reader, &request).unwrap_err();
+        let ambiguous = resolve_scoped(
+            &reader,
+            &CompiledQuery::compile(request.clone()).unwrap().selection,
+            true,
+        )
+        .unwrap_err();
         assert_eq!(
             ambiguous.downcast_ref::<DomainError>().unwrap().code,
             ErrorCode::AmbiguousSelector
@@ -2609,7 +2584,11 @@ mod tests {
             ..Default::default()
         };
         preflight(&request).unwrap();
-        let selected = selector_filter(&reader, &request).unwrap();
+        let selected = selector_filter(
+            &reader,
+            &CompiledQuery::compile(request.clone()).unwrap().selection,
+        )
+        .unwrap();
         assert_eq!(
             selected.sources,
             vec!["docs/README.md", "src/A1.java", "src/main/java/A2.java"]
@@ -2629,7 +2608,12 @@ mod tests {
         let mut reader = navigation_fixture();
         reader.revision.manifest.files[0].path = "src/main/A.java".into();
         assert_eq!(
-            selector_filter(&reader, &request).unwrap().sources,
+            selector_filter(
+                &reader,
+                &CompiledQuery::compile(request.clone()).unwrap().selection
+            )
+            .unwrap()
+            .sources,
             vec!["src/main/A.java"]
         );
         assert_eq!(
@@ -2653,6 +2637,43 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn relation_options_are_rejected_before_resolving_any_stage() {
+        let invalid = Request {
+            operation: Operation::TypeRelations,
+            selector: "missing".into(),
+            relation: "overrides".into(),
+            ..Default::default()
+        };
+        let error = preflight(&invalid).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::HierarchyRelationInvalid
+        );
+        let pipeline = Request {
+            operation: Operation::Pipeline,
+            stages: vec![
+                Stage {
+                    operation: Operation::Resolve,
+                    selector: "missing".into(),
+                    ..Default::default()
+                },
+                Stage {
+                    operation: invalid.operation,
+                    relation: invalid.relation,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        let error = preflight(&pipeline).unwrap_err();
+        assert_eq!(error.downcast_ref::<PipelineStageIndex>().unwrap().0, 1);
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::HierarchyRelationInvalid
+        );
+    }
+
     #[test]
     fn invalid_pipeline_fails_before_read() {
         let r = Request {

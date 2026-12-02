@@ -490,7 +490,7 @@ final class ModeledInference {
     }
 
     Use expected(JavaNode site) {
-        var override = context.expectedOverrides.get(site.id());
+        var override = context.expectedOverride(site.id());
         if (override != null) return override;
         Use written = writtenExpected(site);
         if (written != null) return written;
@@ -501,7 +501,7 @@ final class ModeledInference {
     }
 
     Use writtenExpected(JavaNode site) {
-        Use override = context.expectedOverrides.get(site.id());
+        Use override = context.expectedOverride(site.id());
         if (override != null) return override;
         var syntax = context.model.syntax(context.unit.path());
         JavaNode child = site;
@@ -556,14 +556,8 @@ final class ModeledInference {
     }
 
     Result contextualInvocation(JavaNode site, Use parameter) {
-        Use previous = context.expectedOverrides.put(site.id(), parameter);
-        context.provisionalResults.push(new HashMap<>());
-        try {
+        try (var scope = context.expect(site.id(), parameter)) {
             return context.select(site);
-        } finally {
-            context.provisionalResults.pop();
-            if (previous == null) context.expectedOverrides.remove(site.id());
-            else context.expectedOverrides.put(site.id(), previous);
         }
     }
 
@@ -573,7 +567,7 @@ final class ModeledInference {
                 parent != null;
                 parent = syntax.parent(parent).orElse(null)) {
             if (!parent.kind().equals("LAMBDA_EXPRESSION")) continue;
-            if (context.expectedOverrides.containsKey(parent.id())) return true;
+            if (context.expectedOverride(parent.id()) != null) return true;
             var outer = syntax.parent(parent).orElse(null);
             if (outer == null) return false;
             var result = context.resultCache().get(outer.id());
@@ -638,9 +632,7 @@ final class ModeledInference {
                 if (constraint != Match.YES) return constraint;
             }
         }
-        Use previous = context.expectedOverrides.put(poly.id(), parameter);
-        context.provisionalResults.push(new HashMap<>());
-        try {
+        try (var scope = context.expect(poly.id(), parameter)) {
             Use returns;
             if (poly.kind().equals("MEMBER_REFERENCE")) {
                 if (!context.probingReferences.add(poly.id())) return Match.UNKNOWN;
@@ -697,10 +689,6 @@ final class ModeledInference {
                     ? Match.UNKNOWN
                     : infer(
                             returns, descriptor.returns(), formals, variables, depth + 1);
-        } finally {
-            context.provisionalResults.pop();
-            if (previous == null) context.expectedOverrides.remove(poly.id());
-            else context.expectedOverrides.put(poly.id(), previous);
         }
     }
 
@@ -1010,9 +998,7 @@ final class ModeledInference {
     }
 
     Match polyReturnCompatible(JavaNode poly, Use parameter, Sam descriptor, int depth) {
-        Use previous = context.expectedOverrides.put(poly.id(), parameter);
-        context.provisionalResults.push(new HashMap<>());
-        try {
+        try (var scope = context.expect(poly.id(), parameter)) {
             if (poly.kind().equals("MEMBER_REFERENCE")) {
                 Result selected = context.select(poly);
                 return selected instanceof Selected || selected instanceof ExternalSelected
@@ -1075,10 +1061,6 @@ final class ModeledInference {
                 }
             }
             return match;
-        } finally {
-            context.provisionalResults.pop();
-            if (previous == null) context.expectedOverrides.remove(poly.id());
-            else context.expectedOverrides.put(poly.id(), previous);
         }
     }
 

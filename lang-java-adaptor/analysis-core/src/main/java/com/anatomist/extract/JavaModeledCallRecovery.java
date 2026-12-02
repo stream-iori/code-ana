@@ -167,11 +167,11 @@ final class JavaModeledCallRecovery {
     final JavaUnit unit;
     final JavaBinaryRepository binaries;
     final Map<Integer, Result> results = new HashMap<>();
-    final Deque<Map<Integer, Result>> provisionalResults = new ArrayDeque<>();
+    private final Deque<Map<Integer, Result>> provisionalResults = new ArrayDeque<>();
     final Set<Integer> active = new HashSet<>();
     private int work;
     final Map<Use, JavaNode> polyNodes = new IdentityHashMap<>();
-    final Map<Integer, Use> expectedOverrides = new HashMap<>();
+    private final Map<Integer, Use> expectedOverrides = new HashMap<>();
     final Set<Integer> probingReferences = new HashSet<>();
 
     boolean chargeWork() {
@@ -208,6 +208,30 @@ final class JavaModeledCallRecovery {
         } catch (IllegalArgumentException unavailable) {
             return null;
         }
+    }
+
+    interface InferenceScope extends AutoCloseable {
+        @Override
+        void close();
+    }
+
+    Use expectedOverride(int site) {
+        return expectedOverrides.get(site);
+    }
+
+    private InferenceScope provisionalScope() {
+        provisionalResults.push(new HashMap<>());
+        return provisionalResults::pop;
+    }
+
+    InferenceScope expect(int site, Use parameter) {
+        Use previous = expectedOverrides.put(site, parameter);
+        var cache = provisionalScope();
+        return () -> {
+            cache.close();
+            if (previous == null) expectedOverrides.remove(site);
+            else expectedOverrides.put(site, previous);
+        };
     }
 
     Map<Integer, Result> resultCache() {
@@ -861,14 +885,11 @@ final class JavaModeledCallRecovery {
             case "IDENTIFIER" -> lambdaParameter(expression) != null && modeledLambda(expression);
             case "MEMBER_REFERENCE" -> modeledInputs(expression, depth + 1);
             case "LAMBDA_EXPRESSION" -> {
-                provisionalResults.push(new HashMap<>());
-                try {
+                try (var scope = provisionalScope()) {
                     JavaNode body = expression.tree("getBody");
                     if (body == null) yield false;
                     if (!body.kind().equals("BLOCK")) yield modeledExpression(body, depth + 1);
                     yield modeledBlock(body, depth + 1);
-                } finally {
-                    provisionalResults.pop();
                 }
             }
             case "PARENTHESIZED" -> modeledExpression(expression.tree("getExpression"), depth + 1);

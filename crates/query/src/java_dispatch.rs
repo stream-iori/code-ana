@@ -187,7 +187,8 @@ fn walk(
 
 pub(super) fn candidates(
     reader: &dyn GraphAccess,
-    req: &Request,
+    selection: &Selection,
+    req: &DispatchOptions,
     site: &Fact,
     binding: &Fact,
     target: Option<&Fact>,
@@ -448,7 +449,7 @@ pub(super) fn candidates(
             defaults
         };
         for implementation in implementations {
-            if implementation.id == target.id || !allowed(reader, req, &implementation) {
+            if implementation.id == target.id || !allowed(reader, selection, &implementation) {
                 continue;
             }
             let mut proof = vec![binding.id.to_string()];
@@ -489,7 +490,8 @@ pub(super) fn candidates(
 
 pub(super) fn dispatch(
     r: &dyn GraphAccess,
-    req: &Request,
+    selection: &Selection,
+    req: &DispatchOptions,
     root: &Fact,
     targets: Vec<Fact>,
     evidence: &mut Evidence,
@@ -640,6 +642,7 @@ pub(super) fn dispatch(
         }
         records.extend(candidates(
             r,
+            selection,
             req,
             root,
             &t,

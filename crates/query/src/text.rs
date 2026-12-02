@@ -36,14 +36,15 @@ fn lines(
     reader: &dyn SourceContext,
     text: &str,
     source: &SourceUnit,
-    req: &Request,
+    selector: &str,
+    context: u32,
     matcher: Option<&regex::Regex>,
     sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
 ) -> Result<()> {
     let mut incoming = text.lines().enumerate();
     let mut following = VecDeque::new();
     let mut previous: VecDeque<(usize, &str)> = VecDeque::new();
-    let context = req.text_context as usize;
+    let context = context as usize;
     for _ in 0..=context {
         if let Some(line) = incoming.next() {
             following.push_back(line);
@@ -55,7 +56,7 @@ fn lines(
         if reader.charge(1, 0).is_err() {
             break;
         }
-        if matcher.map_or_else(|| line.contains(&req.selector), |m| m.is_match(line)) {
+        if matcher.map_or_else(|| line.contains(selector), |m| m.is_match(line)) {
             let copies = line.len()
                 + source.path.len()
                 + source.hash.len()
@@ -129,28 +130,35 @@ fn lines(
     Ok(())
 }
 
-fn stream_text_query(
-    reader: &dyn SourceContext,
-    req: &Request,
-    read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
-    sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
-) -> Result<Output> {
-    stream_text_candidates_query(reader, req, read_source, None, sink)
-}
-
 fn stream_text_candidates_query(
     reader: &dyn SourceContext,
-    req: &Request,
+    req: Request,
     read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
     candidates: Option<&BTreeSet<(String, String)>>,
     sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
 ) -> Result<Output> {
-    preflight_query(req)?;
-    ensure!(
-        req.operation == codeana_model::Operation::SearchText,
-        codeana_model::DomainError::new(codeana_model::ErrorCode::StreamTextOperationRequired, "")
-    );
-    let matcher = text_matcher(req)?;
+    let plan = CompiledQuery::compile(req)?;
+    let QueryExecution::SearchText(pattern) = plan.action else {
+        bail!(DomainError::new(ErrorCode::StreamTextOperationRequired, ""));
+    };
+    scan(
+        reader,
+        &plan.selection,
+        &pattern,
+        read_source,
+        candidates,
+        sink,
+    )
+}
+
+pub(super) fn scan(
+    reader: &dyn SourceContext,
+    req: &Selection,
+    pattern: &TextPattern,
+    read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
+    candidates: Option<&BTreeSet<(String, String)>>,
+    sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
+) -> Result<Output> {
     let mut paths = globset::GlobSetBuilder::new();
     for path in &req.paths {
         paths.add(
@@ -197,7 +205,15 @@ fn stream_text_candidates_query(
             codeana_model::DomainError::new(codeana_model::ErrorCode::SourceHashMismatch, "")
         );
         match std::str::from_utf8(&bytes) {
-            Ok(text) => lines(reader, text, source, req, matcher.as_ref(), sink)?,
+            Ok(text) => lines(
+                reader,
+                text,
+                source,
+                &req.selector,
+                pattern.context,
+                pattern.matcher.as_ref(),
+                sink,
+            )?,
             Err(_) => {
                 evidence.enumeration = false;
                 evidence.semantic = false;
@@ -227,7 +243,7 @@ pub fn stream_text<'a, R>(
 where
     Request: From<&'a R>,
 {
-    stream_text_query(reader, &Request::from(request), source, sink)
+    stream_text_candidates_query(reader, Request::from(request), source, None, sink)
 }
 pub fn stream_text_candidates<'a, R>(
     reader: &dyn SourceContext,
@@ -239,7 +255,7 @@ pub fn stream_text_candidates<'a, R>(
 where
     Request: From<&'a R>,
 {
-    stream_text_candidates_query(reader, &Request::from(request), source, candidates, sink)
+    stream_text_candidates_query(reader, Request::from(request), source, candidates, sink)
 }
 
 #[cfg(test)]
@@ -283,7 +299,8 @@ mod tests {
             &NoBudget,
             text,
             &source,
-            &req,
+            &req.selector,
+            req.text_context,
             text_matcher(&req).unwrap().as_ref(),
             &mut |batch| {
                 rows.extend(batch);
@@ -305,10 +322,18 @@ mod tests {
         );
         req.text_context = 0;
         rows.clear();
-        lines(&NoBudget, text, &source, &req, None, &mut |batch| {
-            rows.extend(batch);
-            Ok(())
-        })
+        lines(
+            &NoBudget,
+            text,
+            &source,
+            &req.selector,
+            req.text_context,
+            None,
+            &mut |batch| {
+                rows.extend(batch);
+                Ok(())
+            },
+        )
         .unwrap();
         assert!(rows[0].wire().unwrap().get("context_before").is_none());
         assert!(rows[0].wire().unwrap().get("context_after").is_none());
@@ -336,7 +361,8 @@ mod tests {
             &NoBudget,
             "hit\nhit\nhit\n",
             &upstream_source("hit\nhit\nhit\n"),
-            &req,
+            &req.selector,
+            req.text_context,
             None,
             &mut |batch| {
                 count += batch.len();
@@ -361,7 +387,8 @@ mod tests {
                 &NoBudget,
                 &text,
                 &upstream_source(&text),
-                &req,
+                &req.selector,
+                req.text_context,
                 None,
                 &mut |_| {
                     calls += 1;
@@ -395,14 +422,22 @@ mod tests {
         };
         let mut count = 0;
         let mut last = Value::Null;
-        lines(&NoBudget, &text, &source, &req, None, &mut |batch| {
-            assert!(batch.len() <= 512);
-            count += batch.len();
-            if let Some(row) = batch.last() {
-                last = row.wire().unwrap();
-            }
-            Ok(())
-        })
+        lines(
+            &NoBudget,
+            &text,
+            &source,
+            &req.selector,
+            req.text_context,
+            None,
+            &mut |batch| {
+                assert!(batch.len() <= 512);
+                count += batch.len();
+                if let Some(row) = batch.last() {
+                    last = row.wire().unwrap();
+                }
+                Ok(())
+            },
+        )
         .unwrap();
         assert_eq!(count, 100003);
         assert_eq!(last["line"], 100003);

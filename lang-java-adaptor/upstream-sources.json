@@ -685,8 +685,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "sha256": "f74c0be602afc6ae639fe0c1c7ffaf0035733a106f3d669eeb479820f88e8a15",
-      "migrated_sha256": "a9cf512ab13562c9a81f8b7622f4f793bc73e01a2711f7fcaa85cb2954d35a72",
-      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged Centralize work accounting for modeled calls and give shared-lifetime caches to their sole consumers."
+      "migrated_sha256": "56da4159c3315f28a262e7c7f56895087d1265ef4294b9f98a29019f8195396c",
+      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged Centralize work accounting for modeled calls and give shared-lifetime caches to their sole consumers. Own temporary expected types and provisional result caches together."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaOverrideFacts.java",
@@ -772,7 +772,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/framework/JavaFrameworkPlugin.java",
       "destination": "analysis-core/src/main/java/com/anatomist/framework/JavaFrameworkPlugin.java",
       "sha256": "57400667a250bbbdf44b3580f961c76f6a6513f1f4e957450c4858194bddba89",
-      "migrated_sha256": "57400667a250bbbdf44b3580f961c76f6a6513f1f4e957450c4858194bddba89"
+      "migrated_sha256": "820bdc2eba167bfe0938f990a97c5ee7bd44052e78ba7c4f15c34863caafdbf5",
+      "adaptation": "Require every linked plugin to supply detached analyzers at compile time."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/framework/JavaModelAnalyzer.java",
@@ -1381,8 +1382,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/application/FrameworkPluginsTest.java",
       "destination": "java-bridge/src/test/java/com/anatomist/application/FrameworkPluginsTest.java",
       "sha256": "f21533408ddb1dbb0c4fc8f75a64e793083e8e548b8b2cc5a97e98503eb3f2b5",
-      "migrated_sha256": "dd4ae8549b36108514ba69dd3b1cd3409cb06c77d7f5ed0aa25fe59f1eb79c92",
-      "adaptation": " A6: isolated Lombok module, uniform framework registration and required budget callback; original source identity retained."
+      "migrated_sha256": "c54e6e0f3243565bc493161fe3e3e66fefb562808f67b0b29f64075dbc0ff9fb",
+      "adaptation": "A6: isolated Lombok module, uniform framework registration and required budget callback; original source identity retained. Compile a plugin missing the required detached analyzer contract."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/EdgeTargetBinderTest.java",
@@ -3397,8 +3398,8 @@
     {
       "destination": "analysis-core/src/test/java/com/anatomist/extract/ModeledPolyArgumentTest.java",
       "origin": "codeana",
-      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal. Verify FIFO parent cache eviction after the shared work budget is exhausted.",
-      "migrated_sha256": "8a77e4e2265181caa3f84e4ea35db87bd3aafb4eb8bd3e48b63fa65d80da62d3"
+      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal. Verify FIFO parent cache eviction after the shared work budget is exhausted. Verify nested inference scopes restore the outer type and cache on exceptions.",
+      "migrated_sha256": "cb2f75db9cc5ab61d7168f0d5cf2f523513b6ea04f0176ad38f97a3569c93dad"
     },
     {
       "destination": "java-bridge/src/test/java/com/anatomist/extract/AnnotationMetaCacheTest.java",
@@ -3437,8 +3438,8 @@
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledInference.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence. Use the shared modeled-call work counter and direct same-class calls.",
-      "migrated_sha256": "178960f5daa90852ef57dbcb192f3e45abe89ef59ee629e77878182b8281f2b0",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence. Use the shared modeled-call work counter and direct same-class calls. Delegate scoped expected types and result caches to the recovery context.",
+      "migrated_sha256": "f7bc6f7e90244de5a13870c5d32165a828a66d7b07c2987b80f89f74760b3c9b",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
@@ -3458,8 +3459,8 @@
     {
       "destination": "framework-lombok/src/main/java/com/anatomist/framework/lombok/LombokBuilderRules.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage.",
-      "migrated_sha256": "d2e4ec86872b3ab51c2cb714fbfde78e4271db7c93c37b435056c53b236a50ac",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Separate target and capability checks from member generation and registration.",
+      "migrated_sha256": "a68aee40a82b283b43a9dbee7393ecc3501c27a7996999e541ea7f051f79c641",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/framework/lombok/LombokJavaModelExtension.java"
     },
     {

@@ -3,19 +3,20 @@ use super::*;
 
 pub(super) fn resolve(
     r: &dyn GraphAccess,
-    req: &Request,
+    req: &Selection,
     _evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
-    Ok(values(resolve_scoped(r, req)?))
+    Ok(values(resolve_scoped(r, req, true)?))
 }
 
 pub(super) fn structure(
     r: &dyn GraphAccess,
-    req: &Request,
+    req: &Selection,
+    max_depth: u32,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
-    let roots = resolve_scoped(r, req)?;
+    let roots = resolve_scoped(r, req, false)?;
     let mut queue: VecDeque<_> = roots.into_iter().map(|f| (f, 0)).collect();
     let mut seen = BTreeSet::new();
     while !queue.is_empty() {
@@ -54,7 +55,7 @@ pub(super) fn structure(
             if seen.contains(child.id.as_str()) {
                 continue;
             }
-            if depth >= req.depth.max(1) {
+            if depth >= max_depth.max(1) {
                 evidence.enumeration = false;
                 evidence.limits.push("depth".into());
             } else {
@@ -67,18 +68,22 @@ pub(super) fn structure(
 
 pub(super) fn occurrences(
     r: &dyn AnnotationQueryReader,
-    req: &Request,
+    req: &Selection,
+    kind: &Occurrence,
     evidence: &mut Evidence,
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
-    let roots = resolve_scoped(r, req)?;
+    let roots = resolve_scoped(r, req, false)?;
     let mut seen = BTreeSet::new();
     for f in roots {
-        let hits = match req.operation {
-            Operation::References => {
-                let outgoing = req.direction == codeana_model::Direction::Outgoing;
+        let hits = match kind {
+            Occurrence::References {
+                direction,
+                relation,
+            } => {
+                let outgoing = *direction == codeana_model::Direction::Outgoing;
                 let base = FactFilter {
-                    kinds: if req.relation.is_empty() {
+                    kinds: if relation.is_empty() {
                         vec![FactKind::Reference]
                     } else {
                         vec![FactKind::Reference, FactKind::Relation]
@@ -87,11 +92,11 @@ pub(super) fn occurrences(
                     target: (!outgoing).then(|| f.id.to_string()),
                     ..Default::default()
                 };
-                if req.relation.is_empty() {
+                if relation.is_empty() {
                     select(r, base)?
                 } else {
                     let mut hits = Vec::new();
-                    for relation in overview_relations(&req.relation)? {
+                    for relation in overview_relations(relation)? {
                         hits.extend(select(
                             r,
                             FactFilter {
@@ -103,7 +108,7 @@ pub(super) fn occurrences(
                     hits
                 }
             }
-            Operation::Annotations => {
+            Occurrence::Annotations { meta } => {
                 ensure!(
                     language_policy::require(&f, "annotations")? == LanguagePolicy::Java,
                     DomainError::new(
@@ -120,14 +125,14 @@ pub(super) fn occurrences(
                         ..Default::default()
                     },
                 )?;
-                if req.meta {
+                if *meta {
                     annotations::expand(r, direct, evidence)?
                 } else {
                     direct
                 }
             }
-            _ => {
-                if req.direction == codeana_model::Direction::Incoming {
+            Occurrence::CallSites(direction) => {
+                if *direction == codeana_model::Direction::Incoming {
                     let targets = select(
                         r,
                         FactFilter {
@@ -160,13 +165,15 @@ pub(super) fn occurrences(
                 }
             }
         };
+        let include_incoming = match kind {
+            Occurrence::References { direction, .. } => {
+                direction.is_empty() || *direction == Direction::Incoming
+            }
+            Occurrence::CallSites(direction) => *direction == Direction::Incoming,
+            Occurrence::Annotations { .. } => false,
+        };
         for f in hits {
-            if seen.insert(f.id.to_string())
-                && ((req.direction == codeana_model::Direction::Incoming
-                    || (req.operation == codeana_model::Operation::References
-                        && req.direction.is_empty()))
-                    || allowed(r, req, &f))
-            {
+            if seen.insert(f.id.to_string()) && (include_incoming || allowed(r, req, &f)) {
                 records.push(f.into());
             }
         }

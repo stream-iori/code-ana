@@ -12,7 +12,5 @@ public interface JavaFrameworkPlugin {
         return List.of();
     }
 
-    default JavaModelAnalyzerRegistry detachedAnalyzers(JavaFrameworkContext context) {
-        throw new UnsupportedOperationException("plugin has no detached implementation: " + id());
-    }
+    JavaModelAnalyzerRegistry detachedAnalyzers(JavaFrameworkContext context);
 }

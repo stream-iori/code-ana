@@ -92,8 +92,8 @@ impl PagingService {
         self.page(req, project, output)
     }
     pub(crate) fn page(&self, req: &Request, project: &str, output: Output) -> Result<TaskResult> {
-        let limit = page_record_limit(req)?;
-        let bytes_limit = page_byte_limit(req)?;
+        let limit = QueryPageLimits::from(req).records()?;
+        let bytes_limit = QueryPageLimits::from(req).bytes()?;
         let mut result = TaskResult::success(output);
         crate::task_runner::enforce_strict(req, &mut result);
         let count = result.output.records.len();
@@ -143,7 +143,7 @@ impl PagingService {
         stale: bool,
     ) -> Result<TaskResult> {
         let mut records = PageRecords::default();
-        let limit = page_record_limit(req)?;
+        let limit = QueryPageLimits::from(req).records()?;
         let mut output = codeana_query::stream_search(reader, req, &mut |batch| {
             ensure!(
                 !cancel.is_cancelled(),
@@ -238,7 +238,7 @@ impl PagingService {
             None
         };
         let mut records = PageRecords::default();
-        let limit = page_record_limit(req)?;
+        let limit = QueryPageLimits::from(req).records()?;
         let mut output = codeana_query::stream_text_candidates(
             reader,
             selection,
@@ -285,7 +285,7 @@ impl PagingService {
             created: now(),
             total: spool.count(),
         };
-        let records = spool.first_records(page_record_limit(req)?)?;
+        let records = spool.first_records(QueryPageLimits::from(req).records()?)?;
         let result = slice_page(req, &id, page.output.clone(), page.total, 0, records)?;
         if !result.output.cursor.is_empty() {
             timings::query_phase("freeze_page", || {
@@ -434,9 +434,9 @@ impl PagingService {
             codeana_model::DomainError::new(codeana_model::ErrorCode::CursorExpired, "")
         );
         let offset = offset.parse()?;
-        let records = self
-            .store
-            .page_records(id, project, offset, page_record_limit(req)?)?;
+        let records =
+            self.store
+                .page_records(id, project, offset, QueryPageLimits::from(req).records()?)?;
         slice_page(req, id, page.output, page.total, offset, records)
     }
 }
@@ -453,13 +453,13 @@ fn slice_page(
         offset <= total,
         codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidCursorOffset, "")
     );
-    let limit = page_record_limit(req)?;
+    let limit = QueryPageLimits::from(req).records()?;
     output.records = records;
     ensure!(
         output.records.len() == (total - offset).min(limit),
         DomainError::new(ErrorCode::IncompleteFrozenPage, "")
     );
-    let bytes_limit = page_byte_limit(req)?;
+    let bytes_limit = QueryPageLimits::from(req).bytes()?;
     let count = output.records.len();
     let mut result = TaskResult::success(output);
     crate::task_runner::enforce_strict(req, &mut result);
@@ -500,32 +500,6 @@ fn slice_page(
         DomainError::new(ErrorCode::TerminalOutputBudget, "")
     );
     Ok(result)
-}
-
-fn page_record_limit(req: &Request) -> Result<usize> {
-    let limit = if req.max_records == 0 {
-        DEFAULT_MAX_RECORDS as usize
-    } else {
-        req.max_records as usize
-    };
-    ensure!(
-        (1..=10000).contains(&limit),
-        DomainError::new(ErrorCode::RecordBudget, "")
-    );
-    Ok(limit)
-}
-
-fn page_byte_limit(req: &Request) -> Result<usize> {
-    let limit = if req.max_output_bytes == 0 {
-        DEFAULT_MAX_OUTPUT_BYTES as usize
-    } else {
-        req.max_output_bytes as usize
-    };
-    ensure!(
-        limit >= 2048,
-        DomainError::new(ErrorCode::OutputBudgetTooSmall, "")
-    );
-    Ok(limit)
 }
 
 fn set_delivery_page(result: &mut TaskResult, id: &str, offset: usize, total: usize) {

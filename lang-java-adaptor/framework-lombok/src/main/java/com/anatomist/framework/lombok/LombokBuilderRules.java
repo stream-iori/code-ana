@@ -22,13 +22,62 @@ final class LombokBuilderRules {
             List<JavaDeclaration> members,
             LombokCapabilitySummary policy,
             LombokCapabilitySummary aggregate) {
+        var subject = selectTarget(owner, annotations, members, policy, aggregate);
+        if (subject == null) return;
+        var options = builderOptions(subject, aggregate);
+        if (options == null) return;
+        var inputs = builderParameters(subject, options, annotations, fields, members, aggregate);
+        if (inputs == null) return;
+        for (var field : inputs.defaults()) {
+            builderDefault(owner, members, subject.formals(), subject.formalHeader(), field);
+        }
+        var model = createBuilderClass(subject, options);
+        addParameterMembers(model, inputs, options.prefix());
+        addBuildMethods(subject, model, options.buildName());
+        registerBuilder(subject, model, options, inputs, members, annotations);
+    }
+
+    private record BuilderTarget(
+            JavaDeclaration owner,
+            JavaDeclaration target,
+            JavaAnnotation annotation,
+            boolean methodTarget,
+            boolean instanceTarget,
+            List<JavaDeclaration> formals,
+            String formalHeader,
+            int builtType,
+            String builtName) {}
+
+    private record BuilderOptions(
+            String builderName,
+            String factoryName,
+            String buildName,
+            String prefix,
+            String access,
+            JavaDeclaration custom) {}
+
+    private record BuilderParameters(
+            List<JavaDeclaration> parameters,
+            List<JavaDeclaration> defaults) {}
+
+    private record BuilderClass(
+            JavaDeclaration builder,
+            int builderType,
+            List<JavaDeclaration> builderMembers,
+            String canonical,
+            String binary,
+            String builderSignature,
+            String memberAccess) {}
+
+    private BuilderTarget selectTarget(JavaDeclaration owner, Map<String, JavaAnnotation> annotations,
+            List<JavaDeclaration> members, LombokCapabilitySummary policy, LombokCapabilitySummary aggregate) {
         context.charge(1,1,2048L+128L*owner.members().size());
         List<JavaDeclaration> targets = new ArrayList<>();
         if (annotations.containsKey("Builder")) targets.add(owner);
         owner.members().stream()
                 .filter(member -> context.annotations(member).containsKey("Builder"))
                 .forEach(targets::add);
-        if (targets.isEmpty()) return;
+        if (targets.isEmpty()) return null;
         aggregate.detect("Builder");
         if (annotations.containsKey("Builder")
                 && owner.symbol().kind().equals("CLASS")
@@ -67,7 +116,7 @@ final class LombokBuilderRules {
                                                 member.symbol().kind().equals("TYPE_PARAMETER"))) {
             aggregate.partial("builder");
             context.unsupported(owner, "Builder owner, target or generic parameters");
-            return;
+            return null;
         }
         boolean methodTarget = target.symbol().kind().equals("METHOD");
         boolean instanceTarget = methodTarget && !target.symbol().modifiers().contains("static");
@@ -76,7 +125,7 @@ final class LombokBuilderRules {
                 genericOwner.members().stream()
                         .filter(member -> member.symbol().kind().equals("TYPE_PARAMETER"))
                         .toList();
-        String formalHeader = context.lombokBuilderRules.formalHeader(genericOwner.signature());
+        String formalHeader = formalHeader(genericOwner.signature());
         int builtType =
                 methodTarget
                         ? context.types.get(target.symbol().declaredType()).returns()
@@ -90,7 +139,7 @@ final class LombokBuilderRules {
                                 && !annotation.values().containsKey("builderClassName"))) {
             aggregate.partial("builder");
             context.unsupported(owner, "Builder method return type or toBuilder mapping");
-            return;
+            return null;
         }
         String builtName = methodTarget ? built.name() : owner.symbol().name();
         if (builtName.contains("."))
@@ -108,20 +157,24 @@ final class LombokBuilderRules {
                 || !formals.isEmpty() && formalHeader.isEmpty()) {
             aggregate.partial("builder");
             context.unsupported(owner, "Builder annotated or incomplete type parameters");
-            return;
+            return null;
         }
-        String builderName = string(annotation, "builderClassName", builtName + "Builder");
-        String factoryName = string(annotation, "builderMethodName", "builder");
-        String buildName = string(annotation, "buildMethodName", "build");
-        String prefix = string(annotation, "setterPrefix", "");
-        String access = access(annotation, "access");
-        var customLookup = context.model.type(owner.binaryName() + "$" + builderName);
+        return new BuilderTarget(owner, target, annotation, methodTarget, instanceTarget, formals, formalHeader, builtType, builtName);
+    }
+
+    private BuilderOptions builderOptions(BuilderTarget subject, LombokCapabilitySummary aggregate) {
+        String builderName = string(subject.annotation(), "builderClassName", subject.builtName() + "Builder");
+        String factoryName = string(subject.annotation(), "builderMethodName", "builder");
+        String buildName = string(subject.annotation(), "buildMethodName", "build");
+        String prefix = string(subject.annotation(), "setterPrefix", "");
+        String access = access(subject.annotation(), "access");
+        var customLookup = context.model.type(subject.owner().binaryName() + "$" + builderName);
         JavaDeclaration custom =
                 customLookup instanceof JavaModel.FoundType found
                         ? context.model.declaration(found.declaration())
                         : null;
         boolean validOptions =
-                annotation.values().entrySet().stream()
+                subject.annotation().values().entrySet().stream()
                         .allMatch(
                                 entry -> {
                                     if (Set.of(
@@ -142,24 +195,30 @@ final class LombokBuilderRules {
         if (!validOptions
                 || access == null
                 || Set.of("NONE", "MODULE").contains(access)
-                || !context.lombokBuilderRules.identifier(builderName, false)
-                || !context.lombokBuilderRules.identifier(factoryName, true)
-                || !context.lombokBuilderRules.identifier(buildName, false)
-                || !context.lombokBuilderRules.identifier(prefix, true)
+                || !identifier(builderName, false)
+                || !identifier(factoryName, true)
+                || !identifier(buildName, false)
+                || !identifier(prefix, true)
                 || customLookup instanceof JavaModel.AmbiguousType
                 || custom != null
                         && (!custom.complete()
                                 || !custom.symbol().kind().equals("CLASS")
-                                || custom.symbol().modifiers().contains("static") == instanceTarget
-                                || !context.lombokBuilderRules.formalHeader(custom.signature())
-                                        .equals(formalHeader)
+                                || custom.symbol().modifiers().contains("static") == subject.instanceTarget()
+                                || !formalHeader(custom.signature())
+                                        .equals(subject.formalHeader())
                                 || !context.annotations(custom).isEmpty())) {
             aggregate.partial("builder");
-            context.unsupported(owner, "Builder options or custom builder class");
-            return;
+            context.unsupported(subject.owner(), "Builder options or custom builder class");
+            return null;
         }
+        return new BuilderOptions(builderName, factoryName, buildName, prefix, access, custom);
+    }
+
+    private BuilderParameters builderParameters(BuilderTarget subject, BuilderOptions options,
+            Map<String, JavaAnnotation> annotations, List<JavaDeclaration> fields,
+            List<JavaDeclaration> members, LombokCapabilitySummary aggregate) {
         List<JavaDeclaration> parameters =
-                target == owner
+                subject.target() == subject.owner()
                         ? fields.stream()
                                 .filter(
                                         field ->
@@ -177,7 +236,7 @@ final class LombokBuilderRules {
                                                                                 field,
                                                                                 "Llombok/Builder$Default;")))
                                 .toList()
-                        : target.members().stream()
+                        : subject.target().members().stream()
                                 .filter(member -> member.symbol().kind().equals("PARAMETER"))
                                 .toList();
         if (parameters.stream()
@@ -207,11 +266,11 @@ final class LombokBuilderRules {
                                                                                 value
                                                                                         .descriptor())))) {
             aggregate.partial("builder");
-            context.unsupported(owner, "Builder annotated, default or collection parameters");
-            return;
+            context.unsupported(subject.owner(), "Builder annotated, default or collection parameters");
+            return null;
         }
         var defaults =
-                target == owner
+                subject.target() == subject.owner()
                         ? parameters.stream()
                                 .filter(
                                         field ->
@@ -219,11 +278,11 @@ final class LombokBuilderRules {
                                                         field, "Llombok/Builder$Default;"))
                                 .toList()
                         : List.<JavaDeclaration>of();
-        if (custom != null
+        if (options.custom() != null
                 && parameters.stream()
                         .anyMatch(
                                 parameter ->
-                                        custom.members().stream()
+                                        options.custom().members().stream()
                                                 .filter(
                                                         member ->
                                                                 member.symbol()
@@ -258,8 +317,8 @@ final class LombokBuilderRules {
                                                                                         parameter
                                                                                                 .signature())))) {
             aggregate.partial("builder");
-            context.unsupported(owner, "Builder custom field type or modifiers");
-            return;
+            context.unsupported(subject.owner(), "Builder custom field type or modifiers");
+            return null;
         }
         if (defaults.stream()
                 .anyMatch(
@@ -271,21 +330,23 @@ final class LombokBuilderRules {
                                                 0))) {
             aggregate.partial("builder");
             context.unsupported(
-                    owner, "Builder.Default without initializer or with provider collision");
-            return;
+                    subject.owner(), "Builder.Default without initializer or with provider collision");
+            return null;
         }
-        for (var field : defaults)
-            context.lombokBuilderRules.builderDefault(owner, members, formals, formalHeader, field);
+        return new BuilderParameters(parameters, defaults);
+    }
+
+    private BuilderClass createBuilderClass(BuilderTarget subject, BuilderOptions options) {
         int builderType = context.types.size();
-        String canonical = owner.canonicalName() + "." + builderName;
-        String binary = owner.binaryName() + "$" + builderName;
+        String canonical = subject.owner().canonicalName() + "." + options.builderName();
+        String binary = subject.owner().binaryName() + "$" + options.builderName();
         context.addType(() ->
                 new JavaType(
                         JavaType.Kind.DECLARED,
                         canonical,
                         canonical,
-                        instanceTarget ? owner.symbol().declaredType() : -1,
-                        formals.stream().map(formal -> formal.symbol().declaredType()).toList(),
+                        subject.instanceTarget() ? subject.owner().symbol().declaredType() : -1,
+                        subject.formals().stream().map(formal -> formal.symbol().declaredType()).toList(),
                         List.of(),
                         -1,
                         -1,
@@ -294,23 +355,23 @@ final class LombokBuilderRules {
                         List.of(),
                         List.of(),
                         binary));
-        var builderModifiers = new ArrayList<>(modifiers(access, !instanceTarget));
+        var builderModifiers = new ArrayList<>(modifiers(options.access(), !subject.instanceTarget()));
         var builder =
-                custom != null
-                        ? custom
+                options.custom() != null
+                        ? options.custom()
                         : new JavaDeclaration(
                                 new JavaSymbol(
                                         "CLASS",
-                                        owner.canonicalName(),
-                                        builderName,
+                                        subject.owner().canonicalName(),
+                                        options.builderName(),
                                         context.lombokGeneratedMembers.descriptor(builderType),
                                         builderType,
                                         builderModifiers,
                                         false),
                                 canonical,
                                 binary,
-                                formalHeader + "Ljava/lang/Object;",
-                                owner.span(),
+                                subject.formalHeader() + "Ljava/lang/Object;",
+                                subject.owner().span(),
                                 JavaDeclaration.Origin.MODEL,
                                 context.lombokGeneratedMembers.named("java.lang.Object"),
                                 List.of(),
@@ -325,23 +386,23 @@ final class LombokBuilderRules {
                 member ->
                         member.symbol().kind().equals("CONSTRUCTOR")
                                 && member.origin() == JavaDeclaration.Origin.COMPILER_SYNTHETIC);
-        if (custom == null)
+        if (options.custom() == null)
             builderMembers.addAll(
-                    formals.stream()
-                            .map(formal -> context.lombokBuilderRules.modeledFormal(formal, canonical))
+                    subject.formals().stream()
+                            .map(formal -> modeledFormal(formal, canonical))
                             .toList());
-        String builderSignature = context.lombokBuilderRules.genericTypeSignature(binary, formals);
+        String builderSignature = genericTypeSignature(binary, subject.formals());
         var enclosingFormals =
-                owner.members().stream()
+                subject.owner().members().stream()
                         .filter(member -> member.symbol().kind().equals("TYPE_PARAMETER"))
                         .toList();
-        if (instanceTarget && !enclosingFormals.isEmpty()) {
+        if (subject.instanceTarget() && !enclosingFormals.isEmpty()) {
             String enclosingSignature =
-                    context.lombokBuilderRules.genericTypeSignature(owner.binaryName(), enclosingFormals);
+                    genericTypeSignature(subject.owner().binaryName(), enclosingFormals);
             builderSignature =
                     enclosingSignature.substring(0, enclosingSignature.length() - 1)
                             + "."
-                            + context.lombokBuilderRules.genericTypeSignature(builderName, formals)
+                            + genericTypeSignature(options.builderName(), subject.formals())
                                     .substring(1);
         }
         if (builderMembers.stream()
@@ -354,18 +415,22 @@ final class LombokBuilderRules {
                     context.lombokGeneratedMembers.primitive(JavaType.Kind.VOID),
                     "()V",
                     List.of(),
-                    owner.span(),
+                    subject.owner().span(),
                     "@Builder");
-        String memberAccess = access.equals("PROTECTED") ? "PUBLIC" : access;
-        for (var parameter : parameters) {
-            context.charge(1,2,4096L+8L*(parameter.symbol().name().length()+canonical.length()));
+        String memberAccess = options.access().equals("PROTECTED") ? "PUBLIC" : options.access();
+        return new BuilderClass(builder, builderType, builderMembers, canonical, binary, builderSignature, memberAccess);
+    }
+
+    private void addParameterMembers(BuilderClass model, BuilderParameters inputs, String prefix) {
+        for (var parameter : inputs.parameters()) {
+            context.charge(1,2,4096L+8L*(parameter.symbol().name().length()+model.canonical().length()));
             String name = parameter.symbol().name();
-            boolean defaulted = defaults.contains(parameter);
+            boolean defaulted = inputs.defaults().contains(parameter);
             var field =
                     new JavaDeclaration(
                             new JavaSymbol(
                                     "FIELD",
-                                    canonical,
+                                    model.canonical(),
                                     defaulted ? name + "$value" : name,
                                     context.lombokGeneratedMembers.descriptor(
                                             parameter.symbol().declaredType()),
@@ -385,15 +450,15 @@ final class LombokBuilderRules {
                             null,
                             List.of(),
                             List.of());
-            if (builderMembers.stream()
+            if (model.builderMembers().stream()
                     .noneMatch(
                             member ->
                                     member.symbol().kind().equals("FIELD")
                                             && member.symbol()
                                                     .name()
                                                     .equals(field.symbol().name()))) {
-                builderMembers.add(field);
-                context.generated.put(fieldId(builder, field), origin("@Builder"));
+                model.builderMembers().add(field);
+                context.generated.put(fieldId(model.builder(), field), origin("@Builder"));
             }
             if (defaulted) {
                 int booleanType = context.lombokGeneratedMembers.primitive(JavaType.Kind.BOOLEAN);
@@ -401,7 +466,7 @@ final class LombokBuilderRules {
                         new JavaDeclaration(
                                 new JavaSymbol(
                                         "FIELD",
-                                        canonical,
+                                        model.canonical(),
                                         name + "$set",
                                         "Z",
                                         booleanType,
@@ -420,94 +485,101 @@ final class LombokBuilderRules {
                                 null,
                                 List.of(),
                                 List.of());
-                if (builderMembers.stream()
+                if (model.builderMembers().stream()
                         .noneMatch(
                                 member ->
                                         member.symbol().kind().equals("FIELD")
                                                 && member.symbol()
                                                         .name()
                                                         .equals(flag.symbol().name()))) {
-                    builderMembers.add(flag);
-                    context.generated.put(fieldId(builder, flag), origin("@Builder.Default"));
+                    model.builderMembers().add(flag);
+                    context.generated.put(fieldId(model.builder(), flag), origin("@Builder.Default"));
                 }
             }
             String setter = prefix.isEmpty() ? name : prefix + capitalize(name);
-            if (!LombokBuilderRules.hasNamedMethod(builderMembers, setter))
+            if (!LombokBuilderRules.hasNamedMethod(model.builderMembers(), setter))
                 context.lombokGeneratedMembers.method(
-                        builder,
-                        builderMembers,
+                        model.builder(),
+                        model.builderMembers(),
                         setter,
                         List.of(parameter),
-                        builderType,
-                        "(" + parameter.signature() + ")" + builderSignature,
-                        modifiers(memberAccess, false),
+                        model.builderType(),
+                        "(" + parameter.signature() + ")" + model.builderSignature(),
+                        modifiers(model.memberAccess(), false),
                         parameter.span(),
                         "@Builder",
                         context.lombokGeneratedMembers.copiedMethodAnnotations(parameter, false));
         }
-        if (!LombokBuilderRules.hasNamedMethod(builderMembers, buildName))
+    }
+
+    private void addBuildMethods(BuilderTarget subject, BuilderClass model, String buildName) {
+        if (!LombokBuilderRules.hasNamedMethod(model.builderMembers(), buildName))
             context.lombokGeneratedMembers.method(
-                    builder,
-                    builderMembers,
+                    model.builder(),
+                    model.builderMembers(),
                     buildName,
                     List.of(),
-                    builtType,
+                    subject.builtType(),
                     "()"
-                            + (methodTarget
-                                    ? context.lombokBuilderRules.returnSignature(target.signature())
-                                    : context.lombokBuilderRules.genericTypeSignature(
-                                            owner.binaryName(), formals)),
-                    modifiers(memberAccess, false),
-                    owner.span(),
+                            + (subject.methodTarget()
+                                    ? returnSignature(subject.target().signature())
+                                    : genericTypeSignature(
+                                            subject.owner().binaryName(), subject.formals())),
+                    modifiers(model.memberAccess(), false),
+                    subject.owner().span(),
                     "@Builder");
-        if (!LombokBuilderRules.hasNamedMethod(builderMembers, "toString"))
+        if (!LombokBuilderRules.hasNamedMethod(model.builderMembers(), "toString"))
             context.lombokGeneratedMembers.method(
-                    builder,
-                    builderMembers,
+                    model.builder(),
+                    model.builderMembers(),
                     "toString",
                     List.of(),
                     context.lombokGeneratedMembers.named("java.lang.String"),
                     "()Ljava/lang/String;",
                     List.of("public"),
-                    owner.span(),
+                    subject.owner().span(),
                     "@Builder");
-        var completedBuilder = context.copy(builder, builderMembers, builder.incompleteReasons());
-        if (custom == null) {
+    }
+
+    private void registerBuilder(BuilderTarget subject, BuilderClass model, BuilderOptions options,
+            BuilderParameters inputs, List<JavaDeclaration> members, Map<String, JavaAnnotation> annotations) {
+        var completedBuilder = context.copy(model.builder(), model.builderMembers(), model.builder().incompleteReasons());
+        if (options.custom() == null) {
             members.add(completedBuilder);
-            context.generated.put(canonical, origin("@Builder"));
+            context.generated.put(model.canonical(), origin("@Builder"));
         } else {
-            context.customBuilders.put(binary, completedBuilder);
+            context.customBuilders.put(model.binary(), completedBuilder);
             members.replaceAll(
-                    member -> member.binaryName().equals(binary) ? completedBuilder : member);
+                    member -> member.binaryName().equals(model.binary()) ? completedBuilder : member);
         }
-        if (!factoryName.isEmpty()
-                && !context.lombokGeneratedMembers.hasAny(members, List.of(factoryName), 0)) {
+        if (!options.factoryName().isEmpty()
+                && !context.lombokGeneratedMembers.hasAny(members, List.of(options.factoryName()), 0)) {
             context.lombokGeneratedMembers.method(
-                    owner,
+                    subject.owner(),
                     members,
-                    factoryName,
+                    options.factoryName(),
                     List.of(),
-                    builderType,
-                    formalHeader + "()" + builderSignature,
-                    modifiers(access, !instanceTarget),
-                    owner.span(),
+                    model.builderType(),
+                    subject.formalHeader() + "()" + model.builderSignature(),
+                    modifiers(options.access(), !subject.instanceTarget()),
+                    subject.owner().span(),
                     "@Builder");
-            context.lombokBuilderRules.methodFormals(members, formals);
+            methodFormals(members, subject.formals());
         }
-        if (bool(annotation, "toBuilder", false)
+        if (bool(subject.annotation(), "toBuilder", false)
                 && !context.lombokGeneratedMembers.hasAny(members, List.of("toBuilder"), 0))
             context.lombokGeneratedMembers.method(
-                    owner,
+                    subject.owner(),
                     members,
                     "toBuilder",
                     List.of(),
-                    builderType,
-                    "()" + builderSignature,
-                    modifiers(access, false),
-                    owner.span(),
+                    model.builderType(),
+                    "()" + model.builderSignature(),
+                    modifiers(options.access(), false),
+                    subject.owner().span(),
                     "@Builder");
-        if (target == owner
-                && owner.members().stream()
+        if (subject.target() == subject.owner()
+                && subject.owner().members().stream()
                         .noneMatch(
                                 member ->
                                         member.symbol().kind().equals("CONSTRUCTOR")
@@ -517,21 +589,22 @@ final class LombokBuilderRules {
                         .noneMatch(annotations::containsKey)) {
             members.removeIf(member -> member.symbol().kind().equals("CONSTRUCTOR"));
             context.lombokGeneratedMembers.method(
-                    owner,
+                    subject.owner(),
                     members,
                     "<init>",
-                    parameters,
+                    inputs.parameters(),
                     context.lombokGeneratedMembers.primitive(JavaType.Kind.VOID),
                     "("
                             + String.join(
                                     "",
-                                    parameters.stream().map(JavaDeclaration::signature).toList())
+                                    inputs.parameters().stream().map(JavaDeclaration::signature).toList())
                             + ")V",
                     List.of(),
-                    owner.span(),
+                    subject.owner().span(),
                     "@Builder");
         }
     }
+
 
     void builderDefault(
             JavaDeclaration owner,

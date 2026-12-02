@@ -1115,14 +1115,14 @@ pub(super) struct TaskContext {
     pub id: TaskId,
     pub control: Arc<TaskControl>,
     pub(super) trace: Trace,
-    events: Arc<dyn TaskRepository>,
+    events: Arc<dyn ports::TaskEventWriter>,
     updates: tokio::sync::watch::Sender<bool>,
 }
 impl TaskContext {
     pub(super) fn diagnostic(&self, event: &'static str, data: serde_json::Value) {
         self.trace.event(event, None, Clock::start(), data);
     }
-    pub(super) fn new(id: TaskId, job: &Job, events: Arc<dyn TaskRepository>) -> Self {
+    pub(super) fn new(id: TaskId, job: &Job, events: Arc<dyn ports::TaskEventWriter>) -> Self {
         Self {
             id,
             control: job.control.clone(),
@@ -1435,6 +1435,29 @@ impl ShutdownReason {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn task_context_writes_progress_through_the_event_port() -> Result<()> {
+        struct Writer;
+        impl ports::TaskEventWriter for Writer {
+            fn event(&self, id: &TaskId, event: &Event) -> Result<u64> {
+                assert_eq!(id.as_str(), "example");
+                assert!(matches!(event, Event::Progress(phase) if phase == "ready"));
+                Ok(12)
+            }
+        }
+        let (updates, observed) = tokio::sync::watch::channel(true);
+        let context = TaskContext {
+            id: "example".into(),
+            control: Default::default(),
+            trace: Default::default(),
+            events: Arc::new(Writer),
+            updates,
+        };
+        assert_eq!(context.event(&Event::Progress("ready".into()))?, 12);
+        assert!(!*observed.borrow());
+        Ok(())
+    }
 
     #[test]
     fn registered_worktree_query_does_not_rediscover_git_identity() {

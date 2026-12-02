@@ -146,3 +146,5 @@ GraalVM 构建 JDK 25 保持独立。产品请求冻结 target_java=8/17/25、�
 worker 复用和语义缓存身份包含目标、工具链和桥身份；变化要求重新分析。普通 source 校验当前文件，显式 revision 读历史 blob；Java 的含末字符坐标转换为半开 UTF-8 范围后交付完整声明。验证范围见 current-state。
 
 IPC、请求状态、FFI owner 和完成通知由 [worker-runtime](worker-runtime.md) 提供。Java actor 负责 Native/G1 生命周期及具体 ABI 调用，`engine_request` 定义内部请求和结果描述符。成功描述符通过状态、路径、行数及摘要校验后才交付 GRA1。
+
+Java 插件必须实现 detachedAnalyzers。候选类型推断在作用域内同时保存预期类型和临时结果缓存，离开作用域时恢复外层状态。Lombok Builder 先验证目标、选项和参数，再生成成员并登记到所属类型。
