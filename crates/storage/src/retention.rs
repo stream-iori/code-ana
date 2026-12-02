@@ -182,6 +182,14 @@ impl Store {
     ) -> Result<()> {
         let mut catalog = self.catalog()?;
         let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // Removing this task and incrementing its counter are one transaction.
+        if !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM tasks WHERE id=?)",
+            [id],
+            |row| row.get::<_, bool>(0),
+        )? {
+            return Ok(());
+        }
         tx.execute(
             "INSERT INTO periodic_refresh(target,checked,revision,manifest,unchanged_count)
              VALUES(?,?,?,?,1) ON CONFLICT(target) DO UPDATE SET
@@ -191,7 +199,7 @@ impl Store {
         )?;
         Self::remove_task(&tx, id)?;
         tx.commit()?;
-        Ok(())
+        test_fault(&self.home, "terminal_committed")
     }
 
     pub(crate) fn expired_objects(
@@ -337,6 +345,38 @@ mod tests {
         assert!(store.task("task").is_err());
         assert!(store.committed("task").unwrap().is_none());
         assert_eq!(usage(&store, "task"), 0);
+    }
+
+    #[test]
+    fn repeated_terminal_acknowledgements_charge_and_coalesce_once() -> Result<()> {
+        let (_root, store) = store();
+        store.register_task("manual", &Request::default())?;
+        let result = TaskResult::success(Output::default());
+        store.finish("manual", &result, &"terminal")?;
+        let bytes = usage(&store, "task");
+        store.finish("manual", &result, &"terminal")?;
+        assert_eq!(store.events::<String>("manual", 0)?.len(), 1);
+        assert_eq!(usage(&store, "task"), bytes);
+        store.register_task(
+            "periodic",
+            &Request {
+                request_id: "next".into(),
+                ..Default::default()
+            },
+        )?;
+        for _ in 0..2 {
+            store.finish_periodic_unchanged("periodic", "worktree", "revision", "manifest")?;
+        }
+        assert_eq!(
+            store.catalog()?.query_row(
+                "SELECT unchanged_count FROM periodic_refresh",
+                [],
+                |row| row.get::<_, i64>(0)
+            )?,
+            1
+        );
+        assert_eq!(usage(&store, "task"), bytes);
+        Ok(())
     }
 
     #[test]

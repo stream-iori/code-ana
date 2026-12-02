@@ -27,12 +27,28 @@ fn execution_project(root: &Path) -> Result<Option<ProjectConfig>> {
 }
 /// Execution-only limits, deliberately independent of semantic input resolution.
 pub fn query_limits(root: &Path, home: &Path) -> Result<ResourceLimits> {
-    let user = load_user(home)?;
+    // The daemon owns worker and toolchain settings for its entire generation.
+    #[derive(Deserialize)]
+    struct QuerySettings {
+        schema_version: u32,
+        kind: String,
+        #[serde(default)]
+        resources: UserResources,
+    }
+    let path = home.join("config.toml");
+    let user = if path.try_exists()? {
+        let data = bounded_read(&path, 1024 * 1024)?;
+        let settings: QuerySettings = toml::from_str(std::str::from_utf8(&data)?)?;
+        ensure!(
+            settings.schema_version == 1 && settings.kind == "user",
+            DomainError::new(ErrorCode::InvalidUserConfig, "")
+        );
+        settings.resources.query
+    } else {
+        QueryResources::default()
+    };
     let project = execution_project(root)?;
-    effective_query_limits(
-        project.as_ref().map(|p| &p.resources.query),
-        &user.resources.query,
-    )
+    effective_query_limits(project.as_ref().map(|p| &p.resources.query), &user)
 }
 
 /// Frozen once per daemon generation for named history and comparisons.

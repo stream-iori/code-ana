@@ -258,6 +258,18 @@ impl Store {
         let bytes = body.len() as i64 + events.iter().map(|event| event.len() as i64).sum::<i64>();
         let mut catalog = self.catalog()?;
         let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        // A previous COMMIT may have succeeded even when its acknowledgement failed.
+        if tx
+            .query_row(
+                "SELECT finished IS NOT NULL FROM tasks WHERE id=?",
+                [id],
+                |row| row.get::<_, bool>(0),
+            )
+            .optional()?
+            == Some(true)
+        {
+            return Ok(());
+        }
         let reserve = Self::task_reservation(&tx, id)?;
         Retained::Task
             .charge(&tx, reserve, bytes)
@@ -275,7 +287,7 @@ impl Store {
             params![body, now() as i64, bytes, id],
         )?;
         tx.commit()?;
-        Ok(())
+        test_fault(&self.home, "terminal_committed")
     }
 
     pub fn committed(&self, task: &str) -> Result<Option<IndexCommit>> {

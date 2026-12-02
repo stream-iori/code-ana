@@ -66,6 +66,12 @@ pub(super) enum PreparedInput {
     ),
 }
 impl PreparedInput {
+    fn manifest<'a>(&'a self, capture: &'a Capture) -> &'a Manifest {
+        match self {
+            Self::Rust(input) => &input.manifest,
+            _ => &capture.manifest,
+        }
+    }
     pub fn backend(&self) -> AnalysisBackend {
         match self {
             Self::Fixture(_) | Self::Java(_) => AnalysisBackend::Java,
@@ -123,7 +129,6 @@ enum Session {
 pub(super) struct RunningUnit {
     session: Session,
     pub unit: AnalysisUnitId,
-    pub manifest: Manifest,
     pub input: PreparedInput,
     capture: Capture,
 }
@@ -168,14 +173,10 @@ impl RunningUnit {
                 .await??
             }
         };
-        let manifest = match &input {
-            PreparedInput::Rust(input) => input.manifest.clone(),
-            _ => capture.manifest.clone(),
-        };
-        Self::prepared(input, capture, manifest)
+        Self::prepared(input, capture)
     }
 
-    pub fn prepared(input: PreparedInput, capture: Capture, manifest: Manifest) -> Result<Self> {
+    pub fn prepared(input: PreparedInput, capture: Capture) -> Result<Self> {
         let CaptureScope::Unit(unit) = &capture.scope else {
             anyhow::bail!("CAPTURE_UNIT_REQUIRED");
         };
@@ -184,20 +185,18 @@ impl RunningUnit {
                 && capture.effective.inputs[0].backend() == input.backend(),
             "CAPTURE_UNIT_BACKEND_MISMATCH"
         );
-        ensure!(
-            manifest
-                .files
-                .iter()
-                .all(|s| capture.manifest.files.contains(s)),
-            "CAPTURE_UNIT_MANIFEST_MISMATCH"
-        );
+        if let PreparedInput::Rust(rust) = &input {
+            validate_derived_manifest(&capture.manifest.files, &rust.manifest.files)?;
+        }
         Ok(Self {
             session: Session::Prepared,
             unit: unit.clone(),
-            manifest,
             input,
             capture,
         })
+    }
+    pub fn manifest(&self) -> &Manifest {
+        self.input.manifest(&self.capture)
     }
     pub fn backend(&self) -> AnalysisBackend {
         self.input.backend()
@@ -218,7 +217,7 @@ impl RunningUnit {
         let started = service
             .launch(crate::worker_service::UnitLaunch {
                 capture: &self.capture,
-                manifest: &self.manifest,
+                manifest: self.manifest(),
                 input: &self.input,
                 cancel,
 
@@ -275,7 +274,7 @@ impl RunningUnit {
         match &mut self.session {
             Session::Running(started) => Ok((
                 &mut started.worker,
-                &self.manifest,
+                self.input.manifest(&self.capture),
                 &self.input,
                 &self.capture,
             )),
@@ -288,6 +287,24 @@ impl RunningUnit {
         self.analysis()
             .map(|(worker, manifest, _, _)| (worker, manifest))
     }
+}
+
+/// Workers may select a subset, but every selected row must match the frozen bytes and ownership.
+fn validate_derived_manifest<'a>(
+    captured: impl IntoIterator<Item = &'a codeana_model::SourceUnit>,
+    selected: impl IntoIterator<Item = &'a codeana_model::SourceUnit>,
+) -> Result<()> {
+    let frozen: std::collections::HashMap<_, _> = captured
+        .into_iter()
+        .map(|file| ((file.path.as_str(), file.world.as_str()), file))
+        .collect();
+    for file in selected {
+        ensure!(
+            frozen.get(&(file.path.as_str(), file.world.as_str())) == Some(&file),
+            "CAPTURE_UNIT_MANIFEST_MISMATCH"
+        );
+    }
+    Ok(())
 }
 
 pub(super) struct RunningUnits {
@@ -356,8 +373,8 @@ mod tests {
     fn an_unstarted_unit_cannot_stream_and_retains_its_frozen_inputs() -> Result<()> {
         let (project, task) = crate::python_inputs::tests::capture();
         let capture = task.backend_capture(AnalysisBackend::Python)?;
-        let manifest = capture.manifest.clone();
-        let mut unit = RunningUnit::prepared(descriptor(), capture, manifest)?;
+        let mut unit = RunningUnit::prepared(descriptor(), capture)?;
+        assert!(std::ptr::eq(unit.manifest(), &unit.capture().manifest));
         drop(task);
         drop(project);
         assert!(unit.worker().is_err());
@@ -378,9 +395,8 @@ mod tests {
     #[test]
     fn runtime_ownership_rejects_a_task_capture_or_foreign_manifest() -> Result<()> {
         let (_project, task) = crate::python_inputs::tests::capture();
-        let manifest = task.manifest.clone();
         assert!(
-            RunningUnit::prepared(descriptor(), task.clone(), manifest)
+            RunningUnit::prepared(descriptor(), task.clone())
                 .err()
                 .unwrap()
                 .to_string()
@@ -390,12 +406,36 @@ mod tests {
         let mut foreign = capture.manifest.clone();
         foreign.files[0].path = "other-unit/source.py".into();
         assert!(
-            RunningUnit::prepared(descriptor(), capture, foreign)
+            validate_derived_manifest(&capture.manifest.files, &foreign.files)
                 .err()
                 .unwrap()
                 .to_string()
                 .contains("CAPTURE_UNIT_MANIFEST_MISMATCH")
         );
+        Ok(())
+    }
+    #[test]
+    fn derived_manifest_indexes_once_and_checks_each_selected_row() -> Result<()> {
+        let (_root, capture) = crate::python_inputs::tests::capture();
+        let template = &capture.manifest.files[0];
+        let mut sources = Vec::new();
+        for i in 0..10_000 {
+            let mut source = template.clone();
+            source.path = format!("file{}", i / 2);
+            source.world = format!("world{}", i % 2);
+            sources.push(source);
+        }
+        let (mut indexed, mut selected) = (0, 0);
+        validate_derived_manifest(
+            sources.iter().inspect(|_| indexed += 1),
+            sources.iter().rev().inspect(|_| selected += 1),
+        )?;
+        assert_eq!((indexed, selected), (10_000, 10_000));
+        validate_derived_manifest(&sources, [])?;
+        validate_derived_manifest(&sources, sources.iter().step_by(3))?;
+        let mut changed = sources[5].clone();
+        changed.hash.push('x');
+        assert!(validate_derived_manifest(&sources, [&changed]).is_err());
         Ok(())
     }
 }

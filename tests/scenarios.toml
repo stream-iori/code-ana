@@ -132,6 +132,36 @@ level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_graph_commit_crash"
 
 [[scenario]]
+id = "worktree-text-guard-budget"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_worktree_revision_guard_precedes_capture_budget_in_both_transports"
+
+[[scenario]]
+id = "workspace-query-config-scope"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_workspace_queries_read_only_live_user_query_settings"
+
+[[scenario]]
+id = "terminal-persistence-retry"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_terminal_persistence_retries_without_reexecuting"
+
+[[scenario]]
+id = "terminal-commit-lost-ack"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_terminal_commit_lost_ack_is_idempotent"
+
+[[scenario]]
+id = "terminal-retry-shutdown"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_persistent_terminal_failure_can_stop_and_recover"
+
+[[scenario]]
 id = "refresh-stale-restart"
 group = "fast"
 level = "integration"

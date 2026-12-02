@@ -450,3 +450,5 @@ max_payload_bytes = 67108864
 分别显式设置 `[languages.javascript] enabled=true` 和 `[languages.typescript] enabled=true`，同一 tsconfig/jsconfig 上下文共用一个后端单元。使用 `[inputs]` 的 JS/TS entry 配合 `index --prepare`；已有原生清单可通过各自 discovery.inputs_manifest 指定。SDK 来自 CODEANA_TYPESCRIPT_SDK 或可执行文件旁的 ../lib/typescript/current，实际装载前严格验证版本和内容 SHA。
 
 任何输入或 profile 改变保守全量，完全相同则认证复用。支持边界见 [TypeScript worker](modules/typescript-worker.md)。
+
+工作区根查询每次读取项目和用户的查询预算，按项目、用户、默认值的顺序选取。daemon 启动时校验全量用户配置。运行中更改 worker 配额只影响下一次启动。显式工作树文件查询和历史比较沿用启动预算，续页沿用冻结结果。

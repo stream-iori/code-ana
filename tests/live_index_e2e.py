@@ -91,6 +91,17 @@ class WorktreeIndex(MockProductHarness):
 
         self.cli('index', '--full', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], old)
+        config = self.project / '.code-ana/config.toml'
+        original = config.read_text()
+        config.write_text(original + '\n[resources.query]\nmax_work=1\n')
+        guarded_text = ('search-text', 'greet', '--revision', old)
+        background = self.cli_record(*guarded_text, '--background')['task']
+        for args in (guarded_text, ('task', 'watch', background)):
+            page = json.loads(self.cli(*args, raw=True))
+            self.assertEqual(page['result']['code'], 'COMPUTATION_LIMIT')
+            self.assertEqual(page['result']['revision'], old)
+            self.assertTrue(page['delivery']['context']['stale'])
+        config.write_text(original)
         empty = ('search-code', 'absolutelyMissing')
         empty_json = self.cli(*empty, raw=True)
         self.assertTrue(json.loads(empty_json)['delivery']['context']['stale'])

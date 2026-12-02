@@ -492,14 +492,13 @@ impl IndexTask {
         ensure!(self.workers.is_mock(), "MOCK_FIXTURES_REQUIRED");
         let started = Instant::now();
         let selected = capture.backend_capture(AnalysisBackend::Java)?;
-        let manifest = selected.manifest.clone();
         let input = PreparedInput::Fixture(
             self.workers
                 .mock_fixtures()
                 .context("MOCK_FIXTURES_REQUIRED")?
                 .to_owned(),
         );
-        let mut unit = RunningUnit::prepared(input, selected, manifest)?;
+        let mut unit = RunningUnit::prepared(input, selected)?;
         let result: Result<TaskResult> = async {
             unit.start(
                 &self.workers,
@@ -525,7 +524,7 @@ impl IndexTask {
                 let reader = self.index.read(&plan.baseline)?;
                 if reader.revision().profile == profile {
                     Some(BaselineInput::Inline(
-                        reader.baseline_summary_for(&unit.manifest, &unit.unit)?,
+                        reader.baseline_summary_for(unit.manifest(), &unit.unit)?,
                     ))
                 } else {
                     full = true;
@@ -640,7 +639,7 @@ impl IndexTask {
         let store = self.index.clone();
         let expected = expected.clone();
         let owner = unit.unit.clone();
-        let manifest = unit.manifest.clone();
+        let manifest = unit.manifest().clone();
         let directory = unit
             .input
             .directories()

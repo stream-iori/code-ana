@@ -131,34 +131,16 @@ pub(super) async fn direct_query(
                     }
                     let budget =
                         ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
-                    let binding =
-                        query_service::live_text_binding(&store, &worker_request, &budget)?;
-                    let selection =
-                        query_service::text_selection(&worker_request).expect("text request");
-                    let token = check.clone();
-                    let capture = diagnostics::measure("capture_work", || {
-                        codeana_storage::test_fault(&store.home, "before_capture")?;
-                        codeana_config::capture_controlled(
+                    let prepared = diagnostics::measure("capture_work", || {
+                        query_service::PreparedLiveText::capture(
+                            &store,
                             &root,
-                            selection.as_ref(),
-                            Some(&budget),
-                            Arc::new(move || token.is_cancelled()),
-                        )
-                    });
-                    return match capture {
-                        Ok(capture) => query_service::execute_live_text(
-                            &paging,
                             &worker_request,
-                            capture,
-                            &budget,
-                            &check,
-                            binding.as_ref(),
-                        ),
-                        Err(_error) if budget.exhausted() => {
-                            paging.resource_page(&worker_request, &project, None, &budget)
-                        }
-                        Err(error) => Err(error),
-                    };
+                            budget,
+                            crate::inputs::cancellation(&check, deadline.into_std()),
+                        )
+                    })?;
+                    return prepared.execute(&paging, &worker_request, &project, &check);
                 }
                 operations.execute(&command, &worker_request, &check, active)
             })

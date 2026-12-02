@@ -183,21 +183,80 @@ pub(super) fn uses_live_text(_command: &TaskCommand, request: &Request) -> bool 
             .is_some_and(|q| q.source_mode.unwrap_or_default() == SourceMode::Worktree)
 }
 
-pub(super) fn live_text_binding(
-    store: &Store,
-    req: &Request,
-    budget: &ResourceBudget,
-) -> Result<Option<codeana_storage::RevisionLease>> {
-    if req.revision.is_empty() {
-        return Ok(None);
+/// Owned evidence from the guard and eager capture. Queued text jobs keep frozen bytes
+/// without holding the active graph reader while they wait for execution.
+pub(super) struct PreparedLiveText {
+    budget: ResourceBudget,
+    binding: Option<(String, bool)>,
+    capture: Option<Capture>,
+}
+
+impl PreparedLiveText {
+    pub(super) fn capture(
+        store: &Store,
+        root: &Path,
+        req: &Request,
+        budget: ResourceBudget,
+        cancelled: codeana_config::CaptureCancellation,
+    ) -> Result<Self> {
+        let mut prepared = Self {
+            budget,
+            binding: None,
+            capture: None,
+        };
+        let lease = if req.revision.is_empty() {
+            None
+        } else {
+            let (project, checkout) = store.project_path(&req.project)?;
+            match store.pin_query_revision(&project, &checkout, &req.revision, &prepared.budget) {
+                Ok(lease) => Some(lease),
+                Err(error) if resource_error(&error) => return Ok(prepared),
+                Err(error) => return Err(error),
+            }
+        };
+        prepared.binding = lease
+            .as_ref()
+            .map(|bound| (bound.revision().id.to_string(), bound.stale()));
+        let selection = text_selection(req).expect("worktree text selection");
+        codeana_storage::test_fault(&store.home, "before_capture")?;
+        match codeana_config::capture_controlled(
+            root,
+            &selection,
+            Some(&prepared.budget),
+            cancelled,
+        ) {
+            Ok(capture) => prepared.capture = Some(capture),
+            Err(error) if resource_error(&error) => (),
+            Err(error) => return Err(error),
+        }
+        Ok(prepared)
     }
-    let (project, checkout) = store.project_path(&req.project)?;
-    Ok(Some(store.pin_query_revision(
-        &project,
-        &checkout,
-        &req.revision,
-        budget,
-    )?))
+
+    pub(super) fn execute(
+        self,
+        paging: &paging::PagingService,
+        req: &Request,
+        project: &str,
+        cancel: &CancellationToken,
+    ) -> Result<TaskResult> {
+        ensure!(
+            !cancel.is_cancelled(),
+            DomainError::new(ErrorCode::Cancelled, "")
+        );
+        match self.capture {
+            Some(capture) => {
+                execute_live_text(paging, req, capture, &self.budget, cancel, self.binding)
+            }
+            None => paging.resource_page(
+                req,
+                project,
+                self.binding
+                    .as_ref()
+                    .map(|(id, stale)| (id.as_str(), *stale)),
+                &self.budget,
+            ),
+        }
+    }
 }
 
 pub(super) fn execute_worktree_source(
@@ -244,13 +303,13 @@ pub(super) fn execute_worktree_source(
     )
 }
 
-pub(super) fn execute_live_text(
+fn execute_live_text(
     paging: &paging::PagingService,
     req: &Request,
     c: Capture,
     budget: &ResourceBudget,
     cancel: &CancellationToken,
-    binding: Option<&codeana_storage::RevisionLease>,
+    binding: Option<(String, bool)>,
 ) -> Result<TaskResult> {
     let profile = digest(&(
         c.effective.capture_digest.clone(),
@@ -291,8 +350,8 @@ pub(super) fn execute_live_text(
         cancel,
         (
             read_basis(req, SourceMode::Worktree, capture),
-            binding.map(|bound| bound.revision().id.to_string()),
-            binding.is_some_and(|bound| bound.stale()),
+            binding.as_ref().map(|(id, _)| id.clone()),
+            binding.is_some_and(|(_, stale)| stale),
         ),
     )
 }

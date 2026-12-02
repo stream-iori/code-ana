@@ -175,3 +175,5 @@ stop 和 restart 的 `--deadline-seconds` 默认 10 秒。未确认旧实例退�
 
 
 TypeScript 与既有三后端共用启动工厂、LaunchSpec 和 supervisor。Hello/Discover 严格核对 worker/model、单元、JS/TS 标签、grant 与完整编译器身份。Go 任务每次新进程，Reuse/Reused 后接收主机 Cancel 再退出；Ack 后关闭原生会话并退出。进度记录 inputs / backend_run / archive / transport；doctor 明确标记 SDK 尚需实际索引校验。Go 不加入 Java 健康池。
+
+后台任务先释放执行和刷新许可，再写终态。落盘失败时保留准入名额和原结果，退避重试。终态事件与回放记录在同一事务中提交，周期无变化按任务 ID 只累计一次。关闭时，未写入的任务沿用启动恢复流程。

@@ -75,8 +75,22 @@ struct Submission {
     request: Request,
     command: TaskCommand,
     job: Arc<Job>,
-    admission: Admission,
+    _admission: Admission,
     _activity: Activity,
+}
+
+enum CapturedWork {
+    Index(Capture),
+    Text(query_service::PreparedLiveText),
+}
+
+impl CapturedWork {
+    fn index(&self) -> Option<&Capture> {
+        match self {
+            Self::Index(capture) => Some(capture),
+            Self::Text(_) => None,
+        }
+    }
 }
 
 enum Registration {
@@ -194,7 +208,7 @@ impl TaskRunner {
         // The runner owns eager capture even if its Submit RPC disconnects.
         let (accepted, ready) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
-            let (_refresh, capture) = if eager {
+            let (refresh_permit, capture) = if eager {
                 let capture = Self::capture(&runtime, &submission).await;
                 let _ = accepted.send(());
                 (refresh, capture)
@@ -214,26 +228,8 @@ impl TaskRunner {
                 .scope(Self::run(&runtime, &execution, &submission, capture))
                 .await;
             let (result, report_capture) = result;
-            let finalizer = runtime.clone();
-            let job = submission.job.clone();
-            let id = submission.id.clone();
-            if let Err(error) = tokio::task::spawn_blocking(move || {
-                submission.job.trace.clone().sync(|| {
-                    Self::finish(&finalizer, &execution, submission, result, report_capture)
-                })
-            })
-            .await
-            {
-                job.control.phase(&job.trace, None);
-                job.trace.terminal(
-                    job.started,
-                    "failed",
-                    "TASK_FINALIZATION_FAILED",
-                    serde_json::json!({"panic": error.is_panic()}),
-                );
-                job.events.send_replace(true);
-                runtime.jobs.lock().unwrap().remove(&id);
-            }
+            drop(refresh_permit);
+            Self::finish(runtime, execution, submission, result, report_capture).await;
         });
         let _ = ready.await;
         Ok(Some(id))
@@ -368,7 +364,7 @@ impl TaskRunner {
             request: req,
             command,
             job,
-            admission: queue_permit,
+            _admission: queue_permit,
             _activity: activity,
         })))
     }
@@ -409,7 +405,10 @@ impl TaskRunner {
         }
     }
 
-    async fn capture(runtime: &TaskService, submission: &Submission) -> Option<Result<Capture>> {
+    async fn capture(
+        runtime: &TaskService,
+        submission: &Submission,
+    ) -> Option<Result<CapturedWork>> {
         let req = &submission.request;
         let control = &submission.job.control;
         let cancel = &control.token;
@@ -450,10 +449,10 @@ impl TaskRunner {
             let _permit = permit;
             job.trace.clone().sync(|| {
                 diagnostics::measure("capture_work", || {
-                    codeana_storage::test_fault(&home, "before_capture")?;
                     let token = job.control.token.clone();
                     job.control.check()?;
                     if is_index {
+                        codeana_storage::test_fault(&home, "before_capture")?;
                         let started = Clock::start();
                         let capture =
                             capture_worktree(&store, &root, &req, &token, deadline, periodic)?;
@@ -474,15 +473,17 @@ impl TaskRunner {
                                 }),
                             );
                         }
-                        return Ok(capture);
+                        return Ok(CapturedWork::Index(capture));
                     }
-                    let selection = query_service::text_selection(&req).expect("text request");
-                    codeana_config::capture_controlled(
+                    let budget = job.query_budget.clone().expect("live text budget");
+                    query_service::PreparedLiveText::capture(
+                        &store,
                         &root,
-                        selection.as_ref(),
-                        job.query_budget.as_ref(),
+                        &req,
+                        budget,
                         crate::inputs::cancellation(&token, deadline),
                     )
+                    .map(CapturedWork::Text)
                 })
             })
         })
@@ -500,28 +501,78 @@ impl TaskRunner {
             Err(_) => Err(control.interrupt(&submission.job.trace, "capture").into()),
         })
     }
-    fn finish(
-        runtime: &TaskService,
-        execution: &crate::task_execution::TaskExecution,
+    async fn finish(
+        runtime: Arc<TaskService>,
+        execution: crate::task_execution::TaskExecution,
         submission: Submission,
         result: Result<TaskResult>,
         report_capture: Option<Capture>,
     ) {
+        let submission = Arc::new(submission);
+        let prepare = submission.clone();
+        let service = runtime.clone();
+        let prepared = tokio::task::spawn_blocking(move || {
+            prepare.job.trace.clone().sync(|| {
+                Self::prepare_terminal(&service, &execution, &prepare, result, report_capture)
+            })
+        })
+        .await;
+        let mut delivery = prepared.unwrap_or_else(|err| TerminalDelivery::failure(err.into()));
+        let mut delay = Duration::from_millis(50);
+        loop {
+            let owner = submission.clone();
+            let service = runtime.clone();
+            match tokio::task::spawn_blocking(move || {
+                let result = owner
+                    .job
+                    .trace
+                    .clone()
+                    .sync(|| delivery.persist(&service, &owner));
+                (delivery, result)
+            })
+            .await
+            {
+                Ok((receipt, Ok(()))) => {
+                    receipt.notify(&runtime, &submission);
+                    return;
+                }
+                Ok((receipt, Err(error))) => {
+                    eprintln!("task persistence failed: {}: {error}", submission.id);
+                    delivery = receipt;
+                }
+                Err(error) => {
+                    eprintln!("task persistence failed: {}: {error}", submission.id);
+                    delivery = TerminalDelivery::failure(error.into());
+                }
+            }
+            // On shutdown an unfinished catalog task is owned by startup recovery.
+            if runtime.is_draining() {
+                return;
+            }
+            tokio::time::sleep(delay).await;
+            delay = (delay * 2).min(Duration::from_secs(2));
+        }
+    }
+
+    fn prepare_terminal(
+        runtime: &TaskService,
+        execution: &crate::task_execution::TaskExecution,
+        submission: &Submission,
+        result: Result<TaskResult>,
+        report_capture: Option<Capture>,
+    ) -> TerminalDelivery {
         let Submission {
             id: task,
             request: req,
-            periodic,
-            worktree,
             job,
-            admission: _admission,
-            _activity,
+            periodic,
             ..
         } = submission;
         let mut result = result.unwrap_or_else(task_failure);
         // An interrupted report cannot revoke an already durable publication.
         if req.operation == Operation::Index
             && result.publication != PublicationState::Published
-            && let Ok(Some(receipt)) = runtime.tasks.committed(&task)
+            && let Ok(Some(receipt)) = runtime.tasks.committed(task)
         {
             job.trace.clone().revision(&receipt.revision).event(
                 "post_publication_interrupted",
@@ -536,11 +587,11 @@ impl TaskRunner {
             );
         }
         let coalesce =
-            periodic && result.exit_code == 0 && result.publication == PublicationState::Unchanged;
+            *periodic && result.exit_code == 0 && result.publication == PublicationState::Unchanged;
         if !coalesce
             && let Err(error) = execution.reports.save_unpublished_report(
-                &task,
-                &req,
+                task,
+                req,
                 report_capture.as_ref(),
                 &mut result,
             )
@@ -556,7 +607,7 @@ impl TaskRunner {
         let records = match if coalesce {
             Ok(Vec::new())
         } else {
-            delivery_events(&req, &mut result)
+            delivery_events(req, &mut result)
         } {
             Ok(records) => records,
             Err(error) => {
@@ -568,77 +619,24 @@ impl TaskRunner {
             }
         };
         job.trace.phase("delivery_encode", started);
-        let started = Clock::sync();
         result.output.records.clear();
-        let persisted =
-            if coalesce && let (Some(worktree), Some(manifest)) = (&worktree, &result.manifest) {
-                runtime
-                    .store
-                    .finish_periodic_unchanged(&task, worktree, &result.revision, manifest)
-                    .inspect(|()| {
-                        job.trace.clone().revision(&result.revision).event(
-                            "index_refresh_unchanged",
-                            None,
-                            started,
-                            serde_json::json!({"worktree": worktree, "manifest": manifest}),
-                        );
-                    })
-            } else {
-                finish_retained_task(
-                    runtime.tasks.as_ref(),
-                    &task,
-                    &mut result,
-                    &records,
-                    &job.trace,
-                )
-            };
-        job.trace.phase("persist_events", started);
-        job.events.send_replace(true);
-        let trace = job
-            .trace
-            .clone()
-            .revision(&result.output.revision)
-            .world(&req.world);
-        job.control.phase(&trace, None);
-        let (outcome, code) = if let Err(error) = &persisted {
-            eprintln!("task persistence failed: {task}: {error}");
-            ("failed", "TASK_PERSISTENCE_FAILED")
-        } else {
-            (
-                match result.exit_code {
-                    0 => "ok",
-                    130 => "cancelled",
-                    124 => "timeout",
-                    _ => "failed",
-                },
-                result.code.as_str(),
-            )
-        };
-        let mut diagnostics = serde_json::json!({
-            "exit_code": result.exit_code,
-            "persisted": persisted.is_ok(), "publication": result.publication,
-            "trigger": if periodic {"periodic"} else {"manual"},
-            "worktree": worktree,
-            "enumeration": result.output.evidence.enumeration, "semantic": result.output.evidence.semantic,
-            "limits": result.output.evidence.limits,
-        });
-        if let Some(manifest) = &result.manifest {
-            diagnostics["manifest"] = manifest.as_str().into();
+        TerminalDelivery {
+            result,
+            records,
+            coalesce,
         }
-        trace.terminal(job.started, outcome, code, diagnostics);
-        runtime.jobs.lock().unwrap().remove(&task);
-        runtime.touch();
     }
 
     async fn run(
         runtime: &Arc<TaskService>,
         execution: &crate::task_execution::TaskExecution,
         submission: &Submission,
-        capture: Option<Result<Capture>>,
+        capture: Option<Result<CapturedWork>>,
     ) -> (Result<TaskResult>, Option<Capture>) {
         let report_capture = capture
             .as_ref()
             .and_then(|capture| capture.as_ref().ok())
+            .and_then(CapturedWork::index)
             .cloned();
         let result = Self::execute(runtime, execution, submission, capture).await;
         (result, report_capture)
@@ -648,7 +646,7 @@ impl TaskRunner {
         runtime: &Arc<TaskService>,
         execution: &crate::task_execution::TaskExecution,
         submission: &Submission,
-        capture: Option<Result<Capture>>,
+        capture: Option<Result<CapturedWork>>,
     ) -> Result<TaskResult> {
         let Submission {
             id,
@@ -664,6 +662,7 @@ impl TaskRunner {
             capture
                 .as_ref()
                 .and_then(|r| r.as_ref().ok())
+                .and_then(CapturedWork::index)
                 .map(|c| c.target.clone())
                 .unwrap_or_else(|| project.clone())
         } else {
@@ -692,81 +691,45 @@ impl TaskRunner {
                 .tasks
                 .running(id, &Event::Progress("running".into()))?;
             job.events.send_replace(false);
-            let mut result = if let Some(budget) = &job.query_budget
-                && budget.exhausted()
-            {
-                execution.paging.resource_page(req, project, None, budget)?
-            } else {
-                let capture = capture.transpose()?;
-                match command {
-                    TaskCommand::Index(command) => {
-                        execution
-                            .index(
-                                TaskContext::new(id.clone(), job, runtime.tasks.clone()),
-                                command,
-                                capture.context(codeana_model::DomainError::new(
-                                    codeana_model::ErrorCode::CaptureRequired,
-                                    "",
-                                ))?,
-                                &job.control.token,
-                            )
-                            .await?
-                    }
-                    command if query_service::uses_live_text(command, req) => {
-                        let c = capture.context(codeana_model::DomainError::new(
-                            codeana_model::ErrorCode::CaptureRequired,
-                            "",
-                        ))?;
-                        let request = req.clone();
-                        let paging = execution.paging.clone();
-                        let cancellation = job.control.token.clone();
-                        let store = runtime.query_store();
-                        let budget = job
-                            .query_budget
-                            .clone()
-                            .expect("active text capture owns a root budget");
-                        tokio::task::spawn_blocking(move || {
-                            ensure!(
-                                !cancellation.is_cancelled(),
-                                codeana_model::DomainError::new(
-                                    codeana_model::ErrorCode::Cancelled,
-                                    ""
-                                )
-                            );
-                            let binding =
-                                query_service::live_text_binding(&store, &request, &budget)?;
-                            query_service::execute_live_text(
-                                &paging,
-                                &request,
-                                c,
-                                &budget,
-                                &cancellation,
-                                binding.as_ref(),
-                            )
+            let mut result = match (command, capture.transpose()?) {
+                (TaskCommand::Index(command), Some(CapturedWork::Index(capture))) => {
+                    execution
+                        .index(
+                            TaskContext::new(id.clone(), job, runtime.tasks.clone()),
+                            command,
+                            capture,
+                            &job.control.token,
+                        )
+                        .await?
+                }
+                (_, Some(CapturedWork::Text(prepared))) => {
+                    let request = req.clone();
+                    let project = project.clone();
+                    let paging = execution.paging.clone();
+                    let cancellation = job.control.token.clone();
+                    tokio::task::spawn_blocking(move || {
+                        prepared.execute(&paging, &request, &project, &cancellation)
+                    })
+                    .await??
+                }
+                (TaskCommand::Index(_), _) | (_, Some(CapturedWork::Index(_))) => {
+                    bail!(DomainError::new(ErrorCode::CaptureRequired, ""));
+                }
+                (_, None) => {
+                    let command = command.clone();
+                    let request = req.clone();
+                    let runtime = runtime.clone();
+                    let operations = execution.operations.clone();
+                    let cancellation = job.control.token.clone();
+                    let trace = job.trace.clone();
+                    let blocking = Clock::start();
+                    tokio::task::spawn_blocking(move || {
+                        trace.phase("blocking_wait", blocking);
+                        timings::source_scope(trace, || {
+                            operations.execute(&command, &request, &cancellation, runtime.active())
                         })
-                        .await??
-                    }
-                    _ => {
-                        let command = command.clone();
-                        let request = req.clone();
-                        let runtime = runtime.clone();
-                        let operations = execution.operations.clone();
-                        let cancellation = job.control.token.clone();
-                        let trace = job.trace.clone();
-                        let blocking = Clock::start();
-                        tokio::task::spawn_blocking(move || {
-                            trace.phase("blocking_wait", blocking);
-                            timings::source_scope(trace, || {
-                                operations.execute(
-                                    &command,
-                                    &request,
-                                    &cancellation,
-                                    runtime.active(),
-                                )
-                            })
-                        })
-                        .await??
-                    }
+                    })
+                    .await??
                 }
             };
             enforce_strict(req, &mut result);
@@ -855,11 +818,94 @@ pub(super) fn task_failure(e: anyhow::Error) -> TaskResult {
     result
 }
 
+struct TerminalDelivery {
+    result: TaskResult,
+    records: Vec<Event>,
+    coalesce: bool,
+}
+
+impl TerminalDelivery {
+    fn failure(error: anyhow::Error) -> Self {
+        Self {
+            result: task_failure(error),
+            records: Vec::new(),
+            coalesce: false,
+        }
+    }
+
+    fn persist(&mut self, runtime: &TaskService, submission: &Submission) -> Result<()> {
+        let started = Clock::sync();
+        let Submission {
+            id, worktree, job, ..
+        } = submission;
+        if self.coalesce
+            && let (Some(target), Some(manifest)) = (worktree, &self.result.manifest)
+        {
+            runtime
+                .store
+                .finish_periodic_unchanged(id, target, &self.result.revision, manifest)?;
+            job.trace.clone().revision(&self.result.revision).event(
+                "index_refresh_unchanged",
+                None,
+                started,
+                serde_json::json!({"worktree": target, "manifest": manifest}),
+            );
+        } else {
+            finish_retained_task(
+                runtime.tasks.as_ref(),
+                id,
+                &mut self.result,
+                &mut self.records,
+                &job.trace,
+            )?;
+        }
+        job.trace.phase("persist_events", started);
+        Ok(())
+    }
+
+    fn notify(self, runtime: &TaskService, submission: &Submission) {
+        let Submission {
+            id,
+            job,
+            request,
+            worktree,
+            periodic,
+            ..
+        } = submission;
+        let result = self.result;
+        let trace = job
+            .trace
+            .clone()
+            .revision(&result.output.revision)
+            .world(&request.world);
+        job.control.phase(&trace, None);
+        let outcome = match result.exit_code {
+            0 => "ok",
+            130 => "cancelled",
+            124 => "timeout",
+            _ => "failed",
+        };
+        let mut diagnostics = serde_json::json!({
+            "exit_code": result.exit_code, "persisted": true, "publication": result.publication,
+            "trigger": if *periodic {"periodic"} else {"manual"}, "worktree": worktree,
+            "enumeration": result.output.evidence.enumeration, "semantic": result.output.evidence.semantic,
+            "limits": result.output.evidence.limits,
+        });
+        if let Some(manifest) = &result.manifest {
+            diagnostics["manifest"] = manifest.as_str().into();
+        }
+        trace.terminal(job.started, outcome, result.code.as_str(), diagnostics);
+        job.events.send_replace(true);
+        runtime.jobs.lock().unwrap().remove(id);
+        runtime.touch();
+    }
+}
+
 fn finish_retained_task(
     tasks: &dyn TaskRepository,
     task: &TaskId,
     result: &mut TaskResult,
-    records: &[Event],
+    records: &mut Vec<Event>,
     trace: &Trace,
 ) -> Result<()> {
     let saved = tasks.finish(task, result, records, &Event::result(result));
@@ -891,7 +937,8 @@ fn finish_retained_task(
         result.code = ErrorCode::TaskReplayBudget;
         result.exit_code = 1;
     }
-    tasks.finish(task, result, &[], &Event::result(result))
+    records.clear();
+    tasks.finish(task, result, records, &Event::result(result))
 }
 
 fn recovered_publication(

@@ -135,6 +135,97 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual(terminal['revision'], revision)
         self.assertNotIn('resource_usage', terminal['evidence'])
 
+    def test_worktree_revision_guard_precedes_capture_budget_in_both_transports(self):
+        stage = self.root / 'text.pipeline'
+        stage.write_text('search-text greet\n')
+        for entry in [('search-text', 'greet'), ('pipeline', stage)]:
+            args = (*entry, '--revision', 'missing')
+            task = self.cli_record(*args, '--background')['task']
+            for call in [args, ('task', 'watch', task)]:
+                self.assertEqual(self.cli(*call, code=1)[1]['code'], 'NO_INDEX')
+        first = self.cli('index')[1]['revision']
+        self.state('edited')
+        current = self.cli('index')[1]['revision']
+        config = self.project / '.code-ana/config.toml'
+        for limited in (False, True):
+            if limited:
+                config.write_text(config.read_text() + '\n[resources.query]\nmax_work=1\n')
+            for op in [('search-text', 'greet'), ('pipeline', stage)]:
+                args = (*op, '--revision', first)
+                task = self.cli_record(*args, '--background')['task']
+                for entry in [args, ('task', 'watch', task)]:
+                    records, terminal = self.cli(*entry, code=1)
+                    self.assertEqual(records, [])
+                    self.assertEqual(terminal['code'], 'REVISION_CHANGED')
+                    self.assertEqual(terminal['revision_change'], dict(expected=first, current=current))
+                if limited:
+                    args = (*op, '--revision', current, '--strict')
+                    task = self.cli_record(*args, '--background')['task']
+                    for entry in [args, ('task', 'watch', task)]:
+                        _, terminal = self.cli(*entry, code=3)
+                        self.assertEqual((terminal['code'], terminal['revision']), ('COMPUTATION_LIMIT', current))
+
+    def test_workspace_queries_read_only_live_user_query_settings(self):
+        revision = self.cli('index')[1]['revision']
+        config = self.home / 'config.toml'
+        settings = 'schema_version=1\nkind="user"\n[limits]\nmax_workers=0\n'
+        config.write_text(settings)
+        self.assertEqual(self.cli('overview')[1]['revision'], revision)
+        self.assertTrue(self.cli('search-text', 'greet')[0])
+        config.write_text(settings + '[resources.query]\nmax_work=1\n')
+        self.assertEqual(self.cli('search-text', 'greet')[1]['code'], 'COMPUTATION_LIMIT')
+        config.write_text(settings + '[resources.query]\nmax_work=0\n')
+        self.assertIn('INVALID_QUERY_RESOURCE_LIMIT', self.cli('overview', raw=True, code=1))
+        self.stop()
+        with self.assertRaisesRegex(RuntimeError, 'INVALID_WORKER_LIMIT'):
+            config.write_text(settings)
+            self.start()
+
+    def test_terminal_persistence_retries_without_reexecuting(self):
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            db.execute("""CREATE TRIGGER fail_terminal BEFORE UPDATE OF state ON tasks
+                          WHEN NEW.state='terminal' BEGIN SELECT RAISE(ABORT,'transient'); END""")
+            task = self.cli_record('index', '--background')['task']
+            self.wait_until(lambda: 'task persistence failed' in self.daemon_log(), 'terminal write attempted')
+            self.assertEqual(self.task(task)['state'], 'running')
+            revision = self.cli('overview')[1]['revision']
+            db.execute('DROP TRIGGER fail_terminal')
+            status = self.wait_task(task, 'terminal')['terminal']
+            _, watched = self.cli('task', 'watch', task)
+            self.assertEqual(status['revision'], revision)
+            self.assertEqual(watched['revision'], revision)
+            events = [json.loads(body) for body, in db.execute('SELECT body FROM events WHERE task=?', (task,))]
+            self.assertEqual(sum('Result' in event for event in events), 1)
+
+    def test_terminal_commit_lost_ack_is_idempotent(self):
+        self.require_debug_faults()
+        self.stop()
+        self.start('error:terminal_committed')
+        task = self.cli_record('index', '--background')['task']
+        _, watched = self.cli('task', 'watch', task)
+        self.wait_until(lambda: 'task persistence failed' in self.daemon_log(), 'lost acknowledgement')
+        self.assertEqual(self.task(task)['terminal']['revision'], watched['revision'])
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            bodies = [json.loads(body) for body, in db.execute('SELECT body FROM events WHERE task=?', (task,))]
+            self.assertEqual(sum('Result' in body for body in bodies), 1)
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, watched['revision']))) as db:
+            self.assertEqual(db.execute('SELECT COUNT(*) FROM index_commits WHERE task=?', (task,)).fetchone(), (1,))
+
+    def test_persistent_terminal_failure_can_stop_and_recover(self):
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            db.execute("""CREATE TRIGGER fail_terminal BEFORE UPDATE OF state ON tasks
+                          WHEN NEW.state='terminal' BEGIN SELECT RAISE(ABORT,'persistent'); END""")
+            task = self.cli_record('index', '--background')['task']
+            self.wait_until(lambda: 'task persistence failed' in self.daemon_log(), 'terminal write attempted')
+            revision = self.cli('overview')[1]['revision']
+            self.daemon.terminate()
+            self.daemon.wait(timeout=8)
+            db.execute('DROP TRIGGER fail_terminal')
+        self.stop()
+        self.start()
+        recovered = self.task(task)['terminal']
+        self.assertEqual((recovered['publication'], recovered['revision']), ('published', revision))
+
     def test_old_catalog_requires_new_home(self):
         self.cli('index')
         self.stop()
