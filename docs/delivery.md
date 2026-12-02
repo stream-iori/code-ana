@@ -36,6 +36,8 @@ Python 产品用例按分片启动独立进程，每片通常至多 8 项，共�
 
 Rust 覆盖率需要 `cargo-llvm-cov` 与当前工具链的 `llvm-tools-preview`。门禁在 `target/coverage-build/` 复用依赖编译缓存，每轮先清除工作区旧覆盖率对象和采样。产品测试把带覆盖率的产物装入原 `target/debug/codeana-*` 路径，测试后恢复并核对原产物摘要。
 
+macOS ARM64 产品分片为每个 Rust 进程启用 LLVM 连续采样，并在链接时按 16 KiB 对齐覆盖率段。这样取消和崩溃用例强制终止 worker 时，也能保留已经执行的计数。覆盖率汇总仍校验并合并全部原始采样。
+
 Java 使用固定 GraalVM 25 的 JVM fixture 和 JaCoCo 0.8.14，可用 `CODEANA_JAVA8_HOME`、`CODEANA_JAVA17_HOME`、`CODEANA_JAVA25_HOME` 定位目标 JDK。门禁使用两个独立 JVM 执行 `LombokJavaModelIT`、`LocalConstraintTest`、`CallGraphExtractorTest`、`JavaContractIT` 和 `JavaBindingEvidenceIT`。每个 JVM 独立使用 `ANATOMIST_HOME` 与 JaCoCo 采样，最后合并报告。其余类串行。Go 覆盖率使用固定上游和工具链，可用 `CODEANA_TEST_TS_SOURCE`、`CODEANA_TEST_GO_HOME`、`CODEANA_TEST_PROTOC` 指定本地路径，默认取 `target/ts-facts-tools/`。完整门禁还需安装 Native/G1 Java SDK、真实 JS/TS SDK 和 ABI fixture SDK，JS/TS 两个 SDK 分别可通过 `CODEANA_TYPESCRIPT_SDK`、`CODEANA_TEST_TS_FIXTURE_SDK` 指定。
 
 CLI、公共 Rust 模块、语言适配器和 Java JVM 生产模块按改动的可执行行卡 90%，Go 按改动命中的块内语句卡 90%。Rust 的 PR 报告在快速和受影响后端冒烟结束后封存，完整门禁再加入其余采样。报告保留覆盖分子、分母和缺失映射。完整门禁生成各模块基线。

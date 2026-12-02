@@ -18,7 +18,8 @@ from gate_processes import Command, Ownership, Process, process_table
 from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,
                          read_json, recover_attempts, run_shards, shard_plan)
 from local_test_gate import (BACKENDS, CLI_CONTRACT_PATHS, PRODUCT_LANES, backend_scope,
-                             backend_scope_for_path, docs_only, run_python_suite, selected_suite)
+                             backend_scope_for_path, configure_profile_counters, docs_only,
+                             run_python_suite, selected_suite)
 from scenario_support import Scenario, group_cases, one_case, scenarios, verify_required
 
 
@@ -334,6 +335,22 @@ with release.hide_development(output, {}):
 
 
 class GateTests(unittest.TestCase):
+    def test_continuous_product_profiles_keep_existing_rust_flags(self):
+        for key, separator in [('RUSTFLAGS', ' '), ('CARGO_ENCODED_RUSTFLAGS', '\x1f')]:
+            with self.subTest(key=key), patch('local_test_gate.PLATFORM', 'darwin-arm64'):
+                env = {key: '-Cdebuginfo=1'}
+                self.assertEqual(configure_profile_counters(env), '%c')
+                self.assertEqual(env[key].split(separator), [
+                    '-Cdebuginfo=1',
+                    '-Clink-arg=-Wl,-sectalign,__DATA,__llvm_prf_cnts,0x4000',
+                    '-Clink-arg=-Wl,-sectalign,__DATA,__llvm_prf_bits,0x4000',
+                    '-Clink-arg=-Wl,-sectalign,__DATA,__llvm_prf_data,0x4000',
+                ])
+        with patch('local_test_gate.PLATFORM', 'linux-x86_64'):
+            env = {}
+            self.assertEqual(configure_profile_counters(env), '')
+            self.assertEqual(env, {})
+
     def test_registered_python_scenarios_load_exactly_once(self):
         rows = [row for row in scenarios() if row.group in ('fast','full','smoke','release-ts')]
         self.assertEqual([one_case(row.selector).id() for row in rows], [row.selector for row in rows])

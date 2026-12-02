@@ -141,6 +141,20 @@ def archive_profiles(target, directory):
         path.rename(raw/path.name)
 
 
+def configure_profile_counters(environment):
+    """Pair the linker settings with the LLVM profile filename modifier."""
+    if PLATFORM != 'darwin-arm64':
+        return ''
+    # Fault and cancellation cases kill instrumented children. Darwin continuously
+    # maps their counters to disk when all three profile sections are page aligned.
+    flags = [f'-Clink-arg=-Wl,-sectalign,__DATA,__llvm_prf_{section},0x4000'
+             for section in ('cnts', 'bits', 'data')]
+    key = 'CARGO_ENCODED_RUSTFLAGS' if 'CARGO_ENCODED_RUSTFLAGS' in environment else 'RUSTFLAGS'
+    separator = '\x1f' if key == 'CARGO_ENCODED_RUSTFLAGS' else ' '
+    environment[key] = separator.join(filter(None, [environment.get(key), *flags]))
+    return '%c'
+
+
 def run_python_coverage(directory):
     manifest = ROOT/'lang-python-adaptor/Cargo.toml'
     subprocess.run(['cargo', 'llvm-cov', 'clean', '--workspace', '--locked',
@@ -431,6 +445,7 @@ class LocalGate:
         if result['status'] == 'passed':
             try:
                 sealed = output_files(Path(expand_attempt(path, folder)) for path in outputs)
+                sealed.extend(sorted(folder.glob('*.profraw')))
                 result['evidence'] = identities([Path(result['log']), *sealed])
             except GateFailure as error:
                 result.update(status='failed', primary_status='failed', error=str(error))
@@ -629,17 +644,25 @@ class LocalGate:
                           env=environment, timeout=1800, outputs=('{attempt}/profiles',))
         self.raw_profiles.extend(str(path) for path in sorted((log.parent/'profiles').glob('*.profraw')))
         build_dir = RUST_COVERAGE/'llvm-cov-target'
-        build_environment = dict(self.env, CARGO_TARGET_DIR=str(build_dir))
+        build_environment = dict(environment, CARGO_TARGET_DIR=str(build_dir))
         variables = self.step('rust-coverage-settings', ['cargo', 'llvm-cov', 'show-env', '--sh'],
                               env=build_environment)
         for line in variables.read_text().split('\n'):
             if line.startswith('export '):
                 name, value = shlex.split(line[7:])[0].split('=', 1)
                 build_environment[name] = value
+        profile = build_environment['LLVM_PROFILE_FILE']
+        profile_modifier = configure_profile_counters(build_environment)
+        # Build scripts may execute instrumented code before the product suite starts.
+        build_environment['LLVM_PROFILE_FILE'] = '{attempt}/build-%p-%m.profraw'
         self.step('rust-coverage-binaries', ['cargo', 'build', '--workspace', '--locked'],
                   env=build_environment, timeout=1800,
                   outputs=tuple(build_dir/'debug'/name for name in RUNTIME_NAMES))
-        return log, environment, build_dir, build_environment['LLVM_PROFILE_FILE']
+        self.raw_profiles.extend(path for path in self.steps['rust-coverage-binaries']['evidence']
+                                 if path.endswith('.profraw'))
+        if profile_modifier:
+            profile = profile.removesuffix('.profraw') + profile_modifier + '.profraw'
+        return log, environment, build_dir, profile
 
     def fast(self, backends, coverage_runtime=False):
         self.step('check-docs', ['just', 'check-docs'])
