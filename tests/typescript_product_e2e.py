@@ -105,14 +105,17 @@ root="other"
         corrupted.replace(blob)
         plan = self.root / 'batch.json'
         plan.write_text(json.dumps(dict(revision=first, branches=[
-            dict(name='source', operation='source', selector=ids['tail']),
+            dict(name='worktree', operation='source', selector=ids['tail']),
+            dict(name='archive', operation='source', selector=ids['tail'], source_mode='archive'),
             dict(name='resolve', operation='resolve', selector=ids['tail']),
         ])))
         batch = json.loads(self.cli('query-batch', plan, '--format', 'json', raw=True))
         self.assertTrue(batch['partial'])
-        self.assertEqual(batch['branches'][0]['result']['code'], 'BLOB_HASH_MISMATCH')
-        self.assertEqual(batch['branches'][1]['result']['code'], 'OK')
-        self.assertEqual(len(batch['branches'][1]['records']), 1)
+        worktree, archive, resolved = batch['branches']
+        self.assertEqual(worktree['result']['code'], 'SOURCE_HASH_MISMATCH')
+        self.assertEqual(archive['result']['code'], 'BLOB_HASH_MISMATCH')
+        self.assertEqual(resolved['result']['code'], 'OK')
+        self.assertEqual(len(resolved['records']), 1)
 
     def test_source_reuses_legacy_scan_and_checks_the_selected_origin(self):
         tail = 'export function tail() { return "😀"; }'

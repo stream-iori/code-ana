@@ -182,6 +182,8 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 工作区 `search-text` 可在缺少项目配置时按默认范围扫描。要细读文本命中的行，单独运行 `source --path src/App.java --lines 8:16`。行从 1 起算并包含两端。原文保留换行，续页固定捕获时的字节。读取明确点名的工作区文件可绕过扫描和 Git ignore；路径须在项目内且各段不经过符号链接。
 
+`search-comments` 和按注释检索的 `search-code` 用工作区原文计算高亮。已编辑的文件与索引哈希不符时，即使 `--revision` 匹配也返回 `SOURCE_HASH_MISMATCH`。可用 `source FILE --source-mode archive --revision R` 读取该版本留存的正文。
+
 外部符号使用稳定的 `external:` ID。`resolve`、调用关系、调用点的目标，以及普通关系在有外部目标时返回 `target_kind` 和 `target_origin`。来源包括 Java 的 JAR 和 JDK、Rust crate、Python 模块和桩、JS/TS 包和声明。Java JAR 来源带原始 SHA-256，有唯一 Maven 坐标时也返回坐标。限定 world 或 module 时，解析汇总该范围内的证据。证据缺失或互相冲突的字段返回 `unknown`。
 
 `overview` 直接查询项目摘要或用 `--section modules|packages|dependencies` 聚合索引。所有视图可用 scope、world、module。分组视图可用 `--package` 或 `--package-prefix`，其中 packages 和 dependencies 可用 `--package-depth`。packages 的默认文本将包名和声明数放在同一行，例如 `package app.storage declarations 12`。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 按冻结定义只合并 type/reads/writes/config；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
