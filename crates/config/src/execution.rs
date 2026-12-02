@@ -28,11 +28,11 @@ fn execution_project(root: &Path) -> Result<Option<ProjectConfig>> {
 /// Execution-only limits, deliberately independent of semantic input resolution.
 pub fn query_limits(root: &Path, home: &Path) -> Result<ResourceLimits> {
     // The daemon owns worker and toolchain settings for its entire generation.
-    #[derive(Deserialize)]
+    #[derive(Default, Deserialize)]
+    #[serde(default)]
     struct QuerySettings {
         schema_version: u32,
         kind: String,
-        #[serde(default)]
         resources: UserResources,
     }
     let path = home.join("config.toml");

@@ -958,6 +958,29 @@ mod query_limit_tests {
 mod query_resource_tests {
     use super::*;
     #[test]
+    fn query_and_startup_agree_on_incomplete_user_headers() {
+        let home = tempfile::tempdir().unwrap();
+        let project = tempfile::tempdir().unwrap();
+        for header in [
+            "kind='user'",
+            "schema_version=1",
+            "schema_version=2\nkind='user'",
+        ] {
+            std::fs::write(home.path().join("config.toml"), header).unwrap();
+            for error in [
+                load_user(home.path()).unwrap_err(),
+                query_limits(project.path(), home.path()).unwrap_err(),
+            ] {
+                assert_eq!(
+                    error.downcast_ref::<DomainError>().map(|cause| &cause.code),
+                    Some(&ErrorCode::InvalidUserConfig),
+                    "{error}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn inherited_limits_hot_reload_and_missing_project() {
         let home = tempfile::tempdir().unwrap();
         let root = tempfile::tempdir().unwrap();
