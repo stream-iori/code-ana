@@ -78,24 +78,19 @@ public final class SpringXmlAnalyzer implements ProjectResourceAnalyzer {
             Map<String, BeanRefTarget> existingBeans,
             ProjectFactView facts,
             ExtractionResult result) {
-        List<XmlSource> parsed = new ArrayList<>();
         SpringBeanParser beanParser = new SpringBeanParser(facts.analysisContext());
         facts.analysisContext().charge(xmlFiles.size(), xmlFiles.size(), 256L * xmlFiles.size());
         List<Path> sorted = new ArrayList<>(xmlFiles);
         sorted.sort(
                 Comparator.comparing(p -> relativize(projectRoot, p.toAbsolutePath().normalize())));
-        for (Path xml : sorted) {
-            String rel = relativize(projectRoot, xml.toAbsolutePath().normalize());
-            var document = beanParser.parseDocument(xml);
-            parsed.add(new XmlSource(rel, document.beans(), artifactRange(xml), document.budget()));
-        }
-
         Set<String> allKnownIds = new HashSet<>(knownIds);
         Map<String, BeanRefTarget> resolvedBeans = new HashMap<>(existingBeans);
         Set<String> ambiguous = new HashSet<>();
-        for (XmlSource src : parsed) {
-            for (ParsedBean b : src.beans()) {
-                String beanId = XmlBeanGraphExtractor.beanNodeId(b.name(), src.sourceFile());
+        List<ParsedBean> signatures = new ArrayList<>();
+        for (Path xml : sorted) {
+            String rel = relativize(projectRoot, xml.toAbsolutePath().normalize());
+            for (ParsedBean b : beanParser.parseDocument(xml).beans()) {
+                String beanId = XmlBeanGraphExtractor.beanNodeId(b.name(), rel);
                 allKnownIds.add(beanId);
                 putUnique(
                         resolvedBeans,
@@ -103,13 +98,13 @@ public final class SpringXmlAnalyzer implements ProjectResourceAnalyzer {
                         "bean:" + b.name(),
                         new BeanRefTarget(
                                 beanId, b.factoryMethod() == null ? b.className() : null));
+                signatures.add(b.factorySignature());
             }
         }
-        List<ParsedBean> allBeans =
-                parsed.stream().flatMap(source -> source.beans().stream()).toList();
         Map<String, String> products =
                 XmlBeanGraphExtractor.resolveProductClasses(
-                        allBeans, resolvedBeans, facts, "<spring-xml-set>");
+                        signatures, resolvedBeans, facts, "<spring-xml-set>");
+        signatures.clear();
         for (Map.Entry<String, String> product : products.entrySet()) {
             String key = "bean:" + product.getKey();
             BeanRefTarget target = resolvedBeans.get(key);
@@ -119,15 +114,17 @@ public final class SpringXmlAnalyzer implements ProjectResourceAnalyzer {
         }
 
         XmlBeanGraphExtractor xmlExtractor = new XmlBeanGraphExtractor("MAIN");
-        for (XmlSource src : parsed) {
+        for (Path xml : sorted) {
+            String rel = relativize(projectRoot, xml.toAbsolutePath().normalize());
+            var document = beanParser.parseDocument(xml, false);
             xmlExtractor.extractWithResolvedBeans(
-                    src.beans(),
+                    document.beans(),
                     allKnownIds,
                     resolvedBeans,
-                    src.sourceFile(),
-                    src.range(),
+                    rel,
+                    artifactRange(xml),
                     facts,
-                    result, src.budget());
+                    result, document.budget());
         }
     }
 
@@ -151,10 +148,6 @@ public final class SpringXmlAnalyzer implements ProjectResourceAnalyzer {
             ambiguous.add(key);
         }
     }
-
-    private record XmlSource(
-            String sourceFile, List<ParsedBean> beans, XmlBeanGraphExtractor.ArtifactRange range,
-            com.anatomist.core.XmlResourceBudget budget) {}
 
     private static XmlBeanGraphExtractor.ArtifactRange artifactRange(Path file) {
         try (var reader = Files.newBufferedReader(file)) {

@@ -281,6 +281,18 @@ pub(super) mod storage {
     use codeana_storage::{InstalledBlobs, ReadContext, StagedCandidate, Store};
     #[derive(Clone)]
     pub struct IndexAdapter(pub Store);
+    impl IndexService<IndexAdapter> {
+        pub fn checkpoint(
+            &self,
+            target: &str,
+            checkout: &str,
+        ) -> Result<codeana_storage::IndexCheckpoint> {
+            self.repository.0.index_checkpoint(target, checkout)
+        }
+        pub fn discard_checkpoint(&self, target: &str, checkout: &str) -> Result<()> {
+            self.repository.0.discard_index_checkpoint(target, checkout)
+        }
+    }
     impl IndexWorktree for IndexAdapter {
         fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {
             self.0.set_stale(target, revision, stale)

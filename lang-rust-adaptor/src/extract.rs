@@ -1,7 +1,7 @@
 //! Source-level extraction. HIR handles binding; syntax supplies exact occurrence ranges.
 use crate::facade::AnalyzerFacade;
 use anyhow::{Result, ensure};
-use codeana_contracts::performance::{Metric, Timer, measure};
+use codeana_contracts::performance::{Capture, Metric, Timer, measure};
 use codeana_model::{
     ExternalOrigin, ExternalOriginKind, ExternalTargetEvidence, ExternalTargetKind, key,
     rust::{AnalysisConfig, DeclarationKind, RustRelation, RustResolution, RustVisibility},
@@ -257,10 +257,12 @@ pub fn analyze_with_context(
         "RUST_ANALYSIS_MODE"
     );
     eprintln!("codeana-rust-phase=database_load");
+    Capture::checkpoint("rust_database_start", [config.files.len(), 0]);
     let started = std::time::Instant::now();
     let analyzer = measure(Metric::RustDatabaseLoad, 0, false, || {
         AnalyzerFacade::new(config, budget, cancelled)
     })?;
+    Capture::checkpoint("rust_database_end", [config.files.len(), 0]);
     eprintln!(
         "codeana-rust-timing database_load_ms={}",
         started.elapsed().as_millis()
@@ -333,11 +335,13 @@ fn analyze_attached(
         state: ExtractionState::default(),
     };
     eprintln!("codeana-rust-phase=declarations");
+    Capture::checkpoint("rust_declarations_start", [0, 0]);
     let declarations_started = std::time::Instant::now();
     measure(Metric::RustDeclarations, 0, false, || {
         extraction.collect_sources()?;
         extraction.collect_declarations()
     })?;
+    extraction.checkpoint("rust_declarations_end");
     eprintln!(
         "codeana-rust-timing declarations_ms={}",
         declarations_started.elapsed().as_millis()
@@ -361,8 +365,12 @@ fn analyze_attached(
     eprintln!("codeana-rust-phase=bindings");
     let bindings_started = std::time::Instant::now();
     measure(Metric::RustBindings, 0, false, || {
+        extraction.checkpoint("rust_implementations_start");
         extraction.collect_implementations()?;
-        extraction.collect_bindings()
+        extraction.checkpoint("rust_calls_start");
+        extraction.collect_bindings()?;
+        extraction.checkpoint("rust_calls_end");
+        Ok::<(), anyhow::Error>(())
     })?;
     eprintln!(
         "codeana-rust-timing bindings_ms={}",
@@ -371,6 +379,11 @@ fn analyze_attached(
     Ok(extraction.state.output)
 }
 impl Extraction<'_> {
+    fn checkpoint(&self, name: &'static str) {
+        let state = &self.state;
+        let facts = state.output.declarations.len() + state.output.relations.len();
+        Capture::checkpoint(name, [state.trees.len(), facts]);
+    }
     fn collect_comments(&mut self) -> Result<()> {
         for (file, (ci, fi)) in &self.analyzer.files {
             (self.cancelled)()?;

@@ -4,14 +4,20 @@ import static org.junit.jupiter.api.Assertions.*;
 
 import com.anatomist.core.SpringBeanParser;
 import com.anatomist.core.SpringBeanParser.ParsedBean;
+import com.anatomist.framework.DefaultProjectFactView;
+import com.anatomist.framework.spring.SpringXmlAnalyzer;
 import com.anatomist.model.BeanRefTarget;
 import com.anatomist.model.Edge;
 import com.anatomist.model.ExtractionResult;
 import com.anatomist.model.Node;
+import com.anatomist.model.SymbolFact;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
 import java.io.StringReader;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -232,6 +238,44 @@ class XmlBeanExtractorTest {
         Edge w = edge(r, "WIRES", "com.example.OrderService");
         assertFalse(w.isExternal);
         assertEquals("com.example.RepoImpl", w.targetId);
+    }
+
+    @Test
+    void springAnalysisResolvesLaterDocuments(@TempDir Path root) throws Exception {
+        Path client = root.resolve("a-client.xml");
+        Path repository = root.resolve("z-repository.xml");
+        Files.writeString(client, """
+                <beans><bean id='client' class='example.Client'>
+                  <property name='repository' ref='made'/>
+                </bean></beans>
+                """);
+        Files.writeString(repository, """
+                <beans>
+                  <bean id='input' class='example.Input'/>
+                  <bean id='made' class='example.Factory' factory-method='create'>
+                    <constructor-arg ref='input'/>
+                    <constructor-arg type='int' value='1'/>
+                    <property name='name' value='fixture'/>
+                  </bean>
+                </beans>
+                """);
+        var facts = new DefaultProjectFactView(
+                Set.of("example.Client", "example.Repository", "example.WrongRepository"),
+                Map.of(),
+                List.of(
+                        new SymbolFact("factory-input", "example.Factory#create(example.Input,int)",
+                                "METHOD", ".", "MAIN", "Factory.java",
+                                "{\"isStatic\":true,\"returnType\":\"example.Repository\"}"),
+                        new SymbolFact("factory-other", "example.Factory#create(example.Other,int)",
+                                "METHOD", ".", "MAIN", "Factory.java",
+                                "{\"isStatic\":true,\"returnType\":\"example.WrongRepository\"}")));
+        ExtractionResult output = new ExtractionResult();
+        SpringXmlAnalyzer.extractXmlBeans(root, List.of(repository, client), facts, output);
+        assertTrue(output.edges.stream().anyMatch(e -> "XML_REFERS_TO".equals(e.relation)
+                && !e.isExternal && XmlBeanExtractor.beanNodeId("made", "z-repository.xml").equals(e.targetId)));
+        Edge wire = edge(output, "WIRES", "example.Client");
+        assertEquals("example.Repository", wire.targetId);
+        assertFalse(wire.isExternal);
     }
 
     @Test

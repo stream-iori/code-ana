@@ -10,6 +10,7 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
             Operation::Index => vec![
                 "prepare",
                 "full",
+                "resume",
                 "activate",
                 "scope",
                 "module",
@@ -85,6 +86,13 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
             request.operation.to_string(),
         )
     })?;
+    ensure!(
+        !request.resume || (request.full && !request.activate),
+        DomainError::new(
+            ErrorCode::InvalidArgument,
+            "--resume requires --full and excludes --activate"
+        )
+    );
     for field in &request.delivery.supplied {
         ensure!(
             fields.contains(&field.as_str()) || matches!(field.as_str(), "project" | "home"),
@@ -98,6 +106,7 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         (!request.selector.is_empty(), "selector"),
         (request.source_mode.is_some(), "source_mode"),
         (request.full, "full"),
+        (request.resume, "resume"),
         (request.activate, "activate"),
         (
             request.comparison.as_ref().is_some_and(|c| c.patch),
@@ -248,6 +257,26 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_resume_requires_full_and_excludes_activate() {
+        let mut request = Request {
+            operation: Operation::Index,
+            resume: true,
+            ..Default::default()
+        };
+        for (full, activate) in [(false, false), (true, true)] {
+            request.full = full;
+            request.activate = activate;
+            let invalid = validate(&request).unwrap_err();
+            assert_eq!(
+                invalid.downcast_ref::<DomainError>().unwrap().code,
+                ErrorCode::InvalidArgument
+            );
+        }
+        request.activate = false;
+        validate(&request).unwrap();
+    }
 
     #[test]
     fn worktree_source_rejects_invalid_wire_inputs() {

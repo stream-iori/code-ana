@@ -470,6 +470,8 @@ class CliContract(MockProductHarness):
 
     def test_direct_query_bypasses_the_catalog_writer_and_background_is_replayable(self):
         revision = self.cli('index')[1]['revision']
+        rejected = self.cli('index', '--full', '--resume', code=1, raw=True)
+        self.assertIn('--resume requires real analysis units', rejected)
         (self.project / 'bounded.txt').write_text('one bounded hit\n')
         with sqlite3.connect(self.home / 'catalog.db') as db:
             counts = lambda: tuple(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]

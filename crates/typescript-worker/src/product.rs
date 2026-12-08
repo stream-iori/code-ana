@@ -332,6 +332,7 @@ async fn analyze(
     let bytes = request.encode_to_vec();
     let (notification, fd) = Notification::pair()?;
     eprintln!("codeana-typescript-phase=backend_run");
+    Capture::checkpoint("typescript_native_start", [0, 0]);
     owner
         .call(move |n| {
             n.prepare(bytes, fd.as_raw_fd())?;
@@ -350,6 +351,7 @@ async fn analyze(
         }
     };
     let capture = Capture::current();
+    Capture::checkpoint("typescript_native_end", [0, 0]);
     timings::collect(&capture, &selected.config.scratch);
     eprintln!("codeana-typescript-phase=archive");
     let bytes = owner.call(Native::result).await?;

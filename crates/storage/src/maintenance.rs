@@ -23,6 +23,9 @@ impl Store {
             result.and_then(|value| {
                 tasks?;
                 cleanup?;
+                if project.is_none() {
+                    self.sweep_index_checkpoints(true)?;
+                }
                 Ok(value)
             })
         } else {
@@ -284,11 +287,12 @@ impl Store {
                 std::fs::remove_dir_all(entry.path())?;
             }
         }
+        self.sweep_index_checkpoints(true)?;
         sync_dir(&self.home)
     }
 
     pub fn recover(&self, execute: bool) -> Result<RecoveryResult> {
-        let result = {
+        let mut result = {
             let _sweep = self.reaper.lock().unwrap();
             let guard = self.coord.lock().unwrap();
             let catalog = self.catalog()?;
@@ -327,6 +331,9 @@ impl Store {
             let _files = self.file_reaper.lock().unwrap();
             self.finish_file_cleanup()?;
         }
+        result
+            .orphans
+            .extend(self.sweep_index_checkpoints(execute)?);
         Ok(result)
     }
 }

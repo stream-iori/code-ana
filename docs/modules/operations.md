@@ -115,6 +115,14 @@ Maven 自动降级时，导出 warning 与索引/报告的 `analysis_mode=source
 
 跨运行时和异步发送只记录墙钟时间。后端处理可与上下游重叠，父子区间也有包含关系。诊断文件缺失应结合 worker stderr 和 attempt 状态解释。
 
+### 索引容量基线
+
+在构建锁定的 Release CLI、daemon 和对应 worker 后，通过 `python3 scripts/index-capacity.py --case rust --evidence target/index-capacity/new-rust` 运行一次。另有 `python-single`、`python-worlds`、`typescript-single` 和 `typescript-references`。Python 使用 `scripts/build-python.sh --release` 构建独立 worker。JS/TS 用 `CODEANA_TYPESCRIPT_SDK` 指定 SDK。`--probe` 使用同结构的小 fixture，`--fixture PATH` 可在新证据目录沿用已准备好的原始绝对路径。
+
+采样从空 home 提交全量开始，准备与图库比对在计时之外。每 0.5 秒采样 CLI、daemon 及其子进程 RSS，每秒采样 home 内可见文件的逻辑与分配字节。收到候选、提交或任务终态事件后补采；事件写入与采样都有延迟。系统页缓存未控制，匿名临时文件、采样间隔内已回收的内容和漏掉的短进程属于观测缺口。
+
+`receipt.json` 保存同快照总峰值、分进程采样、图库摘要和 worker 计时。worker 报告的 `checkpoints` 是可选的诊断字段，使用本机单调时钟。Rust 的两个计数依次为持有语法树与已提取声明和关系数。Python 求解和提取阶段记录输入模块数，world 封存点记录保留的 world 数和该 world 的模块数。JS/TS 写归档前记录声明数和引用与调用总数。对照峰值时要区分集合计数和实际字节数。
+
 ### 抽取排查轮廓
 
 对已索引项目，将 CLI stderr 和 daemon 日志交给仓库脚本。下例的应用 home 已在详细诊断环境下启动。

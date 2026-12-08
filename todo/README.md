@@ -7,6 +7,7 @@
 | [优先重构](refactor.md) | R1 统一公开能力契约 → R2 分离业务结果、公开投影与编码 → R3 收紧操作路由与服务职责 |
 | [CLI 实施与验收](cli-implementation-plan.md) | 按 S0–S7 落实输入/help、投影/编码、分页预算、运行控制、回归与交付 |
 | [查询与建库重叠性能](query-index-overlap-plan.md) | 暂缓。批次尾延迟、发布与回收持锁、周期刷新的资源竞争 |
+| [索引内存与断点续跑](index-memory-resume-plan.md) | 首轮已实现 Java XML、装配查询和公共完整单元续跑。后续取证 Java 单元内部和其他后端的容量热点 |
 
 分析、设计和验收方案统一放在 [design/](../design/README.md)。
 

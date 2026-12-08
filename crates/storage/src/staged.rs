@@ -129,7 +129,7 @@ fn check_disk_space(path: &Path, existing_bytes: u64) -> Result<u64> {
 }
 
 #[cfg(unix)]
-fn available_bytes(path: &Path) -> Result<u64> {
+pub(crate) fn available_bytes(path: &Path) -> Result<u64> {
     let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
     let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
     // SAFETY: name is NUL terminated and stats points to writable storage.
@@ -143,7 +143,7 @@ fn available_bytes(path: &Path) -> Result<u64> {
 }
 
 #[cfg(not(unix))]
-fn available_bytes(_path: &Path) -> Result<u64> {
+pub(crate) fn available_bytes(_path: &Path) -> Result<u64> {
     Ok(u64::MAX)
 }
 

@@ -14,6 +14,7 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, execution *Exe
 
 	timings := newAnalysisTimings()
 	defer timings.save(analyze.Scratch)
+	timings.checkpoint("typescript_go_program_start", [2]int{})
 	started := timings.start()
 	program, err := OpenProgram(analyze.Project, execution)
 	timings.finish("program_ns", started)
@@ -26,6 +27,7 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, execution *Exe
 	program.publicationRoot = analyze.PublicationRoot
 
 	started = timings.start()
+	timings.checkpoint("typescript_go_semantics_start", [2]int{})
 	facts, err := program.Semantics(ctx)
 	timings.finish("semantics_ns", started)
 	if err != nil {
@@ -33,7 +35,9 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, execution *Exe
 	}
 
 	started = timings.start()
+	timings.checkpoint("typescript_go_archive_start", [2]int{len(facts.Declarations), len(facts.References) + len(facts.Calls)})
 	defer timings.finish("archive_ns", started)
+	defer timings.checkpoint("typescript_go_archive_end", [2]int{})
 	writer, err := NewArchive(analyze.Scratch, execution)
 	if err != nil {
 		return nil, err

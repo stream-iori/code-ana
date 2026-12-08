@@ -144,12 +144,20 @@ func TestFactTimingsAreOptInAndCannotReplaceAnExistingReport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var report map[string]int64
+	var report struct {
+		Program     int64              `json:"program_ns"`
+		Semantics   int64              `json:"semantics_ns"`
+		Archive     int64              `json:"archive_ns"`
+		Checkpoints []timingCheckpoint `json:"checkpoints"`
+	}
 	if err := json.Unmarshal(data, &report); err != nil {
 		t.Fatal(err)
 	}
-	if len(report) != 3 || report["program_ns"] <= 0 || report["semantics_ns"] <= 0 || report["archive_ns"] <= 0 {
+	if len(report.Checkpoints) != 4 || report.Program <= 0 || report.Semantics <= 0 || report.Archive <= 0 {
 		t.Fatal(report)
+	}
+	if point := report.Checkpoints[2]; point.Name != "typescript_go_archive_start" || point.Time <= 0 || point.Counts[0] == 0 || point.Counts[1] == 0 {
+		t.Fatal(point)
 	}
 	newAnalysisTimings().save(request.Scratch)
 	after, err := os.ReadFile(path)

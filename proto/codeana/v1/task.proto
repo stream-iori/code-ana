@@ -57,6 +57,7 @@ message TaskRequest {
  bool activate = 55;
  ComparisonOptions comparison = 56; optional string source_mode = 57;
  WorktreeSource worktree_source = 58;
+ bool resume = 59;
 }
 message WorktreeSource { string path = 1; uint32 start_line = 2; uint32 end_line = 3; }
 message ComparisonOptions { bool patch = 1; Verification verification = 2; string verify_ref = 3; }

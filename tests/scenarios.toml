@@ -375,6 +375,13 @@ selector = "multilang_analysis_e2e.OrdinaryMatrix.test_java_rust_python_typescri
 backends = ["java", "rust", "python", "typescript"]
 
 [[scenario]]
+id = "index-checkpoint-crash-recovery"
+group = "smoke"
+level = "e2e"
+selector = "index_checkpoint_e2e.IndexCheckpoint.test_resumes_at_durable_boundaries"
+backends = ["java", "rust", "python", "typescript"]
+
+[[scenario]]
 id = "ts-broken-gra1"
 group = "full"
 level = "e2e"

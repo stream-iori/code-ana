@@ -1076,36 +1076,40 @@ fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<()>) -> Resu
 }
 
 fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
-    db.execute_batch("CREATE TEMP TABLE wanted_wires(id INTEGER PRIMARY KEY)")?;
-    let mut implementations = BTreeMap::<String, BTreeSet<String>>::new();
-    let mut statement=db.prepare("SELECT source_id,target_id FROM edges WHERE relation='IMPLEMENTS' AND language='java' AND is_external=0 AND source_id IS NOT NULL AND target_id IS NOT NULL ORDER BY id")?;
-    for row in statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))? {
-        let (source, target) = row?;
-        implementations.entry(target).or_default().insert(source);
-    }
-    drop(statement);
-    let mut statement=db.prepare("SELECT e.source_id,e.target_id,e.source_file,e.source_location,e.world,g.unit_pk FROM edges e JOIN graph_edges g ON g.id=e.id WHERE e.relation='INJECTS' AND e.language='java' AND e.is_external=0 AND e.source_id IS NOT NULL AND e.target_id IS NOT NULL ORDER BY e.id")?;
+    db.execute_batch(
+        "CREATE TEMP TABLE wanted_wires(id INTEGER PRIMARY KEY);
+         CREATE TEMP TABLE wiring_implementations(
+            target_pk INTEGER NOT NULL, source_pk INTEGER NOT NULL,
+            PRIMARY KEY(target_pk, source_pk)
+         ) WITHOUT ROWID;
+         INSERT OR IGNORE INTO wiring_implementations
+         SELECT target_id,source_id FROM graph_edges
+         WHERE relation='IMPLEMENTS' AND language='java' AND is_external=0
+           AND target_id IS NOT NULL;",
+    )?;
+    let visible = graph_store::unit_nodes::visible_persisted("n", "?2");
+    let mut implementations = db.prepare(&format!(
+        "SELECT p.id FROM wiring_implementations w
+         JOIN graph_nodes p ON p.node_pk=w.source_pk JOIN nodes n ON n.id=p.id
+         WHERE w.target_pk=?1 AND {visible} ORDER BY p.id"
+    ))?;
+    let mut statement=db.prepare("SELECT e.source_id,e.target_id,e.source_file,e.source_location,e.world,g.unit_pk,g.target_id FROM edges e JOIN graph_edges g ON g.id=e.id WHERE e.relation='INJECTS' AND e.language='java' AND e.is_external=0 AND e.source_id IS NOT NULL AND e.target_id IS NOT NULL ORDER BY e.id")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         check()?;
         let source: String = row.get(0)?;
         let target: String = row.get(1)?;
-        let Some(candidates) = implementations.get(&target) else {
-            continue;
-        };
         let unit: i64 = row.get(5)?;
-        let mut allowed = BTreeSet::new();
-        for candidate in candidates {
+        let target_pk: i64 = row.get(6)?;
+        let mut candidates = Vec::<String>::new();
+        let mut matching = implementations.query(params![target_pk, unit])?;
+        while let Some(implementation) = matching.next()? {
             check()?;
-            let sql = format!(
-                "SELECT EXISTS(SELECT 1 FROM nodes n WHERE n.id=?1 AND {})",
-                graph_store::unit_nodes::visible_persisted("n", "?2")
-            );
-            if db.query_row(&sql, params![candidate, unit], |r| r.get::<_, bool>(0))? {
-                allowed.insert(candidate.clone());
-            }
+            candidates.push(implementation.get(0)?);
         }
-        let candidates = &allowed;
+        if candidates.is_empty() {
+            continue;
+        }
         let confidence = if candidates.len() == 1 {
             "INFERRED"
         } else {
@@ -1117,9 +1121,9 @@ fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()>
         let metadata = format!(
             "{{\"via\":\"injection\",\"source\":{},\"candidates\":{}}}",
             serde_json::to_string(&target)?,
-            serde_json::to_string(candidates)?
+            serde_json::to_string(&candidates)?
         );
-        for candidate in candidates {
+        for candidate in &candidates {
             let already_delivered: bool = db.query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM graph_edges g
@@ -1166,8 +1170,13 @@ fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()>
             db.execute("INSERT INTO wanted_wires VALUES(?)", [id])?;
         }
     }
+    drop(rows);
+    drop(statement);
+    drop(implementations);
     db.execute_batch(
-        "DELETE FROM graph_edges WHERE host_derived=1 AND id NOT IN(SELECT id FROM wanted_wires)",
+        "DELETE FROM graph_edges WHERE host_derived=1 AND id NOT IN(SELECT id FROM wanted_wires);
+         DROP TABLE wiring_implementations;
+         DROP TABLE wanted_wires;",
     )?;
     Ok(())
 }

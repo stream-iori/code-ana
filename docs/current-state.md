@@ -18,6 +18,43 @@
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
 
+## Java 资源提取与完整单元续跑（2026-12-08）
+
+Spring XML 先登记 Bean 与工厂签名，再逐文件提取。Java `WIRES` 在发布事务内按注入目标查询实现。`index --full --resume` 保存已验证的完整单元，重启后重新捕获并核对输入和基线，再复用相同的主机归档。四后端 fixture 覆盖检查点提交前、提交后、图库提交后及任务终态落盘前的强杀。归档或结果头损坏时保留旧图，续跑图与独立全量一致。详见 [索引编排](modules/indexing.md)。
+
+本机自建 Java 8 XML fixture 有 48 份 XML、960 个 Bean。两个 Release 产物各用独立空 home 完成一轮 Native/G1 全量。规范化逻辑图、SQLite 完整性和外键检查一致。原始样本、产物摘要及各阶段日志在 `target/index-memory-resume-validation/`。
+
+| 指标 | 基线 | 候选 |
+|---|---:|---:|
+| 同一时点进程树峰值 RSS | 351.6 MiB | 340.0 MiB |
+| Analyze 到 worker 结果 | 8.35 s | 12.68 s |
+| 装配派生阶段 | 0.248 ms | 0.304 ms |
+| 观测包装总耗时，含图校验 | 13.01 s | 18.17 s |
+
+该 fixture 观测到 RSS 下降，Analyze 和总耗时上升。Analyze 耗时涵盖第二遍 XML 解析，基线和候选的构建身份随回执保存。磁盘采样间隔为 10 秒，候选样本错过了最终图库写入阶段。Java 单元内部续跑由多模块中断成本实验决定。
+
+## Rust、Python 与 JS/TS 容量基线（2026-12-08）
+
+当前 Release 在 macOS ARM64 依次运行五组自建 fixture。每组从独立空 home 提交全量，冻结清单和 Release 产物摘要与原始样本一起保存。五组均发布，SQLite 完整性和外键检查通过，规范化图与首轮同输入一致。Python 两组的语义 evidence 为完整，Rust 和 JS/TS 记录了 partial coverage。首轮 Python 默认时钟与诊断时钟起点不同，阶段归因采用统一到 `CLOCK_MONOTONIC` 后的复测。原回执保留。证据见 `target/index-capacity/baseline-summary.json`。
+
+| Fixture | 全量耗时 | 进程树峰值 RSS | worker 合计峰值 RSS | 可见盘采样峰值（分配字节） |
+|---|---:|---:|---:|---:|
+| Rust，8 crate、1,032 源文件、MAIN/TEST | 17.42 s | 552.2 MiB | 245.9 MiB | 208.8 MiB |
+| Python，1 个 world | 10.90 s | 516.7 MiB | 308.9 MiB | 61.8 MiB |
+| Python，同一 worker 内 4 个 world | 12.76 s | 379.4 MiB | 191.2 MiB | 61.8 MiB |
+| JS/TS，1 个 Program | 4.61 s | 352.0 MiB | 131.1 MiB | 72.5 MiB |
+| JS/TS，4 个引用配置单元 | 9.12 s | 434.8 MiB | 229.8 MiB | 71.7 MiB |
+
+| 后端 | 已观察到的热点与后续验证 |
+|---|---|
+| Rust | 同时点进程树峰值出现在发布阶段，daemon 约 299 MiB，worker 约 246 MiB。worker 分析窗口内的采样峰值在调用绑定结束后，此时最新计数是 2,064 棵树和 106,514 条声明及关系。优先验证行生成与等待发布期间的对象寿命，并用独立对照区分提取对象与 HIR 缓存。 |
+| Python | 两组共 1,028 个输入模块。worker 采样峰值都在 world 封存后。单 world 的冻结读取约 5.35 s，多 world 组累计 Pyrefly 求解约 1.98 s，当前最多同时保留 4 份 world 结果。优先用逐 world 释放对照拆分求解状态与结果驻留。 |
+| JS/TS | 单 Program 的 worker 峰值采样在原生返回后，Rust 校验与投影约 0.94 s，原生 Program、语义和写盘分别约 0.04、0.06、0.14 s。优先验证单 Program 的投影副本与背压，继续分开观察多单元同时存活的 worker。 |
+
+这些结果是当前 fixture 的容量线索。阶段边界下的高峰是采样观测值，树和事实条数属于对象规模证据。后续候选继续核对同布局的逻辑图等价，并记录全量耗时和可见暂存盘。
+
+提交前复核使用同一份 Rust 基线的原始阶段和进程样本。`promotion_compact` 结束到 `graph_commit` 开始约 2.78 s，其中完整性与汇总检查耗时 2.68 s。用这段耗时从两端约束检查区间，确认进程树峰值样本落在检查期间。Rust worker 从 RESULT 到 ACK 等待 12.73 s，24 个 RSS 样本在 245.89–245.91 MiB 之间。代码上 HIR 数据库在开始生成记录前释放，提取结果和记录索引随生产闭包结束，在发出 End 前释放。下一轮分别定位完整性检查的内存构成，以及 worker 释放对象后进程驻留的内存构成。证据见 `target/index-capacity/precommit-verification/rust-lifetimes.json`。
+
 ## CLI 命令和帮助（2026-12-01）
 
 根帮助按定位与阅读、调用与关系、索引与版本、组合查询、诊断与维护五组列出 26 个操作。`-h` 指向各命令的详细帮助。`--help` 另有调用现场的源码入口和 `stale` 取证指引。与 `df4a6ae` 同机对照，无颜色输出的根短帮助从 2,094 降到 1,869 字节，根长帮助从 2,272 降到 2,112 字节。

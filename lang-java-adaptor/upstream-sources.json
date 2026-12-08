@@ -1170,8 +1170,8 @@
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/core/SpringBeanParser.java",
       "destination": "framework-spring/src/main/java/com/anatomist/core/SpringBeanParser.java",
       "sha256": "d5fa4967aa93ab83138ba4cc3f7d938867c3ce4e3010aa3e30acd1fc37768f66",
-      "migrated_sha256": "2942ac0c831c020377355dff3759cfd9f05ba3f803db70381afef443603f0aac",
-      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding.; Record the stricter Xerces depth rejection in the shared task receipt without raising platform limits."
+      "migrated_sha256": "e66bf87cfbbf715799ec836100d294dfcc93bcd3e0212eb95e53e12040e5c8a4",
+      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding.; Record the stricter Xerces depth rejection in the shared task receipt without raising platform limits. Keep factory signatures for cross-file inference and log XML recovery once across two passes."
     },
     {
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/extract/XmlBeanExtractor.java",
@@ -1219,8 +1219,8 @@
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/framework/spring/SpringXmlAnalyzer.java",
       "destination": "framework-spring/src/main/java/com/anatomist/framework/spring/SpringXmlAnalyzer.java",
       "sha256": "23241ae6bec23ddd6ce00613ea29a4bb45fff087a396da1826fb51a371d62a94",
-      "migrated_sha256": "ca958a54c651d9f553e580cfe00ec71641eda5aaee96fdef994549ceb36e9ec0",
-      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding."
+      "migrated_sha256": "7dd1fd0765da438ca0a316694d573d89799b9e6b0597e4727503c8c78b2fa1db",
+      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding. Extract Spring XML one frozen file at a time using a lightweight bean catalogue."
     },
     {
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/framework/spring/SpringXmlResourceProvider.java",
@@ -1363,7 +1363,8 @@
       "source": "anatomist-framework-spring/src/test/java/com/anatomist/extract/XmlBeanExtractorTest.java",
       "destination": "framework-spring/src/test/java/com/anatomist/extract/XmlBeanExtractorTest.java",
       "sha256": "8220f1a4c1288b54b4b4fc5c0086c5d84a1ec96682abecf0f5886f35c0c38d1d",
-      "migrated_sha256": "8220f1a4c1288b54b4b4fc5c0086c5d84a1ec96682abecf0f5886f35c0c38d1d"
+      "migrated_sha256": "fc8ca1ee953626802944ffcda6a37daeb69b663e1e3be8598d579fc9f6d567d5",
+      "adaptation": "Cover factory overload and product binding across frozen XML files."
     },
     {
       "source": "anatomist-framework-spring/src/test/java/com/anatomist/framework/spring/SpringJavaModelTest.java",

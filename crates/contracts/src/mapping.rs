@@ -508,6 +508,7 @@ impl From<&m::Request> for v1::TaskRequest {
             algorithm: value.algorithm.to_string(),
             analysis_world: value.analysis_world.to_string(),
             full: value.full,
+            resume: value.resume,
             activate: value.activate,
             comparison: value.comparison.as_ref().map(Into::into),
             strict: value.strict,
@@ -580,6 +581,7 @@ impl TryFrom<&v1::TaskRequest> for m::Request {
             algorithm: value.algorithm.parse()?,
             analysis_world: value.analysis_world.parse()?,
             full: value.full,
+            resume: value.resume,
             activate: value.activate,
             comparison: value
                 .comparison

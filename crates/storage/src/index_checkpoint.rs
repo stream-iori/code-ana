@@ -1,0 +1,410 @@
+//! Host-side retention of completed analysis units. The active graph remains authoritative.
+use super::*;
+use codeana_graph_io::{archive::GraphArchive, reader::open_owned_file};
+use serde::Deserialize;
+use std::{fs, io::Read, time::SystemTime};
+
+const DIRECTORY: &str = "index-checkpoints";
+const VERSION: u32 = 1;
+const HOME_LIMIT: u64 = 2 << 30;
+const TTL: Duration = Duration::from_secs(86_400);
+const METADATA_LIMIT: u64 = 64 << 10;
+
+#[derive(Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    version: u32,
+    identity: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CompletedUnit {
+    unit: AnalysisUnitId,
+    header: AnalysisHeader,
+    count: u64,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CheckpointPublication {
+    pub task: TaskId,
+    pub request_identity: String,
+}
+
+pub struct IndexCheckpoint {
+    store: Store,
+    root: PathBuf,
+    dir: PathBuf,
+    key: String,
+}
+
+impl Store {
+    pub fn discard_index_checkpoint(&self, target: &str, checkout: &str) -> Result<()> {
+        let dir = self.home.join(DIRECTORY).join(digest(&(target, checkout)));
+        if dir.try_exists()? {
+            self.index_checkpoint(target, checkout)?.clear()?;
+        }
+        Ok(())
+    }
+
+    pub fn index_checkpoint(&self, target: &str, checkout: &str) -> Result<IndexCheckpoint> {
+        let key = digest(&(target, checkout));
+        let root = self.home.canonicalize()?.join(DIRECTORY);
+        let dir = root.join(&key);
+        let mut active = self.checkpoint_io.lock().unwrap();
+        ensure_directory(&root)?;
+        let _ = sweep(&root, &active, true)?;
+        ensure!(
+            active.insert(key.clone()),
+            DomainError::new(ErrorCode::IndexUpdating, "index checkpoint is in use")
+        );
+        Ok(IndexCheckpoint {
+            store: self.clone(),
+            root,
+            dir,
+            key,
+        })
+    }
+
+    pub(crate) fn sweep_index_checkpoints(&self, execute: bool) -> Result<Vec<String>> {
+        let active = self.checkpoint_io.lock().unwrap();
+        let root = self.home.join(DIRECTORY);
+        match root.symlink_metadata() {
+            Ok(metadata) if metadata.is_dir() => sweep(&root, &active, execute),
+            Ok(_) => Err(mismatch("invalid checkpoint directory").into()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(vec![]),
+            Err(error) => Err(error.into()),
+        }
+    }
+}
+
+impl Drop for IndexCheckpoint {
+    fn drop(&mut self) {
+        self.store.checkpoint_io.lock().unwrap().remove(&self.key);
+    }
+}
+
+impl IndexCheckpoint {
+    pub fn begin(&self, identity: String) -> Result<()> {
+        ensure_directory(&self.dir)?;
+        let plan = Plan {
+            version: VERSION,
+            identity,
+        };
+        let path = self.dir.join("plan.json");
+        if let Some(prior) = self.read::<Plan>(&path)? {
+            ensure!(
+                prior == plan,
+                mismatch("input, baseline or analysis profile changed")
+            );
+        } else {
+            durable_write(&path, &serde_json::to_vec(&plan)?)?;
+        }
+        for entry in fs::read_dir(&self.dir)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir()
+                && entry.file_name().to_string_lossy().starts_with(".unit-")
+            {
+                fs::remove_dir_all(entry.path())?;
+            }
+        }
+        Ok(())
+    }
+
+    pub fn unit(&self, unit: &AnalysisUnitId) -> Result<Option<(AnalysisHeader, GraphArchive)>> {
+        let dir = self.dir.join(digest(unit));
+        let metadata = match dir.symlink_metadata() {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        ensure!(
+            metadata.is_dir(),
+            mismatch("invalid unit checkpoint directory")
+        );
+        let saved: CompletedUnit = self
+            .read(&dir.join("complete.json"))?
+            .context(mismatch("unit completion record is missing"))?;
+        ensure!(
+            saved.unit == *unit
+                && saved.bytes >= 4
+                && saved.bytes <= HOME_LIMIT
+                && saved.count <= saved.bytes / 5
+                && is_key(&saved.sha256),
+            mismatch("invalid unit completion record")
+        );
+        let path = dir.join("graph.rows");
+        ensure!(
+            open_owned_file(&self.root, &path)?.metadata()?.len() == saved.bytes,
+            mismatch("stored unit archive size changed")
+        );
+        Ok(Some((
+            saved.header,
+            GraphArchive::persisted(
+                self.root.clone(),
+                path,
+                saved.count,
+                saved.bytes,
+                saved.sha256,
+            ),
+        )))
+    }
+
+    pub fn save_unit(
+        &self,
+        unit: &AnalysisUnitId,
+        header: &AnalysisHeader,
+        archive: &GraphArchive,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        let record = serde_json::to_vec(&CompletedUnit {
+            unit: unit.clone(),
+            header: header.clone(),
+            count: archive.count,
+            bytes: archive.bytes,
+            sha256: archive.checksum.clone(),
+        })?;
+        ensure!(
+            record.len() as u64 <= METADATA_LIMIT,
+            mismatch("unit completion record exceeds limit")
+        );
+        let active = self.store.checkpoint_io.lock().unwrap();
+        check()?;
+        let _ = sweep(&self.root, &active, true)?;
+        let needed = archive.bytes.saturating_add(record.len() as u64);
+        ensure!(
+            bytes_below(&self.root, 3)?.saturating_add(needed) <= HOME_LIMIT,
+            DomainError::new(
+                ErrorCode::DiskFull,
+                "index checkpoints exceed the 2 GiB home limit"
+            )
+        );
+        ensure!(
+            crate::staged::available_bytes(&self.root)? >= needed,
+            DomainError::new(
+                ErrorCode::DiskFull,
+                "insufficient space for index checkpoint"
+            )
+        );
+        let destination = self.dir.join(digest(unit));
+        ensure!(
+            !destination.exists(),
+            mismatch("unit already has a completion record")
+        );
+        let temp = tempfile::Builder::new()
+            .prefix(".unit-")
+            .tempdir_in(&self.dir)?;
+        let mut source = fs::File::open(archive.path())?;
+        let mut output = fs::File::create(temp.path().join("graph.rows"))?;
+        let mut remaining = archive.bytes;
+        while remaining != 0 {
+            check()?;
+            let chunk = remaining.min(1024 * 1024);
+            let copied = std::io::copy(&mut (&mut source).take(chunk), &mut output)?;
+            ensure!(
+                copied == chunk,
+                mismatch("archive truncated before checkpoint")
+            );
+            remaining -= copied;
+        }
+        output.sync_all()?;
+        durable_write(&temp.path().join("complete.json"), &record)?;
+        test_fault(&self.store.home, "checkpoint_before_rename")?;
+        check()?;
+        fs::rename(temp.path(), destination)?;
+        sync_dir(&self.dir)?;
+        test_fault(&self.store.home, "checkpoint_unit_committed")?;
+        Ok(())
+    }
+
+    pub fn publishing(&self, task: &TaskId, request_identity: String) -> Result<()> {
+        let marker = CheckpointPublication {
+            task: task.clone(),
+            request_identity,
+        };
+        durable_write(
+            &self.dir.join("publish.json"),
+            &serde_json::to_vec(&marker)?,
+        )
+    }
+
+    pub fn publication(&self) -> Result<Option<CheckpointPublication>> {
+        if self.dir.exists() {
+            self.read(&self.dir.join("publish.json"))
+        } else {
+            Ok(None)
+        }
+    }
+
+    pub fn committed(&self, task: &TaskId) -> Result<Option<IndexCommit>> {
+        self.store.committed(task.as_str())
+    }
+
+    pub fn clear(&self) -> Result<()> {
+        let _active = self.store.checkpoint_io.lock().unwrap();
+        if self.dir.exists() {
+            fs::remove_dir_all(&self.dir)?;
+            sync_dir(&self.root)?;
+        }
+        Ok(())
+    }
+
+    fn read<T: DeserializeOwned>(&self, path: &Path) -> Result<Option<T>> {
+        match path.symlink_metadata() {
+            Ok(metadata) => ensure!(metadata.is_file(), mismatch("invalid checkpoint metadata")),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.into()),
+        }
+        let file = open_owned_file(&self.root, path)?;
+        let mut bytes = Vec::new();
+        file.take(METADATA_LIMIT + 1).read_to_end(&mut bytes)?;
+        ensure!(
+            bytes.len() as u64 <= METADATA_LIMIT,
+            mismatch("checkpoint metadata exceeds limit")
+        );
+        Ok(Some(
+            serde_json::from_slice(&bytes).context(mismatch("invalid checkpoint metadata"))?,
+        ))
+    }
+}
+
+fn mismatch(reason: &str) -> DomainError {
+    DomainError::new(
+        ErrorCode::IndexCheckpointMismatch,
+        format!("{reason}; run index --full to rebuild"),
+    )
+}
+
+fn ensure_directory(path: &Path) -> Result<()> {
+    match fs::create_dir(path) {
+        Ok(()) => sync_dir(
+            path.parent()
+                .context("checkpoint directory has no parent")?,
+        ),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            ensure!(
+                path.symlink_metadata()?.is_dir(),
+                mismatch("invalid checkpoint directory")
+            );
+            Ok(())
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn is_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn sweep(root: &Path, active: &BTreeSet<String>, execute: bool) -> Result<Vec<String>> {
+    let mut expired = vec![];
+    let now = SystemTime::now();
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let key = entry.file_name().to_string_lossy().into_owned();
+        if !is_key(&key) || active.contains(&key) || !entry.file_type()?.is_dir() {
+            continue;
+        }
+        if now
+            .duration_since(entry.metadata()?.modified()?)
+            .is_ok_and(|age| age >= TTL)
+        {
+            if execute {
+                fs::remove_dir_all(entry.path())?;
+            }
+            expired.push(format!("{DIRECTORY}/{key}"));
+        }
+    }
+    if execute && !expired.is_empty() {
+        sync_dir(root)?;
+    }
+    Ok(expired)
+}
+
+fn bytes_below(root: &Path, depth: u8) -> Result<u64> {
+    let mut bytes = 0u64;
+    for entry in fs::read_dir(root)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() && depth > 0 {
+            bytes = bytes.saturating_add(bytes_below(&entry.path(), depth - 1)?);
+        } else if kind.is_file() {
+            bytes = bytes.saturating_add(entry.metadata()?.len());
+        }
+    }
+    Ok(bytes)
+}
+
+#[test]
+fn checkpoint_reopens_complete_units_and_rejects_corruption() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let unit = AnalysisUnitId::from("test");
+    let header = AnalysisHeader {
+        mode: AnalysisMode::Full,
+        baseline: String::new(),
+        manifest: "inputs".into(),
+        profile: "profile".into(),
+        producer: "fixture".into(),
+        replacements: vec![],
+    };
+    let archive = codeana_graph_io::archive::Builder::new(None, 1024, 10)?.seal()?;
+    {
+        let store = Store::open(home.path())?;
+        let checkpoint = store.index_checkpoint("target", "checkout")?;
+        checkpoint.begin("plan-one".into())?;
+        assert!(checkpoint.unit(&unit)?.is_none());
+        assert!(store.index_checkpoint("target", "checkout").is_err());
+        checkpoint.save_unit(&unit, &header, &archive, &|| Ok(()))?;
+    }
+    let store = Store::open(home.path())?;
+    let checkpoint = store.index_checkpoint("target", "checkout")?;
+    assert!(checkpoint.begin("plan-two".into()).is_err());
+    checkpoint.begin("plan-one".into())?;
+    let (record, restored) = checkpoint.unit(&unit)?.context("saved unit missing")?;
+    assert_eq!(record.manifest, header.manifest);
+    assert!(restored.records()?.next().is_none());
+    fs::write(restored.path(), b"BAD!")?;
+    assert!(restored.records().is_err());
+    checkpoint.clear()?;
+    assert!(checkpoint.unit(&unit)?.is_none());
+    Ok(())
+}
+
+#[test]
+fn checkpoint_budget_and_expiration_respect_active_lease() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let store = Store::open(home.path())?;
+    let checkpoint = store.index_checkpoint("target", "checkout")?;
+    checkpoint.begin("plan".into())?;
+    let pad = fs::File::create(checkpoint.dir.join("quota-fixture"))?;
+    pad.set_len(HOME_LIMIT)?;
+    let unit = AnalysisUnitId::from("test");
+    let header = AnalysisHeader {
+        mode: AnalysisMode::Full,
+        baseline: String::new(),
+        manifest: "inputs".into(),
+        profile: "profile".into(),
+        producer: "fixture".into(),
+        replacements: vec![],
+    };
+    let archive = codeana_graph_io::archive::Builder::new(None, 1024, 10)?.seal()?;
+    let error = checkpoint
+        .save_unit(&unit, &header, &archive, &|| Ok(()))
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<DomainError>().unwrap().code,
+        ErrorCode::DiskFull
+    );
+    assert!(checkpoint.unit(&unit)?.is_none());
+    fs::File::open(&checkpoint.dir)?
+        .set_modified(SystemTime::now() - TTL - Duration::from_secs(60))?;
+    assert!(store.sweep_index_checkpoints(true)?.is_empty());
+    let dir = checkpoint.dir.clone();
+    drop(checkpoint);
+    assert_eq!(store.sweep_index_checkpoints(true)?.len(), 1);
+    assert!(!dir.exists());
+    Ok(())
+}

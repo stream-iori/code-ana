@@ -64,7 +64,7 @@ pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 15;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 16;
 pub mod compare;
 mod query_protocol;
 pub use query_protocol::*;
@@ -740,6 +740,8 @@ pub struct Request {
     pub algorithm: DispatchAlgorithm,
     pub analysis_world: AnalysisWorld,
     pub full: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub resume: bool,
     pub activate: bool,
     pub comparison: Option<compare::Options>,
     pub strict: bool,

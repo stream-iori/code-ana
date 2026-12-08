@@ -20,7 +20,7 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 15 |
+| daemon | 16 |
 | worker | 26 |
 | graph model | 7 |
 | 图库物理 schema | 20 |

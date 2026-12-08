@@ -188,6 +188,7 @@ codes! {
     GitReadFailed = "GIT_READ_FAILED",
     GitStdout = "GIT_STDOUT",
     GraphArchiveBudget = "GRAPH_ARCHIVE_BUDGET",
+    IndexCheckpointMismatch = "INDEX_CHECKPOINT_MISMATCH",
     GraphArchiveChecksum = "GRAPH_ARCHIVE_CHECKSUM",
     GraphArchiveFormat = "GRAPH_ARCHIVE_FORMAT",
     GraphArchiveTruncated = "GRAPH_ARCHIVE_TRUNCATED",

@@ -8,6 +8,7 @@ pub(super) struct TaskControl {
     pub(super) deadline: Option<Instant>,
     pub(super) publication: Arc<PublicationFence>,
     index_phase: Mutex<Option<(&'static str, Clock)>>,
+    checkpoint_to_clear: Mutex<Option<Arc<codeana_storage::IndexCheckpoint>>>,
     pub(super) read_pressure: Arc<AtomicUsize>,
 }
 impl TaskControl {
@@ -66,6 +67,16 @@ impl TaskControl {
         }
     }
 }
+
+pub(super) fn warn_checkpoint_cleanup(trace: &Trace, error: anyhow::Error) {
+    trace.event(
+        "index_checkpoint_cleanup",
+        None,
+        Clock::start(),
+        serde_json::json!({"error": error.to_string()}),
+    );
+}
+
 struct Submission {
     id: TaskId,
     root: PathBuf,
@@ -343,6 +354,7 @@ impl TaskRunner {
                 publication,
                 deadline: Some(deadline),
                 index_phase: Mutex::new(is_index.then(|| ("awaiting_capture", Clock::start()))),
+                checkpoint_to_clear: Mutex::default(),
                 read_pressure: runtime.scheduler.read_pressure(),
             }),
             submitting: AtomicBool::new(true),
@@ -838,6 +850,11 @@ impl TerminalDelivery {
         let Submission {
             id, worktree, job, ..
         } = submission;
+        let mut checkpoint = job.control.checkpoint_to_clear.lock().unwrap();
+        #[cfg(debug_assertions)]
+        if checkpoint.is_some() {
+            codeana_storage::test_fault(&runtime.store.home, "checkpoint_before_task_receipt")?;
+        }
         if self.coalesce
             && let (Some(target), Some(manifest)) = (worktree, &self.result.manifest)
         {
@@ -860,6 +877,11 @@ impl TerminalDelivery {
             )?;
         }
         job.trace.phase("persist_events", started);
+        if let Some(checkpoint) = checkpoint.take()
+            && let Err(error) = checkpoint.clear()
+        {
+            warn_checkpoint_cleanup(&job.trace, error);
+        }
         Ok(())
     }
 
@@ -1119,6 +1141,16 @@ pub(super) struct TaskContext {
     updates: tokio::sync::watch::Sender<bool>,
 }
 impl TaskContext {
+    pub(super) fn clear_checkpoint_after_receipt(
+        &self,
+        checkpoint: Arc<codeana_storage::IndexCheckpoint>,
+    ) {
+        self.control
+            .checkpoint_to_clear
+            .lock()
+            .unwrap()
+            .replace(checkpoint);
+    }
     pub(super) fn diagnostic(&self, event: &'static str, data: serde_json::Value) {
         self.trace.event(event, None, Clock::start(), data);
     }

@@ -88,7 +88,8 @@ pub fn read_row_with_budget(
 
 #[derive(Clone)]
 pub struct GraphArchive {
-    _directory: Arc<tempfile::TempDir>,
+    directory: Option<Arc<tempfile::TempDir>>,
+    root: PathBuf,
     path: PathBuf,
     pub count: u64,
     pub bytes: u64,
@@ -117,7 +118,8 @@ impl Builder {
         digest.update(MAGIC);
         Ok(Self {
             archive: GraphArchive {
-                _directory: directory,
+                root: directory.path().to_owned(),
+                directory: Some(directory),
                 path,
                 count: 0,
                 bytes: 4,
@@ -152,7 +154,7 @@ impl Builder {
     }
 }
 pub struct Records {
-    _directory: Arc<tempfile::TempDir>,
+    _directory: Option<Arc<tempfile::TempDir>>,
     reader: BufReader<File>,
     budget: Option<codeana_model::AnalysisContext>,
     digest: Sha256,
@@ -201,6 +203,24 @@ impl Iterator for Records {
     }
 }
 impl GraphArchive {
+    /// A persisted host archive. Every read verifies size, framing, count and SHA.
+    pub fn persisted(
+        root: PathBuf,
+        path: PathBuf,
+        count: u64,
+        bytes: u64,
+        checksum: String,
+    ) -> Self {
+        Self {
+            directory: None,
+            root,
+            path,
+            count,
+            bytes,
+            checksum,
+        }
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
@@ -220,7 +240,12 @@ impl GraphArchive {
                 )
                 .map_err(codeana_model::DomainError::analysis)?;
         }
-        let mut reader = BufReader::new(File::open(&self.path)?);
+        let file = if self.directory.is_some() {
+            File::open(&self.path)?
+        } else {
+            crate::reader::open_owned_file(&self.root, &self.path)?
+        };
+        let mut reader = BufReader::new(file);
         ensure!(
             reader.get_ref().metadata()?.len() == self.bytes,
             codeana_model::DomainError::new(codeana_model::ErrorCode::GraphArchiveSize, "")
@@ -234,7 +259,7 @@ impl GraphArchive {
         let mut digest = Sha256::new();
         digest.update(MAGIC);
         Ok(Records {
-            _directory: self._directory.clone(),
+            _directory: self.directory.clone(),
             reader,
             budget,
             digest,

@@ -88,6 +88,7 @@ impl From<&QueryRequest> for QueryRequest {
 #[derive(Debug, Clone)]
 pub struct IndexCommand {
     pub full: bool,
+    pub resume: bool,
     pub strict: bool,
     pub expected_revision: RevisionId,
 }
@@ -95,6 +96,7 @@ impl From<&Request> for IndexCommand {
     fn from(r: &Request) -> Self {
         Self {
             full: r.full || r.activate,
+            resume: r.resume,
             strict: r.strict,
             expected_revision: r.expected_revision.clone().into(),
         }

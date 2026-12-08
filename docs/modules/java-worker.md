@@ -120,6 +120,8 @@ JavacRunConfiguration 在分析前冻结运行配置。JavacWorkerPool 持有编
 
 ## JSON / XML 资源边界
 
+Spring XML 在同一冻结资源视图中先建立 Bean 名称与工厂签名目录，再逐文件提取事实。完整 XML 树随文件处理结束释放。扩展的隔离结果和原有诊断语义继续适用。
+
 宿主 JSON 使用 Jackson Core 2.21.5 流式解析/生成；保留显式 `JsonCodec`，不使用自动反射对象映射。输出活动路径防环，跨分支共享对象合法；输出展开上限 256，读取默认深度 512，拒绝非有限数字。canonical 在输出当前对象时排序键，避免递归复制完整排序树。
 
 Spring XML 继续使用 JDK SAX；每文件解析与提取共享 `XmlResourceBudget`，深度 256、每阶段节点 100,000、累计载荷 64 MiB。文本按 UTF-8 字节计费，路径在拼接前保留其组成部分与有界后缀额度；平台更严格的限制继续生效。提取使用显式栈，保留原顺序和路径身份。资源异常穿透扩展、JSON 元数据及签名缓存恢复边界，普通坏 XML 仍按原行为恢复。Native 显式注册 Xerces XMLMessages 资源包；缺包属于致命基础设施失败，不得转成部分语义事实。候选发布仍由完整 worker End、校验和 PublicationFence 控制。

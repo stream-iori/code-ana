@@ -11,6 +11,8 @@ struct NativeTimings {
     program_ns: Option<u64>,
     semantics_ns: Option<u64>,
     archive_ns: Option<u64>,
+    #[serde(default)]
+    checkpoints: Vec<serde_json::Value>,
 }
 
 pub(super) fn collect(capture: &Capture, scratch: &Path) {
@@ -37,7 +39,25 @@ fn read(capture: &Capture, scratch: &Path) -> Result<()> {
             capture.record_wall_ns(metric, elapsed);
         }
     }
+    for (name, time, counts) in timings.checkpoints.iter().filter_map(checkpoint) {
+        capture.record_checkpoint(name, time, counts);
+    }
     Ok(())
+}
+
+fn checkpoint(point: &serde_json::Value) -> Option<(&str, u64, [usize; 2])> {
+    let supported = [
+        "typescript_go_program_start",
+        "typescript_go_semantics_start",
+        "typescript_go_archive_start",
+        "typescript_go_archive_end",
+    ];
+    let name = point["name"]
+        .as_str()
+        .filter(|name| supported.contains(name))?;
+    let time = point["monotonic_ns"].as_u64()?;
+    let counts = serde_json::from_value(point["counts"].clone()).ok()?;
+    Some((name, time, counts))
 }
 
 #[cfg(test)]
@@ -53,6 +73,17 @@ mod tests {
         collect(&Capture::default(), scratch.path());
         collect(&enabled, scratch.path());
 
+        std::fs::write(
+            &path,
+            br#"{"checkpoints":[
+            {"name":"typescript_go_archive_start","monotonic_ns":42,"counts":[5,12]},
+            {"name":"untrusted","monotonic_ns":43,"counts":[0,0]},
+            {"name":"typescript_go_semantics_start","counts":[0,0]},
+            {"name":"typescript_go_archive_end","monotonic_ns":44,"counts":[0]}
+        ]}"#,
+        )?;
+        read(&enabled, scratch.path())?;
+
         std::fs::write(&path, br#"{"program_ns":1,"semantics_ns":-1}"#)?;
         collect(&enabled, scratch.path());
         std::fs::write(&path, vec![b' '; 4097])?;
@@ -65,6 +96,12 @@ mod tests {
         assert_eq!(metrics["typescript_program"]["measured_ns"], 17);
         assert_eq!(metrics["typescript_semantics"]["measured_ns"], 5);
         assert_eq!(metrics["typescript_archive"]["calls"], 0);
+        assert_eq!(
+            snapshot["checkpoints"],
+            serde_json::json!([
+                {"name":"typescript_go_archive_start", "monotonic_ns":42, "counts":[5,12]}
+            ])
+        );
         Ok(())
     }
 }

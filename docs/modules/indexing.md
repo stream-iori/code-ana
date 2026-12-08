@@ -22,6 +22,12 @@ Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只�
 
 ## 主动索引与定时刷新
 
+`index --full --resume` 显式启用完整单元续跑。它适用于同一 checkout 中至少两个待执行的 Ready 分析单元。需要准备外部输入时先完成准备，再用已准备好的输入提交续跑任务。再次运行同一命令会重新捕获输入并执行 Discover，只对当前未封存的单元执行 Analyze。`unit_checkpoint_saved` 和 `unit_checkpoint_hit` 分别记录写入与复用。
+
+daemon 被强制终止后，可用 `codeana-daemon --home HOME` 在原 home 启动服务，再从同一 checkout 提交 `codeana-cli --home HOME index --full --resume`。提交后的恢复以活动图库中的提交记录为准。任务终态落盘后清理检查点，原任务回执可用 `task watch` 读取。
+
+单元的完整 GRA1、结果头与校验摘要共同落盘到应用 home 的 `index-checkpoints`。恢复核对冻结输入、单元来源、分析身份和基线，重新校验归档后走同一个发布事务。参数或输入变化返回 `INDEX_CHECKPOINT_MISMATCH`。普通 `index --full` 重建成功后清理同一目标和 checkout 的旧检查点。活跃检查点受租约保护，home 留存上限为 2 GiB，超过 24 小时的非活动检查点由维护路径清理。
+
 前台 `index` 等本次任务终态。收到 `published` 或 `unchanged` 时，用回执的 `revision` 和 `manifest` 确认本次处理的图。显式后台索引通过现有任务终态获取同一回执。若定时任务已经捕获输入，排队的主动任务在取得同一工作区的刷新许可后重新捕获。
 
 定时刷新只面向已有活动索引的工作区，失败时保留已发布版本。捕获阶段发现变化后按当时的版本登记 `stale`，提交新图或验证相同输入后更新元数据。主动索引和定时刷新共用提交点与恢复逻辑。输入捕获完成后的编辑由后续查询的文件核对或下一轮索引处理。见 [设计原则](../principles.md#已发布证据版本与新鲜度)。

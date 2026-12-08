@@ -285,6 +285,13 @@ pub fn analyze_with_context(
             analysis,
             owners,
         });
+        codeana_contracts::performance::Capture::checkpoint(
+            "python_world_retained",
+            [
+                output.len(),
+                output.last().map_or(0, |world| world.modules.len()),
+            ],
+        );
     }
     Ok(output)
 }

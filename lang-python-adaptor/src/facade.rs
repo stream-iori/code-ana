@@ -454,6 +454,7 @@ fn analyze_inner(
     let solving = std::time::Instant::now();
     let solve = Timer::start(Metric::PythonSolve, 0, false);
     eprintln!("codeana-python-phase=backend_run");
+    codeana_contracts::performance::Capture::checkpoint("python_solve_start", [modules.len(), 0]);
     let mut transaction = state.new_committable_transaction(Require::Everything, None);
     transaction.as_mut().set_memory(memory);
     transaction
@@ -467,6 +468,7 @@ fn analyze_inner(
         solving.elapsed().as_millis()
     );
     eprintln!("codeana-python-phase=backend_facts");
+    codeana_contracts::performance::Capture::checkpoint("python_facts_start", [modules.len(), 0]);
     let extracting = std::time::Instant::now();
     let _facts = Timer::start(Metric::PythonFacts, 0, false);
     let transaction = state.transaction();

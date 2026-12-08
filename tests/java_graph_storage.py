@@ -330,13 +330,19 @@ enabled=false
     def test_xml_resource_identity_and_incremental_equivalence(self):
         config=self.project/'.code-ana/config.toml'
         config.write_text(config.read_text().replace('[languages.java.extensions.spring]\nenabled = false','[languages.java.extensions.spring]\nenabled = true\nxml = true'))
-        (self.project/'src/p/XmlChild.java').write_text('package p; class XmlBase { public void setName(String x){} } class XmlChild extends XmlBase {}')
+        (self.project/'src/p/XmlChild.java').write_text('package p; class XmlBase { public void setName(String x){} public void setPeer(XmlChild x){} } class XmlChild extends XmlBase {}')
         xml=self.project/'beans.xml';xml.write_text('<beans><bean id="service" class="p.XmlChild"><property name="name" value="one"/></bean></beans>')
+        (self.project/'clients.xml').write_text('<beans><bean id="client" class="p.XmlChild"><property name="peer" ref="service"/></bean></beans>')
         _,first=self.cli('index','--full',timeout=180)
         original=self.canonical(first['revision'])
         with contextlib.closing(sqlite3.connect(active_graph(self.home, first['revision']))) as db:
             resources=db.execute("SELECT module,scope FROM nodes WHERE source_file='beans.xml'").fetchall()
             self.assertTrue(resources);self.assertEqual(set(resources),{('app','MAIN')})
+            self.assertTrue(db.execute("""
+                SELECT 1 FROM edges e JOIN nodes n ON e.target_id=n.id
+                WHERE e.source_file='clients.xml' AND e.relation='WIRES'
+                  AND n.source_file='src/p/XmlChild.java'
+            """).fetchone(), 'the client XML wiring must be retained in the public graph')
         xml.write_text('<beans><bean id="other" class="p.XmlChild"><property name="name" value="two"/></bean></beans>')
         _,delta=self.cli('index',timeout=180);changed=self.canonical(delta['revision'])
         _,full=self.cli('index','--full',timeout=180)

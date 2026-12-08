@@ -85,6 +85,8 @@ struct IndexArgs {
     query: QueryArgs,
     #[arg(long, help = "Prepare configured inputs before indexing")]
     prepare: bool,
+    #[arg(long, requires = "full", conflicts_with_all = ["prepare", "activate"], help = "Keep or resume completed units of a full index")]
+    resume: bool,
 }
 #[derive(Args)]
 struct ReportArgs {
@@ -418,6 +420,7 @@ async fn run() -> Result<i32> {
     }
     let markdown = matches!(&cli.command, Command::Report(args) if args.query.format.as_deref() == Some("markdown"));
     let prepare = matches!(&cli.command, Command::Index(args) if args.prepare);
+    let resume = matches!(&cli.command, Command::Index(args) if args.resume);
     let home = cli.home.map_or_else(default_home, Ok)?;
     let (operation, a) = match cli.command {
         Command::QueryBatch { .. } => unreachable!("batch has its own input syntax"),
@@ -562,6 +565,7 @@ async fn run() -> Result<i32> {
         algorithm: a.algorithm.parse()?,
         analysis_world: a.analysis_world.parse()?,
         full: a.full,
+        resume,
         activate: a.activate,
         comparison: None,
         strict: a.strict,

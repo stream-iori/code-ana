@@ -52,6 +52,28 @@ public final class SpringBeanParser {
             String nestedIn,
             List<XmlConfigNode> children,
             java.util.Map<String, Object> attributes) {
+        /** Only the fields read by cross-document factory product inference. */
+        public ParsedBean factorySignature() {
+            List<XmlConfigNode> arguments = new ArrayList<>();
+            if (factoryMethod != null) {
+                for (XmlConfigNode child : children) {
+                    if (!"constructor-arg".equals(child.kind)) continue;
+                    XmlConfigNode argument = new XmlConfigNode(child.kind, child.line, child.column);
+                    argument.type = child.type;
+                    for (XmlConfigNode item : child.children) {
+                        if (!"ref".equals(item.kind) || item.bean == null) continue;
+                        XmlConfigNode ref = new XmlConfigNode(item.kind, item.line, item.column);
+                        ref.bean = item.bean;
+                        argument.children.add(ref);
+                    }
+                    arguments.add(argument);
+                }
+            }
+            return new ParsedBean(name, className, line, column, endLine, endColumn, ordinal,
+                    false, null, factoryBean, factoryMethod, null, null, null,
+                    List.copyOf(arguments), java.util.Map.of());
+        }
+
         public ParsedBean(String name, String className, int line, List<XmlConfigNode> children) {
             this(
                     name,
@@ -120,21 +142,24 @@ public final class SpringBeanParser {
     public record ParsedXml(List<ParsedBean> beans, XmlResourceBudget budget) {}
 
     public List<ParsedBean> parse(Path file) { return parseDocument(file).beans(); }
-    public ParsedXml parseDocument(Path file) {
+    public ParsedXml parseDocument(Path file) { return parseDocument(file, true); }
+    public ParsedXml parseDocument(Path file, boolean logRecovery) {
         XmlResourceBudget budget = new XmlResourceBudget(analysis);
-        try (Reader r = Files.newBufferedReader(file)) { return parseDocument(r, budget); }
+        try (Reader r = Files.newBufferedReader(file)) { return parseDocument(r, budget, logRecovery); }
         catch (Exception e) { HardResourceLimit.rethrow(e); return new ParsedXml(List.of(), budget); }
     }
-    public List<ParsedBean> parse(Reader reader) { return parseDocument(reader, new XmlResourceBudget(analysis)).beans(); }
-    private ParsedXml parseDocument(Reader reader, XmlResourceBudget budget) {
+    public List<ParsedBean> parse(Reader reader) { return parseDocument(reader, new XmlResourceBudget(analysis), true).beans(); }
+    private ParsedXml parseDocument(Reader reader, XmlResourceBudget budget, boolean logRecovery) {
         Handler h = new Handler(budget);
         try { localParser().parse(new InputSource(reader), h); budget.check(); if (h.platformFailure != null) throw h.platformFailure; }
         catch (Exception e) {
             budget.check();
             if (h.platformFailure != null) throw h.platformFailure;
             HardResourceLimit.rethrow(e);
-            String detail = e.getClass().getName() + ": " + e.getMessage();
-            com.anatomist.core.logging.AnatomistLog.warn("XML_PARSE_RECOVERED: " + detail.substring(0, Math.min(detail.length(), 1024)));
+            if (logRecovery) {
+                String detail = e.getClass().getName() + ": " + e.getMessage();
+                com.anatomist.core.logging.AnatomistLog.warn("XML_PARSE_RECOVERED: " + detail.substring(0, Math.min(detail.length(), 1024)));
+            }
             if (!h.rootIsBeans) return new ParsedXml(List.of(), budget); }
         return new ParsedXml(h.rootIsBeans ? h.withAliases() : List.of(), budget);
     }

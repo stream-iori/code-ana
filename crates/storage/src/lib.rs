@@ -8,6 +8,8 @@ mod graph_comments;
 mod graph_compact;
 mod graph_query;
 pub mod graph_store;
+mod index_checkpoint;
+pub use index_checkpoint::IndexCheckpoint;
 mod index_db;
 mod live;
 mod maintenance;
@@ -54,6 +56,7 @@ pub struct Store {
     blob_compression: bool,
     reaper: Arc<Mutex<()>>,
     file_reaper: Arc<Mutex<()>>,
+    checkpoint_io: Arc<Mutex<BTreeSet<String>>>,
     replay_readers: Arc<Mutex<BTreeMap<String, usize>>>,
     query_readers: Option<Arc<QueryReaders>>,
 }
@@ -155,13 +158,26 @@ fn sync_dir(p: &Path) -> Result<()> {
     )?;
     Ok(())
 }
-/// Debug-only fault points for the isolated mock daemon. Release builds and
-/// ordinary homes cannot activate them.
+/// Debug-only fault points for isolated test homes.
 pub fn test_fault(home: &Path, point: &str) -> Result<()> {
     #[cfg(debug_assertions)]
-    if std::fs::read_to_string(home.join("mode")).ok().as_deref() == Some("mock-v1")
-        && let Ok(spec) = std::env::var("CODEANA_TEST_FAULT")
-    {
+    if let Ok(spec) = std::env::var("CODEANA_TEST_FAULT") {
+        let mock = std::fs::read_to_string(home.join("mode")).ok().as_deref() == Some("mock-v1");
+        let checkpoint_fixture = spec.starts_with("pause:")
+            && matches!(
+                point,
+                "checkpoint_before_rename"
+                    | "checkpoint_unit_committed"
+                    | "graph_committed"
+                    | "checkpoint_before_task_receipt"
+            )
+            && std::fs::read_to_string(home.join("index-checkpoint-test"))
+                .ok()
+                .as_deref()
+                == Some("index-checkpoint-v1");
+        if !(mock || checkpoint_fixture) {
+            return Ok(());
+        }
         if spec == format!("crash:{point}") {
             std::process::exit(75);
         }
@@ -203,6 +219,7 @@ impl Store {
             blob_compression: true,
             reaper: Arc::default(),
             file_reaper: Arc::default(),
+            checkpoint_io: Arc::default(),
             replay_readers: Arc::default(),
             query_readers: None,
         };

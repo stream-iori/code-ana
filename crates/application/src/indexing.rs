@@ -78,6 +78,17 @@ pub(super) struct IndexTask {
 }
 
 impl IndexTask {
+    fn checkpoint_request_identity(req: &IndexCommand, capture: &Capture) -> String {
+        codeana_model::digest(&(
+            &capture.manifest,
+            &capture.index_source,
+            &capture.effective.semantic_digest,
+            &capture.effective.capture_digest,
+            &req.expected_revision,
+            req.strict,
+        ))
+    }
+
     fn mark_stale(&self, target: &str, revision: &str, evidence: &'static str) -> Result<()> {
         self.worktree.set_stale(target, revision, true)?;
         self.task.trace.clone().revision(revision).event(
@@ -241,6 +252,39 @@ impl IndexTask {
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         let baseline_head = self.index.head(&IndexTarget::from(c.target.clone()))?;
+        let checkpoint = if req.resume {
+            ensure!(
+                !self.workers.is_mock(),
+                DomainError::new(
+                    ErrorCode::InvalidArgument,
+                    "--resume requires real analysis units"
+                )
+            );
+            let checkpoint = Arc::new(self.index.checkpoint(&c.target, &c.checkout)?);
+            if let Some(marker) = checkpoint.publication()?
+                && let Some(receipt) = checkpoint.committed(&marker.task)?
+                && receipt.revision == baseline_head.as_str()
+                && marker.request_identity == Self::checkpoint_request_identity(req, &c)
+            {
+                let evidence = self
+                    .worktree
+                    .worktree_evidence(&c.target, &receipt.revision)?;
+                let mut result = TaskResult::success(Output {
+                    revision: receipt.revision,
+                    producer: receipt.producer,
+                    evidence,
+                    ..Default::default()
+                });
+                result.manifest = Some(receipt.manifest);
+                result.publication = PublicationState::Published;
+                result.message = "Recovered the already published index".into();
+                self.task.clear_checkpoint_after_receipt(checkpoint);
+                return Ok(result);
+            }
+            Some(checkpoint)
+        } else {
+            None
+        };
         ensure!(
             req.expected_revision.is_empty() || req.expected_revision == baseline_head.as_str(),
             DomainError::new(ErrorCode::HeadConflict, "")
@@ -302,7 +346,7 @@ impl IndexTask {
         if self.workers.is_mock() {
             return self.index_fixture(req, c, &plan, cancel).await;
         }
-        self.index_units(req, c, &plan, local_baseline, cancel)
+        self.index_units(req, c, &plan, local_baseline, checkpoint.as_ref(), cancel)
             .await
     }
     pub(super) async fn finish_index(

@@ -148,7 +148,11 @@ pub struct Counter {
     cpu_samples: u64,
     maximum_ns: u64,
 }
-type Counters = Arc<Mutex<[Counter; NAMES.len()]>>;
+type Counters = Arc<Mutex<Captured>>;
+struct Captured {
+    metrics: [Counter; NAMES.len()],
+    checkpoints: Vec<serde_json::Value>,
+}
 tokio::task_local! { static CURRENT: Counters; }
 std::thread_local! { static SYNC: std::cell::RefCell<Option<Counters>> = const { std::cell::RefCell::new(None) }; }
 
@@ -173,9 +177,10 @@ impl Capture {
         }
     }
     pub fn enabled() -> Self {
-        Self(Some(Arc::new(Mutex::new(
-            [Counter::default(); NAMES.len()],
-        ))))
+        Self(Some(Arc::new(Mutex::new(Captured {
+            metrics: [Counter::default(); NAMES.len()],
+            checkpoints: Vec::new(),
+        }))))
     }
     pub fn is_enabled(&self) -> bool {
         self.0.is_some()
@@ -184,12 +189,27 @@ impl Capture {
     pub fn record_wall_ns(&self, metric: Metric, elapsed_ns: u64) {
         if let Some(counters) = &self.0 {
             let mut counters = counters.lock().unwrap_or_else(|p| p.into_inner());
-            let value = &mut counters[metric as usize];
+            let value = &mut counters.metrics[metric as usize];
             value.calls += 1;
             value.samples += 1;
             value.sampling_stride = 1;
             value.measured_ns = value.measured_ns.saturating_add(elapsed_ns);
             value.maximum_ns = value.maximum_ns.max(elapsed_ns);
+        }
+    }
+    pub fn checkpoint(name: &'static str, counts: [usize; 2]) {
+        let capture = Self::current();
+        let time = capture.is_enabled().then(monotonic_ns).flatten();
+        if let Some(time) = time {
+            capture.record_checkpoint(name, time, counts);
+        }
+    }
+    pub fn record_checkpoint(&self, name: &str, monotonic_ns: u64, counts: [usize; 2]) {
+        if let Some(counters) = &self.0 {
+            let mut counters = counters.lock().unwrap_or_else(|p| p.into_inner());
+            if counters.checkpoints.len() < 1024 {
+                counters.checkpoints.push(serde_json::json!({"name": name, "monotonic_ns": monotonic_ns, "counts": counts}));
+            }
         }
     }
     pub async fn scope<F: Future>(&self, future: F) -> F::Output {
@@ -215,9 +235,10 @@ impl Capture {
             sample_stride: 1024,
             metrics: NAMES
                 .iter()
-                .zip(counters.iter())
+                .zip(counters.metrics.iter())
                 .map(|(name, value)| ((*name).to_owned(), *value))
                 .collect(),
+            checkpoints: counters.checkpoints.clone(),
             scope: "task-local intervals; sampled timings and nested intervals must not be summed as phase totals",
         })
     }
@@ -225,6 +246,7 @@ impl Capture {
 #[derive(Serialize)]
 pub struct PerformanceSnapshot {
     pub schema_version: u32,
+    checkpoints: Vec<serde_json::Value>,
     pub sample_stride: u32,
     pub metrics: std::collections::BTreeMap<String, Counter>,
     pub scope: &'static str,
@@ -256,7 +278,7 @@ impl Timer {
         let mut start = None;
         if let Some(c) = &counter {
             let mut counters = c.lock().unwrap_or_else(|p| p.into_inner());
-            let value = &mut counters[metric as usize];
+            let value = &mut counters.metrics[metric as usize];
             value.sampling_stride = if sampled { 1024 } else { 1 };
             let ordinal = value.calls;
             value.calls += 1;
@@ -291,7 +313,7 @@ impl Drop for Timer {
                 .cpu_start
                 .and_then(|before| thread_cpu()?.checked_sub(before));
             let mut counters = c.lock().unwrap_or_else(|p| p.into_inner());
-            let value = &mut counters[self.metric as usize];
+            let value = &mut counters.metrics[self.metric as usize];
             value.measured_ns += elapsed;
             value.maximum_ns = value.maximum_ns.max(elapsed);
             if let Some(cpu) = cpu {
@@ -369,6 +391,30 @@ impl Drop for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoints_preserve_foreign_timestamps_and_bound_worker_reports() {
+        let capture = Capture::enabled();
+        let empty = serde_json::to_value(capture.snapshot().unwrap()).unwrap();
+        assert_eq!(empty["checkpoints"], serde_json::json!([]));
+
+        let local = Capture::enabled();
+        local.sync(|| Capture::checkpoint("local", [1, 2]));
+        let report = serde_json::to_value(local.snapshot().unwrap()).unwrap();
+        assert_eq!(report["checkpoints"][0]["name"], "local");
+        assert_eq!(
+            report["checkpoints"][0]["counts"],
+            serde_json::json!([1, 2])
+        );
+
+        let point = serde_json::json!({"name": "fixture", "monotonic_ns": 123, "counts": [2, 4]});
+        for _ in 0..1025 {
+            capture.record_checkpoint("fixture", 123, [2, 4]);
+        }
+        let report = serde_json::to_value(capture.snapshot().unwrap()).unwrap();
+        assert_eq!(report["checkpoints"].as_array().unwrap().len(), 1024);
+        assert_eq!(report["checkpoints"][0], point);
+    }
 
     #[test]
     fn foreign_intervals_record_wall_time_without_cpu_samples() {

@@ -21,6 +21,7 @@ use codeana_model::{
     SourceLanguage, TaskResult, UnitAvailability, UnitUpdate, UnitUpdateKind, digest, hash, key,
     publication_language,
 };
+use codeana_storage::IndexCheckpoint;
 use std::{
     collections::BTreeSet,
     sync::{Arc, atomic::AtomicUsize},
@@ -35,6 +36,7 @@ struct StagedUnits {
     producer: String,
     executed: BTreeSet<AnalysisUnitId>,
     analyze_ms: u64,
+    checkpoint: Option<Arc<IndexCheckpoint>>,
 }
 
 impl IndexTask {
@@ -54,8 +56,22 @@ impl IndexTask {
         mut capture: Capture,
         plan: &IndexPlan,
         baseline: Option<&Revision>,
+        checkpoint: Option<&Arc<IndexCheckpoint>>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
+        ensure!(
+            checkpoint.is_none()
+                || plan
+                    .units
+                    .iter()
+                    .filter(|unit| unit.availability == UnitAvailability::Ready)
+                    .count()
+                    >= 2,
+            DomainError::new(
+                ErrorCode::InvalidArgument,
+                "--resume requires at least two ready analysis units"
+            )
+        );
         self.task.phase("preparing_workers");
         let started = Instant::now();
         let mut timings = IndexTimings::start();
@@ -75,7 +91,15 @@ impl IndexTask {
                 timings.phase("worker_context");
             }
             let Some(staged) = self
-                .stage_units(req, &mut capture, plan, baseline, &mut sessions, cancel)
+                .stage_units(
+                    req,
+                    &mut capture,
+                    plan,
+                    baseline,
+                    &mut sessions,
+                    checkpoint,
+                    cancel,
+                )
                 .await?
             else {
                 let old = baseline.context("unchanged index must have a published baseline")?;
@@ -170,6 +194,7 @@ impl IndexTask {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn stage_units(
         &self,
         req: &IndexCommand,
@@ -177,6 +202,7 @@ impl IndexTask {
         plan: &IndexPlan,
         baseline: Option<&Revision>,
         sessions: &mut RunningUnits,
+        checkpoint: Option<&Arc<IndexCheckpoint>>,
         cancel: &CancellationToken,
     ) -> Result<Option<StagedUnits>> {
         let contexts = sessions
@@ -185,6 +211,23 @@ impl IndexTask {
             .map(|u| u.worker().map(|w| &w.context))
             .collect::<Result<Vec<_>>>()?;
         let revision = self.unit_revision(capture, &contexts)?;
+        if let Some(checkpoint) = checkpoint {
+            let mut observations = capture.observations.iter().map(digest).collect::<Vec<_>>();
+            observations.sort_unstable();
+            checkpoint.begin(digest(&(
+                &revision.project,
+                &revision.checkout,
+                &revision.target,
+                &plan.baseline,
+                &revision.manifest,
+                &revision.unit_ownership,
+                &revision.profile,
+                &capture.index_source,
+                &capture.effective.capture_digest,
+                req.strict,
+                observations,
+            )))?;
+        }
         let producer = revision.producer.clone();
         if let Some(old) = baseline
             && (old.profile != revision.profile || old.unit_ownership != revision.unit_ownership)
@@ -240,7 +283,7 @@ impl IndexTask {
         let staging = cancel.child_token();
         let cancel = &staging;
         let stage = async {
-            let executed: BTreeSet<_> = sessions
+            let mut executed: BTreeSet<_> = sessions
                 .units
                 .iter()
                 .filter(|u| {
@@ -315,21 +358,80 @@ impl IndexTask {
                         .context("UNIT_OWNERSHIP_REQUIRED")?
                         .semantic_profile;
                     let (worker, manifest) = unit.stream()?;
-                    let result = worker
-                        .analyze(
-                            manifest,
-                            unit_profile,
-                            &plan.baseline,
-                            old.as_ref(),
-                            update.kind == UnitUpdateKind::Full,
-                            cancel,
-                        )
-                        .await?;
-                    record_outcome(update, &result.header)?;
-                    self.unit_result(&update.unit, update.kind)?;
+                    let origin = worker.record_origin()?;
+                    let saved = checkpoint
+                        .map(|store| store.unit(&update.unit))
+                        .transpose()?
+                        .flatten();
+                    let (header, archive) = if let Some((header, archive)) = saved {
+                        ensure!(
+                            header.mode == AnalysisMode::Full
+                                && header.baseline == plan.baseline.as_str()
+                                && header.manifest == manifest.id()
+                                && header.profile == *unit_profile
+                                && header.producer == worker.context.producer,
+                            DomainError::new(
+                                ErrorCode::IndexCheckpointMismatch,
+                                "stored unit header changed; run index --full to rebuild"
+                            )
+                        );
+                        worker.retire_unused().await?;
+                        executed.remove(&update.unit);
+                        self.task.event(&Event::Progress(format!(
+                            "unit_checkpoint_hit {}",
+                            update.unit
+                        )))?;
+                        (header, archive)
+                    } else {
+                        let result = worker
+                            .analyze(
+                                manifest,
+                                unit_profile,
+                                &plan.baseline,
+                                old.as_ref(),
+                                update.kind == UnitUpdateKind::Full,
+                                cancel,
+                            )
+                            .await?;
+                        unit.input.verify()?;
+                        if let Some(checkpoint) = checkpoint {
+                            let checkpoint = checkpoint.clone();
+                            let id = update.unit.clone();
+                            // Full publication derives its owners from the current plan.
+                            let header = AnalysisHeader {
+                                mode: result.header.mode,
+                                baseline: result.header.baseline.clone(),
+                                manifest: result.header.manifest.clone(),
+                                profile: result.header.profile.clone(),
+                                producer: result.header.producer.clone(),
+                                replacements: Vec::new(),
+                            };
+                            let records = result.records.clone();
+                            let cancel = cancel.clone();
+                            tokio::task::spawn_blocking(move || {
+                                checkpoint.save_unit(&id, &header, &records, &|| {
+                                    ensure!(
+                                        !cancel.is_cancelled(),
+                                        DomainError::new(ErrorCode::Cancelled, "")
+                                    );
+                                    Ok(())
+                                })
+                            })
+                            .await??;
+                            self.task.event(&Event::Progress(format!(
+                                "unit_checkpoint_saved {}",
+                                update.unit
+                            )))?;
+                        }
+                        (result.header, result.records)
+                    };
+                    record_outcome(update, &header)?;
+                    if executed.contains(&update.unit) {
+                        self.unit_result(&update.unit, update.kind)?;
+                    }
                     archives.push(ArchiveInput {
-                        origin: worker.record_origin()?,
-                        archive: result.records,
+                        origin,
+                        archive,
                         budget: None,
                     });
                     unit.input.verify()?;
@@ -377,6 +479,7 @@ impl IndexTask {
                 producer,
                 executed,
                 analyze_ms,
+                checkpoint: checkpoint.cloned(),
             })
         };
         let Some(blobs) = blobs else {
@@ -408,11 +511,18 @@ impl IndexTask {
             producer,
             executed,
             analyze_ms,
+            checkpoint,
         } = staged;
         if let Some(timings) = &mut timings {
             timings.phase("candidate_validated");
         }
         let worker_contexts = sessions.contexts()?;
+        if let Some(checkpoint) = &checkpoint {
+            checkpoint.publishing(
+                &self.task.id,
+                Self::checkpoint_request_identity(req, capture),
+            )?;
+        }
         self.task.phase("publication");
         let (revision, summary, publishing) = match self
             .publish_candidate(
@@ -440,6 +550,15 @@ impl IndexTask {
             timings.phase("published");
         }
         let publish_ms = publishing.elapsed().as_millis() as u64;
+        if let Some(checkpoint) = checkpoint {
+            self.task.clear_checkpoint_after_receipt(checkpoint);
+        } else if req.full
+            && let Err(error) = self
+                .index
+                .discard_checkpoint(&capture.target, &capture.checkout)
+        {
+            crate::task_runner::warn_checkpoint_cleanup(&self.task.trace, error);
+        }
         let ack = self
             .acknowledge_units(sessions, &executed, &revision.id)
             .await?;
