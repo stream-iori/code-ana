@@ -17,8 +17,8 @@ import java.util.*;
 
 /** Task lifetime at the native boundary. All semantics belong to the migrated core. */
 public final class AnalysisSession implements AutoCloseable {
-    public static final int REQUEST_VERSION = 16;
-    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-analysis16";
+    public static final int REQUEST_VERSION = 17;
+    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-analysis17";
     private final AnalysisRequest request;
     private final Path taskRoot;
     private GraphArchive output;
@@ -246,6 +246,7 @@ public final class AnalysisSession implements AutoCloseable {
                         project.sourcePlan(dirty),
                         project.moduleInputs(), resources);
         var backend = JavacBackend.captured(project.root, toolchain, project.roots(), options, run);
+        backend.setCheckpointSpool(request.checkpointSpool());
         return new Plan(
                 project,
                 Set.copyOf(dirty),

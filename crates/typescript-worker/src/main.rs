@@ -186,6 +186,7 @@ async fn main() -> Result<()> {
             }),
             semantic_profile: "typescript-component-v1".into(),
             scratch: scratch.to_string_lossy().into_owned(),
+            ..Default::default()
         })),
     };
     if args.case == "prepare" {

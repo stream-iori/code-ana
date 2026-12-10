@@ -129,7 +129,8 @@ class SelectionTests(unittest.TestCase):
 
     def test_full_contains_all_product_cases(self):
         tests, _, _ = selected_suite('full', BACKENDS)
-        self.assertEqual(len(tests), 134)
+        self.assertEqual(len(tests), 139)
+        self.assertEqual(sum('index_checkpoint_e2e' in test.id() for test in tests), 5)
         self.assertEqual(len({test.id() for test in tests}), len(tests))
         smoke, _, _ = selected_suite('smoke', BACKENDS)
         self.assertEqual(len(smoke), 15)

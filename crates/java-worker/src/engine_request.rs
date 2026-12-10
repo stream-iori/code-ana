@@ -25,6 +25,8 @@ pub struct EngineRequest {
     pub target_java: u32,
     pub bridge: String,
     pub scratch: PathBuf,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint_spool: Option<PathBuf>,
     pub contexts: Vec<EngineContext>,
     pub parallelism: u32,
     pub full: bool,
@@ -99,6 +101,8 @@ impl EngineRequest {
             target_java: config.target_java,
             bridge: config.bridge.clone(),
             scratch: config.scratch.clone().into(),
+            checkpoint_spool: (!analyze.checkpoint_spool.is_empty())
+                .then(|| PathBuf::from(&analyze.checkpoint_spool)),
             contexts: config
                 .contexts
                 .iter()

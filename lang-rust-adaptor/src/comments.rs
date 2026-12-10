@@ -12,7 +12,7 @@ use ra_ap_syntax::{
 use std::collections::{BTreeSet, HashMap};
 
 pub const RULE: &str = "rust-comments-v2";
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub struct Observation {
     pub fact: CommentFact,
     pub links: Vec<CommentLink>,

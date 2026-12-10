@@ -117,6 +117,7 @@ message Analyze {
   string scratch = 3;
   reserved 4;
   string publication_root = 5; // Original project root for every public source path.
+  string checkpoint_spool = 6; // Daemon-owned, task-scoped batch exchange.
 }
 message Request {
   uint32 version = 1;

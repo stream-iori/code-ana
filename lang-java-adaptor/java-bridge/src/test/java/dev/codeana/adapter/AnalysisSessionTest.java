@@ -6,6 +6,7 @@ import dev.codeana.common.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
+import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -87,6 +88,47 @@ class AnalysisSessionTest {
     }
     private static String text(dev.codeana.graph.GraphRecords.Row row,int index) {
         return row.getCells(index).getText();
+    }
+
+    @Test void replaysCheckpointInANewScratchWithIdenticalFactsAndDiagnostics() throws Exception {
+        var req = request("class A { int run() { return missing(); } }");
+        Path spool = Files.createDirectory(temporary.resolve("checkpoint"));
+        req.put("checkpoint_spool", spool.toString());
+        var analysis = Executors.newSingleThreadExecutor();
+        try {
+            var initial = analysis.submit(() -> run(req));
+            Path offer = waitForCheckpointSignal(spool, ".offer");
+            String id = offer.getFileName().toString().replace(".offer", "");
+            Path archived = spool.resolve(id + ".restore");
+            Files.move(offer, archived, StandardCopyOption.ATOMIC_MOVE);
+            var expected = initial.get(30, TimeUnit.SECONDS);
+            assertTrue(expected.stream().anyMatch(row -> row.getTable() == dev.codeana.graph.GraphRecords.Table.DIAGNOSTIC));
+
+            req.put("scratch", Files.createDirectory(temporary.resolve("resume")).toString());
+            var resumed = analysis.submit(() -> run(req));
+            assertEquals(spool.resolve(id + ".hit"), waitForCheckpointSignal(spool, ".hit"));
+            Files.delete(spool.resolve(id + ".hit"));
+            assertEquals(new HashSet<>(expected), new HashSet<>(resumed.get(30, TimeUnit.SECONDS)));
+
+            Files.write(archived, new byte[] { 0, 0, 0, 0 });
+            req.put("scratch", Files.createDirectory(temporary.resolve("invalid")).toString());
+            var failure = assertThrows(IllegalStateException.class, () -> run(req));
+            assertTrue(failure.getMessage().contains("invalid javac checkpoint version"), failure.getMessage());
+        } finally {
+            analysis.shutdownNow();
+        }
+    }
+
+    private static Path waitForCheckpointSignal(Path spool, String suffix) throws Exception {
+        long limit = System.nanoTime() + TimeUnit.SECONDS.toNanos(30);
+        while (System.nanoTime() < limit) {
+            try (var files = Files.list(spool)) {
+                var signal = files.filter(file -> file.getFileName().toString().endsWith(suffix)).findFirst();
+                if (signal.isPresent()) return signal.get();
+            }
+            Thread.sleep(10);
+        }
+        return fail("missing javac checkpoint signal " + suffix);
     }
 
     @Test void productionSelectionKeepsLombokWithoutSpringOrSofa() throws Exception {

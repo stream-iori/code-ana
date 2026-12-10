@@ -33,7 +33,7 @@ pub struct Declaration {
     pub signature_hash: String,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct Relation {
     pub source: String,
     pub target: Option<String>,
@@ -244,6 +244,126 @@ pub fn analyze_with_context(
     cancelled: &dyn Fn() -> Result<()>,
     budget: &codeana_model::AnalysisContext,
 ) -> Result<Analysis> {
+    analyze_inner(config, cancelled, budget, None)
+}
+
+pub type SourceOwner = (String, String); // Path, world.
+type OwnerRef<'a> = (&'a str, &'a str);
+
+#[derive(serde::Serialize, serde::Deserialize)]
+pub struct Batch {
+    owners: Vec<SourceOwner>,
+    comments: Vec<crate::comments::Observation>,
+    comment_gaps: Vec<(SourceOwner, BTreeSet<String>)>,
+    implementations: Vec<Relation>,
+    relations: Vec<Relation>,
+    gaps: Vec<(SourceOwner, BTreeSet<String>)>,
+    lookups: Vec<(SourceOwner, BTreeSet<String>)>,
+}
+
+impl Batch {
+    pub fn decode(input: impl std::io::Read, owners: &[SourceOwner]) -> Result<Self> {
+        let batch: Self = serde_json::from_reader(input).map_err(|error| {
+            codeana_model::DomainError::new(
+                codeana_model::ErrorCode::IndexCheckpointMismatch,
+                format!("invalid Rust batch: {error}"),
+            )
+        })?;
+        batch.validate(owners)?;
+        Ok(batch)
+    }
+
+    pub fn encode(&self, output: impl std::io::Write) -> Result<()> {
+        serde_json::to_writer(output, self)?;
+        Ok(())
+    }
+
+    fn validate(&self, owners: &[SourceOwner]) -> Result<()> {
+        let selected: BTreeSet<_> = owners
+            .iter()
+            .map(|(path, world)| (path.as_str(), world.as_str()))
+            .collect();
+        ensure!(
+            self.owners == owners
+                && self
+                    .implementations
+                    .iter()
+                    .chain(&self.relations)
+                    .all(|r| selected.contains(&(r.file.as_str(), r.world.as_str())))
+                && self
+                    .comments
+                    .iter()
+                    .all(|c| selected
+                        .contains(&(c.fact.source_file.as_str(), c.fact.world.as_str())))
+                && self
+                    .comment_gaps
+                    .iter()
+                    .chain(&self.gaps)
+                    .chain(&self.lookups)
+                    .all(|(owner, _)| selected.contains(&(owner.0.as_str(), owner.1.as_str()))),
+            codeana_model::DomainError::new(
+                codeana_model::ErrorCode::IndexCheckpointMismatch,
+                "Rust batch owners changed"
+            )
+        );
+        Ok(())
+    }
+}
+
+pub type BatchHandler<'a> =
+    dyn FnMut(&str, &[SourceOwner], &mut dyn FnMut() -> Result<Batch>) -> Result<Batch> + 'a;
+
+pub fn checkpoint_batches(config: &AnalysisConfig) -> Vec<Vec<SourceOwner>> {
+    if config.mode != codeana_model::rust::RustAnalysisMode::Semantic {
+        return Vec::new();
+    }
+    let published: BTreeMap<_, _> = config
+        .inputs
+        .crates
+        .iter()
+        .filter(|input| input.publish)
+        .map(|input| (&input.id, &input.world))
+        .collect();
+    let mut worlds = BTreeMap::<_, BTreeSet<_>>::new();
+    for file in &config.files {
+        for id in &file.crates {
+            if let Some(world) = published.get(id) {
+                let owner = (file.path.clone(), (*world).clone());
+                if !config.excluded.contains(&owner) {
+                    worlds.entry(*world).or_default().insert(owner);
+                }
+            }
+        }
+    }
+    let mut batches = Vec::new();
+    for owners in worlds.into_values() {
+        let owners: Vec<_> = owners.into_iter().collect();
+        batches.extend(owners.chunks(64).map(<[SourceOwner]>::to_vec));
+    }
+    if batches.len() == 1 && batches[0].len() > 1 {
+        let middle = batches[0].len().div_ceil(2);
+        let second = batches[0].split_off(middle);
+        batches.push(second);
+    }
+    batches
+}
+
+pub fn analyze_with_batches(
+    config: &AnalysisConfig,
+    cancelled: &dyn Fn() -> Result<()>,
+    budget: &codeana_model::AnalysisContext,
+    checkpoint: &mut BatchHandler<'_>,
+) -> Result<Analysis> {
+    ensure!(config.baseline.is_none(), "RUST_CHECKPOINTS_REQUIRE_FULL");
+    analyze_inner(config, cancelled, budget, Some(checkpoint))
+}
+
+fn analyze_inner(
+    config: &AnalysisConfig,
+    cancelled: &dyn Fn() -> Result<()>,
+    budget: &codeana_model::AnalysisContext,
+    checkpoint: Option<&mut BatchHandler<'_>>,
+) -> Result<Analysis> {
     cancelled()?;
     budget.checkpoint()?;
     if budget.accounts_resources() {
@@ -276,7 +396,7 @@ pub fn analyze_with_context(
         if budget.accounts_resources() {
             validate_syntax(&analyzer, &check, budget)?;
         }
-        analyze_attached(config, &check, &analyzer, budget)
+        analyze_attached(config, &check, &analyzer, budget, checkpoint)
     })
 }
 
@@ -325,6 +445,7 @@ fn analyze_attached(
     cancelled: &dyn Fn() -> Result<()>,
     analyzer: &AnalyzerFacade,
     budget: &codeana_model::AnalysisContext,
+    checkpoint: Option<&mut BatchHandler<'_>>,
 ) -> Result<Analysis> {
     let mut extraction = Extraction {
         budget,
@@ -358,7 +479,11 @@ fn analyze_attached(
             Some(budget),
         )?);
     }
-    extraction.collect_comments()?;
+    if let Some(checkpoint) = checkpoint {
+        extraction.run_batches(checkpoint)?;
+        return Ok(extraction.state.output);
+    }
+    extraction.collect_comments(None)?;
     if config.mode == codeana_model::rust::RustAnalysisMode::Syntax {
         return Ok(extraction.state.output);
     }
@@ -366,9 +491,9 @@ fn analyze_attached(
     let bindings_started = std::time::Instant::now();
     measure(Metric::RustBindings, 0, false, || {
         extraction.checkpoint("rust_implementations_start");
-        extraction.collect_implementations()?;
+        extraction.collect_implementations(None)?;
         extraction.checkpoint("rust_calls_start");
-        extraction.collect_bindings()?;
+        extraction.collect_bindings(None)?;
         extraction.checkpoint("rust_calls_end");
         Ok::<(), anyhow::Error>(())
     })?;
@@ -379,18 +504,81 @@ fn analyze_attached(
     Ok(extraction.state.output)
 }
 impl Extraction<'_> {
+    fn run_batches(&mut self, checkpoint: &mut BatchHandler<'_>) -> Result<()> {
+        let mut output = &mut self.state.output;
+        let catalogue = codeana_model::digest(
+            &output
+                .declarations
+                .iter()
+                .map(|item| (&item.id, &item.signature_hash))
+                .collect::<Vec<_>>(),
+        );
+        let mut implementations = std::mem::take(&mut output.relations);
+        let mut relations = Vec::new();
+        let mut gaps = std::mem::take(&mut output.gaps);
+        let mut lookups = std::mem::take(&mut output.lookups);
+        let mut comments = Vec::new();
+        let mut comment_gaps = BTreeMap::new();
+        for owners in checkpoint_batches(self.config) {
+            (self.cancelled)()?;
+            let selected: BTreeSet<_> = owners
+                .iter()
+                .map(|(path, world)| (path.as_str(), world.as_str()))
+                .collect();
+            let batch = checkpoint(&catalogue, &owners, &mut || {
+                self.collect_comments(Some(&selected))?;
+                self.collect_implementations(Some(&selected))?;
+                let implementations = std::mem::take(&mut self.state.output.relations);
+                self.collect_bindings(Some(&selected))?;
+                let output = &mut self.state.output;
+                Ok(Batch {
+                    owners: owners.clone(),
+                    comments: std::mem::take(&mut output.comments),
+                    comment_gaps: std::mem::take(&mut output.comment_gaps)
+                        .into_iter()
+                        .collect(),
+                    implementations,
+                    relations: std::mem::take(&mut output.relations),
+                    gaps: std::mem::take(&mut output.gaps).into_iter().collect(),
+                    lookups: std::mem::take(&mut output.lookups).into_iter().collect(),
+                })
+            })?;
+            batch.validate(&owners)?;
+            implementations.extend(batch.implementations);
+            relations.extend(batch.relations);
+            comments.extend(batch.comments);
+            comment_gaps.extend(batch.comment_gaps);
+            for (owner, values) in batch.gaps {
+                gaps.entry(owner).or_default().extend(values);
+            }
+            for (owner, values) in batch.lookups {
+                lookups.entry(owner).or_default().extend(values);
+            }
+        }
+        output = &mut self.state.output;
+        implementations.extend(relations);
+        output.relations = implementations;
+        output.comments = comments;
+        output.comment_gaps = comment_gaps;
+        output.gaps = gaps;
+        output.lookups = lookups;
+        Ok(())
+    }
+
     fn checkpoint(&self, name: &'static str) {
         let state = &self.state;
         let facts = state.output.declarations.len() + state.output.relations.len();
         Capture::checkpoint(name, [state.trees.len(), facts]);
     }
-    fn collect_comments(&mut self) -> Result<()> {
+    fn collect_comments(&mut self, owners: Option<&BTreeSet<OwnerRef<'_>>>) -> Result<()> {
         for (file, (ci, fi)) in &self.analyzer.files {
             (self.cancelled)()?;
             let source = &self.config.files[*fi];
             let input = &self.config.inputs.crates[*ci];
             let owner = (source.path.clone(), input.world.clone());
-            if !input.publish
+            if owners.is_some_and(|owners| {
+                !owners.contains(&(source.path.as_str(), input.world.as_str()))
+            }) || !input.publish
                 || self.config.excluded.contains(&owner)
                 || self
                     .state
@@ -728,7 +916,7 @@ impl Extraction<'_> {
         }
         Ok(())
     }
-    fn collect_implementations(&mut self) -> Result<()> {
+    fn collect_implementations(&mut self, owners: Option<&BTreeSet<OwnerRef<'_>>>) -> Result<()> {
         let Self {
             config,
             budget,
@@ -745,7 +933,9 @@ impl Extraction<'_> {
         } = &mut self.state;
         for (_, ci, fi, tree, _) in trees.iter() {
             let input = &config.inputs.crates[*ci];
-            if !input.publish
+            if owners.is_some_and(|owners| {
+                !owners.contains(&(config.files[*fi].path.as_str(), input.world.as_str()))
+            }) || !input.publish
                 || config
                     .excluded
                     .contains(&(config.files[*fi].path.clone(), input.world.clone()))
@@ -807,7 +997,7 @@ impl Extraction<'_> {
 
         Ok(())
     }
-    fn collect_bindings(&mut self) -> Result<()> {
+    fn collect_bindings(&mut self, owners: Option<&BTreeSet<OwnerRef<'_>>>) -> Result<()> {
         let Self {
             config,
             cancelled,
@@ -828,7 +1018,9 @@ impl Extraction<'_> {
         } = &mut self.state;
         for (_file, ci, fi, tree, synthetic) in trees.iter() {
             let input = &config.inputs.crates[*ci];
-            if !input.publish
+            if owners.is_some_and(|owners| {
+                !owners.contains(&(config.files[*fi].path.as_str(), input.world.as_str()))
+            }) || !input.publish
                 || config
                     .excluded
                     .contains(&(config.files[*fi].path.clone(), input.world.clone()))

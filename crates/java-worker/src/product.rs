@@ -255,6 +255,9 @@ impl WorkerSession<'_> {
                 "relations".into(),
             ],
         };
+        if has_resumable_batches(&c.contexts) {
+            context.capabilities.push("batch-checkpoints-v1".into());
+        }
         context.seal();
         self.config = Some(c);
         write_frame(
@@ -582,6 +585,43 @@ impl WorkerSession<'_> {
         )
         .await;
     }
+}
+
+fn has_resumable_batches(contexts: &[w::JavaContext]) -> bool {
+    contexts
+        .iter()
+        .filter(|context| {
+            !context.prerequisite
+                && (!context.publish_indices.is_empty()
+                    || context.sources.iter().any(|source| source.publish))
+        })
+        .nth(1)
+        .is_some()
+}
+
+#[test]
+fn resumable_batches_require_two_contexts_with_published_sources() {
+    let inline = w::JavaContext {
+        sources: vec![w::JavaSource {
+            publish: true,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let indexed = w::JavaContext {
+        publish_indices: vec![0],
+        ..Default::default()
+    };
+    assert!(has_resumable_batches(&[inline.clone(), indexed.clone()]));
+    let prerequisite = w::JavaContext {
+        prerequisite: true,
+        ..indexed
+    };
+    assert!(!has_resumable_batches(&[
+        inline,
+        prerequisite,
+        w::JavaContext::default()
+    ]));
 }
 
 #[cfg(test)]

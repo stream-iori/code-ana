@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const ADAPTER: &str = "anatomist-4a903272-codeana-graph7-analysis16";
+pub const ADAPTER: &str = "anatomist-4a903272-codeana-graph7-analysis17";
 
 pub fn validate_identity(
     manifest: &crate::bundle::BundleManifest,

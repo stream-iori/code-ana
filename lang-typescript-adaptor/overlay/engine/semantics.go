@@ -658,7 +658,7 @@ func (b *semanticBuilder) bindTree(c *checker.Checker, file *semanticFile, callE
 	return visit(file.source.AsNode(), 1)
 }
 
-func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
+func (p *Program) collectDeclarations() (*semanticBuilder, error) {
 	sources := p.program.SourceFiles()
 	if err := p.execution.Check(); err != nil {
 		return nil, err
@@ -678,6 +678,14 @@ func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
 			return nil, err
 		}
 	}
+	return b, nil
+}
+
+func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
+	b, err := p.collectDeclarations()
+	if err != nil {
+		return nil, err
+	}
 	for _, file := range b.files {
 		if err := b.comments(file); err != nil {
 			return nil, err
@@ -691,19 +699,27 @@ func (p *Program) Semantics(ctx context.Context) (*SemanticFacts, error) {
 			return nil, err
 		}
 	}
-	if len(b.files) > 0 {
-		if err := b.diagnostics(nil, p.program.GetGlobalDiagnostics(ctx), "context"); err != nil {
-			return nil, err
-		}
-		if err := b.diagnostics(nil, p.program.GetProgramDiagnostics(), "context"); err != nil {
-			return nil, err
-		}
-	}
-	if err := p.frozen.Check(); err != nil {
-		return nil, err
-	}
-	if err := p.execution.Check(); err != nil {
+	if err := b.contextDiagnostics(ctx); err != nil {
 		return nil, err
 	}
 	return &b.facts, nil
+}
+
+func (b *semanticBuilder) contextDiagnostics(ctx context.Context) error {
+	p := b.program
+	if len(b.files) > 0 {
+		if err := b.diagnostics(nil, p.program.GetGlobalDiagnostics(ctx), "context"); err != nil {
+			return err
+		}
+		if err := b.diagnostics(nil, p.program.GetProgramDiagnostics(), "context"); err != nil {
+			return err
+		}
+	}
+	if err := p.frozen.Check(); err != nil {
+		return err
+	}
+	if err := p.execution.Check(); err != nil {
+		return err
+	}
+	return nil
 }

@@ -50,7 +50,7 @@ class NativeManifest(unittest.TestCase):
 
     def test_shared_bridge_identity_and_all_distribution_resources(self):
         self.assertEqual(self.manifest['backend']['runtime']['kind'], 'native')
-        self.assertEqual(self.manifest['adapter'], 'anatomist-4a903272-codeana-graph7-analysis16')
+        self.assertEqual(self.manifest['adapter'], 'anatomist-4a903272-codeana-graph7-analysis17')
         self.assertEqual(self.manifest['graph_schema'], 37)
         self.assertEqual(set(self.manifest['files']), {
             str(self.library.relative_to(self.target)), *JAVA_COMPILER_BRIDGES.values(),

@@ -14,6 +14,15 @@ final class JavacAnalysisAttempt implements AutoCloseable {
     private boolean cached;
     private boolean processing;
     private JavacBatchProtocol.Result received;
+    private java.nio.file.Path replay;
+
+    void replay(java.nio.file.Path archive) {
+        replay = archive;
+    }
+
+    java.nio.file.Path replay() {
+        return replay;
+    }
 
     void received(JavacBatchProtocol.Result value) {
         received = value;

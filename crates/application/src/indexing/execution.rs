@@ -29,6 +29,14 @@ use std::{
 };
 use tokio_util::sync::CancellationToken;
 
+fn check_checkpoint_cancel(cancel: &CancellationToken) -> Result<()> {
+    ensure!(
+        !cancel.is_cancelled(),
+        DomainError::new(ErrorCode::Cancelled, "")
+    );
+    Ok(())
+}
+
 struct StagedUnits {
     candidate: StagedCandidate,
     installed_blobs: Option<InstalledBlobs>,
@@ -59,19 +67,6 @@ impl IndexTask {
         checkpoint: Option<&Arc<IndexCheckpoint>>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
-        ensure!(
-            checkpoint.is_none()
-                || plan
-                    .units
-                    .iter()
-                    .filter(|unit| unit.availability == UnitAvailability::Ready)
-                    .count()
-                    >= 2,
-            DomainError::new(
-                ErrorCode::InvalidArgument,
-                "--resume requires at least two ready analysis units"
-            )
-        );
         self.task.phase("preparing_workers");
         let started = Instant::now();
         let mut timings = IndexTimings::start();
@@ -87,6 +82,9 @@ impl IndexTask {
         let result = async {
             self.prepare_units(&capture, plan, &mut sessions, cancel)
                 .await?;
+            ensure!(checkpoint.is_none() || sessions.units.len() >= 2
+                || sessions.units.iter().any(|unit| unit.worker().is_ok_and(|worker| worker.context.capabilities.iter().any(|cap| cap == "batch-checkpoints-v1"))),
+                DomainError::new(ErrorCode::InvalidArgument, "--resume requires at least two ready analysis units or one unit with resumable batches"));
             if let Some(timings) = &mut timings {
                 timings.phase("worker_context");
             }
@@ -295,7 +293,10 @@ impl IndexTask {
                 .map(|u| u.unit.clone())
                 .collect();
             let executing = executed.len();
-            let (result_mode, candidate) = if executing == 1 {
+            let stream_checkpoint = checkpoint.filter(|_| sessions.units.len() == 1);
+            let (result_mode, candidate) = if executing == 1
+                && (checkpoint.is_none() || stream_checkpoint.is_some())
+            {
                 let unit = sessions
                     .units
                     .iter_mut()
@@ -322,6 +323,18 @@ impl IndexTask {
                     .context("UNIT_OWNERSHIP_REQUIRED")?
                     .semantic_profile
                     .clone();
+                let spool = match stream_checkpoint {
+                    Some(store) => Some(
+                        self.prepare_batch_spool(
+                            store,
+                            &unit.unit,
+                            sessions.scratch.path(),
+                            cancel,
+                        )
+                        .await?,
+                    ),
+                    None => None,
+                };
                 self.stream_unit(
                     unit,
                     revision,
@@ -331,6 +344,7 @@ impl IndexTask {
                     &plan.baseline,
                     std::mem::take(&mut additional),
                     staging_context,
+                    stream_checkpoint.zip(spool.as_ref().map(|dir| dir.path())),
                     cancel,
                 )
                 .await?
@@ -383,16 +397,44 @@ impl IndexTask {
                         )))?;
                         (header, archive)
                     } else {
-                        let result = worker
-                            .analyze(
-                                manifest,
-                                unit_profile,
-                                &plan.baseline,
-                                old.as_ref(),
-                                update.kind == UnitUpdateKind::Full,
-                                cancel,
+                        let batch = checkpoint.filter(|_| {
+                            worker
+                                .context
+                                .capabilities
+                                .iter()
+                                .any(|cap| cap == "batch-checkpoints-v1")
+                        });
+                        let spool = if let Some(store) = batch {
+                            Some(
+                                self.prepare_batch_spool(
+                                    store,
+                                    &update.unit,
+                                    sessions.scratch.path(),
+                                    cancel,
+                                )
+                                .await?,
                             )
-                            .await?;
+                        } else {
+                            None
+                        };
+                        let analyzing = worker.analyze(
+                            manifest,
+                            unit_profile,
+                            &plan.baseline,
+                            old.as_ref(),
+                            update.kind == UnitUpdateKind::Full,
+                            spool.as_ref().map(|dir| dir.path()),
+                            cancel,
+                        );
+                        let result = if let Some((store, dir)) = batch.zip(spool.as_ref()) {
+                            tokio::select! {
+                                biased;
+                                failure = self.receive_batch_checkpoints(store, &update.unit, dir.path(), cancel) => { failure?; unreachable!() },
+                                result = analyzing => result?,
+                            }
+                        } else {
+                            analyzing.await?
+                        };
                         unit.input.verify()?;
                         if let Some(checkpoint) = checkpoint {
                             let checkpoint = checkpoint.clone();
@@ -579,6 +621,79 @@ impl IndexTask {
         .await
     }
 
+    async fn prepare_batch_spool(
+        &self,
+        store: &Arc<IndexCheckpoint>,
+        unit: &AnalysisUnitId,
+        scratch: &std::path::Path,
+        cancel: &CancellationToken,
+    ) -> Result<tempfile::TempDir> {
+        let dir = tempfile::tempdir_in(scratch)?;
+        let (store, unit, path, cancel) = (
+            store.clone(),
+            unit.clone(),
+            dir.path().to_owned(),
+            cancel.clone(),
+        );
+        tokio::task::spawn_blocking(move || {
+            store.restore_batches(&unit, &path, &|| check_checkpoint_cancel(&cancel))
+        })
+        .await??;
+        Ok(dir)
+    }
+
+    async fn receive_batch_checkpoints(
+        &self,
+        store: &Arc<IndexCheckpoint>,
+        unit: &AnalysisUnitId,
+        spool: &std::path::Path,
+        cancel: &CancellationToken,
+    ) -> Result<()> {
+        let mut poll = tokio::time::interval(Duration::from_millis(10));
+        poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tokio::select! {
+                _ = cancel.cancelled() => check_checkpoint_cancel(cancel)?,
+                _ = poll.tick() => (),
+            }
+            for entry in std::fs::read_dir(spool)? {
+                let entry = entry?;
+                let name = entry.file_name();
+                let Some((id, event)) = name.to_str().and_then(|name| name.rsplit_once('.')) else {
+                    continue;
+                };
+                if event == "offer" {
+                    let progress = format!("batch_checkpoint_saved {unit} {id}");
+                    let (store, unit, spool, id, cancel) = (
+                        store.clone(),
+                        unit.clone(),
+                        spool.to_owned(),
+                        id.to_owned(),
+                        cancel.clone(),
+                    );
+                    tokio::task::spawn_blocking(move || {
+                        store.save_batch(&unit, &spool, &id, &|| check_checkpoint_cancel(&cancel))
+                    })
+                    .await??;
+                    self.task.event(&Event::Progress(progress))?;
+                } else if event == "hit" {
+                    ensure!(
+                        id.len() == 64
+                            && id.bytes().all(|b| b.is_ascii_hexdigit())
+                            && spool.join(format!("{id}.restore")).is_file(),
+                        "BATCH_CHECKPOINT_UNEXPECTED_HIT"
+                    );
+                    self.task.event(&Event::Progress(format!(
+                        "batch_checkpoint_hit {unit} {id}"
+                    )))?;
+                } else {
+                    continue;
+                }
+                std::fs::remove_file(entry.path())?;
+            }
+        }
+    }
+
     async fn acknowledge_units(
         &self,
         sessions: &mut RunningUnits,
@@ -662,6 +777,7 @@ impl IndexTask {
                     &plan.baseline,
                     old.as_ref(),
                     full,
+                    None,
                     cancel,
                 )
                 .await?;
@@ -824,7 +940,7 @@ impl IndexTask {
         expected: &RevisionId,
         additional: Vec<codeana_contracts::graph::Row>,
         staging_context: GraphStagingContext,
-
+        batch: Option<(&Arc<IndexCheckpoint>, &std::path::Path)>,
         cancel: &CancellationToken,
     ) -> Result<(AnalysisMode, StagedCandidate)> {
         let owner = unit.unit.clone();
@@ -839,8 +955,15 @@ impl IndexTask {
         let mut staging = None;
         let mut metrics = None;
         let mut payload = Some((revision, updates, origin, additional, staging_context));
-        let receipt = worker
-            .analyze_into(manifest, profile, expected, old, full, cancel, |header| {
+        let analyzing = worker.analyze_into(
+            manifest,
+            profile,
+            expected,
+            old,
+            full,
+            batch.map(|(_, spool)| spool),
+            cancel,
+            |header| {
                 let (revision, mut updates, origin, additional, staging_context) =
                     payload.take().context("DUPLICATE_CANDIDATE_STREAM_BEGIN")?;
                 record_outcome(
@@ -873,8 +996,17 @@ impl IndexTask {
                     )
                 }));
                 Ok(sender)
-            })
-            .await;
+            },
+        );
+        let receipt = if let Some((store, spool)) = batch {
+            tokio::select! {
+                biased;
+                failure = self.receive_batch_checkpoints(store, &owner, spool, cancel) => { failure?; unreachable!() },
+                receipt = analyzing => receipt,
+            }
+        } else {
+            analyzing.await
+        };
         let staged = match staging {
             Some(task) => Some(task.await?),
             None => None,

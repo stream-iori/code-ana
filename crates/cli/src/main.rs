@@ -85,6 +85,8 @@ struct IndexArgs {
     query: QueryArgs,
     #[arg(long, help = "Prepare configured inputs before indexing")]
     prepare: bool,
+    #[arg(long, help = "Prepare configured inputs without submitting an index")]
+    prepare_only: bool,
     #[arg(long, requires = "full", conflicts_with_all = ["prepare", "activate"], help = "Keep or resume completed units of a full index")]
     resume: bool,
 }
@@ -419,7 +421,8 @@ async fn run() -> Result<i32> {
         return query_batch::execute(&cli, plan, format == "text").await;
     }
     let markdown = matches!(&cli.command, Command::Report(args) if args.query.format.as_deref() == Some("markdown"));
-    let prepare = matches!(&cli.command, Command::Index(args) if args.prepare);
+    let prepare_only = matches!(&cli.command, Command::Index(args) if args.prepare_only);
+    let prepare = prepare_only || matches!(&cli.command, Command::Index(args) if args.prepare);
     let resume = matches!(&cli.command, Command::Index(args) if args.resume);
     let home = cli.home.map_or_else(default_home, Ok)?;
     let (operation, a) = match cli.command {
@@ -507,7 +510,12 @@ async fn run() -> Result<i32> {
                     .transpose()?
             },
             detail: a.supplied.iter().any(|s| s == "detail").then_some(a.detail),
-            supplied: a.supplied.clone(),
+            supplied: a
+                .supplied
+                .iter()
+                .filter(|field| *field != "prepare_only")
+                .cloned()
+                .collect(),
             project_explicit: cli.project_explicit,
         },
         overview_section: if operation == "overview" {
@@ -647,6 +655,17 @@ async fn run() -> Result<i32> {
             return Ok(130);
         }
         let prepared = prepared?;
+        if prepare_only {
+            return local_response(
+                &prepared,
+                &codeana_cli::LocalOutputArgs {
+                    format: a.format,
+                    detail: a.detail,
+                    export: a.export,
+                    max_output_bytes: a.max_output_bytes,
+                },
+            );
+        }
         if show_details {
             eprintln!(
                 "input preparation: {}; units={}; report={}",

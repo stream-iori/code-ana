@@ -203,6 +203,10 @@ final class JavacProtocol {
             boolean requireEof,
             long decodeBudgetBytes) throws IOException { return response(input, consumer, cache, launchedNanos, requireEof, decodeBudgetBytes, null); }
     static Result response(InputStream input, java.util.function.Consumer<JavaUnit> consumer, JavacDeclarationCache.Lease cache, long launchedNanos, boolean requireEof, long decodeBudgetBytes, com.anatomist.core.AnalysisContext analysis) throws IOException {
+        return response(input, consumer, cache, launchedNanos, requireEof, decodeBudgetBytes, analysis, java.util.function.UnaryOperator.identity());
+    }
+
+    static Result response(InputStream input, java.util.function.Consumer<JavaUnit> consumer, JavacDeclarationCache.Lease cache, long launchedNanos, boolean requireEof, long decodeBudgetBytes, com.anatomist.core.AnalysisContext analysis, java.util.function.UnaryOperator<String> relocate) throws IOException {
         if (decodeBudgetBytes < (64L << 10) || decodeBudgetBytes > (2L << 30))
             throw new IllegalArgumentException("JAVA_MODEL_DECODE_BYTES_RANGE");
         long receiveStarted = System.nanoTime(), consumerNanos = 0;
@@ -222,7 +226,7 @@ final class JavacProtocol {
         Set<Path> paths = new HashSet<>();
         for (int i = 0; i < count; i++) {
             budget.section(JavacDecodeBudget.Section.METADATA, "");
-            Path path = Path.of(string(in)).toAbsolutePath().normalize();
+            Path path = Path.of(relocate.apply(string(in))).toAbsolutePath().normalize();
             if (!paths.add(path)) throw new IOException("duplicate compilation unit path");
             String sourceHash = string(in);
             if (!sourceHash.matches("[a-f0-9]{64}"))
@@ -300,11 +304,11 @@ final class JavacProtocol {
         }
         budget.section(JavacDecodeBudget.Section.DIAGNOSTICS, "");
         boolean compileSucceeded = in.readBoolean();
-        String failure = string(in);
+        String failure = relocate.apply(string(in));
         List<JavaDiagnostic> diagnostics = new ArrayList<>();
         count = count(in, MAX_COUNT);
         for (int i = 0; i < count; i++) {
-            String path = string(in);
+            String path = relocate.apply(string(in));
             diagnostics.add(
                     new JavaDiagnostic(
                             path.isEmpty() ? null : Path.of(path),
@@ -312,7 +316,7 @@ final class JavacProtocol {
                             string(in),
                             in.readLong(),
                             in.readLong(),
-                            string(in)));
+                            relocate.apply(string(in))));
         }
         Map<String, Long> timings = new LinkedHashMap<>();
         int phases = count(in, 32);

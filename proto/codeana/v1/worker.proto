@@ -72,7 +72,7 @@ message Discover {
  string unit = 8;
  repeated string source_languages = 9;
 }
-message Analyze { Manifest manifest = 1; string profile = 2; string baseline = 3; bool full = 4; reserved 5; bytes baseline_summary_json = 6; reserved 7; optional uint64 deadline_ms = 8; }
+message Analyze { Manifest manifest = 1; string profile = 2; string baseline = 3; bool full = 4; reserved 5; bytes baseline_summary_json = 6; reserved 7; optional uint64 deadline_ms = 8; string checkpoint_spool = 9; }
 // Protocol 19: Begin/Chunk are provisional. Only a verified End permits candidate finalization.
 message Begin { string mode = 1; string baseline = 2; string manifest = 3; string profile = 4; string producer = 5; repeated Owner replacements = 6; }
 message Chunk { uint64 seq = 1; reserved 2; repeated codeana.graph.v1.Row rows = 3; }

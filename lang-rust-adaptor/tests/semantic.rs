@@ -5,7 +5,10 @@ use codeana_model::{
     AnalysisContext, AnalysisFailure, AnalysisLimits, hash,
     rust::{AnalysisConfig, CrateInput, FrozenFile, Inputs},
 };
-use codeana_rust_adaptor::{analyze, analyze_with_context, incremental, records};
+use codeana_rust_adaptor::{
+    Batch, analyze, analyze_with_batches, analyze_with_context, checkpoint_batches, incremental,
+    records,
+};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::PathBuf,
@@ -74,6 +77,72 @@ fn config(scratch: &std::path::Path, extra: bool) -> AnalysisConfig {
         scratch: scratch.into(),
     }
 }
+
+#[test]
+fn one_published_world_replays_disjoint_owner_batches() -> Result<()> {
+    let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;
+    let mut config = config(scratch.path(), false);
+    config.inputs.crates.retain(|input| input.id == "core");
+    config
+        .files
+        .retain(|source| source.path.starts_with("core/"));
+    let file = &mut config.files[1];
+    let source = format!(
+        "/// Returns the fixture value.\n{}",
+        std::fs::read_to_string(&file.input)?
+    );
+    file.input = scratch.path().join("api.rs");
+    std::fs::write(&file.input, &source)?;
+    file.hash = hash(&source);
+
+    let planned = checkpoint_batches(&config);
+    assert_eq!(planned.len(), 2);
+    assert_eq!(
+        planned[0],
+        [("core/src/api.rs".into(), "world-core".into())]
+    );
+    assert_eq!(
+        planned[1],
+        [("core/src/lib.rs".into(), "world-core".into())]
+    );
+
+    let check = || Ok(());
+    let budget = AnalysisContext::execution(None);
+    let expected = records::records(&config, &analyze(&config, &check)?, None)?;
+    let mut saved = BTreeMap::new();
+    analyze_with_batches(
+        &config,
+        &check,
+        &budget,
+        &mut |catalogue, owners, extract| {
+            let batch = extract()?;
+            let mut bytes = Vec::new();
+            batch.encode(&mut bytes)?;
+            saved.insert((catalogue.to_owned(), owners.to_vec()), bytes);
+            Ok(batch)
+        },
+    )?;
+    let replay = analyze_with_batches(&config, &check, &budget, &mut |catalogue, owners, _| {
+        let bytes = &saved[&(catalogue.to_owned(), owners.to_vec())];
+        Batch::decode(bytes.as_slice(), owners)
+    })?;
+    let actual = records::records(&config, &replay, None)?;
+    assert_eq!(actual.states, expected.states);
+    assert_eq!(actual.archive.checksum, expected.archive.checksum);
+
+    let first = saved
+        .values()
+        .find(|bytes| Batch::decode(bytes.as_slice(), &planned[0]).is_ok())
+        .unwrap();
+    let mut alien: serde_json::Value = serde_json::from_slice(first)?;
+    alien["comments"][0]["fact"]["world"] = "another-world".into();
+    let error = Batch::decode(serde_json::to_vec(&alien)?.as_slice(), &planned[0])
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("Rust batch owners changed"));
+    Ok(())
+}
+
 #[test]
 fn cross_crate_reexports_traits_macros_cfg_and_partial_evidence() -> Result<()> {
     let scratch = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR"))?;

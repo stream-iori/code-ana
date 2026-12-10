@@ -613,6 +613,7 @@ dependencies = [
  "codeana-python-adaptor",
  "codeana-worker-runtime",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
 ]

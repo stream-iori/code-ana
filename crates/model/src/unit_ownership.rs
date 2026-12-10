@@ -32,8 +32,12 @@ pub fn publication_language(source: &SourceUnit) -> Option<SourceLanguage> {
         return None;
     }
     SourceLanguage::lookup(&source.language).or_else(|| {
+        let scoped_java_resource = matches!(source.scope.as_str(), "MAIN" | "TEST")
+            && !source.module.is_empty()
+            && source.world == crate::key("world", &[&source.module, &source.scope]);
         (source.language.is_empty()
-            && matches!(source.scope.as_str(), "RESOURCE" | "JAVA_CONFIG")
+            && (matches!(source.scope.as_str(), "RESOURCE" | "JAVA_CONFIG")
+                || scoped_java_resource)
             && source.path.ends_with(".xml"))
         .then_some(SourceLanguage::Java)
     })
@@ -164,15 +168,10 @@ impl UnitOwnershipLedger {
             }
             for source in &unit.sources {
                 references += 1;
-                let semantic = SourceLanguage::lookup(&source.language)
+                let semantic = publication_language(source)
                     .is_some_and(|l| unit.source_languages.contains(&l));
-                let java_resource = unit.backend == AnalysisBackend::Java
-                    && source.language.is_empty()
-                    && matches!(source.scope.as_str(), "RESOURCE" | "JAVA_CONFIG")
-                    && source.path.ends_with(".xml");
                 if references > 10_000
-                    || !(semantic || java_resource)
-                    || source.auxiliary
+                    || !semantic
                     || declared
                         .get(&(source.world.as_str(), source.path.as_str()))
                         .copied()
@@ -184,8 +183,6 @@ impl UnitOwnershipLedger {
                         .copied()
                         != Some(source)
                     || !source.module.is_empty() && !unit.modules.contains(&source.module)
-                    || SourceLanguage::lookup(&source.language)
-                        .is_some_and(|l| !unit.source_languages.contains(&l))
                     || !owners.insert((&source.world, &source.path))
                 {
                     return Err("UNIT_OWNERSHIP_SOURCE_OR_CONFLICT".into());

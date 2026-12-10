@@ -38,6 +38,12 @@ public final class JavacBackend implements JavaSemanticBackend {
     private int completedWorkerLaunches;
     JavacMavenInputs mavenInputs;
     List<JavacContexts.Context> sealedContexts;
+    private JavacCheckpoint checkpoint;
+
+    public void setCheckpointSpool(Path spool) {
+        requireIdle();
+        checkpoint = spool == null ? null : new JavacCheckpoint(spool, projectRoot);
+    }
 
     public static JavacBackend captured(
             Path root,
@@ -938,15 +944,20 @@ public final class JavacBackend implements JavaSemanticBackend {
                     JavacAnalysisPlanner.Task task, int lane, boolean fullSource)
                     throws IOException {
                 var attempt = prepareAttempt(task, lane, fullSource ? 1 : 0, signatures, fullSource);
+                String checkpointId = checkpoint == null || attempt.processing() ? null
+                        : checkpoint.identity(attempt.input(), fullSource);
                 return new JavacAnalysisCoordinator.Attempt() {
                     @Override
                     public void compile() throws IOException {
+                        if (checkpointId != null && checkpoint.restore(checkpointId, attempt)) return;
                         workers.compile(lane, attempt);
                     }
 
                     @Override
                     public boolean consume() throws IOException {
-                        return modelConsumer.consumeAttempt(task, attempt, signatures, consumer, inventory);
+                        boolean accepted = modelConsumer.consumeAttempt(task, attempt, signatures, consumer, inventory);
+                        if (accepted && checkpointId != null) checkpoint.complete(checkpointId, attempt);
+                        return accepted;
                     }
 
                     @Override
@@ -979,7 +990,7 @@ public final class JavacBackend implements JavaSemanticBackend {
                     cache.lease(
                             input.context().sources(),
                             task.context().publish(),
-                            declarationViews(),
+                            checkpoint == null && declarationViews(),
                             environmentFingerprint());
             directory =
                     new JavacCompilationCache.Directory(

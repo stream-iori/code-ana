@@ -48,7 +48,7 @@ const COMMAND_HELP: &str = "Use codeana-cli <command> --help for details.";
 fn guidance(name: &str) -> String {
     let core = match name {
         "index" => {
-            "Enable languages in the project config. Each project has one active checkout per home. --activate transfers it after a full rebuild. --prepare reads configured inputs without target compilation. Scope, world and module filter the subsequent index. --background starts when that index is submitted."
+            "Enable languages and set scan ranges in the project config. Each project has one active checkout per home. --activate transfers it after a full rebuild. --prepare prepares inputs and submits the index. --background starts when that index is submitted. --prepare-only prepares inputs locally and returns the input manifest."
         }
         "compare" => {
             "Scan two Git refs and retain candidates for --verify-ref. Use --verify REQUEST with both refs for manual anchors, or --path PATH for one changed file. --cursor restores the pinned refs and layout."
@@ -150,7 +150,11 @@ pub fn fields(name: &str) -> Option<Vec<&'static str>> {
     if name == "compare" {
         return None;
     }
-    codeana_application::command_input_fields(name.parse().ok()?)
+    let mut fields = codeana_application::command_input_fields(name.parse().ok()?)?;
+    if name == "index" {
+        fields.push("prepare_only");
+    }
+    Some(fields)
 }
 
 fn version() -> &'static str {
@@ -478,6 +482,25 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
     let Some(allowed) = fields(name) else {
         return Ok(());
     };
+    if name == "index" && sub.get_flag("prepare_only") {
+        for field in explicit(sub) {
+            if !matches!(
+                field.as_str(),
+                "prepare_only"
+                    | "home"
+                    | "project"
+                    | "format"
+                    | "detail"
+                    | "export"
+                    | "max_output_bytes"
+            ) {
+                return Err(invalid(format!(
+                    "--prepare-only does not accept --{}",
+                    field.replace('_', "-")
+                )));
+            }
+        }
+    }
     for field in explicit(sub) {
         if !allowed.contains(&field.as_str()) && !matches!(field.as_str(), "home" | "project") {
             if field == "selector" {

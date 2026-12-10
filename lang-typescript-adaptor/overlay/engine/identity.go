@@ -23,7 +23,7 @@ var (
 )
 
 const ABIVersion uint32 = 1
-const RequestVersion uint32 = 6
+const RequestVersion uint32 = 7
 
 func RuntimeIdentity() *pb.RuntimeIdentity {
 	number := func(value string) uint32 {

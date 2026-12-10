@@ -53,6 +53,7 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
         expected_runtime: Some(runtime.clone()),
         deadline_ms: Some(30_000),
         operation: Some(p::request::Operation::Analyze(p::Analyze {
+            checkpoint_spool: String::new(),
             publication_root: snapshot
                 .publication_root
                 .to_str()

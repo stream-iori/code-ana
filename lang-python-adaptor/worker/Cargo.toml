@@ -15,5 +15,7 @@ codeana-model = { path = "../../crates/model" }
 codeana-contracts = { path = "../../crates/contracts" }
 codeana-python-adaptor = { path = ".." }
 
+sha2 = "0.10"
+
 [dev-dependencies]
 tempfile = "3"

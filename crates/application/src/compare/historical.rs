@@ -141,19 +141,28 @@ impl EvidenceRequest<'_> {
         let profile = digest(&(&origin.semantic_digest, manifest.id()));
         let mut archive_job = None;
         let from_worker = worker
-            .analyze_into(manifest, &profile, "", None, true, self.cancel, |_| {
-                let (sender, records) = GraphStream::channel();
-                let scratch = scratch.clone();
-                archive_job = Some(tokio::task::spawn_blocking(move || -> Result<_> {
-                    let mut archive =
-                        archive::Builder::new(Some(scratch.path()), 128 << 20, 500_000)?;
-                    for row in records {
-                        archive.push(&row?)?;
-                    }
-                    archive.seal()
-                }));
-                Ok(sender)
-            })
+            .analyze_into(
+                manifest,
+                &profile,
+                "",
+                None,
+                true,
+                None,
+                self.cancel,
+                |_| {
+                    let (sender, records) = GraphStream::channel();
+                    let scratch = scratch.clone();
+                    archive_job = Some(tokio::task::spawn_blocking(move || -> Result<_> {
+                        let mut archive =
+                            archive::Builder::new(Some(scratch.path()), 128 << 20, 500_000)?;
+                        for row in records {
+                            archive.push(&row?)?;
+                        }
+                        archive.seal()
+                    }));
+                    Ok(sender)
+                },
+            )
             .await;
         let archive = match archive_job {
             Some(job) => Some(job.await?),

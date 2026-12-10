@@ -6,3 +6,5 @@ pub use ipc::{FrameReader, read_frame, write_frame};
 pub mod delivery;
 pub mod diagnostics;
 pub mod session;
+
+pub mod checkpoint;

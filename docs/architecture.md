@@ -1,6 +1,6 @@
 # 总体架构
 
-> 当前 worker 26 使用带期限的任务协议。Java analysis 16 和 TypeScript analysis 6 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
+> 当前 worker 26 使用带期限的任务协议。Java analysis 17 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
 
 版本见 [公共契约](contracts.md#现行版本)，本机能力与验收见 [当前实现](current-state.md)。
 

@@ -44,6 +44,28 @@ pub fn analyze_with_context(
     check: &dyn Fn() -> Result<()>,
     budget: &AnalysisContext,
 ) -> Result<Vec<WorldAnalysis>> {
+    let mut output = Vec::new();
+    visit_worlds(config, check, budget, |_, solve| {
+        output.push(solve()?);
+        codeana_contracts::performance::Capture::checkpoint(
+            "python_world_retained",
+            [
+                output.len(),
+                output.last().map_or(0, |world| world.modules.len()),
+            ],
+        );
+        Ok(())
+    })?;
+    Ok(output)
+}
+
+/// Materialize frozen inputs once, then let the worker replay or solve each world in order.
+pub fn visit_worlds(
+    config: &AnalysisConfig,
+    check: &dyn Fn() -> Result<()>,
+    budget: &AnalysisContext,
+    mut visit: impl FnMut(&str, &dyn Fn() -> Result<WorldAnalysis>) -> Result<()>,
+) -> Result<()> {
     config.inputs.validate().map_err(anyhow::Error::msg)?;
     let scratch = tempfile::Builder::new()
         .prefix("python-frozen-")
@@ -116,7 +138,6 @@ pub fn analyze_with_context(
         }
     }
     drop(frozen_inputs);
-    let mut output = Vec::new();
     budget.charge(
         remap.len() as u64,
         remap.len() as u64,
@@ -163,137 +184,136 @@ pub fn analyze_with_context(
         )?;
         let world = context.world(&config.inputs.roots);
         check()?;
-        let mut roots = Vec::new();
-        let mut dependencies = Vec::new();
-        let mut modules = Vec::new();
-        let mut module_sources = BTreeSet::new();
-        let mut owners = BTreeMap::new();
-        for id in &context.roots {
-            let root = config.inputs.roots.iter().find(|r| &r.id == id).unwrap();
-            budget.charge(1, 1, (id.len() + 256) as u64)?;
-            let directory = scratch.path().join(id);
-            std::fs::create_dir_all(&directory)?;
-            if root.publish {
-                roots.push(directory.clone());
-            } else {
-                dependencies.push(directory.clone());
-            }
-            // Explicit source handles are checked; dependencies load only when needed.
-            if context.publishes(root) {
-                for file in &root.files {
-                    budget.charge(1, 0, (id.len() + file.path.len() + 128) as u64)?;
-                    let Some(text) = sources.get(&(id.clone(), file.path.clone())) else {
-                        continue;
-                    };
-                    budget.charge(
-                        1,
-                        4,
-                        (text.len() + file.path.len() * 3 + root.id.len() + 1024) as u64,
-                    )?;
-                    let path = directory.join(&file.path).to_string_lossy().into_owned();
-                    if config
-                        .excluded
-                        .contains(&(remap[&path].clone(), world.clone()))
-                    {
-                        continue;
+        visit(&world, &|| {
+            let mut roots = Vec::new();
+            let mut dependencies = Vec::new();
+            let mut modules = Vec::new();
+            let mut module_sources = BTreeSet::new();
+            let mut owners = BTreeMap::new();
+            for id in &context.roots {
+                let root = config.inputs.roots.iter().find(|r| &r.id == id).unwrap();
+                budget.charge(1, 1, (id.len() + 256) as u64)?;
+                let directory = scratch.path().join(id);
+                std::fs::create_dir_all(&directory)?;
+                if root.publish {
+                    roots.push(directory.clone());
+                } else {
+                    dependencies.push(directory.clone());
+                }
+                // Explicit source handles are checked; dependencies load only when needed.
+                if context.publishes(root) {
+                    for file in &root.files {
+                        budget.charge(1, 0, (id.len() + file.path.len() + 128) as u64)?;
+                        let Some(text) = sources.get(&(id.clone(), file.path.clone())) else {
+                            continue;
+                        };
+                        budget.charge(
+                            1,
+                            4,
+                            (text.len() + file.path.len() * 3 + root.id.len() + 1024) as u64,
+                        )?;
+                        let path = directory.join(&file.path).to_string_lossy().into_owned();
+                        if config
+                            .excluded
+                            .contains(&(remap[&path].clone(), world.clone()))
+                        {
+                            continue;
+                        }
+                        // Overlapping ordered roots can expose one source more than once.
+                        // Its primary module comes from the first root containing it.
+                        if !module_sources.insert(remap[&path].clone()) {
+                            continue;
+                        }
+                        let name = ModuleName::from_relative_path(Path::new(&file.path))?;
+                        owners.insert(
+                            remap[&path].clone(),
+                            root.module
+                                .clone()
+                                .unwrap_or_else(|| context.module.clone()),
+                        );
+                        modules.push(FrozenModule {
+                            name: name.as_str().into(),
+                            path,
+                            source: text.clone(),
+                        });
                     }
-                    // Overlapping ordered roots can expose one source more than once.
-                    // Its primary module comes from the first root containing it.
-                    if !module_sources.insert(remap[&path].clone()) {
-                        continue;
-                    }
-                    let name = ModuleName::from_relative_path(Path::new(&file.path))?;
-                    owners.insert(
-                        remap[&path].clone(),
-                        root.module
-                            .clone()
-                            .unwrap_or_else(|| context.module.clone()),
-                    );
-                    modules.push(FrozenModule {
-                        name: name.as_str().into(),
-                        path,
-                        source: text.clone(),
-                    });
                 }
             }
-        }
-        let mut analysis = if modules.is_empty() {
-            Analysis::default()
-        } else {
-            facade::analyze_disk(
-                &modules,
-                &context.python_version,
-                &context.platform,
-                &roots,
-                &dependencies,
-                check,
-                budget,
-            )?
-        };
-        let translate = |path: &mut String| -> Result<()> {
-            if let Some(original) = remap.get(path) {
-                budget.charge(1, 1, original.len() as u64)?;
-                *path = original.clone();
+            let mut analysis = if modules.is_empty() {
+                Analysis::default()
             } else {
-                ensure!(!Path::new(path).is_absolute(), "PYTHON_UNCAPTURED_SOURCE");
+                facade::analyze_disk(
+                    &modules,
+                    &context.python_version,
+                    &context.platform,
+                    &roots,
+                    &dependencies,
+                    check,
+                    budget,
+                )?
+            };
+            let translate = |path: &mut String| -> Result<()> {
+                if let Some(original) = remap.get(path) {
+                    budget.charge(1, 1, original.len() as u64)?;
+                    *path = original.clone();
+                } else {
+                    ensure!(!Path::new(path).is_absolute(), "PYTHON_UNCAPTURED_SOURCE");
+                }
+                Ok(())
+            };
+            for comment in &mut analysis.comments {
+                translate(&mut comment.path)?;
             }
-            Ok(())
-        };
-        for comment in &mut analysis.comments {
-            translate(&mut comment.path)?;
-        }
-        let mut comment_gaps = BTreeMap::new();
-        for (mut path, gaps) in std::mem::take(&mut analysis.comment_gaps) {
-            translate(&mut path)?;
-            comment_gaps.insert(path, gaps);
-        }
-        analysis.comment_gaps = comment_gaps;
-        for d in &mut analysis.declarations {
-            translate(&mut d.path)?;
-        }
-        for c in &mut analysis.calls {
-            translate(&mut c.path)?;
-            for target in &mut c.targets {
-                translate(&mut target.path)?;
-            }
-        }
-        for r in &mut analysis.references {
-            translate(&mut r.path)?;
-            for target in &mut r.targets {
-                translate(&mut target.path)?;
-            }
-        }
-        for module in &mut modules {
-            translate(&mut module.path)?;
-        }
-        for diagnostic in &mut analysis.diagnostics {
-            translate(&mut diagnostic.path)?;
-            let mut affected = BTreeSet::new();
-            for mut path in std::mem::take(&mut diagnostic.affected_sources) {
+            let mut comment_gaps = BTreeMap::new();
+            for (mut path, gaps) in std::mem::take(&mut analysis.comment_gaps) {
                 translate(&mut path)?;
-                affected.insert(path);
+                comment_gaps.insert(path, gaps);
             }
-            diagnostic.affected_sources = affected;
-            diagnostic.message =
-                rewrite_diagnostic(&path_matcher, &diagnostic.message, &original_paths, budget)?;
-        }
-        check()?;
-        output.push(WorldAnalysis {
-            world,
-            context: context.clone(),
-            modules,
-            analysis,
-            owners,
-        });
-        codeana_contracts::performance::Capture::checkpoint(
-            "python_world_retained",
-            [
-                output.len(),
-                output.last().map_or(0, |world| world.modules.len()),
-            ],
-        );
+            analysis.comment_gaps = comment_gaps;
+            for d in &mut analysis.declarations {
+                translate(&mut d.path)?;
+            }
+            for c in &mut analysis.calls {
+                translate(&mut c.path)?;
+                for target in &mut c.targets {
+                    translate(&mut target.path)?;
+                }
+            }
+            for r in &mut analysis.references {
+                translate(&mut r.path)?;
+                for target in &mut r.targets {
+                    translate(&mut target.path)?;
+                }
+            }
+            for module in &mut modules {
+                translate(&mut module.path)?;
+            }
+            for diagnostic in &mut analysis.diagnostics {
+                translate(&mut diagnostic.path)?;
+                let mut affected = BTreeSet::new();
+                for mut path in std::mem::take(&mut diagnostic.affected_sources) {
+                    translate(&mut path)?;
+                    affected.insert(path);
+                }
+                diagnostic.affected_sources = affected;
+                diagnostic.message = rewrite_diagnostic(
+                    &path_matcher,
+                    &diagnostic.message,
+                    &original_paths,
+                    budget,
+                )?;
+            }
+            check()?;
+            Ok(WorldAnalysis {
+                world: world.clone(),
+                context: context.clone(),
+                modules,
+                analysis,
+                owners,
+            })
+        })?;
     }
-    Ok(output)
+    Ok(())
 }
 
 // Select a predictable sparse NFA, then reserve its state/transition capacity

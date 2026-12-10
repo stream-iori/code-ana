@@ -1,6 +1,6 @@
 # 公共契约：身份、图记录与协议
 
-> 当前 worker 26 使用带期限的任务协议。Java analysis 16 和 TypeScript analysis 6 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
+> 当前 worker 26 使用带期限的任务协议。Java analysis 17 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
 
 本页定义现行契约。已执行的验收与产物见 [当前实现](current-state.md)。
 
@@ -30,17 +30,17 @@
 | SDK manifest | 4 |
 | 公开投影 | 8 |
 | 索引报告 | 7 |
-| Java analysis | 16 |
+| Java analysis | 17 |
 | Java C ABI | 4 |
 | javac model | javac-model-v51 |
 | compiler batch | 2 |
 | TypeScript adapter | inputs8 |
 | TypeScript C ABI | 1 |
-| TypeScript analysis | 6 |
+| TypeScript analysis | 7 |
 | TypeScript Inputs | 1 |
 | TypeScript FrozenInputs | 2 |
 
-Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis16`。protobuf 的 graph 枚举号 6 和 TaskRequest 字段号 20 和 Delivery 字段号 11、13 保留为 reserved。
+Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis17`。protobuf 的 graph 枚举号 6 和 TaskRequest 字段号 20 和 Delivery 字段号 11、13 保留为 reserved。
 
 catalog 10 使用空应用 home 重建。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影 8 保留稳定符号 ID，增加正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 37。
 
@@ -100,6 +100,7 @@ Rust 和 fixture producer 使用 `contracts::graph_rows` 中的具名行结构�
 | 幂等 | 任务运行期间和结束后 30 天内，同 request ID 和参数返回原任务，同 ID 改参数拒绝 |
 | daemon-worker | 独立 FD 上的 u32be 长度前缀 protobuf Envelope；stdout/stderr 不承载协议 |
 | 握手 | Hello 核对 worker/model/producer。Discover 显式传入单元、语言及剩余时间，并返回上下文或 BuildAdvice |
+| 批次续跑 | `batch-checkpoints-v1` 表示后端支持批次归档。全量 Analyze 可附带当前任务的 `checkpoint_spool`。worker 交付封存批次，daemon 校验并持久化完成记录后确认。 |
 | 分析 | Analyze → Begin → 连续 Chunk(seq, rows) → End(chunks,count,checksum) |
 | 重规划 | Replan / Failure 终止当前 attempt 的交付；不发布半图 |
 | 确认 | daemon 成功提交后发送 PublishAck，worker 回 Acked；确认失败披露 warning、实例不复用，已发布 head 保留 |

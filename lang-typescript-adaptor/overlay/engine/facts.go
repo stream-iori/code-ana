@@ -25,6 +25,9 @@ func writeSemanticFacts(ctx context.Context, analyze *pb.Analyze, execution *Exe
 		return nil, invalid("explicit publication root required")
 	}
 	program.publicationRoot = analyze.PublicationRoot
+	if analyze.CheckpointSpool != "" {
+		return writeCheckpointedFacts(ctx, analyze, program)
+	}
 
 	started = timings.start()
 	timings.checkpoint("typescript_go_semantics_start", [2]int{})

@@ -4,6 +4,7 @@ mod comments;
 mod extract;
 mod facade;
 pub use extract::{Analysis, Declaration, Relation, analyze, analyze_with_context};
+pub use extract::{Batch, analyze_with_batches, checkpoint_batches};
 pub mod incremental;
 
 pub mod records;

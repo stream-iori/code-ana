@@ -682,6 +682,7 @@ impl Worker {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn analyze(
         &mut self,
         manifest: &Manifest,
@@ -689,22 +690,33 @@ impl Worker {
         baseline: &str,
         old: Option<&BaselineInput>,
         full: bool,
+        checkpoint_spool: Option<&Path>,
         cancel: &CancellationToken,
     ) -> Result<SpooledAnalysis> {
         let limits = codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED;
         let mut archive_task = None;
         let header = self
-            .analyze_into(manifest, profile, baseline, old, full, cancel, |_| {
-                let (sender, records) = codeana_graph_io::stream::GraphStream::channel();
-                archive_task = Some(tokio::task::spawn_blocking(move || -> Result<_> {
-                    let mut archive = GraphArchiveBuilder::new(None, limits.bytes, limits.facts)?;
-                    for row in records {
-                        archive.push(&row?)?;
-                    }
-                    archive.seal()
-                }));
-                Ok(sender)
-            })
+            .analyze_into(
+                manifest,
+                profile,
+                baseline,
+                old,
+                full,
+                checkpoint_spool,
+                cancel,
+                |_| {
+                    let (sender, records) = codeana_graph_io::stream::GraphStream::channel();
+                    archive_task = Some(tokio::task::spawn_blocking(move || -> Result<_> {
+                        let mut archive =
+                            GraphArchiveBuilder::new(None, limits.bytes, limits.facts)?;
+                        for row in records {
+                            archive.push(&row?)?;
+                        }
+                        archive.seal()
+                    }));
+                    Ok(sender)
+                },
+            )
             .await;
         let archive = match archive_task {
             Some(task) => Some(task.await?),
@@ -724,6 +736,7 @@ impl Worker {
         baseline: &str,
         old: Option<&BaselineInput>,
         full: bool,
+        checkpoint_spool: Option<&Path>,
         cancel: &CancellationToken,
         mut begin_sink: impl FnMut(&AnalysisHeader) -> Result<codeana_graph_io::stream::SinkSender>,
     ) -> Result<AnalysisHeader> {
@@ -752,6 +765,7 @@ impl Worker {
                         profile: profile.into(),
                         baseline: baseline.into(),
                         full,
+                        checkpoint_spool: checkpoint_spool.map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
                     }))
                     .await?;
                     let begin = match self.receive(cancel).await? {

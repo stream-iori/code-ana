@@ -30,7 +30,8 @@ final class JavacModelConsumer {
         JavacCancellation.check();
         ModelBudget budget =
                 backend.modelBudgets.get(task.context().module() + "@" + task.context().scope());
-        if (budget != null && Files.size(attempt.request().result()) > budget.bytes())
+        Path resultPath = attempt.replay() == null ? attempt.request().result() : attempt.replay();
+        if (budget != null && Files.size(resultPath) > budget.bytes())
             throw new IOException("JAVA_MODEL_ARCHIVE_BYTES");
         List<JavaUnit> units = new ArrayList<>();
         final List<JavaUnit> decodedUnits = units;
@@ -58,7 +59,10 @@ final class JavacModelConsumer {
                     decodedUnits.add(unit);
                 };
         JavacProtocol.Result response;
-        if (attempt.received() != null) {
+        if (attempt.replay() != null) {
+            response = JavacCheckpoint.read(attempt.replay(), backend.projectRoot, collect,
+                    attempt.declarations(), backend.decodeBudgetBytes, backend.analysisContext);
+        } else if (attempt.received() != null) {
             response =
                     JavacProtocol.response(
                             attempt.received(),
@@ -77,7 +81,8 @@ final class JavacModelConsumer {
                                 backend.decodeBudgetBytes, backend.analysisContext);
             }
         }
-        if (backend.timings != null) response.timingsNanos().forEach(backend.timings::addNanos);
+        if (backend.timings != null && attempt.replay() == null)
+            response.timingsNanos().forEach(backend.timings::addNanos);
         String compileFailure = "";
         boolean compiled = attempt.processing() && response.compileSucceeded();
         if (backend.config.lombokCompile()) {

@@ -129,6 +129,11 @@ async fn session(socket: UnixStream) -> Result<()> {
                             "calls".into(),
                         ],
                     };
+                    if codeana_rust_adaptor::checkpoint_batches(&config).len() >= 2 {
+                        context
+                            .capabilities
+                            .push(codeana_worker_runtime::checkpoint::CAPABILITY.into());
+                    }
                     context.seal();
                     write_frame(&mut ipc, &envelope(&attempt, Body::Context(map(&context)?)))
                         .await?;
@@ -244,7 +249,31 @@ async fn analyze_stream(
         };
         config.baseline = (!a.full).then_some(baseline.rust_states);
 
-        let analysis = codeana_rust_adaptor::analyze_with_context(&config, &check, &meter)?;
+        let spool = codeana_worker_runtime::checkpoint::Spool::open(&a.checkpoint_spool)?;
+        let analysis = if let Some(spool) = spool {
+            use codeana_rust_adaptor::{Batch, analyze_with_batches};
+            analyze_with_batches(
+                &config,
+                &check,
+                &meter,
+                &mut |catalogue, owners, extract| {
+                    let id = digest(&("rust-owner-facts-v1", &a.profile, catalogue, owners));
+                    if let Some(file) = spool.restore(&id)? {
+                        meter.charge(1, 1, file.metadata()?.len())?;
+                        let batch = Batch::decode(std::io::BufReader::new(file), owners)?;
+                        spool.hit(&id, &check)?;
+                        return Ok(batch);
+                    }
+                    Capture::checkpoint("rust_batch_extract", [owners.len(), 0]);
+                    eprintln!("codeana-rust-batch=extract {id}");
+                    let batch = extract()?;
+                    spool.save(&id, &check, |output| batch.encode(output))?;
+                    Ok(batch)
+                },
+            )?
+        } else {
+            codeana_rust_adaptor::analyze_with_context(&config, &check, &meter)?
+        };
         let started = std::time::Instant::now();
         eprintln!("codeana-rust-phase=incremental");
 

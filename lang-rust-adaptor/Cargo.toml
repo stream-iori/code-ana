@@ -12,6 +12,7 @@ unicode-ident = "=1.0.24"
 salsa = "=0.28.2"
 salsa-macro-rules = "=0.28.2"
 anyhow.workspace = true
+serde.workspace = true
 serde_json.workspace = true
 triomphe = "0.1.15"
 ra_ap_hir.workspace = true

@@ -209,6 +209,20 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                             adapter: compiler.semantic_adapter(),
                         },
                     };
+                    if manifest
+                        .files
+                        .iter()
+                        .filter(|source| {
+                            !source.auxiliary
+                                && matches!(source.language.as_str(), "javascript" | "typescript")
+                        })
+                        .nth(1)
+                        .is_some()
+                    {
+                        context
+                            .capabilities
+                            .push(codeana_worker_runtime::checkpoint::CAPABILITY.into());
+                    }
                     context.seal();
                     write_frame(
                         &mut output,
@@ -312,6 +326,7 @@ async fn analyze(
         expected_runtime: Some(runtime.clone()),
         deadline_ms: Some(analysis::remaining_ms(deadline)?),
         operation: Some(p::request::Operation::Analyze(p::Analyze {
+            checkpoint_spool: a.checkpoint_spool.clone(),
             project: Some(project),
             publication_root: selected
                 .config

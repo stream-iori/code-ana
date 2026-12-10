@@ -6,25 +6,35 @@ mod fixture;
 
 #[tokio::test]
 async fn frozen_source_is_delivered_and_acknowledged() -> Result<()> {
-    tokio::time::timeout(Duration::from_secs(20), frozen_source_session()).await?
+    tokio::time::timeout(Duration::from_secs(20), frozen_source_session(None)).await??;
+    Ok(())
 }
 
-async fn frozen_source_session() -> Result<()> {
+async fn frozen_source_session(spool: Option<&std::path::Path>) -> Result<String> {
     let scratch = tempfile::tempdir()?;
-    let config = fixture::config(&scratch, &[("main.py", "def answer():\n    return 42\n")]);
+    let mut config = fixture::config(&scratch, &[("main.py", "def answer():\n    return 42\n")]);
     let file = &config.files[0];
-    let context = &config.inputs.contexts[0];
+    if spool.is_some() {
+        let mut second = config.inputs.contexts[0].clone();
+        second.id = "world-two".into();
+        config.inputs.contexts.push(second);
+    }
     let manifest = Manifest {
-        files: vec![SourceUnit {
-            path: file.source.clone(),
-            hash: file.sha256.clone(),
-            size: file.bytes,
-            module: context.module.clone(),
-            world: context.world(&config.inputs.roots),
-            scope: context.scope.clone(),
-            language: "python".into(),
-            auxiliary: false,
-        }],
+        files: config
+            .inputs
+            .contexts
+            .iter()
+            .map(|context| SourceUnit {
+                path: file.source.clone(),
+                hash: file.sha256.clone(),
+                size: file.bytes,
+                module: context.module.clone(),
+                world: context.world(&config.inputs.roots),
+                scope: context.scope.clone(),
+                language: "python".into(),
+                auxiliary: false,
+            })
+            .collect(),
     };
     let bytes = serde_json::to_vec(&config)?;
     let input = scratch.path().join("config.json");
@@ -68,10 +78,16 @@ async fn frozen_source_session() -> Result<()> {
         ),
     )
     .await?;
-    assert!(matches!(
-        frames.next(&mut client).await?.body,
-        Some(Body::Context(_))
-    ));
+    let Some(Body::Context(context)) = frames.next(&mut client).await?.body else {
+        bail!("expected context")
+    };
+    assert_eq!(
+        context
+            .capabilities
+            .iter()
+            .any(|cap| cap == codeana_worker_runtime::checkpoint::CAPABILITY),
+        spool.is_some()
+    );
     write_frame(
         &mut client,
         &envelope(
@@ -81,6 +97,9 @@ async fn frozen_source_session() -> Result<()> {
                 deadline_ms: Some(0),
                 manifest: Some(map(&manifest)?),
                 profile: "fixture".into(),
+                checkpoint_spool: spool
+                    .map(|path| path.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
                 ..Default::default()
             }),
         ),
@@ -93,7 +112,7 @@ async fn frozen_source_session() -> Result<()> {
 
     let mut chunks = 0;
     let mut rows = 0;
-    loop {
+    let checksum = loop {
         let frame = frames.next(&mut client).await?;
         assert_eq!(frame.attempt, "analyze");
         match frame.body {
@@ -105,11 +124,11 @@ async fn frozen_source_session() -> Result<()> {
             Some(Body::End(end)) => {
                 assert!(rows > 0);
                 assert_eq!((end.chunks, end.count), (chunks, rows));
-                break;
+                break end.checksum;
             }
             body => bail!("prescribed graph stream ended with {body:?}"),
         }
-    }
+    };
     write_frame(
         &mut client,
         &envelope(
@@ -123,5 +142,45 @@ async fn frozen_source_session() -> Result<()> {
     assert!(matches!(frames.next(&mut client).await?.body,
                     Some(Body::Acked(ack)) if ack.revision == "fixture"));
     worker.await??;
-    Ok(())
+    Ok(checksum)
+}
+
+#[tokio::test]
+async fn world_checkpoint_replays_the_original_graph_in_a_new_session() -> Result<()> {
+    let spool = tempfile::tempdir()?;
+    let root = spool.path().to_owned();
+    let (sender, mut receiver) = tokio::sync::mpsc::unbounded_channel();
+    let daemon = tokio::spawn(async move {
+        let mut keep = true;
+        loop {
+            for entry in std::fs::read_dir(&root)? {
+                let path = entry?.path();
+                let extension = path.extension().and_then(|s| s.to_str()).unwrap_or("");
+                match extension {
+                    "offer" if keep => {
+                        std::fs::rename(&path, path.with_extension("restore"))?;
+                        keep = false;
+                    }
+                    "offer" | "hit" => std::fs::remove_file(&path)?,
+                    _ => continue,
+                }
+                sender.send(extension.to_owned())?;
+            }
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+        #[allow(unreachable_code)]
+        Ok::<_, anyhow::Error>(())
+    });
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
+        let first = frozen_source_session(Some(spool.path())).await?;
+        let second = frozen_source_session(Some(spool.path())).await?;
+        assert_eq!(first, second);
+        for expected in ["offer", "offer", "hit", "offer"] {
+            assert_eq!(receiver.recv().await.as_deref(), Some(expected));
+        }
+        Ok(())
+    })
+    .await;
+    daemon.abort();
+    result?
 }

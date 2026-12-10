@@ -1,12 +1,13 @@
 # 多语言输入准备
 
-`index --prepare` 在 CLI 本地准备配置中的入口，成功或明确降级后再提交索引。`--scope`、`--module` 和 `--world` 应用于后续索引。`--background` 会在提交索引后返回任务 ID。普通手动 `index` 消费冻结清单；`doctor` 展示静态计划，不运行 Maven/Cargo。
+`index --prepare-only` 在 CLI 本地准备配置中的入口，返回清单、单元和报告。范围来自 `[scan]` 和 `modules.scan`。`index --prepare` 准备成功或明确降级后再提交索引。`--background` 会在提交索引后返回任务 ID。普通手动 `index` 消费冻结清单；`doctor` 展示静态计划，不运行 Maven/Cargo。
 
 
 Git 分析快照和显式配置的周期刷新可为声明式 Python、JS/TS 输入在任务目录执行静态准备。两者共用手动准备的 provider 和封存校验。Maven、Cargo 外部准备和独立输入清单按显式命令更新。
 
 ```text
 doctor                         检查配置与准备入口
+index --prepare-only           CLI 准备 → 保存输入清单和报告
 index --prepare                CLI 准备 → daemon 捕获 → 分析 → 一次发布
 index                          校验现有输入 → 分析 → 一次发布
 report <id>                    全局 JSON 报告

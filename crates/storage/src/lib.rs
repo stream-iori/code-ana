@@ -168,6 +168,8 @@ pub fn test_fault(home: &Path, point: &str) -> Result<()> {
                 point,
                 "checkpoint_before_rename"
                     | "checkpoint_unit_committed"
+                    | "checkpoint_batch_before_rename"
+                    | "checkpoint_batch_committed"
                     | "graph_committed"
                     | "checkpoint_before_task_receipt"
             )

@@ -13,10 +13,22 @@
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
 | 正文归档 | 清单保留分析输入身份，活动图选择性保留正文。按原始 SHA-256 去重，压缩可配置。 | [存储](modules/storage.md#正文归档) |
-| 配置 | 显式启用语言。Java plain 使用显式源码根，Maven 由 index --prepare 或外部 inputs_manifest 提供输入 | `crates/config/src/lib.rs` |
+| 配置 | 显式启用语言。Java plain 使用显式源码根，Maven 可用 `index --prepare-only` 准备输入 | [多语言输入准备](modules/inputs.md) |
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
+
+## Java reactor 内部续跑（2026-12-08）
+
+同一个 Maven reactor 可按物理模块和编译 scope 保存已完成的 javac 批次。Native/G1 自建 fixture 验证批次落盘前后强杀、损坏检查点拒绝以及恢复后的逻辑图等价。四后端完整单元续跑也通过原有强杀矩阵。 [索引编排](modules/indexing.md) · [故障用例](../tests/index_checkpoint_e2e.py)
+
+同一 Java 8 自建 fixture 加入 120 份 Java 文件，以独立 home 各测一轮不中断全量和首批落盘后恢复。恢复耗时从 daemon 重启后提交索引算起。
+
+| 指标 | 连续全量 | 强杀后恢复 |
+|---|---:|---:|
+| 索引耗时 | 5.04 s | 4.16 s |
+| 进程树峰值 RSS | 373.7 MiB | 309.5 MiB |
+| 应用 home 采样磁盘分配峰值 | 10.3 MiB | 14.1 MiB |
 
 ## Java 资源提取与完整单元续跑（2026-12-08）
 
@@ -31,7 +43,21 @@ Spring XML 先登记 Bean 与工厂签名，再逐文件提取。Java `WIRES` �
 | 装配派生阶段 | 0.248 ms | 0.304 ms |
 | 观测包装总耗时，含图校验 | 13.01 s | 18.17 s |
 
-该 fixture 观测到 RSS 下降，Analyze 和总耗时上升。Analyze 耗时涵盖第二遍 XML 解析，基线和候选的构建身份随回执保存。磁盘采样间隔为 10 秒，候选样本错过了最终图库写入阶段。Java 单元内部续跑由多模块中断成本实验决定。
+该 fixture 观测到 RSS 下降，Analyze 和总耗时上升。Analyze 耗时涵盖第二遍 XML 解析，基线和候选的构建身份随回执保存。磁盘采样间隔为 10 秒，候选样本错过了最终图库写入阶段。多模块中断实验见上节。
+
+## Python、Rust、JS/TS 单元内部续跑（2026-12-10）
+
+Python 按独立 Pyrefly world 保存行，Rust 按 crate/world 的源码归属保存提取结果，JS/TS 按 Program 内发布文件保存 TSF1 事实。单分析单元的落盘前后强杀、损坏拒绝和恢复图等价已用自建 fixture 验证。Rust 在恢复后另外验证增量图与全量一致。JS/TS 的私有分析版本为 7。 [续跑边界](modules/indexing.md#主动索引与定时刷新) · [故障用例](../tests/index_checkpoint_e2e.py)
+
+固定自建输入、本机开发构建和独立应用 home。恢复耗时从 daemon 重启后提交索引算起。强杀发生在首批落盘后，恢复图与连续全量一致。
+
+| 后端 | 全量 → 恢复耗时 | 进程树峰值 RSS | 应用 home 采样磁盘峰值 |
+|---|---:|---:|---:|
+| Python，4 world | 15.09 → 13.10 s | 299.2 → 294.5 MiB | 23.9 → 39.5 MiB |
+| Rust，8 crate、MAIN/TEST | 7.95 → 9.16 s | 230.9 → 228.1 MiB | 32.6 → 49.8 MiB |
+| JS/TS，1 Program | 2.54 → 2.47 s | 162.4 → 164.3 MiB | 14.5 → 16.5 MiB |
+
+Rust 恢复跳过首批提取，重建共享 HIR/声明目录并封存后续批次。本轮端到端受益未达成。原始样本在 `target/backend-batch-measurement/` 和 `target/rust-batch-measurement-final/`。
 
 ## Rust、Python 与 JS/TS 容量基线（2026-12-08）
 

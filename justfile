@@ -146,6 +146,7 @@ test-java-native:
   CODEANA_JAVA_BACKEND=native python3 tests/comment_ownership_e2e.py
   CODEANA_JAVA_BACKEND=native python3 tests/java_native_environment.py
   python3 tests/java_native_crash_e2e.py
+  CODEANA_JAVA_BACKEND=native python3 tests/index_checkpoint_e2e.py JavaBatchCheckpoint
 
 # Run a freshly built native bundle with the same recorded Java fixture groups.
 test-java-native-product evidence:

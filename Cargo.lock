@@ -519,6 +519,7 @@ dependencies = [
  "ra_ap_vfs",
  "salsa",
  "salsa-macro-rules",
+ "serde",
  "serde_json",
  "tempfile",
  "triomphe",

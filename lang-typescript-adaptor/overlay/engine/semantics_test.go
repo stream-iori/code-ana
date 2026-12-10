@@ -42,6 +42,16 @@ func TestExternalDeclarationKindsAndPackageIdentities(t *testing.T) {
 
 func semanticFixture(t *testing.T, sources map[string]string, auxiliary map[string]bool) (*Program, *Execution) {
 	t.Helper()
+	project, execution := semanticProjectFixture(t, sources, auxiliary)
+	program, err := OpenProgram(project, execution)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return program, execution
+}
+
+func semanticProjectFixture(t *testing.T, sources map[string]string, auxiliary map[string]bool) (*pb.FrozenProject, *Execution) {
+	t.Helper()
 	request, execution := preparationFixture(t)
 	request.AllowedRoots = []string{request.ProjectRoot}
 	for _, name := range []string{"a.ts", "b.ts", "unused.ts"} {
@@ -79,11 +89,7 @@ func semanticFixture(t *testing.T, sources map[string]string, auxiliary map[stri
 			t.Fatal(err)
 		}
 	}
-	program, err := OpenProgram(project, execution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return program, execution
+	return project, execution
 }
 func declarationsNamed(facts *SemanticFacts, name string) []SemanticDeclaration {
 	var result []SemanticDeclaration

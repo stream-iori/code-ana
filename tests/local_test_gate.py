@@ -42,7 +42,8 @@ FULL_MODULES = (
     'java_native_lifecycle', 'java_graph_storage', 'comment_search_e2e', 'java17_e2e', 'java25_e2e',
     'comment_lifecycle_e2e', 'comment_ownership_e2e', 'java_native_environment', 'java_maven_alignment',
     'python_language_e2e', 'python_comment_e2e', 'python_inputs_test', 'comment_mixed_e2e',
-    'prepared_inputs_e2e', 'multilang_analysis_e2e', 'typescript_product_e2e', 'typescript_resources_e2e', 'typescript_faults_e2e',
+    'prepared_inputs_e2e', 'multilang_analysis_e2e', 'index_checkpoint_e2e', 'typescript_product_e2e',
+    'typescript_resources_e2e', 'typescript_faults_e2e',
 )
 CARGO = ['cargo', 'test', '--workspace', '--locked']
 TARGET = ROOT/'target'
@@ -623,6 +624,29 @@ class LocalGate:
                     artifacts = ('{attempt}/profiles',) if self.product_profile else ()
                     log = self.python('pr-java-maven-export', 'tests/java_maven_export.py',
                                       env=environment, outputs=artifacts)
+                    if self.product_profile:
+                        self.raw_profiles.extend(str(path) for path in (log.parent/'profiles').glob('*.profraw'))
+                checkpoint_paths = {
+                    'crates/storage/src/index_checkpoint.rs', 'crates/application/src/indexing/execution.rs',
+                    'proto/codeana/v1/worker.proto', 'crates/worker-runtime/src/checkpoint.rs',
+                    'lang-rust-adaptor/src/extract.rs', 'lang-python-adaptor/src/frozen.rs',
+                    'lang-typescript-adaptor/overlay/engine/checkpoint.go',
+                }
+                if checkpoint_paths & set(self.pr[1]):
+                    environment = dict(self.env)
+                    if self.product_profile:
+                        environment['LLVM_PROFILE_FILE'] = '{attempt}/profiles/checkpoint-%p-%m.profraw'
+                    artifacts = ('{attempt}/profiles',) if self.product_profile else ()
+                    checkpoint_tests = {
+                        'java': 'JavaBatchCheckpoint',
+                        'rust': 'BackendBatchCheckpoint.test_rust_crate_worlds',
+                        'python': 'BackendBatchCheckpoint.test_python_worlds',
+                        'typescript': 'BackendBatchCheckpoint.test_typescript_program',
+                    }
+                    selectors = () if BACKENDS <= pr_backends else tuple(
+                        checkpoint_tests[backend] for backend in sorted(pr_backends))
+                    log = self.python('pr-index-checkpoints', 'tests/index_checkpoint_e2e.py', *selectors,
+                                      env=environment, outputs=artifacts, timeout=600)
                     if self.product_profile:
                         self.raw_profiles.extend(str(path) for path in (log.parent/'profiles').glob('*.profraw'))
                 self.check_pr_coverage(coverage)

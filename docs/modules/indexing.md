@@ -22,7 +22,17 @@ Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只�
 
 ## 主动索引与定时刷新
 
-`index --full --resume` 显式启用完整单元续跑。它适用于同一 checkout 中至少两个待执行的 Ready 分析单元。需要准备外部输入时先完成准备，再用已准备好的输入提交续跑任务。再次运行同一命令会重新捕获输入并执行 Discover，只对当前未封存的单元执行 Analyze。`unit_checkpoint_saved` 和 `unit_checkpoint_hit` 分别记录写入与复用。
+`index --full --resume` 适用于同一 checkout 中至少两个待执行的 Ready 分析单元，或一个声明至少两个可恢复批次的分析单元。首次运行可先执行 `index --prepare-only` 生成输入清单。修改入口或 `[scan]` 后重新准备。再次运行同一续跑命令会重新捕获输入并执行 Discover，只对当前未封存的单元执行 Analyze。`unit_checkpoint_saved` 和 `unit_checkpoint_hit` 分别记录写入与复用。
+
+Java 在已有的模块 × `MAIN/TEST` 调度点封存脱离进程的 javac 结果。命中批次恢复声明、诊断及提取所需模型，跳过该次 javac 调用。Spring/SOFA 仍在所有声明可用后统一运行。`batch_checkpoint_saved` 和 `batch_checkpoint_hit` 记录批次进度。完整单元依旧交付 GRA1，并由公共发布路径提交。
+
+| 后端 | 单元内批次 | 恢复时重建 |
+|---|---|---|
+| Python | 独立 Pyrefly world 的行、诊断和 coverage | 冻结输入与 import 环境，命中 world 跳过求解和投影 |
+| Rust | crate/world 内的源码归属，保存注释、绑定、实现关系和查找 | 完整 HIR 和声明目录，命中源码跳过提取 |
+| JS/TS | Program 内的发布文件，保存按类型分段的 TSF1 | 完整 Program 和声明目录，命中文件跳过绑定，最后统一输出全局诊断和 TSF1 |
+
+Rust 和 JS/TS 按相对路径确定批次，每批至多 64 个源码归属或文件。单批且有多个成员时均分。
 
 daemon 被强制终止后，可用 `codeana-daemon --home HOME` 在原 home 启动服务，再从同一 checkout 提交 `codeana-cli --home HOME index --full --resume`。提交后的恢复以活动图库中的提交记录为准。任务终态落盘后清理检查点，原任务回执可用 `task watch` 读取。
 

@@ -1,11 +1,12 @@
 # 索引内存与断点续跑改造计划
 
-**首轮已实现 Java Spring XML 逐文件提取、装配关系按目标查询，以及四后端共用的完整单元续跑。** Java 单元内部续跑按第 4 节取证，其他后端的容量与内核分批按第 5 节推进。
+**四后端共用完整单元续跑。** 首次索引用 `index --prepare-only` 准备输入，再以 `index --full --resume` 索引。Java reactor 单元内部按第 4 节保存编译批次。三种后端的内部批次见第 5 节。
 
 | 首轮验证 | 结果 |
 |---|---|
 | Java 8 Native/G1，48 份 XML、960 个 Bean | 独立空 home 各测一轮，规范化逻辑图一致。进程树峰值 RSS 从 351.6 MiB 到 340.0 MiB，观测总耗时从 13.01 秒到 18.17 秒。多模块容量、暂存盘峰值和装配扇出仍待取证。 |
 | 公共续跑 | 四后端共用 `index --full --resume`。故障测试覆盖归档重命名前后、图库提交后与任务回执落盘前，验证旧图库、续跑逻辑图和发布次数。 |
+| Python、Rust、JS/TS 内部续跑 | 自建 fixture 验证首批落盘前后强杀和恢复图等价。Rust 同时验证恢复后的增量图与全量一致。小 fixture 的 RSS、耗时和磁盘数据见 [当前实现](../docs/current-state.md#pythonrustjsts-单元内部续跑2026-12-10)。 |
 
 验证范围和回执见 [当前实现](../docs/current-state.md#java-资源提取与完整单元续跑2026-12-08)。本仓代码可直接实施与验收。
 
@@ -30,7 +31,7 @@
 | 2 | Java XML 提取、Java 装配关系查询 | 两项各自验证。XML 主要改 Java adaptor，装配关系主要改 Rust storage。小到中。 |
 | 3 | 公共完整单元续跑 | `application`、`graph-io`、`storage` 和 CLI／daemon 路由。四后端产品回归，adaptor 直接使用现有行交付。中，独立提交。 |
 | 4 | Java 单元内部续跑 | 仅在单 Java 单元中断的重算成本达到立项条件时启动。Java adaptor、Java worker 与主机检查点接口。大，独立实施。 |
-| 后续 | Rust、Python、JS/TS 的容量与分批方案 | 从各后端测量开始，证实热点后按后端独立实施。 |
+| 5 | Python、Rust、JS/TS 单元内部续跑 | 三个 adaptor 接入公共检查点。大输入的资源收益和暂存盘开销继续按后端取证。 |
 
 ## 1 建立 Java 测量基线
 
@@ -244,24 +245,26 @@ assert canonical_graph(result.revision) == canonical_graph(baseline.revision)
 
 测试从持久化完成点触发强杀，用 fixture 控制的进程与私有 home。使用测试屏障暂停在第一个检查点提交和下一个单元开始之间，避免依赖 sleep 时长。中断与恢复的 stderr、退出码、各阶段耗时和回执分别保存。 [现有多语言用例](../tests/multilang_analysis_e2e.py) · [逻辑图断言](../tests/graph_product_support.py)
 
-## 4 Java 单元内部续跑立项条件
+## 4 Java 单元内部续跑
 
-用多模块 Java fixture 记录单次中断时已完成的编译上下文、重跑耗时和持久化开销。只有中断前已完成的工作可观、保存和重验的成本低于重算，才进入实现。若耗时集中在一个巨大编译上下文，先测该上下文内部的模型／事实释放和语义依赖，再决定边界。 [现有编译上下文](../lang-java-adaptor/java-bridge/src/main/java/dev/codeana/adapter/CapturedProject.java) · [Java worker](../docs/modules/java-worker.md)
+`[[inputs.entries]]` 选择构建入口，`[scan]` 选择源码类别和目录。准备流程复用 Maven、Cargo、Python 和 JS/TS 的现有 provider。`index --prepare-only` 完成输入准备并返回清单和报告，`index --full --resume` 负责执行与恢复。输入变化时重做准备，旧检查点仍由基线和冻结输入身份校验。
 
-- [ ] 以物理模块 × `MAIN/TEST` 的依赖图为边界。验证一个上下文的可重放产物同时包含下游需要的声明／已验证签名、模型提取事实、诊断和 coverage。按依赖顺序恢复，再统一重建资源视图、运行 Spring/SOFA，并封存完整单元 GRA1。
-- [ ] 先做两个依赖模块和 `TEST` 可读 `MAIN` 的验证，覆盖同名类型、泛型绑定、工厂 Bean 与资源可见性。强杀后证实对应上下文跳过 javac 工作，同时保持调用绑定和最终逻辑图。G1 进程故障由 supervisor 回收，新进程从已封存数据恢复。
+- Java 沿用物理模块 × `MAIN/TEST` 的拓扑调度。保存脱离进程的完整 javac 模型及诊断，重放同一提取流程恢复声明、签名、事实和 coverage。全部声明可用后统一运行 Spring/SOFA，封存完整单元 GRA1。
+- Rust daemon 将结果与完成记录原子写入 `index-checkpoints`。批次键绑定实际编译输入和派生签名，恢复前验证记录内容。完整图库仍一次发布。故障测试在批次落盘前后暂停，重启后检查旧图、检查点命中与逻辑图等价。 [故障用例](../tests/index_checkpoint_e2e.py)
 
 Java 上下文的键至少包含 `module/scope`、源码与生成源码、依赖上下文签名、按顺序排列的 classpath、目标 JDK、桥／模型版本和规则身份。检查点记录随后重放所需的事实和声明载荷。恢复按依赖拓扑顺序进行，只有记录和依赖都核对成功的上下文才能跳过 javac。跨上下文的资源解析在声明目录完整后执行，最后由原有单元封存入口统一输出一个可验证的 GRA1。
 
-## 5 其他后端分析方案
+## 5 Python、Rust、JS/TS 单元内部续跑
 
-已完成五组自建 fixture 的 Release 基线。Rust 提交前复核把整树峰值缩小到图库完整性与汇总检查，并确认提取结果在 worker 发出 End 前释放。下一项分别定位图库检查与 worker 堆驻留，再按证据做对象释放对照。Python 下一项验证逐 world 释放，JS/TS 下一项先核对单 Program 的 Rust 投影副本和背压。 [当前基线与证据](../docs/current-state.md#rustpython-与-jsts-容量基线2026-12-08)
+| 后端 | 保存边界与重放 |
+|---|---|
+| Python | 逐独立 Pyrefly world 投影为 GRA1 行，保存图事实、诊断和 coverage。恢复时重放已封存 world 的行，剩余 world 依正常 import 和类型环境求解。 |
+| Rust | 重建完整 crate graph、HIR 和声明目录。按 crate/world 中的发布源码归属保存实现关系、调用、引用、注释、查找与缺口，重放后走共同的源码状态与增量依赖投影。 |
+| JS/TS | 重建完整 Program 与声明目录。按发布文件保存分组后的 TSF1，安装已封存组的声明属性并跳过绑定。重新收集全局诊断，按记录类型组装完整 TSF1，再用 Rust 投影。 |
 
-| 后端 | 自建 fixture 与取证点 | 可验证的改造假设 |
-|---|---|---|
-| **Rust，Java 后优先** | 多 crate、共享辅助源码、不同 cfg/world、跨 crate trait 调用。分别采样冻结输入、数据库构造、声明、`bindings` 和行投影，结合历史 256 MiB 失败定位峰值。 | 保留完整 crate 依赖视图，验证按文件或按 owner 释放语法树引用和提取结果。若主要成本来自 HIR，再查输入范围和缓存。用 `Full/Delta` 对照核对绑定、失败查找与增量依赖。 [Rust 分析](../lang-rust-adaptor/src/extract.rs) · [Rust 诊断](../docs/modules/rust-worker.md) |
-| **Python** | 分别造多个独立 world 和单个大 world，覆盖跨模块 import、类型存根、循环依赖与诊断归因。分开测冻结读取、Pyrefly 求解、事实提取和图投影。 | 多 world 先验证每个完整 `WorldAnalysis` 交付后释放，保留单元的最终 End。单大 world 保留 Pyrefly 的求解上下文，比较逐模块提取及缩减副本的收益。 [world 封存与映射](../lang-python-adaptor/src/frozen.rs) · [Pyrefly 求解与提取](../lang-python-adaptor/src/facade.rs) |
-| **JS/TS** | 造多 `tsconfig`／project references 和单个大 Program，覆盖 JS/TS 互引、重导出、合并声明和 `.d.ts`。分测 Go Program、绑定、事实驻留、TSF1 写盘及 Rust 投影。 | 先保留同一 Program 与跨文件声明目录，验证引用、调用、注释的按文件写出。已有独立配置单元可用公共续跑。核对 TSF1 校验、符号组、稳定调用位置和 coverage。 [Go 语义提取](../lang-typescript-adaptor/overlay/engine/semantics.go) · [TSF1 写入](../lang-typescript-adaptor/overlay/engine/facts.go) |
+各后端通过公共任务目录交换批次文件，由 daemon 原子确认封存。Rust 和 JS/TS 每批最多 64 个归属或文件，单批且有多个成员时均分。现有输入选择及发布事务适用于这三个后端。
+
+验收使用单分析单元和独立应用 home，在批次落盘前后强杀，核对旧图、批次重放、逻辑图、诊断和 coverage。Rust 加跑恢复后的 Delta/Full 对照。JS/TS 加跑跨批重导出与合并声明的 TSF1 字节顺序测试。 [故障用例](../tests/index_checkpoint_e2e.py)
 
 ## 6 验收与合入
 

@@ -29,6 +29,15 @@ struct CompletedUnit {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+struct CompletedBatch {
+    unit: AnalysisUnitId,
+    id: String,
+    bytes: u64,
+    sha256: String,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct CheckpointPublication {
     pub task: TaskId,
     pub request_identity: String,
@@ -171,10 +180,131 @@ impl IndexCheckpoint {
             record.len() as u64 <= METADATA_LIMIT,
             mismatch("unit completion record exceeds limit")
         );
+        let source = fs::File::open(archive.path())?;
+        self.save_payload(
+            &digest(unit),
+            "graph.rows",
+            source,
+            archive.bytes,
+            record.len() as u64,
+            check,
+            |dir, _| {
+                durable_write(&dir.join("complete.json"), &record)?;
+                test_fault(&self.store.home, "checkpoint_before_rename")
+            },
+        )?;
+        test_fault(&self.store.home, "checkpoint_unit_committed")?;
+        Ok(())
+    }
+
+    pub fn restore_batches(
+        &self,
+        unit: &AnalysisUnitId,
+        spool: &Path,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        let prefix = format!("batch-{}-", digest(unit));
+        for entry in fs::read_dir(&self.dir)? {
+            check()?;
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(id) = name.to_str().and_then(|s| s.strip_prefix(&prefix)) else {
+                continue;
+            };
+            ensure!(
+                is_key(id) && entry.file_type()?.is_dir(),
+                mismatch("invalid batch checkpoint directory")
+            );
+            let path = entry.path().join("result.bin");
+            let receipt: CompletedBatch = self
+                .read(&entry.path().join("complete.json"))?
+                .context(mismatch("batch completion record is missing"))?;
+            let mut file = open_owned_file(&self.root, &path)?;
+            ensure!(
+                receipt.unit == *unit
+                    && receipt.id == id
+                    && receipt.bytes > 0
+                    && receipt.bytes <= HOME_LIMIT
+                    && file.metadata()?.len() == receipt.bytes,
+                mismatch("batch result changed")
+            );
+            use sha2::{Digest, Sha256};
+            let mut sha = Sha256::new();
+            let mut buffer = vec![0; 1024 * 1024];
+            loop {
+                check()?;
+                let read = file.read(&mut buffer)?;
+                if read == 0 {
+                    break;
+                }
+                sha.update(&buffer[..read]);
+            }
+            ensure!(
+                format!("{:x}", sha.finalize()) == receipt.sha256,
+                mismatch("batch result changed")
+            );
+            fs::hard_link(path, spool.join(format!("{id}.restore")))?;
+        }
+        Ok(())
+    }
+
+    pub fn save_batch(
+        &self,
+        unit: &AnalysisUnitId,
+        spool: &Path,
+        id: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        ensure!(is_key(id), mismatch("invalid batch identity"));
+        let input = open_owned_file(spool, &spool.join(format!("{id}.offer")))?;
+        let bytes = input.metadata()?.len();
+        ensure!(bytes > 0, mismatch("empty batch result"));
+        let mut receipt = CompletedBatch {
+            unit: unit.clone(),
+            id: id.to_owned(),
+            bytes,
+            sha256: "0".repeat(64),
+        };
+        let metadata_bytes = serde_json::to_vec(&receipt)?.len() as u64;
+        ensure!(
+            metadata_bytes <= METADATA_LIMIT,
+            mismatch("batch completion record exceeds limit")
+        );
+        self.save_payload(
+            &format!("batch-{}-{id}", digest(unit)),
+            "result.bin",
+            input,
+            bytes,
+            metadata_bytes,
+            check,
+            |dir, sha256| {
+                receipt.sha256 = sha256;
+                durable_write(&dir.join("complete.json"), &serde_json::to_vec(&receipt)?)?;
+                test_fault(&self.store.home, "checkpoint_batch_before_rename")
+            },
+        )?;
+        test_fault(&self.store.home, "checkpoint_batch_committed")?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn save_payload(
+        &self,
+        name: &str,
+        file_name: &str,
+        mut source: fs::File,
+        bytes: u64,
+        metadata_bytes: u64,
+        check: &dyn Fn() -> Result<()>,
+        seal: impl FnOnce(&Path, String) -> Result<()>,
+    ) -> Result<()> {
+        use sha2::{Digest, Sha256};
+        use std::io::Write;
+
         let active = self.store.checkpoint_io.lock().unwrap();
         check()?;
         let _ = sweep(&self.root, &active, true)?;
-        let needed = archive.bytes.saturating_add(record.len() as u64);
+        let needed = bytes.saturating_add(metadata_bytes);
         ensure!(
             bytes_below(&self.root, 3)?.saturating_add(needed) <= HOME_LIMIT,
             DomainError::new(
@@ -189,7 +319,7 @@ impl IndexCheckpoint {
                 "insufficient space for index checkpoint"
             )
         );
-        let destination = self.dir.join(digest(unit));
+        let destination = self.dir.join(name);
         ensure!(
             !destination.exists(),
             mismatch("unit already has a completion record")
@@ -197,26 +327,26 @@ impl IndexCheckpoint {
         let temp = tempfile::Builder::new()
             .prefix(".unit-")
             .tempdir_in(&self.dir)?;
-        let mut source = fs::File::open(archive.path())?;
-        let mut output = fs::File::create(temp.path().join("graph.rows"))?;
-        let mut remaining = archive.bytes;
+        let mut output = fs::File::create(temp.path().join(file_name))?;
+        let mut remaining = bytes;
+        let mut hash = Sha256::new();
+        let mut buffer = vec![0; 1024 * 1024];
         while remaining != 0 {
             check()?;
             let chunk = remaining.min(1024 * 1024);
-            let copied = std::io::copy(&mut (&mut source).take(chunk), &mut output)?;
-            ensure!(
-                copied == chunk,
-                mismatch("archive truncated before checkpoint")
-            );
-            remaining -= copied;
+            let block = &mut buffer[..chunk as usize];
+            source
+                .read_exact(block)
+                .context(mismatch("archive truncated before checkpoint"))?;
+            hash.update(&*block);
+            output.write_all(block)?;
+            remaining -= chunk;
         }
         output.sync_all()?;
-        durable_write(&temp.path().join("complete.json"), &record)?;
-        test_fault(&self.store.home, "checkpoint_before_rename")?;
+        seal(temp.path(), format!("{:x}", hash.finalize()))?;
         check()?;
         fs::rename(temp.path(), destination)?;
         sync_dir(&self.dir)?;
-        test_fault(&self.store.home, "checkpoint_unit_committed")?;
         Ok(())
     }
 
@@ -399,6 +529,18 @@ fn checkpoint_budget_and_expiration_respect_active_lease() -> Result<()> {
         ErrorCode::DiskFull
     );
     assert!(checkpoint.unit(&unit)?.is_none());
+    let spool = tempfile::tempdir()?;
+    let id = "a".repeat(64);
+    fs::write(spool.path().join(format!("{id}.offer")), b"batch")?;
+    let error = checkpoint
+        .save_batch(&unit, spool.path(), &id, &|| Ok(()))
+        .unwrap_err();
+    assert_eq!(
+        error.downcast_ref::<DomainError>().unwrap().code,
+        ErrorCode::DiskFull
+    );
+    checkpoint.restore_batches(&unit, spool.path(), &|| Ok(()))?;
+    assert!(!spool.path().join(format!("{id}.restore")).exists());
     fs::File::open(&checkpoint.dir)?
         .set_modified(SystemTime::now() - TTL - Duration::from_secs(60))?;
     assert!(store.sweep_index_checkpoints(true)?.is_empty());
