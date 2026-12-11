@@ -2,13 +2,30 @@
 use super::*;
 use codeana_contracts::diagnostics::{self, Clock, Trace};
 use scheduler::{Admission, QueryClass};
+/// Keep the cleanup and its resources alive across terminal write retries.
+#[derive(Default)]
+struct AfterReceipt(Mutex<Option<Box<dyn FnOnce() + Send>>>);
+
+impl AfterReceipt {
+    fn persist(&self, write: impl FnOnce(bool) -> Result<()>) -> Result<()> {
+        let mut pending = self.0.lock().unwrap();
+        write(pending.is_some())?;
+        let action = pending.take();
+        drop(pending);
+        if let Some(action) = action {
+            action();
+        }
+        Ok(())
+    }
+}
+
 #[derive(Default)]
 pub(super) struct TaskControl {
     pub(super) token: CancellationToken,
     pub(super) deadline: Option<Instant>,
     pub(super) publication: Arc<PublicationFence>,
     index_phase: Mutex<Option<(&'static str, Clock)>>,
-    checkpoint_to_clear: Mutex<Option<Arc<codeana_storage::IndexCheckpoint>>>,
+    after_receipt: AfterReceipt,
     pub(super) read_pressure: Arc<AtomicUsize>,
 }
 impl TaskControl {
@@ -66,15 +83,6 @@ impl TaskControl {
             trace.phase(name, clock);
         }
     }
-}
-
-pub(super) fn warn_checkpoint_cleanup(trace: &Trace, error: anyhow::Error) {
-    trace.event(
-        "index_checkpoint_cleanup",
-        None,
-        Clock::start(),
-        serde_json::json!({"error": error.to_string()}),
-    );
 }
 
 struct Submission {
@@ -354,7 +362,7 @@ impl TaskRunner {
                 publication,
                 deadline: Some(deadline),
                 index_phase: Mutex::new(is_index.then(|| ("awaiting_capture", Clock::start()))),
-                checkpoint_to_clear: Mutex::default(),
+                after_receipt: AfterReceipt::default(),
                 read_pressure: runtime.scheduler.read_pressure(),
             }),
             submitting: AtomicBool::new(true),
@@ -850,39 +858,38 @@ impl TerminalDelivery {
         let Submission {
             id, worktree, job, ..
         } = submission;
-        let mut checkpoint = job.control.checkpoint_to_clear.lock().unwrap();
-        #[cfg(debug_assertions)]
-        if checkpoint.is_some() {
-            codeana_storage::test_fault(&runtime.store.home, "checkpoint_before_task_receipt")?;
-        }
-        if self.coalesce
-            && let (Some(target), Some(manifest)) = (worktree, &self.result.manifest)
-        {
-            runtime
-                .store
-                .finish_periodic_unchanged(id, target, &self.result.revision, manifest)?;
-            job.trace.clone().revision(&self.result.revision).event(
-                "index_refresh_unchanged",
-                None,
-                started,
-                serde_json::json!({"worktree": target, "manifest": manifest}),
-            );
-        } else {
-            finish_retained_task(
-                runtime.tasks.as_ref(),
-                id,
-                &mut self.result,
-                &mut self.records,
-                &job.trace,
-            )?;
-        }
-        job.trace.phase("persist_events", started);
-        if let Some(checkpoint) = checkpoint.take()
-            && let Err(error) = checkpoint.clear()
-        {
-            warn_checkpoint_cleanup(&job.trace, error);
-        }
-        Ok(())
+        job.control.after_receipt.persist(|_has_cleanup| {
+            #[cfg(debug_assertions)]
+            if _has_cleanup {
+                codeana_storage::test_fault(&runtime.store.home, "checkpoint_before_task_receipt")?;
+            }
+            if self.coalesce
+                && let (Some(target), Some(manifest)) = (worktree, &self.result.manifest)
+            {
+                runtime.store.finish_periodic_unchanged(
+                    id,
+                    target,
+                    &self.result.revision,
+                    manifest,
+                )?;
+                job.trace.clone().revision(&self.result.revision).event(
+                    "index_refresh_unchanged",
+                    None,
+                    started,
+                    serde_json::json!({"worktree": target, "manifest": manifest}),
+                );
+            } else {
+                finish_retained_task(
+                    runtime.tasks.as_ref(),
+                    id,
+                    &mut self.result,
+                    &mut self.records,
+                    &job.trace,
+                )?;
+            }
+            job.trace.phase("persist_events", started);
+            Ok(())
+        })
     }
 
     fn notify(self, runtime: &TaskService, submission: &Submission) {
@@ -1141,15 +1148,13 @@ pub(super) struct TaskContext {
     updates: tokio::sync::watch::Sender<bool>,
 }
 impl TaskContext {
-    pub(super) fn clear_checkpoint_after_receipt(
-        &self,
-        checkpoint: Arc<codeana_storage::IndexCheckpoint>,
-    ) {
+    pub(super) fn after_receipt(&self, cleanup: impl FnOnce() + Send + 'static) {
         self.control
-            .checkpoint_to_clear
+            .after_receipt
+            .0
             .lock()
             .unwrap()
-            .replace(checkpoint);
+            .replace(Box::new(cleanup));
     }
     pub(super) fn diagnostic(&self, event: &'static str, data: serde_json::Value) {
         self.trace.event(event, None, Clock::start(), data);
@@ -1467,6 +1472,27 @@ impl ShutdownReason {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn cleanup_runs_once_after_successful_receipt_retry() -> Result<()> {
+        let calls = Arc::new(AtomicUsize::default());
+        let observed = calls.clone();
+        let cleanup = AfterReceipt(Mutex::new(Some(Box::new(move || {
+            observed.fetch_add(1, Ordering::SeqCst);
+        }))));
+        assert!(cleanup.persist(|_| bail!("write failed")).is_err());
+        assert_eq!(calls.load(Ordering::SeqCst), 0);
+        cleanup.persist(|pending| {
+            assert!(pending);
+            Ok(())
+        })?;
+        cleanup.persist(|pending| {
+            assert!(!pending);
+            Ok(())
+        })?;
+        assert_eq!(calls.load(Ordering::SeqCst), 1);
+        Ok(())
+    }
 
     #[test]
     fn task_context_writes_progress_through_the_event_port() -> Result<()> {

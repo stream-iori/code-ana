@@ -104,6 +104,7 @@ def backend_scope_for_path(path):
 def needs_checkpoint_tests(paths):
     checkpoint_paths = {
         'crates/storage/src/index_checkpoint.rs', 'crates/application/src/indexing.rs',
+        'crates/application/src/task_runner.rs',
         'proto/codeana/v1/worker.proto', 'crates/worker-runtime/src/checkpoint.rs',
         'lang-rust-adaptor/src/extract.rs', 'lang-python-adaptor/src/frozen.rs',
         'lang-typescript-adaptor/overlay/engine/checkpoint.go',

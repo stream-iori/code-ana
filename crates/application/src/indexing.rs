@@ -78,6 +78,27 @@ pub(super) struct IndexTask {
 }
 
 impl IndexTask {
+    fn warn_checkpoint_cleanup(
+        trace: &codeana_contracts::diagnostics::Trace,
+        error: anyhow::Error,
+    ) {
+        trace.event(
+            "index_checkpoint_cleanup",
+            None,
+            codeana_contracts::diagnostics::Clock::start(),
+            serde_json::json!({"error": error.to_string()}),
+        );
+    }
+
+    fn clear_checkpoint_after_receipt(&self, checkpoint: Arc<codeana_storage::IndexCheckpoint>) {
+        let trace = self.task.trace.clone();
+        self.task.after_receipt(move || {
+            if let Err(error) = checkpoint.clear() {
+                Self::warn_checkpoint_cleanup(&trace, error);
+            }
+        });
+    }
+
     fn checkpoint_request_identity(req: &IndexCommand, capture: &Capture) -> String {
         codeana_model::digest(&(
             &capture.manifest,
@@ -278,7 +299,7 @@ impl IndexTask {
                 result.manifest = Some(receipt.manifest);
                 result.publication = PublicationState::Published;
                 result.message = "Recovered the already published index".into();
-                self.task.clear_checkpoint_after_receipt(checkpoint);
+                self.clear_checkpoint_after_receipt(checkpoint);
                 return Ok(result);
             }
             Some(checkpoint)

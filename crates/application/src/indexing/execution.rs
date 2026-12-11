@@ -389,13 +389,13 @@ impl IndexTask {
         }
         let publish_ms = publishing.elapsed().as_millis() as u64;
         if let Some(checkpoint) = checkpoint {
-            self.task.clear_checkpoint_after_receipt(checkpoint);
+            self.clear_checkpoint_after_receipt(checkpoint);
         } else if req.full
             && let Err(error) = self
                 .index
                 .discard_checkpoint(&capture.target, &capture.checkout)
         {
-            crate::task_runner::warn_checkpoint_cleanup(&self.task.trace, error);
+            Self::warn_checkpoint_cleanup(&self.task.trace, error);
         }
         let ack = self
             .acknowledge_units(sessions, &executed, &revision.id)
