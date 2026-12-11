@@ -24,6 +24,8 @@ FFI 整数状态在边界解码为 `RunState`。Java engine request、bundle man
 
 Rust `WorkerSession` 持有连接、引擎和运行中的任务。公共 `Session` 处理控制帧，Discover、Analyze、Ack 和 Reuse 各有入口。Analyze 调用原生引擎并校验归档交付，Ack／Reuse 清理本轮状态后再接受下一任务。
 
+调用恢复中的类型比较直接读取源码模型和可选的二进制仓库。它与本次推断共享工作预算，按需请求多态表达式匹配和所属类型的变量绑定。
+
 ## 1. 输入与模型
 
 | 对象 | 边界 |

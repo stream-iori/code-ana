@@ -2,19 +2,40 @@ package com.anatomist.extract;
 
 import static com.anatomist.extract.JavaModeledCallRecovery.*;
 
+import com.anatomist.core.asmsolver.JavaBinaryRepository;
 import com.anatomist.core.asmsolver.JavaBinaryTypes;
 import com.anatomist.core.java.*;
 
 import org.objectweb.asm.Opcodes;
 
 import java.util.*;
+import java.util.function.BooleanSupplier;
 
-/** Task-local ModeledTypeOps; shared state remains owned by JavaModeledCallRecovery. */
+/** Type relations over the source and binary models of one recovery attempt. */
 final class ModeledTypeOps {
-    private final JavaModeledCallRecovery context;
+    @FunctionalInterface
+    interface PolyArgumentMatch {
+        Optional<Match> match(Use argument, Use parameter, int depth);
+    }
 
-    ModeledTypeOps(JavaModeledCallRecovery context) {
-        this.context = context;
+    @FunctionalInterface
+    interface OwnerVariables {
+        Map<String, Use> forType(JavaModel.DeclarationRef declaration, Use receiver, int depth);
+    }
+
+    private final JavaModel model;
+    private final JavaBinaryRepository binaries;
+    private final BooleanSupplier chargeWork;
+    private final PolyArgumentMatch polyArguments;
+    private final OwnerVariables ownerVariables;
+
+    ModeledTypeOps(JavaModel model, JavaBinaryRepository binaries, BooleanSupplier chargeWork,
+            PolyArgumentMatch polyArguments, OwnerVariables ownerVariables) {
+        this.model = model;
+        this.binaries = binaries;
+        this.chargeWork = chargeWork;
+        this.polyArguments = polyArguments;
+        this.ownerVariables = ownerVariables;
     }
 
     Match strictAssignable(Use actual, Use parameter) {
@@ -51,9 +72,9 @@ final class ModeledTypeOps {
     }
 
     Match assignable(Use argument, Use parameter, int depth) {
-        if (depth > 64 || !context.chargeWork()) return Match.UNKNOWN;
-        var poly = context.polyNodes.get(argument);
-        if (poly != null) return context.modeledInference.polyArgument(poly, parameter, depth);
+        if (depth > 64 || !chargeWork.getAsBoolean()) return Match.UNKNOWN;
+        var poly = polyArguments.match(argument, parameter, depth);
+        if (poly.isPresent()) return poly.get();
         Use actual = argument.resolved(), expected = parameter.resolved();
         var source = actual.type();
         var target = expected.type();
@@ -192,19 +213,19 @@ final class ModeledTypeOps {
     }
 
     int genericArity(String name) {
-        if (!context.chargeWork()) return -1;
-        var source = context.model.type(name);
+        if (!chargeWork.getAsBoolean()) return -1;
+        var source = model.type(name);
         if (source instanceof JavaModel.FoundType found) {
-            var declaration = context.model.declaration(found.declaration());
-            return context.model
+            var declaration = model.declaration(found.declaration());
+            return model
                     .unit(found.declaration().source())
                     .types()
                     .get(declaration.symbol().declaredType())
                     .arguments()
                     .size();
         }
-        if (!(source instanceof JavaModel.MissingType) || context.binaries == null) return -1;
-        var binary = context.binaries.find(name);
+        if (!(source instanceof JavaModel.MissingType) || binaries == null) return -1;
+        var binary = binaries.find(name);
         if (binary.isEmpty()) return -1;
         try {
             return JavaBinaryTypes.hierarchy(binary.get()).parameters().size();
@@ -218,7 +239,7 @@ final class ModeledTypeOps {
     }
 
     Match contained(Use actual, Use expected, int depth) {
-        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
+        if (!chargeWork.getAsBoolean() || depth >= 64) return Match.UNKNOWN;
         var wildcard = expected.resolved();
         var type = wildcard.type();
         if (type.kind() != JavaType.Kind.WILDCARD)
@@ -268,16 +289,16 @@ final class ModeledTypeOps {
     }
 
     TypeProjection projectType(Use actual, String targetName, int depth) {
-        var targetLookup = context.model.type(targetName);
+        var targetLookup = model.type(targetName);
         boolean classTarget;
         if (targetLookup instanceof JavaModel.FoundType target) {
-            String targetKind = context.model.declaration(target.declaration()).symbol().kind();
+            String targetKind = model.declaration(target.declaration()).symbol().kind();
             classTarget = Set.of("CLASS", "ENUM", "RECORD").contains(targetKind);
         } else {
             var target =
-                    context.binaries == null
+                    binaries == null
                             ? Optional.<JavaBinaryType>empty()
-                            : context.binaries.find(targetName);
+                            : binaries.find(targetName);
             if (target.isEmpty()) return new TypeProjection(null, Match.UNKNOWN);
             classTarget = (target.get().access() & Opcodes.ACC_INTERFACE) == 0;
         }
@@ -286,18 +307,18 @@ final class ModeledTypeOps {
         Set<String> visited = new HashSet<>();
         boolean unknown = false;
         while (!pending.isEmpty()) {
-            if (!context.chargeWork() || depth > 64 || visited.size() >= 256)
+            if (!chargeWork.getAsBoolean() || depth > 64 || visited.size() >= 256)
                 return new TypeProjection(null, Match.UNKNOWN);
             Use current = pending.removeFirst();
             if (!visited.add(current.name())) continue;
             if (current.name().equals(targetName)) return new TypeProjection(current, Match.YES);
             if (current.name().equals("java.lang.Object")) continue;
-            var lookup = context.model.type(current.name());
+            var lookup = model.type(current.name());
             if (!(lookup instanceof JavaModel.FoundType found)) {
                 var binary =
-                        context.binaries == null
+                        binaries == null
                                 ? Optional.<JavaBinaryType>empty()
-                                : context.binaries.find(current.name());
+                                : binaries.find(current.name());
                 if (binary.isEmpty()) {
                     unknown = true;
                     continue;
@@ -315,12 +336,9 @@ final class ModeledTypeOps {
                 }
                 continue;
             }
-            var declaration = context.model.declaration(found.declaration());
-            var source = context.model.unit(found.declaration().source());
-            var variables =
-                    context.modeledCandidates
-                            .owner(found.declaration(), current, depth)
-                            .variables();
+            var declaration = model.declaration(found.declaration());
+            var source = model.unit(found.declaration().source());
+            var variables = ownerVariables.forType(found.declaration(), current, depth);
             if (declaration.superclass() >= 0)
                 pending.add(new Use(source.types(), declaration.superclass(), variables));
             if (!classTarget)
@@ -331,7 +349,7 @@ final class ModeledTypeOps {
     }
 
     Match sameSubstitutions(Use first, Use second, int depth) {
-        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
+        if (!chargeWork.getAsBoolean() || depth >= 64) return Match.UNKNOWN;
         if (first.variables() == second.variables()) return Match.YES;
         if (first.variables().size() != second.variables().size()) return Match.UNKNOWN;
         Match result = Match.YES;
@@ -346,7 +364,7 @@ final class ModeledTypeOps {
     }
 
     Match same(Use first, Use second, int depth) {
-        if (depth > 64 || !context.chargeWork()) return Match.UNKNOWN;
+        if (depth > 64 || !chargeWork.getAsBoolean()) return Match.UNKNOWN;
         var left = first.resolved();
         var right = second.resolved();
         if (left.type().kind() == JavaType.Kind.TYPEVAR

@@ -12,7 +12,7 @@ import java.util.*;
  * Bounded source-use recovery for detached modeled members, without pretending javac selected them.
  */
 final class JavaModeledCallRecovery {
-    final ModeledTypeOps modeledTypeOps = new ModeledTypeOps(this);
+    final ModeledTypeOps modeledTypeOps;
     final ModeledCandidates modeledCandidates = new ModeledCandidates(this);
     final ModeledInference modeledInference = new ModeledInference(this);
     final ModeledSelection modeledSelection = new ModeledSelection(this);
@@ -186,6 +186,15 @@ final class JavaModeledCallRecovery {
         this.model = model;
         this.unit = unit;
         this.binaries = binaries;
+        this.modeledTypeOps = new ModeledTypeOps(model, binaries, this::chargeWork,
+                this::matchPolyArgument,
+                (declaration, receiver, depth) -> modeledCandidates.owner(declaration, receiver, depth).variables());
+    }
+
+    private Optional<Match> matchPolyArgument(Use argument, Use parameter, int depth) {
+        JavaNode node = polyNodes.get(argument);
+        return node == null ? Optional.empty()
+                : Optional.of(modeledInference.polyArgument(node, parameter, depth));
     }
 
     record CallbackSignature(Use functionalType, List<Use> parameters) {

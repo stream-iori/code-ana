@@ -17,6 +17,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.Set;
 import java.util.function.IntConsumer;
 import org.junit.jupiter.api.Test;
@@ -91,6 +92,22 @@ class ModeledPolyArgumentTest {
             var lowerBound = withComponent(JavaType.Kind.WILDCARD, "java.lang.String", 0, -1);
             assertEquals(YES, types.same(lowerBound, lowerBound, 0));
             assertEquals(NO, types.contained(strings, objects, 0));
+        }
+    }
+
+    @Test
+    void typeComparisonStopsAtTheSharedBudget() {
+        var context = new JavaAnalysisContext("fixture", SourceScope.MAIN,
+                List.of(), Set.of(), List.of(), "");
+        try (var model = new JavaModel(context)) {
+            var remaining = new java.util.concurrent.atomic.AtomicInteger(1);
+            var types = new ModeledTypeOps(model, null, () -> remaining.getAndDecrement() > 0,
+                    (argument, parameter, depth) -> Optional.empty(),
+                    (declaration, receiver, depth) -> fail("primitive has no owner bindings"));
+            var integer = ModeledTypeOps.scalarType(JavaType.Kind.INT);
+            var wider = ModeledTypeOps.scalarType(JavaType.Kind.LONG);
+            assertEquals(YES, types.assignable(integer, wider, 0));
+            assertEquals(UNKNOWN, types.assignable(integer, wider, 0));
         }
     }
 

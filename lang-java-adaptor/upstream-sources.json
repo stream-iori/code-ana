@@ -686,8 +686,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "sha256": "f74c0be602afc6ae639fe0c1c7ffaf0035733a106f3d669eeb479820f88e8a15",
-      "migrated_sha256": "56da4159c3315f28a262e7c7f56895087d1265ef4294b9f98a29019f8195396c",
-      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged Centralize work accounting for modeled calls and give shared-lifetime caches to their sole consumers. Own temporary expected types and provisional result caches together."
+      "migrated_sha256": "60704afa1b9d3dcfda7bdb30b8ebfa9efea6502f127240c449a8d4f173401cbb",
+      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged Centralize work accounting for modeled calls and give shared-lifetime caches to their sole consumers. Own temporary expected types and provisional result caches together. Bind type operations to the existing task budget, poly-expression identities and owner substitutions."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaOverrideFacts.java",
@@ -3400,8 +3400,8 @@
     {
       "destination": "analysis-core/src/test/java/com/anatomist/extract/ModeledPolyArgumentTest.java",
       "origin": "codeana",
-      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal. Verify FIFO parent cache eviction after the shared work budget is exhausted. Verify nested inference scopes restore the outer type and cache on exceptions.",
-      "migrated_sha256": "cb2f75db9cc5ab61d7168f0d5cf2f523513b6ea04f0176ad38f97a3569c93dad"
+      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal. Verify FIFO parent cache eviction after the shared work budget is exhausted. Verify nested inference scopes restore the outer type and cache on exceptions. Exercise the type comparison budget independently of call recovery.",
+      "migrated_sha256": "5d40ef7a1e4fc7c3ede23e9982d2cf09841fa584b17ccee386061d6ef746f1bc"
     },
     {
       "destination": "java-bridge/src/test/java/com/anatomist/extract/AnnotationMetaCacheTest.java",
@@ -3454,8 +3454,8 @@
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledTypeOps.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Use the shared modeled-call work counter.",
-      "migrated_sha256": "c894878c456daccae569fbcc6ced0b86e44e77a696c4031dd2f763224db3c0ff",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Use the shared modeled-call work counter. Receive source and binary models and three bounded recovery operations explicitly.",
+      "migrated_sha256": "88d6233d60e2298c89ee0a273fc44de4b255900c5f045bb1991246b18010f505",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
