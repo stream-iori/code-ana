@@ -1,6 +1,6 @@
 # 索引编排与增量
 
-普通配置和公共输入清单共用逐单元执行器。CLI 可显式 prepare，daemon 冻结每个单元的输入、选择 Full/Delta/Reuse，并统一处理 Removed/FilesOnly；有效降级进入 partial，strict 拒绝。只有一个执行单元时保留记录流，多份交付读取各自原归档；失败不发布半图。详见 [统一输入准备](inputs.md)。
+普通配置和公共输入清单共用逐单元执行器。CLI 可显式 prepare，daemon 冻结每个单元的输入、选择 Full/Delta/Reuse，并统一处理 Removed/FilesOnly；有效降级进入 partial，strict 拒绝。普通索引只有一个 Full/Delta 单元时使用记录流，即使同时有复用单元。续跑只有一个 Ready 单元且支持批次恢复时使用记录流，多个 Ready 单元走归档。两条路径按需读取各单元的语义配置和增量基线；失败不发布半图。详见 [统一输入准备](inputs.md)。
 
 > 对齐 2026-10-15。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
 

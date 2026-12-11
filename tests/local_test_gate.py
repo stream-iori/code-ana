@@ -101,6 +101,17 @@ def backend_scope_for_path(path):
     return BACKENDS, 'shared or unclassified change'
 
 
+def needs_checkpoint_tests(paths):
+    checkpoint_paths = {
+        'crates/storage/src/index_checkpoint.rs', 'crates/application/src/indexing.rs',
+        'proto/codeana/v1/worker.proto', 'crates/worker-runtime/src/checkpoint.rs',
+        'lang-rust-adaptor/src/extract.rs', 'lang-python-adaptor/src/frozen.rs',
+        'lang-typescript-adaptor/overlay/engine/checkpoint.go',
+    }
+    return any(path in checkpoint_paths or path.startswith('crates/application/src/indexing/')
+               for path in paths)
+
+
 def backend_scope(paths):
     return {backend for path in paths for backend in backend_scope_for_path(path)[0]}
 
@@ -626,13 +637,7 @@ class LocalGate:
                                       env=environment, outputs=artifacts)
                     if self.product_profile:
                         self.raw_profiles.extend(str(path) for path in (log.parent/'profiles').glob('*.profraw'))
-                checkpoint_paths = {
-                    'crates/storage/src/index_checkpoint.rs', 'crates/application/src/indexing/execution.rs',
-                    'proto/codeana/v1/worker.proto', 'crates/worker-runtime/src/checkpoint.rs',
-                    'lang-rust-adaptor/src/extract.rs', 'lang-python-adaptor/src/frozen.rs',
-                    'lang-typescript-adaptor/overlay/engine/checkpoint.go',
-                }
-                if checkpoint_paths & set(self.pr[1]):
+                if needs_checkpoint_tests(self.pr[1]):
                     environment = dict(self.env)
                     if self.product_profile:
                         environment['LLVM_PROFILE_FILE'] = '{attempt}/profiles/checkpoint-%p-%m.profraw'

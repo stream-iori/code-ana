@@ -19,7 +19,7 @@ from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan
                          read_json, recover_attempts, run_shards, shard_plan)
 from local_test_gate import (BACKENDS, CLI_CONTRACT_PATHS, PRODUCT_LANES, backend_scope,
                              backend_scope_for_path, configure_profile_counters, docs_only,
-                             run_python_suite, selected_suite)
+                             run_python_suite, selected_suite, needs_checkpoint_tests)
 from scenario_support import Scenario, group_cases, one_case, scenarios, verify_required
 
 
@@ -68,6 +68,10 @@ class Cases(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_index_delivery_changes_run_checkpoint_cases(self):
+        self.assertTrue(needs_checkpoint_tests(['crates/application/src/indexing/execution/delivery.rs']))
+        self.assertFalse(needs_checkpoint_tests(['crates/query/src/lib.rs']))
+
     def test_product_shards_default_to_two_jobs_with_serial_override(self):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(product_jobs(), 2)

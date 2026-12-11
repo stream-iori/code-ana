@@ -1,4 +1,5 @@
 //! One task executor: backend policy chooses each unit, then one candidate is published.
+mod delivery;
 use super::{
     CandidateOutcome, CandidatePublication, IndexTask, InstalledBlobs, PublishedIndex,
     StagedCandidate, unit_plan::UnitStagingPlan,
@@ -22,6 +23,7 @@ use codeana_model::{
     publication_language,
 };
 use codeana_storage::IndexCheckpoint;
+use delivery::UnitDelivery;
 use std::{
     collections::BTreeSet,
     sync::{Arc, atomic::AtomicUsize},
@@ -83,7 +85,7 @@ impl IndexTask {
             self.prepare_units(&capture, plan, &mut sessions, cancel)
                 .await?;
             ensure!(checkpoint.is_none() || sessions.units.len() >= 2
-                || sessions.units.iter().any(|unit| unit.worker().is_ok_and(|worker| worker.context.capabilities.iter().any(|cap| cap == "batch-checkpoints-v1"))),
+                || sessions.units.iter().any(|unit| unit.worker().is_ok_and(|worker| worker.context.capabilities.iter().any(|cap| cap == codeana_worker_runtime::checkpoint::CAPABILITY))),
                 DomainError::new(ErrorCode::InvalidArgument, "--resume requires at least two ready analysis units or one unit with resumable batches"));
             if let Some(timings) = &mut timings {
                 timings.phase("worker_context");
@@ -237,8 +239,8 @@ impl IndexTask {
         let unchanged = staging.unchanged
             && self.worktree.verified_commit(&capture.target)
                 == capture.index_source.verified_commit;
-        let mut updates = staging.updates;
-        let mut additional = availability_rows(capture, plan)?;
+        let updates = staging.updates;
+        let additional = availability_rows(capture, plan)?;
         for update in updates.values() {
             self.task.event(&Event::Progress(format!(
                 "unit_update {} {}",
@@ -281,221 +283,15 @@ impl IndexTask {
         let staging = cancel.child_token();
         let cancel = &staging;
         let stage = async {
-            let mut executed: BTreeSet<_> = sessions
-                .units
-                .iter()
-                .filter(|u| {
-                    matches!(
-                        updates[&u.unit].kind,
-                        UnitUpdateKind::Full | UnitUpdateKind::Delta
-                    )
-                })
-                .map(|u| u.unit.clone())
-                .collect();
-            let executing = executed.len();
-            let stream_checkpoint = checkpoint.filter(|_| sessions.units.len() == 1);
-            let (result_mode, candidate) = if executing == 1
-                && (checkpoint.is_none() || stream_checkpoint.is_some())
-            {
-                let unit = sessions
-                    .units
-                    .iter_mut()
-                    .find(|u| {
-                        matches!(
-                            updates[&u.unit].kind,
-                            UnitUpdateKind::Full | UnitUpdateKind::Delta
-                        )
-                    })
-                    .context("ANALYSIS_UNIT_MISSING")?;
-                let update = &updates[&unit.unit];
-                let old = if update.kind == UnitUpdateKind::Delta {
-                    self.unit_baseline(unit, &plan.baseline, cancel).await?
-                } else {
-                    None
-                };
-                let unit_profile = revision
-                    .unit_ownership
-                    .as_ref()
-                    .unwrap()
-                    .units
-                    .iter()
-                    .find(|u| u.unit == unit.unit)
-                    .context("UNIT_OWNERSHIP_REQUIRED")?
-                    .semantic_profile
-                    .clone();
-                let spool = match stream_checkpoint {
-                    Some(store) => Some(
-                        self.prepare_batch_spool(
-                            store,
-                            &unit.unit,
-                            sessions.scratch.path(),
-                            cancel,
-                        )
-                        .await?,
-                    ),
-                    None => None,
-                };
-                self.stream_unit(
-                    unit,
-                    revision,
-                    updates.into_values().collect(),
-                    &unit_profile,
-                    old.as_ref(),
-                    &plan.baseline,
-                    std::mem::take(&mut additional),
-                    staging_context,
-                    stream_checkpoint.zip(spool.as_ref().map(|dir| dir.path())),
-                    cancel,
-                )
-                .await?
-            } else {
-                let mut archives = vec![];
-                for unit in &mut sessions.units {
-                    let update = updates
-                        .get_mut(&unit.unit)
-                        .context("ANALYSIS_UNIT_MISSING")?;
-                    if !matches!(update.kind, UnitUpdateKind::Full | UnitUpdateKind::Delta) {
-                        continue;
-                    }
-                    let old = if update.kind == UnitUpdateKind::Delta {
-                        self.unit_baseline(unit, &plan.baseline, cancel).await?
-                    } else {
-                        None
-                    };
-                    let unit_profile = &revision
-                        .unit_ownership
-                        .as_ref()
-                        .unwrap()
-                        .units
-                        .iter()
-                        .find(|u| u.unit == unit.unit)
-                        .context("UNIT_OWNERSHIP_REQUIRED")?
-                        .semantic_profile;
-                    let (worker, manifest) = unit.stream()?;
-                    let origin = worker.record_origin()?;
-                    let saved = checkpoint
-                        .map(|store| store.unit(&update.unit))
-                        .transpose()?
-                        .flatten();
-                    let (header, archive) = if let Some((header, archive)) = saved {
-                        ensure!(
-                            header.mode == AnalysisMode::Full
-                                && header.baseline == plan.baseline.as_str()
-                                && header.manifest == manifest.id()
-                                && header.profile == *unit_profile
-                                && header.producer == worker.context.producer,
-                            DomainError::new(
-                                ErrorCode::IndexCheckpointMismatch,
-                                "stored unit header changed; run index --full to rebuild"
-                            )
-                        );
-                        worker.retire_unused().await?;
-                        executed.remove(&update.unit);
-                        self.task.event(&Event::Progress(format!(
-                            "unit_checkpoint_hit {}",
-                            update.unit
-                        )))?;
-                        (header, archive)
-                    } else {
-                        let batch = checkpoint.filter(|_| {
-                            worker
-                                .context
-                                .capabilities
-                                .iter()
-                                .any(|cap| cap == "batch-checkpoints-v1")
-                        });
-                        let spool = if let Some(store) = batch {
-                            Some(
-                                self.prepare_batch_spool(
-                                    store,
-                                    &update.unit,
-                                    sessions.scratch.path(),
-                                    cancel,
-                                )
-                                .await?,
-                            )
-                        } else {
-                            None
-                        };
-                        let analyzing = worker.analyze(
-                            manifest,
-                            unit_profile,
-                            &plan.baseline,
-                            old.as_ref(),
-                            update.kind == UnitUpdateKind::Full,
-                            spool.as_ref().map(|dir| dir.path()),
-                            cancel,
-                        );
-                        let result = if let Some((store, dir)) = batch.zip(spool.as_ref()) {
-                            tokio::select! {
-                                biased;
-                                failure = self.receive_batch_checkpoints(store, &update.unit, dir.path(), cancel) => { failure?; unreachable!() },
-                                result = analyzing => result?,
-                            }
-                        } else {
-                            analyzing.await?
-                        };
-                        unit.input.verify()?;
-                        if let Some(checkpoint) = checkpoint {
-                            let checkpoint = checkpoint.clone();
-                            let id = update.unit.clone();
-                            // Full publication derives its owners from the current plan.
-                            let header = AnalysisHeader {
-                                mode: result.header.mode,
-                                baseline: result.header.baseline.clone(),
-                                manifest: result.header.manifest.clone(),
-                                profile: result.header.profile.clone(),
-                                producer: result.header.producer.clone(),
-                                replacements: Vec::new(),
-                            };
-                            let records = result.records.clone();
-                            let cancel = cancel.clone();
-                            tokio::task::spawn_blocking(move || {
-                                checkpoint.save_unit(&id, &header, &records, &|| {
-                                    ensure!(
-                                        !cancel.is_cancelled(),
-                                        DomainError::new(ErrorCode::Cancelled, "")
-                                    );
-                                    Ok(())
-                                })
-                            })
-                            .await??;
-                            self.task.event(&Event::Progress(format!(
-                                "unit_checkpoint_saved {}",
-                                update.unit
-                            )))?;
-                        }
-                        (result.header, result.records)
-                    };
-                    record_outcome(update, &header)?;
-                    if executed.contains(&update.unit) {
-                        self.unit_result(&update.unit, update.kind)?;
-                    }
-                    archives.push(ArchiveInput {
-                        origin,
-                        archive,
-                        budget: None,
-                    });
-                    unit.input.verify()?;
-                }
-                let store = self.index.clone().with_context(Some(staging_context));
-                let expected = plan.baseline.clone();
-                self.task.phase("candidate");
-                let read_pressure = self.task.control.read_pressure.clone();
-                let cancel = cancel.clone();
-                tokio::task::spawn_blocking(move || {
-                    stage_outcomes(
-                        store,
-                        revision,
-                        updates.into_values().collect(),
-                        Archives::new(archives, additional, OutputLimits::UNBOUNDED)?,
-                        &expected,
-                        &cancel,
-                        &read_pressure,
-                    )
-                })
-                .await??
+            let delivery = UnitDelivery {
+                revision,
+                updates,
+                additional,
+                staging_context,
             };
+            let (result_mode, candidate, executed) = self
+                .deliver_units(sessions, delivery, &plan.baseline, checkpoint, cancel)
+                .await?;
             for unit in plan
                 .units
                 .iter()
