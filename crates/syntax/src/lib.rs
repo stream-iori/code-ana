@@ -33,6 +33,7 @@ pub struct DeclarationChange {
 fn grammar(path: &str) -> Option<Language> {
     let extension = Path::new(path).extension()?.to_str()?;
     Some(match extension {
+        "go" => tree_sitter_go::LANGUAGE.into(),
         "java" => tree_sitter_java::LANGUAGE.into(),
         "rs" => tree_sitter_rust::LANGUAGE.into(),
         "py" | "pyi" => tree_sitter_python::LANGUAGE.into(),
@@ -112,6 +113,9 @@ fn parse_declarations(
         .context("SYNTAX_LIMIT")?;
     ensure!(!tree.root_node().has_error(), "SOURCE_SYNTAX_ERROR");
     let root = tree.root_node();
+    if *language == tree_sitter_go::LANGUAGE.into() {
+        return go_declarations(root, source, check);
+    }
     let mut cursor = root.walk();
     let scope = root
         .named_children(&mut cursor)
@@ -298,6 +302,125 @@ fn tokens(node: Node<'_>, source: &str, end: usize) -> Result<String> {
         }
     }
     Ok(header.join(" "))
+}
+
+fn go_declarations(
+    root: Node<'_>,
+    source: &str,
+    check: &dyn Fn() -> bool,
+) -> Result<Vec<Declaration>> {
+    let mut declarations = Vec::new();
+    let mut scope = vec![];
+    let mut stack = vec![(root, Vec::<String>::new())];
+    while let Some((node, mut owners)) = stack.pop() {
+        ensure!(!check(), "CANCELLED");
+        let kind = node.kind();
+        if kind == "package_clause" {
+            let name = node.named_child(0).context("GO_PACKAGE")?;
+            scope.push(source[name.byte_range()].to_string());
+            declarations.push(Declaration {
+                scope: vec![],
+                kind: kind.into(),
+                name: scope[0].clone(),
+                header: tokens(node, source, node.end_byte())?,
+                line: u32::try_from(name.start_position().row + 1)?,
+            });
+            continue;
+        }
+        let mut cursor = node.walk();
+        match kind {
+            "source_file"
+            | "type_declaration"
+            | "var_declaration"
+            | "const_declaration"
+            | "var_spec_list"
+            | "struct_type"
+            | "interface_type"
+            | "field_declaration_list" => {}
+            "function_declaration"
+            | "method_declaration"
+            | "type_spec"
+            | "type_alias"
+            | "var_spec"
+            | "const_spec"
+            | "method_elem"
+            | "field_declaration"
+            | "type_elem" => {
+                if let Some(receiver) = node.child_by_field_name("receiver") {
+                    let param = receiver.named_child(0).context("GO_RECEIVER")?;
+                    let typ = param.child_by_field_name("type").unwrap_or(param);
+                    owners.push(tokens(typ, source, typ.end_byte())?);
+                }
+                let mut names = node
+                    .children_by_field_name("name", &mut cursor)
+                    .collect::<Vec<_>>();
+                if names.is_empty() && matches!(kind, "field_declaration" | "type_elem") {
+                    names.push(node.child_by_field_name("type").unwrap_or(node));
+                }
+                let nested = node.child_by_field_name("type").filter(|t| {
+                    kind == "type_spec" && matches!(t.kind(), "struct_type" | "interface_type")
+                });
+                let end = node
+                    .child_by_field_name("body")
+                    .or(nested)
+                    .map_or(node.end_byte(), |n| n.start_byte());
+                for name in names {
+                    let text = &source[name.byte_range()];
+                    let mut header = tokens(node, source, end)?;
+                    if let Some(t) = nested {
+                        header.push_str(&format!(" {}", t.kind()));
+                    }
+                    declarations.push(Declaration {
+                        scope: scope.iter().chain(&owners).cloned().collect(),
+                        kind: kind.into(),
+                        name: text.into(),
+                        header,
+                        line: u32::try_from(name.start_position().row + 1)?,
+                    });
+                    ensure!(declarations.len() <= 8192, "DECLARATION_LIMIT");
+                    if let Some(ty) = nested {
+                        owners.push(text.into());
+                        stack.push((ty, owners.clone()));
+                    }
+                }
+                continue;
+            }
+            _ => continue,
+        }
+        stack.extend(
+            node.named_children(&mut cursor)
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .map(|n| (n, owners.clone())),
+        );
+    }
+    Ok(declarations)
+}
+
+#[test]
+fn go_receivers_groups_and_bodies() {
+    let src = "package p\n type A struct { X, Y int; B }\ntype B interface { Send() }\ntype Alias = A\nconst (X=1;Y=2;)\nfunc (a A) Send(){println(1)}\nfunc (b *B) Send(){}\nfunc Id[T any](x T)T {return x}\n";
+    let ds = parse_declarations(&grammar("x.go").unwrap(), src, &|| false).unwrap();
+    assert!(ds.iter().any(|d| d.name == "Alias"));
+    assert_eq!(ds.iter().filter(|d| d.name == "Send").count(), 3);
+    assert!(ds.iter().any(|d| d.scope == ["p", "* B"]));
+    let after = src.replace("println(1)", "println(2)");
+    assert!(
+        diff(Some(("x.go", src)), Some(("x.go", &after)), &|| false)
+            .changes
+            .is_empty()
+    );
+    assert_eq!(
+        diff(
+            Some(("x.go", src)),
+            Some(("x.go", &src.replace("X, Y int", "X, Y bool"))),
+            &|| false
+        )
+        .changes
+        .len(),
+        2
+    );
 }
 
 type DeclarationGroups = BTreeMap<(Vec<String>, String, String), Vec<Declaration>>;

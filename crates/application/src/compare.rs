@@ -450,6 +450,7 @@ impl Comparison {
             .extension()
             .and_then(|ext| ext.to_str())
         {
+            Some("go") => "go",
             Some("ts" | "tsx" | "mts" | "cts") => "typescript",
             Some("js" | "jsx" | "mjs" | "cjs") => "javascript",
             _ => "",

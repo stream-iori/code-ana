@@ -28,6 +28,7 @@ class GitCompare(unittest.TestCase):
             (project/'Old Name.txt').write_text('exact rename\n')
             (project/'Deleted.txt').write_text('removed\n')
             (project/'Check.java').write_text('class Check { void f() {int local = 1;} }\n')
+            (project/'main.go').write_text('package stock\nfunc Stock() {}\n')
             (project/'main.py').write_text('def f(x):\n    return x\n')
             (project/'main.rs').write_text('fn f(x: u8) -> u8 { x }\n')
             (project/'main.ts').write_text('export function f(x: number): number {return x}\n')
@@ -41,6 +42,7 @@ class GitCompare(unittest.TestCase):
             (project/'Added.txt').write_text('created\n')
             (project/'Check.java').write_text('class Check { void f() {int local = 2;} }\n')
             for name, value in [
+                ('main.go', 'package stock\nfunc Stock(v int) {}\n'),
                 ('main.py', 'def f(x, second=1):\n    return x\n'),
                 ('main.rs', 'fn f(x: u16) -> u16 { x }\n'),
                 ('main.ts', 'export function f(x: string): string {return x}\n'),
@@ -64,7 +66,7 @@ class GitCompare(unittest.TestCase):
             while True:
                 summary, *batch = page['records']
                 self.assertEqual(summary['commits'], {'before': before, 'after': after})
-                self.assertEqual(summary['file_count'], 108)
+                self.assertEqual(summary['file_count'], 109)
                 self.assertEqual(summary['graph']['state'], 'unknown')
                 self.assertTrue(batch)
                 files.extend(batch)
@@ -83,7 +85,7 @@ class GitCompare(unittest.TestCase):
             self.assertEqual(observed, expected.splitlines())
             by_path = {(f['after_path'] or f['before_path']): f for f in files}
             self.assertNotIn('changes', by_path['Check.java']['declarations'])
-            for name in ('main.py', 'main.rs', 'main.ts', 'main.js'):
+            for name in ('main.go', 'main.py', 'main.rs', 'main.ts', 'main.js'):
                 self.assertEqual(by_path[name]['declarations']['changes'][0]['change'], 'header_changed')
             self.assertIn('+new', by_path['file-000.txt']['patch'])
             self.assertEqual(by_path['New Name.txt']['git_diff'][-2:], ['Old Name.txt', 'New Name.txt'])

@@ -10,6 +10,7 @@ impl SourceLineBreaks {
     pub fn for_language(language: &str) -> Self {
         match language {
             "javascript" | "typescript" => Self::EcmaScript,
+            "go" => Self::Lf,
             _ => Self::Standard,
         }
     }

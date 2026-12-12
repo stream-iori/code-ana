@@ -8,6 +8,7 @@ rust-version.workspace = true
 anyhow.workspace = true
 serde.workspace = true
 tree-sitter = "=0.25.10"
+tree-sitter-go = "=0.25.0"
 tree-sitter-java = "=0.23.5"
 tree-sitter-rust = "=0.24.2"
 tree-sitter-python = "=0.25.0"
