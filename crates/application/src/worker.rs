@@ -1,3 +1,5 @@
+mod analysis;
+pub(super) use analysis::{AnalysisRequest, complete_stream};
 use anyhow::{Context, Result, bail, ensure};
 use codeana_graph_io::archive::{Builder as GraphArchiveBuilder, GraphArchive};
 pub struct SpooledAnalysis {
@@ -144,31 +146,6 @@ async fn receive_ack(
     }
     Ok(())
 }
-struct AttemptLog {
-    trace: codeana_contracts::diagnostics::Trace,
-    clock: codeana_contracts::diagnostics::Clock,
-    process_group: u32,
-    backend: AnalysisBackend,
-    unit: Option<String>,
-    attempt: String,
-    outcome: &'static str,
-}
-
-impl Drop for AttemptLog {
-    fn drop(&mut self) {
-        self.trace.event(
-            "worker_attempt",
-            Some("analyze"),
-            self.clock,
-            serde_json::json!({
-                "backend": self.backend.as_str(), "unit": self.unit, "attempt": self.attempt,
-                "process_group": self.process_group, "outcome": self.outcome,
-                "physical_io_bytes": null, "os_schedule_wait_ns": null,
-            }),
-        );
-    }
-}
-
 pub struct Worker {
     previous_sources: Vec<SourceUnit>,
     publication_modules: Vec<String>,
@@ -688,140 +665,6 @@ impl Worker {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
-    pub async fn analyze(
-        &mut self,
-        manifest: &Manifest,
-        profile: &str,
-        baseline: &str,
-        old: Option<&BaselineInput>,
-        full: bool,
-        checkpoint_spool: Option<&Path>,
-        cancel: &CancellationToken,
-    ) -> Result<SpooledAnalysis> {
-        let limits = codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED;
-        let mut archive_task = None;
-        let header = self
-            .analyze_into(
-                manifest,
-                profile,
-                baseline,
-                old,
-                full,
-                checkpoint_spool,
-                cancel,
-                |_| {
-                    let (sender, records) = codeana_graph_io::stream::GraphStream::channel();
-                    archive_task = Some(tokio::task::spawn_blocking(move || -> Result<_> {
-                        let mut archive =
-                            GraphArchiveBuilder::new(None, limits.bytes, limits.facts)?;
-                        for row in records {
-                            archive.push(&row?)?;
-                        }
-                        archive.seal()
-                    }));
-                    Ok(sender)
-                },
-            )
-            .await;
-        let archive = match archive_task {
-            Some(task) => Some(task.await?),
-            None => None,
-        };
-        let header = header?;
-        Ok(SpooledAnalysis {
-            header,
-            records: archive.context("RESULT_BEGIN_MISSING")??,
-        })
-    }
-    #[allow(clippy::too_many_arguments)]
-    pub async fn analyze_into(
-        &mut self,
-        manifest: &Manifest,
-        profile: &str,
-        baseline: &str,
-        old: Option<&BaselineInput>,
-        full: bool,
-        checkpoint_spool: Option<&Path>,
-        cancel: &CancellationToken,
-        mut begin_sink: impl FnMut(&AnalysisHeader) -> Result<codeana_graph_io::stream::SinkSender>,
-    ) -> Result<AnalysisHeader> {
-        let diagnostics = codeana_contracts::performance::Report::new("transport");
-        diagnostics
-            .capture
-            .scope(async {
-                let mut full = full;
-                for retry in 0..2 {
-                    self.attempt = new_id("attempt");
-                    let mut attempt_log = codeana_contracts::diagnostics::detailed().then(|| AttemptLog {
-                        trace: codeana_contracts::diagnostics::current(),
-                        clock: codeana_contracts::diagnostics::Clock::start(),
-                        process_group: self.process_group,
-                        backend: self.context.backend(),
-                        unit: codeana_contracts::diagnostics::safe_id(&self.context.unit),
-                        attempt: self.attempt.clone(),
-                        outcome: "interrupted",
-                    });
-                    let baseline_summary_json=if full { Vec::new() } else { old.map(serde_json::to_vec).transpose()?.unwrap_or_default() };
-                    self.send(Body::Analyze(w::Analyze {
-                        deadline_ms: self.remaining_ms(),
-
-                        baseline_summary_json,
-                        manifest: Some(map(manifest)?),
-                        profile: profile.into(),
-                        baseline: baseline.into(),
-                        full,
-                        checkpoint_spool: checkpoint_spool.map(|dir| dir.to_string_lossy().into_owned()).unwrap_or_default(),
-                    }))
-                    .await?;
-                    let begin = match self.receive(cancel).await? {
-                        Body::Begin(b) => b,
-                        Body::Replan(_) if retry == 0 && !full => {
-                            full = true;
-                            if let Some(attempt) = &mut attempt_log {
-                                attempt.outcome = "replan";
-                            }
-                            continue;
-                        }
-                        _ => bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::ExpectedResultBegin, "")),
-                    };
-                    let scope=codeana_graph_io::scope::Scope::new(&self.context.unit,manifest,&self.previous_sources,&self.publication_modules,&self.context.source_languages,if self.fixture {codeana_graph_io::scope::Mode::Fixture} else {codeana_graph_io::scope::Mode::Compiler},None)?;
-                    let mut delivery=codeana_worker_runtime::delivery::Receiver::new(codeana_worker_runtime::delivery::RequestBinding {manifest,profile,baseline,producer:self.context.producer.clone(),full,scope},codeana_contracts::graph_delivery::OutputLimits::UNBOUNDED,None);
-                    let r=delivery.begin(begin)?;
-                    let sink=begin_sink(&r)?;
-                    loop {
-                        match self.receive(cancel).await? {
-                            Body::Chunk(chunk) => {
-                                let batch=delivery.chunk(chunk)?;
-                                if !batch.is_empty() {
-                                    tokio::select! {
-                                        _ = cancel.cancelled() => bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")),
-                                        sent = sink.send(codeana_graph_io::stream::GraphStreamEvent::Batch(batch)) => sent.map_err(|_| anyhow::anyhow!(codeana_model::DomainError::new(codeana_model::ErrorCode::CandidateStreamClosed, "")))?,
-                                    }
-                                }
-                            }
-                            Body::End(end) => {
-                                let verified=delivery.end(&end)?;
-                                tokio::select! {
-                                    biased;
-                                    _=cancel.cancelled()=>bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled,"")),
-                                    sent=sink.send(codeana_graph_io::stream::GraphStreamEvent::VerifiedEnd(verified))=>sent.map_err(|_| anyhow::anyhow!(codeana_model::DomainError::new(codeana_model::ErrorCode::CandidateStreamClosed,"")))?,
-                                }
-                                if let Some(attempt) = &mut attempt_log {
-                                    attempt.outcome = "ok";
-                                    attempt.trace.event("stream_metrics", None, attempt.clock,
-                                        serde_json::to_value(sink.metrics.summary())?);
-                                }
-                                return Ok(r);
-                            }
-                            _ => bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::UnexpectedResultMessage, "")),
-                        }
-                    };
-                }
-                bail!(codeana_model::DomainError::new(codeana_model::ErrorCode::ReplanBudget, ""))
-            })
-            .await
-    }
     fn remaining_ms(&self) -> Option<u64> {
         self.deadline.map(|deadline| {
             deadline

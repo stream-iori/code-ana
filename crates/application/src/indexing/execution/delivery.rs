@@ -198,12 +198,14 @@ impl IndexTask {
             };
             let attempt = cancel.child_token();
             let analyzing = worker.analyze(
-                manifest,
-                &unit_profile,
-                expected,
-                old.as_ref(),
-                update.kind == UnitUpdateKind::Full,
-                spool.as_ref().map(|dir| dir.path()),
+                crate::worker::AnalysisRequest {
+                    manifest,
+                    profile: &unit_profile,
+                    baseline: expected,
+                    old: old.as_ref(),
+                    full: update.kind == UnitUpdateKind::Full,
+                    checkpoint_spool: spool.as_ref().map(|dir| dir.path()),
+                },
                 &attempt,
             );
             let batch = batch.zip(spool.as_ref().map(|dir| dir.path()));

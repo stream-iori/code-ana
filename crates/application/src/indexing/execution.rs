@@ -629,12 +629,14 @@ impl IndexTask {
             let origin = worker.record_origin()?;
             let mut result = worker
                 .analyze(
-                    manifest,
-                    &profile,
-                    &plan.baseline,
-                    old.as_ref(),
-                    full,
-                    None,
+                    crate::worker::AnalysisRequest {
+                        manifest,
+                        profile: &profile,
+                        baseline: &plan.baseline,
+                        old: old.as_ref(),
+                        full,
+                        checkpoint_spool: None,
+                    },
                     cancel,
                 )
                 .await?;
@@ -815,12 +817,14 @@ impl IndexTask {
         let attempt = cancel.child_token();
         let cancel = &attempt;
         let analyzing = worker.analyze_into(
-            manifest,
-            profile,
-            expected,
-            old,
-            full,
-            batch.map(|(_, spool)| spool),
+            crate::worker::AnalysisRequest {
+                manifest,
+                profile,
+                baseline: expected,
+                old,
+                full,
+                checkpoint_spool: batch.map(|(_, spool)| spool),
+            },
             cancel,
             |header| {
                 let (revision, mut updates, origin, additional, staging_context) =
@@ -860,22 +864,7 @@ impl IndexTask {
         let receipt = self
             .with_checkpoints(analyzing, batch, &owner, cancel)
             .await;
-        let staged = match staging {
-            Some(task) => Some(task.await?),
-            None => None,
-        };
-        let (header, result) = match (receipt, staged) {
-            (Err(transport), Some(Err(storage)))
-                if transport
-                    .downcast_ref::<DomainError>()
-                    .is_some_and(|e| e.code == ErrorCode::CandidateStreamClosed) =>
-            {
-                return Err(storage);
-            }
-            (Err(error), _) => return Err(error),
-            (Ok(header), Some(candidate)) => (header, candidate?),
-            (Ok(_), None) => bail!("CANDIDATE_STREAM_NOT_STARTED"),
-        };
+        let (header, result) = crate::worker::complete_stream(receipt, staging).await?;
         if let Some(metrics) = metrics {
             self.task.diagnostic(
                 "candidate_stream_metrics",

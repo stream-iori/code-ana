@@ -142,12 +142,14 @@ impl EvidenceRequest<'_> {
         let mut archive_job = None;
         let from_worker = worker
             .analyze_into(
-                manifest,
-                &profile,
-                "",
-                None,
-                true,
-                None,
+                crate::worker::AnalysisRequest {
+                    manifest,
+                    profile: &profile,
+                    baseline: "",
+                    old: None,
+                    full: true,
+                    checkpoint_spool: None,
+                },
                 self.cancel,
                 |_| {
                     let (sender, records) = GraphStream::channel();
@@ -164,12 +166,7 @@ impl EvidenceRequest<'_> {
                 },
             )
             .await;
-        let archive = match archive_job {
-            Some(job) => Some(job.await?),
-            None => None,
-        };
-        from_worker?;
-        let archive = archive.context("RESULT_BEGIN_MISSING")??;
+        let (_, archive) = crate::worker::complete_stream(from_worker, archive_job).await?;
         unit.input.verify().await?;
         let anchor = anchor.clone();
         let source = source.clone();
