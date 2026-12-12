@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 from typescript_product_support import TypeScriptHarness
 from typescript_fault_support import fault_sdk, sha
-from graph_product_support import canonical_graph
+from graph_product_support import read_graph_snapshot
 from backend_test_support import run_cases
 from product_support import BIN
 
@@ -23,7 +23,7 @@ class TypeScriptFaults(TypeScriptHarness):
         super().setUp()
         self.sdk=pathlib.Path(os.environ['CODEANA_TYPESCRIPT_SDK']).resolve()
         self.old=self.index('--prepare','--full')[1]['revision']
-        self.old_graph=canonical_graph(self,self.old)
+        self.old_graph=read_graph_snapshot(self.home, self.old)
         unit=self.catalog()['units'][0]
         native=next(a for a in unit['artifacts'] if a['path'].endswith('/inputs.json'))
         self.native=json.loads((self.project/native['path']).read_text())
@@ -51,7 +51,7 @@ class TypeScriptFaults(TypeScriptHarness):
 
     def retained(self):
         self.assertEqual(self.cli('overview')[1]['revision'],self.old)
-        self.assertEqual(canonical_graph(self,self.old),self.old_graph)
+        self.assertEqual(read_graph_snapshot(self.home, self.old),self.old_graph)
         self.assertFalse(list(self.home.glob('analysis-index-*')),'task scratch leaked')
 
 
@@ -123,7 +123,7 @@ class TypeScriptFaults(TypeScriptHarness):
             self.reaped(worker)
             self.assertEqual(self.cli('overview')[1]['revision'],self.old)
             self.assertNotEqual(json.loads((self.home/'endpoint.json').read_text())['pid'],daemon)
-            self.assertEqual(canonical_graph(self,self.old),self.old_graph)
+            self.assertEqual(read_graph_snapshot(self.home, self.old),self.old_graph)
 
     def test_stalled_native_cancellation_reaps_worker_before_input_release(self):
         with self.inject('hang') as sdk:

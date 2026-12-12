@@ -5,7 +5,7 @@ worker IPC → FrameReader（保留半帧进度）→ contracts wire 准入
                       │
            Session：Hello → Discover → Analyze → Ack / Reuse
                       │
-   Java / Rust / Python / JS·TS 引擎 → graph-io Encoder → IPC
+   Java / Rust / Python / JS·TS / Go 引擎 → graph-io Encoder → IPC
                       │
    daemon Receiver：身份 / 阶段 / 序号 → graph-io Verifier
                       │
@@ -15,7 +15,7 @@ worker IPC → FrameReader（保留半帧进度）→ contracts wire 准入
 | 模块 | 职责 |
 |---|---|
 | ipc | 帧读写、帧长度检查、半帧恢复、取消后的有界 drain。帧布局与预解码规则在 contracts |
-| session | 四种后端共用请求状态机，核对 attempt、合法阶段、一次 Replan、发布确认及复用策略 |
+| session | 五个后端共用请求状态机，核对 attempt、合法阶段、一次 Replan、发布确认及复用策略 |
 | analysis | 公共取消帧、期限换算和错误映射 |
 | delivery | daemon 接收状态机，核对冻结 manifest/profile/baseline/producer，拒绝乱序和重复终态 |
 | ffi | 有界专用 owner 线程及完成通知 |

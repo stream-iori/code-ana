@@ -10,10 +10,10 @@ import subprocess
 import time
 import unittest
 
-import multilang_analysis_e2e
+from support.mixed import PreparedMixedHarness
 from backend_test_support import requires_backends
 from diagnostic_log import daemon_records
-from graph_product_support import canonical_graph
+from graph_product_support import read_graph_snapshot
 from prepared_product_support import PreparedHarness
 from product_support import BIN, JDK, ProductHarness, active_revisions
 
@@ -65,7 +65,7 @@ class IndexCheckpoint(CheckpointHarness):
     required_backends = frozenset({'java', 'rust', 'python', 'typescript'})
 
     def prepare_fixture(self):
-        multilang_analysis_e2e.PreparedTypeScriptMatrix.prepare_fixture(self)
+        PreparedMixedHarness.prepare_fixture(self)
         java = self.project / 'java'
         pom = java / 'pom.xml'
         pom.write_text(pom.read_text().replace('</project>', '<packaging>pom</packaging>'
@@ -112,9 +112,9 @@ class IndexCheckpoint(CheckpointHarness):
         config = self.home / 'config.toml'
         self.assertIn(str(JDK), config.read_text())
         config.write_text(config.read_text().replace(str(JDK), str(private)))
-        multilang_analysis_e2e.PreparedTypeScriptMatrix.prepare_fixture(self)
+        PreparedMixedHarness.prepare_fixture(self)
         first = self.cli('index', '--prepare', '--full', timeout=180)[1]['revision']
-        expected = canonical_graph(self, first)
+        expected = read_graph_snapshot(self.home, first)
 
         def reject_drift(task, paused=False):
             try:
@@ -152,7 +152,7 @@ class IndexCheckpoint(CheckpointHarness):
         drift_after('unit_checkpoint_hit java', '--full', '--resume')
         result = self.cli('index', '--full', '--resume', timeout=180)[1]
         self.assertEqual(result['publication'], 'published')
-        self.assertEqual(canonical_graph(self, result['revision']), expected)
+        self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
         checks = java_checks(result['report'])
         self.assertEqual([r['phase'] for r in checks], ['publication'])
         self.assertGreater(checks[0]['bytes'], 0)
@@ -192,7 +192,7 @@ source_roots=[{path=".",scope="MAIN"}]
         self.home = reference_home
         try:
             reference = self.cli('index', '--full', timeout=180)[1]['revision']
-            expected = canonical_graph(self, reference)
+            expected = read_graph_snapshot(self.home, reference)
         finally:
             self.cli('daemon', 'stop')
             self.home = original_home
@@ -236,7 +236,7 @@ source_roots=[{path=".",scope="MAIN"}]
                 history = set(active_revisions(self.home))
                 result = self.cli('index', '--full', '--resume', timeout=180)[1]
                 self.assertEqual(result['publication'], 'published')
-                self.assertEqual(canonical_graph(self, result['revision']), expected)
+                self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
                 self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))
                 if committed:
                     self.assertEqual(result['revision'], before)
@@ -256,11 +256,11 @@ source_roots=[{path=".",scope="MAIN"}]
         result = self.cli('task', 'watch', task, timeout=180)[1]
         self.assertEqual(result['publication'], 'published')
         self.assertNotEqual(result['revision'], first)
-        self.assertEqual(canonical_graph(self, result['revision']), expected)
+        self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
         self.assertTrue(directory.is_file())
         replacement = self.cli('index', '--full', timeout=180)[1]
         self.assertEqual(replacement['publication'], 'published')
-        self.assertEqual(canonical_graph(self, replacement['revision']), expected)
+        self.assertEqual(read_graph_snapshot(self.home, replacement['revision']), expected)
         self.assertTrue(directory.is_file())
         directory.unlink()
         backup.rename(directory)
@@ -331,7 +331,7 @@ offline=true
         self.config = config
         self.write_config()
         first = self.cli('index', '--full', timeout=180)[1]['revision']
-        expected = canonical_graph(self, first)
+        expected = read_graph_snapshot(self.home, first)
         self.assertFalse(self.cli('resolve', 'Excluded', code=1)[0])
         for point in ('checkpoint_batch_before_rename', 'checkpoint_batch_committed'):
             with self.subTest(point=point):
@@ -350,7 +350,7 @@ offline=true
                     saved[0].write_bytes(original)
                 result = self.cli('index', '--full', '--resume', timeout=180)[1]
                 self.assertEqual(result['publication'], 'published')
-                self.assertEqual(canonical_graph(self, result['revision']), expected)
+                self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
                 with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
                     progress = [body for body, in db.execute('SELECT body FROM events WHERE task=?', (result['report'],))]
                 self.assertEqual(sum('batch_checkpoint_hit ' in body for body in progress), int(committed), progress)
@@ -405,9 +405,9 @@ class BackendBatchCheckpoint(CheckpointHarness):
         self.verify(check_payload=True)
         self.write('app/src/lib.rs', (self.project / 'app/src/lib.rs').read_text() + 'pub fn missing() -> i32 { 0 }\n')
         delta = self.cli('index', timeout=120)[1]['revision']
-        expected = canonical_graph(self, delta)
+        expected = read_graph_snapshot(self.home, delta)
         full = self.cli('index', '--full', timeout=120)[1]['revision']
-        self.assertEqual(canonical_graph(self, full), expected)
+        self.assertEqual(read_graph_snapshot(self.home, full), expected)
 
     @requires_backends('go')
     def test_go_unit(self):
@@ -417,7 +417,7 @@ class BackendBatchCheckpoint(CheckpointHarness):
         self.configure('go', ''.join(f'[[inputs.entries]]\nid="{n}"\nlanguage="go"\nroot="{n}"\n'
                                      for n in ('stock','store')))
         first = self.cli('index', '--prepare', timeout=90)[1]['revision']
-        expected = canonical_graph(self, first)
+        expected = read_graph_snapshot(self.home, first)
         self.pause_at('checkpoint_unit_committed')
         children = subprocess.check_output(['ps','-axo','pid=,ppid=,comm='], text=True)
         workers = {int(pid) for pid,parent,cmd in (line.split(None,2) for line in children.splitlines())
@@ -431,7 +431,7 @@ class BackendBatchCheckpoint(CheckpointHarness):
         self.spawn_daemon()
         self.assertEqual(self.cli('overview')[1]['revision'], first)
         resumed = self.cli('index', '--full', '--resume', timeout=90)[1]['revision']
-        self.assertEqual(canonical_graph(self, resumed), expected)
+        self.assertEqual(read_graph_snapshot(self.home, resumed), expected)
         self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))
 
     @requires_backends('typescript')
@@ -449,7 +449,7 @@ class BackendBatchCheckpoint(CheckpointHarness):
 
     def verify(self, planned=None, *, check_payload=False):
         first = self.cli('index', '--full', timeout=120)[1]['revision']
-        expected = canonical_graph(self, first)
+        expected = read_graph_snapshot(self.home, first)
         for point in ('checkpoint_batch_before_rename', 'checkpoint_batch_committed'):
             with self.subTest(point=point):
                 self.pause_at(point)
@@ -482,7 +482,7 @@ class BackendBatchCheckpoint(CheckpointHarness):
                 previous = set(active_revisions(self.home))
                 result = self.cli('index', '--full', '--resume', timeout=120)[1]
                 self.assertEqual(set(active_revisions(self.home)) - previous, {result['revision']})
-                self.assertEqual(canonical_graph(self, result['revision']), expected)
+                self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
                 self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))
                 with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
                     events = [body for body, in db.execute('SELECT body FROM events WHERE task=?', (result['report'],))]

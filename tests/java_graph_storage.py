@@ -8,7 +8,7 @@ from product_support import JavaProductHarness, ROOT, BIN, JDK, MAVEN
 sys.path.insert(0, str(ROOT / 'scripts'))
 from sdk_manifest import java
 
-from graph_product_support import TABLES, canonical_graph
+from graph_product_support import read_graph_snapshot
 
 class GraphStorage(JavaProductHarness):
     def test_native_visibility_alias_and_frozen_no_match_evidence(self):
@@ -272,7 +272,8 @@ enabled=false
         self.cli('index','--strict',code=3,timeout=180)
         self.assertEqual(self.cli('overview')[1]['revision'],full)
 
-    canonical = canonical_graph
+    def canonical(self, revision):
+        return read_graph_snapshot(self.home, revision)
 
     def test_graph_full_delta_delete_and_rebuild_in_place(self):
         control=self.project/'lombok.config'

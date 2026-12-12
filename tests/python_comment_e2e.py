@@ -2,6 +2,7 @@
 """Real frozen Pyrefly/Ruff comments through the public graph and query boundary."""
 from product_support import revision_metadata
 import unittest
+from graph_product_support import read_graph_snapshot
 import copy
 import json
 from python_product_support import PythonHarness
@@ -9,9 +10,8 @@ from python_product_support import PythonHarness
 class PythonComments(PythonHarness):
     prepare = PythonHarness.prepare_comment_fixture
 
-    def canonical_comments(self,revision):
-        with self.db(revision) as db:
-            return {table:sorted(db.execute('SELECT * FROM '+table).fetchall(),key=repr) for table in ('comments','comment_links')}
+    def canonical_comments(self, revision):
+        return read_graph_snapshot(self.home, revision, ('comments', 'comment_links'))
 
     def test_docstrings_scopes_projection_and_escape_highlights(self):
         source,revision=self.prepare()

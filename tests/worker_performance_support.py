@@ -10,9 +10,8 @@ import struct
 import subprocess
 import threading
 import time
-import unittest
 from acceptance_support import identities,sha256
-from graph_product_support import canonical_graph, graph_json
+from graph_product_support import read_graph_snapshot, graph_json
 
 
 
@@ -81,7 +80,7 @@ def measure(package, output, fixture, archive_glob, magic):
         with sqlite3.connect(database) as db:
             calls=db.execute('SELECT count(*) FROM call_sites').fetchone()[0]
             assert calls==1001,calls
-        check=unittest.TestCase();check.home=home;canonical=canonical_graph(check,revision)
+        canonical=read_graph_snapshot(home, revision)
         report.update(status='passed',index_seconds=index_seconds,query_seconds=query_seconds,revision=revision,
                       query_records=len(queried['records']),call_sites=calls,graph_database_bytes=database.stat().st_size,
                       semantic_sha256=hashlib.sha256(graph_json(canonical,sort_keys=True,ensure_ascii=False).encode()).hexdigest())

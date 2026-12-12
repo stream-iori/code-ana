@@ -15,6 +15,7 @@ from acceptance_support import atomic_json
 from coverage_support import (ROOT, changes, coverage_summary, read_go, read_jacoco, read_lcov,
                               rust_test_lines, source_scope)
 from e2e.cli_model import offline_tests
+from contract.graph_snapshot_tests import GraphSnapshot
 from product_plan import check_inventory, freeze, plan_stages, verify_stage
 from gate_processes import Command, Ownership, Process, process_table
 from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,

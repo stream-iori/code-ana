@@ -29,7 +29,7 @@
 | `just test-resume EVIDENCE` | 在同一证据目录继续中断或超时的门禁，复用已通过且摘要一致的结果。断言失败后使用新目录复验。 |
 | `just test-release EVIDENCE RUST_PACKAGE PYTHON_PACKAGE TS_PACKAGE JAVA_SDK` | 运行本轮 release 坐标对应的实际包。Java 使用原 Cargo 路径暂存并恢复，JS/TS 组合使用单独 Java SDK。`JAVA_SDK` 指安装后的 Java bundle 根目录。 |
 
-`BASE` 是 Git commit，比较范围包括暂存、工作区和未跟踪文件。重命名按旧、新路径选择后端。纯文档范围是 `README.md` 和 `docs/` 下的 Markdown。CLI 快速范围是 `crates/cli/src/command_contract.rs` 和 `crates/application/src/presentation.rs`，可与文档一起改动。单后端路径加对应冒烟，公共和未识别路径跑四种后端及混合冒烟。回执的 `pr_selection` 记录每个路径的选择理由及后端。
+`BASE` 是 Git commit，比较范围包括暂存、工作区和未跟踪文件。重命名按旧、新路径选择后端。纯文档范围是 `README.md` 和 `docs/` 下的 Markdown。CLI 快速范围是 `crates/cli/src/command_contract.rs` 和 `crates/application/src/presentation.rs`，可与文档一起改动。单后端路径加对应冒烟，公共和未识别路径跑五个后端及混合冒烟。回执的 `pr_selection` 记录每个路径的选择理由及后端。
 
 `EVIDENCE` 是 `target/` 下的新目录，续跑使用首次的目录。运行前退出占用原开发路径的 daemon 和 worker。完整门禁会运行快速门禁中登记为环境专项的 Rust `ignored` 用例。`tests/scenarios.toml` 登记必测 ID，每项必须通过一次，缺项、重复、跳过及工具缺失均返回非零。
 

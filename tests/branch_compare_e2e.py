@@ -12,7 +12,7 @@ import unittest
 from contextlib import closing
 from pathlib import Path
 
-from git_worktree_e2e import commit, git
+from support.git import commit, git
 from product_support import BIN, JavaProductHarness, active_graph
 
 

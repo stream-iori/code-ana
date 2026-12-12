@@ -2,7 +2,7 @@
 """All language pairs and one three-language comment publication use the same planner."""
 import unittest
 from python_product_support import PythonHarness
-import rust_language_e2e as rust
+from support import rust
 from product_support import ProductHarness, ROOT, FIX
 
 

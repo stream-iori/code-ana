@@ -7,7 +7,7 @@ import shlex
 import shutil
 import subprocess
 
-from git_worktree_e2e import commit, git
+from support.git import commit, git
 from product_support import JDK, MAVEN, ROOT
 
 MAIN = ('main', '--direction', 'out', '--unique')

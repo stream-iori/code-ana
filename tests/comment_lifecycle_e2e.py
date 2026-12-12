@@ -5,12 +5,12 @@ import contextlib
 import json
 import sqlite3
 import unittest
+from graph_product_support import read_graph_snapshot
 from product_support import JavaProductHarness
-import comment_search_e2e as comments
+from support.java_comments import JavaCommentsHarness
 
 
-class CommentLifecycle(JavaProductHarness):
-    prepare_comments = comments.CommentSearch.prepare_comments
+class CommentLifecycle(JavaCommentsHarness):
 
     def source(self):
         return self.project / 'src/fixture/comments/Comments.java'
@@ -19,11 +19,7 @@ class CommentLifecycle(JavaProductHarness):
         return contextlib.closing(sqlite3.connect(active_graph(self.home, revision)))
 
     def canonical_comments(self, revision):
-        with self.db(revision) as db:
-            self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
-            self.assertFalse(db.execute('PRAGMA foreign_key_check').fetchall())
-            return {table: sorted(db.execute('SELECT * FROM ' + table).fetchall(), key=repr)
-                    for table in ('comments', 'comment_links')}
+        return read_graph_snapshot(self.home, revision, ('comments', 'comment_links'))
 
     def index_delta(self):
         records, delta = self.cli('index', timeout=180)

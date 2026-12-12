@@ -15,12 +15,7 @@ import unittest
 from unittest.mock import patch
 from product_support import MockProductHarness, BIN, ROOT
 
-COMMANDS = ['daemon start', 'daemon status', 'daemon drain', 'daemon stop', 'daemon restart',
-            'task status', 'task watch', 'task cancel',
-            'index', 'compare', 'doctor', 'resolve', 'search-code', 'search-comments', 'structure',
-            'calls', 'call-sites', 'references', 'source', 'annotations', 'type-relations',
-            'callable-relations', 'runtime-implementations', 'dispatch', 'trace', 'overview',
-            'search-text', 'pipeline', 'query-batch', 'report', 'gc', 'recover']
+from support.cli_commands import COMMANDS
 
 
 class LocalCli(unittest.TestCase):

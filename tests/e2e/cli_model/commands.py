@@ -9,8 +9,8 @@ import subprocess
 import tempfile
 
 from acceptance_support import sha256
-from cli_contract_e2e import COMMANDS
-from git_worktree_e2e import commit
+from support.cli_commands import COMMANDS
+from support.git import commit
 from product_support import JDK, MAVEN
 
 from . import codex

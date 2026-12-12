@@ -3,6 +3,7 @@ from product_support import active_graph
 import contextlib
 import json
 import os
+from graph_product_support import read_graph_snapshot
 import pathlib
 import shutil
 import sqlite3
@@ -66,14 +67,7 @@ class PythonHarness(ProductHarness):
         return source, self.cli('index', '--full', timeout=120)[1]['revision']
 
     def canonical(self, revision):
-        with self.db(revision) as db:
-            result = {}
-            for table in ('nodes', 'edges', 'analysis_coverage', 'index_diagnostics'):
-                columns = [r[1] for r in db.execute('PRAGMA table_info('+table+')')
-                           if not (r[1] == 'id' and table != 'nodes')]
-                result[table] = sorted(db.execute('SELECT '+','.join(columns)+' FROM '+table).fetchall(), key=repr)
-            result['calls'] = sorted(db.execute('SELECT hex(c.stable_hash),o.caller_id,o.source_file,c.resolution_status,t.target_id,t.external_target_fqn FROM call_sites c JOIN call_site_owners o USING(owner_pk) LEFT JOIN call_site_targets t ON t.call_site_pk=c.site_pk').fetchall(), key=repr)
-            return result
+        return read_graph_snapshot(self.home, revision)
 
     def add_rust(self):
         fixture = FIX/'rust/workspace'

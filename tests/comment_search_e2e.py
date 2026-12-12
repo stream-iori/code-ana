@@ -6,18 +6,10 @@ import unittest
 from product_support import JavaProductHarness, ROOT, FIX
 
 
-class CommentSearch(JavaProductHarness):
-    def prepare_comments(self):
-        shutil.rmtree(self.project / 'src')
-        target = self.project / 'src/fixture/comments'
-        target.mkdir(parents=True)
-        fixture = FIX / 'comment-indexing'
-        if not fixture.exists():
-            fixture = ROOT / 'lang-java-adaptor/fixtures/comment-indexing'
-        shutil.copy2(fixture / 'Comments.java', target / 'Comments.java')
-        self.expected = json.loads((fixture / 'expected.json').read_text())
-        return self.cli('index', '--full', timeout=180)[1]['revision']
+from support.java_comments import JavaCommentsHarness
 
+
+class CommentSearch(JavaCommentsHarness):
     def test_fixture_queries_highlights_declaration_projection_and_pipeline(self):
         revision = self.prepare_comments()
         for case in self.expected['queries']:

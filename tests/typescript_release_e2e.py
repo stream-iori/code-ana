@@ -14,9 +14,8 @@ import subprocess
 import sys
 import tempfile
 import time
-import unittest
 from acceptance_support import atomic_json, identities,sha256
-from graph_product_support import canonical_graph
+from graph_product_support import read_graph_snapshot
 from typescript_release_layout import release_layout, stage_files
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -161,7 +160,6 @@ def main():
             b.write_text('/** 发布调用说明 */\nimport {sale} from "./a";\nexport function sell() { sale(1); sale(2); }\nsell();\n')
             (project/'tsconfig.json').write_text(json.dumps({'compilerOptions':{'noLib':True,'allowJs':True,'checkJs':True,'module':'ESNext','moduleResolution':'bundler'},'include':['*.ts','*.js']}))
             (project/'.code-ana/config.toml').write_text('schema_version=1\nkind="project"\n[languages.javascript]\nenabled=true\n[languages.typescript]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="script"\nlanguage="typescript"\nroot="."\n[[modules]]\nid="app"\nlanguage="typescript"\nroot="."\n')
-            check=unittest.TestCase();check.home=home
             def run(name,*args,code=0,binary=None,app_home=None):
                 binary=binary or package/'bin/codeana-cli';app_home=app_home or home
                 argv=[str(binary),'--home',str(app_home),'--project',str(project),*map(str,args),'--format','json','--detail']
@@ -181,7 +179,7 @@ def main():
                 cli=package/'bin/codeana-cli'
                 try:
                     first=run('prepare-full','index','--prepare','--full')[1]['revision']
-                    initial=canonical_graph(check,first)
+                    initial=read_graph_snapshot(home, first)
                     target=next(d for d in run('search','search-code','sale')[0] if d['name']=='sale' and d['source']=='a.ts')
                     js_target=next(d for d in run('search-js','search-code','sell')[0] if d['name']=='sell' and d['source']=='b.js')
                     assert run('source','source',target['id'],'--source-mode', 'archive', '--revision',first)[0]
@@ -194,7 +192,7 @@ def main():
                     page=run('comment-page','search-comments','发布','--max-records','1')
                     assert len(page[0])==1 and page[1]['cursor']
                     repeated=run('prepare-reuse','index','--prepare')[1]['revision']
-                    assert canonical_graph(check,repeated)==initial
+                    assert read_graph_snapshot(home, repeated)==initial
                     retained=run('head-before-edit','overview')[1]['revision']
                     a.write_text('/** 更新发布库存 */\nexport function sale(value: number) { return value + 2; }\n')
                     stale=run('stale-input','index',code=1)[1]
@@ -202,9 +200,9 @@ def main():
                     assert run('head-after-stale','overview')[1]['revision']==retained
                     changed=run('changed-full','index','--prepare')[1]['revision']
                     assert run('frozen-comments','search-comments','--cursor',page[1]['cursor'],'--max-records','100')[0]
-                    changed_graph=canonical_graph(check,changed)
+                    changed_graph=read_graph_snapshot(home, changed)
                     full=run('forced-full','index','--full')[1]['revision']
-                    assert canonical_graph(check,full)==changed_graph
+                    assert read_graph_snapshot(home, full)==changed_graph
                     run('strict-reject','index','--full','--strict',code=3)
                     assert run('head-after-strict','overview')[1]['revision']==full
                     assert run('archived-js-source','source',js_target['id'],'--source-mode', 'archive', '--revision',full)[0]

@@ -9,7 +9,7 @@ import contextlib
 import sqlite3
 import unittest
 from typescript_product_support import TypeScriptHarness
-from graph_product_support import canonical_graph
+from graph_product_support import read_graph_snapshot
 from backend_test_support import run_cases, select_cases
 
 
@@ -197,20 +197,20 @@ root="other"
 
     def test_reprepare_and_ordinary_input_reuse_equal_full_and_delete_to_zero(self):
         first = self.index('--prepare','--full')[1]['revision']
-        expected = canonical_graph(self,first)
+        expected = read_graph_snapshot(self.home, first)
         repeated = self.index('--prepare')[1]
-        self.assertEqual(canonical_graph(self,repeated['revision']),expected)
+        self.assertEqual(read_graph_snapshot(self.home, repeated['revision']),expected)
         unit = self.catalog()['units'][0]
         self.config = 'schema_version=1\nkind="project"\n'+(self.project/unit['config']['path']).read_text()
         self.write_config()
         (self.project/'.code-ana/inputs.json').unlink()
         ordinary = self.index()[1]['revision']
-        self.assertEqual(canonical_graph(self,ordinary),expected)
+        self.assertEqual(read_graph_snapshot(self.home, ordinary),expected)
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db, db:
             events = '\n'.join(row[0] for row in db.execute('SELECT body FROM events'))
         self.assertIn('unit_result '+unit['id']+' reuse',events)
         full = self.index('--full')[1]['revision']
-        self.assertEqual(canonical_graph(self,full),expected)
+        self.assertEqual(read_graph_snapshot(self.home, full),expected)
         self.config = 'schema_version=1\nkind="project"\n'
         self.write_config()
         empty = self.index()[1]['revision']

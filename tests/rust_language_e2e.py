@@ -3,8 +3,6 @@
 from product_support import active_graph, revision_metadata
 import contextlib
 import hashlib
-import importlib.machinery
-import importlib.util
 import os
 import sys
 import json
@@ -17,20 +15,7 @@ import time
 import unittest
 from product_support import ProductHarness, ROOT, BIN, FIX
 
-export_path = BIN/'codeana-export-rust-inputs'
-if not export_path.exists():
-    export_path = ROOT/'scripts/export-rust-inputs.py'
-spec = importlib.util.spec_from_loader(
-    'rust_export', importlib.machinery.SourceFileLoader('rust_export', str(export_path)))
-exporter = importlib.util.module_from_spec(spec)
-# The exporter can live in an immutable release package: importing it must not
-# add unlisted bytecode files to that package. Restore the caller's policy.
-previous_bytecode_policy = sys.dont_write_bytecode
-try:
-    sys.dont_write_bytecode = True
-    spec.loader.exec_module(exporter)
-finally:
-    sys.dont_write_bytecode = previous_bytecode_policy
+from support.rust import RustHarness, exporter
 
 class RustExport(unittest.TestCase):
     def setUp(self):
@@ -91,55 +76,6 @@ cfg=['target_os="invented"']
         self.assertTrue(all(c['scope']=='TEST' for c in inputs['crates'] if c['publish']))
         self.assertTrue(all(c['root'] in inputs['dependency_sources'][c['id']]
                             for c in inputs['crates'] if not c['publish']))
-
-class RustHarness(ProductHarness):
-    fixture_name = "workspace"
-    capture_timings = False
-
-    def setUp(self):
-        start = time.monotonic_ns()
-        self.temp = tempfile.TemporaryDirectory(prefix='rust-language-',
-                                                dir=os.environ.get('CODEANA_TEST_TEMP_ROOT', ROOT/'target'))
-        self.root = pathlib.Path(self.temp.name)
-        self.home = self.root/'home'
-        self.project = self.root/'project'
-        fixture = FIX/'rust'/self.fixture_name
-        if not fixture.exists():
-            fixture = ROOT/'fixtures/rust'/self.fixture_name
-        shutil.copytree(fixture, self.project)
-        (self.project/'.code-ana').mkdir()
-        (self.project/'.code-ana/config.toml').write_text('schema_version=1\nkind="project"\n[languages.rust]\nenabled=true\nmode="semantic"\n[scan]\nscopes=["MAIN","TEST"]\n')
-        # This script would fail the test if the exporter/indexer ever compiled it.
-        (self.project/'app/build.rs').write_text('fn main() { panic!("BUILD_SCRIPT_MUST_NOT_RUN"); }\n')
-        subprocess.run(['cargo','generate-lockfile','--offline'],cwd=self.project,check=True,capture_output=True)
-        exporter.export(self.project,self.project/'.code-ana/rust-inputs.json')
-        self.daemon = None
-        self.log = None
-        self.addCleanup(self.cleanup)
-        self.log = open(self.root/'daemon.log','a')
-        daemon_env = dict(os.environ)
-        if self.capture_timings:
-            daemon_env['CODEANA_PERFORMANCE_TIMINGS_DIR'] = str(self.root/'timings')
-        self.daemon = subprocess.Popen([str(BIN/'codeana-daemon'),'--home',str(self.home)],
-                                       stdout=self.log, stderr=self.log, env=daemon_env)
-        until=time.monotonic()+10
-        while not (self.home/'endpoint.json').exists():
-            if self.daemon.poll() is not None or time.monotonic()>until:
-                raise RuntimeError(self.daemon_log())
-            time.sleep(.05)
-        self.record_time('setup', start)
-
-    def db(self, revision):
-        return contextlib.closing(sqlite3.connect(active_graph(self.home, revision)))
-
-    def canonical(self, revision):
-        with self.db(revision) as db:
-            result={}
-            for table in ('nodes','edges','analysis_coverage','index_diagnostics','rust_source_states','rust_analysis_dependencies'):
-                columns=[r[1] for r in db.execute('PRAGMA table_info('+table+')') if not (r[1]=='id' and table!='nodes')]
-                result[table]=sorted(db.execute('SELECT '+','.join(columns)+' FROM '+table).fetchall(),key=repr)
-            result['calls']=sorted(db.execute('SELECT hex(c.stable_hash),o.caller_id,o.source_file,c.resolution_status,t.target_id,t.external_target_fqn FROM call_sites c JOIN call_site_owners o USING(owner_pk) LEFT JOIN call_site_targets t ON t.call_site_pk=c.site_pk').fetchall(),key=repr)
-            return result
 
 class RustLanguage(RustHarness):
     capture_timings = True

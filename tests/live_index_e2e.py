@@ -11,7 +11,7 @@ import time
 import unittest
 
 from product_support import BIN, ROOT, MockProductHarness
-from rust_language_e2e import RustHarness
+from support.rust import RustHarness
 
 sys.path.insert(0, str(ROOT / 'scripts'))
 from diagnostic_log import daemon_records

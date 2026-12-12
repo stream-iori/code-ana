@@ -2,7 +2,7 @@
 """Real frozen RA comment rows, language scopes, worlds and delta cleanup."""
 import unittest
 from product_support import ROOT, FIX
-from rust_language_e2e import RustHarness
+from support.rust import RustHarness
 
 class RustComments(RustHarness):
     def prepare(self):

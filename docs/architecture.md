@@ -75,7 +75,7 @@ Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使�
 | TaskService | 任务注册/事件、队列、调度、watcher、取消、截止时间、空闲退出；不持有查询/索引 Engine |
 | TaskExecution | 只组合单次操作；把 TaskContext 交给索引 |
 | IndexTask / IndexService | 本任务预算、捕获源码、发布屏障与窄索引端口；没有全局任务表或原始 Store |
-| WorkerService | 四后端公共启动工厂、配置、内存上限和健康 Java 池；由 RunningUnit 持有启动结果，不依赖任务注册表或图库 |
+| WorkerService | 五个后端共用启动工厂、配置与内存上限。WorkerService 维护健康 Java 池，RunningUnit 持有启动结果。两者均不依赖任务注册表或图库 |
 | PagingService | 冻结查询及源码页，续页复用保存的记录和证据 |
 | ReportService | 报告构造/持久化/读取；接收任务资源快照，不查全局任务表 |
 | QueryService / DoctorService | 固定 revision 查询路由与就绪投影；不访问任务调度或索引内部状态 |
@@ -105,7 +105,7 @@ IndexPlan 从冻结输入规划 Ready、FilesOnly 和 Removed 单元。普通和
 
 ## 2. 输入与分析
 
-显式 `index --prepare` 在 CLI 本地通过类型化 provider 准备 Java/Rust/Python/JS/TS 输入，保留各原生工作区回执并原子更新公共清单。Maven/Cargo 准备由显式 CLI 命令执行。周期刷新可在 daemon 的任务目录静态准备声明式 Python、JS/TS 输入。捕获阶段验证公共清单及各配置视图，分析单元各持上下文，通过校验后一次提交。上下文不可得的入口只保留文件/文本及不可用 coverage；新模式保守全量或相同输入复用。见 [统一输入准备](modules/inputs.md)。
+显式 `index --prepare` 在 CLI 本地准备 Java、Rust、Python、JS/TS 和 Go 输入，保留各原生工作区回执并原子更新公共清单。只有显式准备可以调用 Maven、Cargo 或离线 `go list`。周期刷新可在 daemon 的任务目录静态准备声明式 Python、JS/TS 输入。捕获阶段验证公共清单及各配置视图，分析单元各持上下文，通过校验后一次提交。允许降级的入口在上下文不可得时只保留文件、文本及不可用 coverage。见 [统一输入准备](modules/inputs.md) 和 [Go 输入](modules/go-worker.md)。
 
 | 阶段 | 实现 |
 |---|---|

@@ -21,20 +21,7 @@ fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots
         version: UNIT_OWNERSHIP_VERSION,
         units: [("left", a), ("right", b)]
             .into_iter()
-            .map(|(id, source)| UnitOwnership {
-                unit: id.into(),
-                backend: AnalysisBackend::Java,
-                availability: UnitAvailability::Ready,
-                source_languages: vec![SourceLanguage::Java],
-                modules: vec!["app".into()],
-                worlds: vec!["main".into()],
-                scopes: vec!["MAIN".into()],
-                producer: "mock".into(),
-                semantic_profile: hash("profile"),
-                input_digest: hash(id),
-                inputs: vec![source.clone()],
-                sources: vec![source],
-            })
+            .map(|(id, source)| super::test_support::java_unit(id, source))
             .collect(),
     });
     header.manifest = revision.manifest.id();

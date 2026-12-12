@@ -13,7 +13,7 @@ import sqlite3
 import subprocess
 import unittest
 
-from graph_product_support import canonical_graph
+from graph_product_support import read_graph_snapshot
 from prepared_product_support import PreparedHarness
 from python_product_support import PythonHarness
 from product_support import ROOT, BIN
@@ -22,13 +22,10 @@ from backend_test_support import required_backends, requires_backends, select_ca
 
 class MultilangAnalysis(PreparedHarness):
     def canonical(self, revision):
-        graph = canonical_graph(self, revision)
-        with self.db(revision) as db:
-            for table in ('rust_source_states', 'rust_analysis_dependencies'):
-                graph[table] = sorted(db.execute('SELECT * FROM '+table).fetchall(), key=repr)
+        graph = read_graph_snapshot(self.home, revision)
         comments, _ = self.cli('search-comments', '准备库存文档', '--revision', revision,
                                '--max-output-bytes', '1048576')
-        graph['comments'] = sorted(json.dumps(row['comment'], sort_keys=True, ensure_ascii=False)
+        graph['public_comments'] = sorted(json.dumps(row['comment'], sort_keys=True, ensure_ascii=False)
                                    for row in comments)
         return graph
 
@@ -36,7 +33,7 @@ class MultilangAnalysis(PreparedHarness):
         self.config = 'schema_version=1\nkind="project"\n[languages.python]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="python"\nlanguage="python"\nroot="common"\n'
         self.write_config()
         first = self.cli('index', '--prepare', '--full', timeout=180)[1]['revision']
-        expected = canonical_graph(self, first)
+        expected = read_graph_snapshot(self.home, first)
         unit = self.catalog()['units'][0]
         native = (self.project/unit['config']['path']).read_text()
         self.config = 'schema_version=1\nkind="project"\n'+native
@@ -47,7 +44,7 @@ class MultilangAnalysis(PreparedHarness):
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
             events = [row[0] for row in db.execute('SELECT body FROM events WHERE task=? ORDER BY seq',(result['report'],))]
         self.assertTrue(any('unit_result python reuse' in event for event in events), events)
-        self.assertEqual(canonical_graph(self, ordinary), expected)
+        self.assertEqual(read_graph_snapshot(self.home, ordinary), expected)
         self.assert_reclaimed(first)
         self.assertEqual({u['unit'] for u in self.ownership(ordinary)['units']}, {'python'})
     @requires_backends("rust", "python")
@@ -126,7 +123,7 @@ class OrdinaryMatrix(PythonHarness):
             self.export()
         first_result = self.publish_once('index', '--full', timeout=180)[1]
         first = first_result['revision']
-        historical = canonical_graph(self, first)
+        historical = read_graph_snapshot(self.home, first)
         with self.db(first) as db:
             self.assertEqual({r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}, set(backends))
         ownership = revision_metadata(self.home, first)['unit_ownership']
@@ -134,7 +131,7 @@ class OrdinaryMatrix(PythonHarness):
         reused = self.cli('index', timeout=180)[1]
         self.assertEqual(reused['revision'], first)
         self.assertEqual(reused['publication'], 'unchanged')
-        self.assertEqual(canonical_graph(self, reused['revision']), historical)
+        self.assertEqual(read_graph_snapshot(self.home, reused['revision']), historical)
         self.assert_modes(reused, {backend:'reuse' for backend in backends})
         if 'python' in backends:
             source = self.project/'main.py'
@@ -157,10 +154,10 @@ class OrdinaryMatrix(PythonHarness):
             self.export()
         changed = self.publish_once('index', timeout=180)[1]
         self.assert_modes(changed, {backend:('full' if backend in ('python','typescript') else 'delta') for backend in backends})
-        expected = canonical_graph(self, changed['revision'])
+        expected = read_graph_snapshot(self.home, changed['revision'])
         before_ts = self.cli('search-code', 'matrixTypescript')[0] if 'typescript' in backends else None
         full = self.publish_once('index', '--full', timeout=180)[1]['revision']
-        self.assertEqual(canonical_graph(self, full), expected)
+        self.assertEqual(read_graph_snapshot(self.home, full), expected)
         if 'typescript' in backends:
             results = [before_ts, self.cli('search-code', 'matrixTypescript')[0]]
             self.assertTrue(results[0])
@@ -173,9 +170,9 @@ class OrdinaryMatrix(PythonHarness):
             with self.db(renamed) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE language='python' AND source_file='main.py'").fetchone()[0],0)
                 self.assertGreater(db.execute("SELECT count(*) FROM nodes WHERE language='python' AND source_file='matrix_renamed.py'").fetchone()[0],0)
-            expected = canonical_graph(self, renamed)
+            expected = read_graph_snapshot(self.home, renamed)
             full = self.publish_once('index', '--full', timeout=180)[1]['revision']
-            self.assertEqual(canonical_graph(self, full), expected)
+            self.assertEqual(read_graph_snapshot(self.home, full), expected)
         self.assertFalse(list(self.project.rglob('target')), 'index cannot build the target crate')
         self.assertFalse(list(self.project.rglob('*.class')), 'index cannot emit target Java bytecode')
 
@@ -214,35 +211,10 @@ class OrdinaryMatrix(PythonHarness):
             self.assertTrue(any(f'unit_result {unit} {mode}' in event for event in events), (unit,mode,events))
 
 
-class PreparedTypeScriptMatrix(PreparedHarness):
-    copy_fixture = False
-    required_backends = frozenset({'java','rust','python','typescript'})
+from support.mixed import PreparedMixedHarness
 
-    def prepare_fixture(self):
-        for name in ('java','rust','python','script'):
-            (self.project/name).mkdir()
-        (self.project/'java/src/main/java').mkdir(parents=True)
-        (self.project/'java/src/main/java/Stock.java').write_text('public class Stock { public static int stock() { return 1; } }\n')
-        (self.project/'java/pom.xml').write_text('<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId><artifactId>stock</artifactId><version>1</version><properties><maven.compiler.source>8</maven.compiler.source><maven.compiler.target>8</maven.compiler.target></properties></project>')
-        (self.project/'rust/src').mkdir()
-        (self.project/'rust/Cargo.toml').write_text('[workspace]\n[package]\nname="stock"\nversion="0.1.0"\nedition="2024"\n')
-        (self.project/'rust/src/lib.rs').write_text('pub fn stock() -> i32 { 1 }\n')
-        subprocess.run(['cargo','generate-lockfile','--offline'],cwd=self.project/'rust',check=True,capture_output=True)
-        (self.project/'python/pyproject.toml').write_text('[project]\nname="stock"\nversion="1"\nrequires-python=">=3.12"\n[tool.setuptools.packages.find]\nwhere=["."]\n')
-        (self.project/'python/stock.py').write_text('def stock():\n    return 1\n')
-        (self.project/'script/a.ts').write_text('export function stock(value: number) { return value + 1; }\n')
-        js = self.project/'script/b.js'
-        js.write_text('import {stock} from "./a"; stock(1);\n')
-        (self.project/'script/tsconfig.json').write_text(json.dumps({'compilerOptions':{'noLib':True,'allowJs':True,'module':'ESNext','moduleResolution':'bundler'},'include':['*.ts','*.js']}))
-        self.config = ('schema_version=1\nkind="project"\n[resources.index]\n'
-            '[languages.java]\nenabled=true\n[languages.java.analysis]\nsource_version="8"\ntoolchain="java8"\nclasspath="existing"\nvm_classpath=true\n'
-            + ''.join('[languages.'+name+']\nenabled=true\n' for name in ('rust','python','javascript','typescript'))+'[inputs]\n')
-        for name,language in [('java','java'),('rust','rust'),('python','python'),('script','typescript')]:
-            self.config += f'[[inputs.entries]]\nid="{name}"\nlanguage="{language}"\nroot="{name}"\n'
-            if name == 'java': self.config += '[inputs.entries.java]\noffline=true\n'
-        self.write_config()
-        return js
 
+class PreparedTypeScriptMatrix(PreparedMixedHarness):
     def assert_delivery(self, result, analyzed, phase):
         units = {u['id']: u['backend'] for u in self.catalog()['units']}
         expected = {unit for unit, backend in units.items() if backend in analyzed}
@@ -281,11 +253,11 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         self.assertEqual(len(self.catalog()['units']), len(self.required_backends))
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())
         self.assert_delivery(first, self.required_backends, 'publication')
-        expected = canonical_graph(self,first['revision'])
+        expected = read_graph_snapshot(self.home, first['revision'])
         repeated = self.cli('index', '--prepare', timeout=180)[1]
-        self.assertEqual(canonical_graph(self,repeated['revision']),expected)
+        self.assertEqual(read_graph_snapshot(self.home, repeated['revision']),expected)
         ordinary = self.cli('index', timeout=180)[1]
-        self.assertEqual(canonical_graph(self,ordinary['revision']),expected)
+        self.assertEqual(read_graph_snapshot(self.home, ordinary['revision']),expected)
         self.assert_delivery(ordinary, set(), 'unchanged')
         with self.db_catalog() as db:
             events = '\n'.join(r[0] for r in db.execute('SELECT body FROM events WHERE task=?',(ordinary['report'],)))
@@ -308,9 +280,9 @@ class PreparedTypeScriptMatrix(PreparedHarness):
                     (self.project/path).write_text(body+'\n')
                 changed = publish('--prepare')
                 self.assert_delivery(changed, {backend}, 'publication')
-                changed_graph = canonical_graph(self, changed['revision'])
+                changed_graph = read_graph_snapshot(self.home, changed['revision'])
                 full = publish('--full')
-                self.assertEqual(changed_graph, canonical_graph(self, full['revision']))
+                self.assertEqual(changed_graph, read_graph_snapshot(self.home, full['revision']))
         self.assert_reclaimed(first['revision'])
         self.assertFalse(list(self.project.rglob('target')))
         self.assertFalse(list(self.project.rglob('*.class')))

@@ -4,7 +4,7 @@ import json
 import shutil
 import unittest
 
-from graph_product_support import canonical_graph
+from graph_product_support import read_graph_snapshot
 from product_support import FIX, JavaProductHarness
 
 
@@ -67,9 +67,9 @@ offline = true
         self.source.write_text(self.source.read_text().replace('调用说明', '调用证据'))
         _, edited = self.cli('index', timeout=180)
         self.assertEqual(edited['publication'], 'published')
-        delta = canonical_graph(self, edited['revision'])
+        delta = read_graph_snapshot(self.home, edited['revision'])
         _, full = self.cli('index', '--full', timeout=180)
-        self.assertEqual(delta, canonical_graph(self, full['revision']))
+        self.assertEqual(delta, read_graph_snapshot(self.home, full['revision']))
         self.assertTrue(self.cli('search-comments', '构造前调用证据')[0])
 
         original_config = self.config.read_text()

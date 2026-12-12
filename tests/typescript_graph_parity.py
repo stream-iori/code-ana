@@ -5,7 +5,7 @@ import argparse
 import json
 from pathlib import Path
 
-from graph_product_support import canonical_graph, graph_json
+from graph_product_support import read_graph_snapshot, graph_json
 from typescript_product_support import TypeScriptHarness
 
 
@@ -21,7 +21,7 @@ class GraphParity(TypeScriptHarness):
         return first
 
     def snapshot(self, revision):
-        graph = canonical_graph(self, revision)
+        graph = read_graph_snapshot(self.home, revision)
         # The provider's profile hash includes the SDK and private protocol identity.
         with self.db(revision) as db:
             columns = [row[1] for row in db.execute('PRAGMA table_info(index_providers)')]

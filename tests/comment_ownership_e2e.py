@@ -6,14 +6,13 @@ import json
 import sqlite3
 import subprocess
 import unittest
-import comment_search_e2e as comments
+from support.java_comments import JavaCommentsHarness
 from python_product_support import PythonHarness
-import rust_language_e2e as rust
+from support import rust
 from product_support import JavaProductHarness
 
 
-class JavaWorldRemoval(JavaProductHarness):
-    prepare_comments = comments.CommentSearch.prepare_comments
+class JavaWorldRemoval(JavaCommentsHarness):
 
     def test_scopes_modules_world_filters_and_removed_source_world(self):
         self.prepare_comments()

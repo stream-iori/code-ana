@@ -4,6 +4,10 @@ pub(super) fn canonical(db: &Connection) -> Result<BTreeMap<String, Vec<String>>
     let mut output = BTreeMap::new();
     for table in [
         "nodes",
+        "comments",
+        "comment_links",
+        "rust_source_states",
+        "rust_analysis_dependencies",
         "edges",
         "annotations",
         "annotation_meta_owned",
@@ -19,7 +23,7 @@ pub(super) fn canonical(db: &Connection) -> Result<BTreeMap<String, Vec<String>>
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let columns = columns
             .into_iter()
-            .filter(|c| c != "id" || table == "nodes")
+            .filter(|c| c != "id" || matches!(table, "nodes" | "comments"))
             .collect::<Vec<_>>();
         let mut stmt = db.prepare(&format!("SELECT {} FROM {table}", columns.join(",")))?;
         let mut values = stmt
@@ -40,11 +44,11 @@ pub(super) fn canonical(db: &Connection) -> Result<BTreeMap<String, Vec<String>>
         ),
         (
             "calls",
-            "SELECT hex(c.stable_hash),o.caller_id,o.source_file,c.begin_line,c.begin_column,c.end_line,c.end_column,c.ordinal,c.context,c.syntax_target,c.receiver_static_type,c.dispatch_kind,c.metadata,c.origin,c.resolution_status,c.producer_id,c.language,c.provider_id FROM call_sites c JOIN call_site_owners o USING(owner_pk)",
+            "SELECT hex(c.stable_hash),o.world,o.caller_id,o.source_file,c.begin_line,c.begin_column,c.end_line,c.end_column,c.ordinal,c.context,c.syntax_target,c.receiver_static_type,c.dispatch_kind,c.metadata,c.origin,c.resolution_status,c.producer_id,c.language,c.provider_id FROM call_sites c JOIN call_site_owners o USING(owner_pk)",
         ),
         (
             "targets",
-            "SELECT hex(c.stable_hash),t.target_id,t.external_target_fqn,t.external_target_symbol,t.external_target_language,t.external_target_provider_id,t.resolution_status,t.confidence,t.producer_id FROM call_site_targets t JOIN call_sites c ON c.site_pk=t.call_site_pk",
+            "SELECT hex(c.stable_hash),o.world,t.external_evidence,t.target_id,t.external_target_fqn,t.external_target_symbol,t.external_target_language,t.external_target_provider_id,t.resolution_status,t.confidence,t.producer_id FROM call_site_targets t JOIN call_sites c ON c.site_pk=t.call_site_pk JOIN call_site_owners o ON c.owner_pk=o.owner_pk",
         ),
     ] {
         let mut stmt = db.prepare(sql)?;
@@ -77,24 +81,28 @@ pub(super) fn units_fixture(
             ..source.clone()
         };
         before.manifest.files.push(source.clone());
-        units.push(UnitOwnership {
-            unit: id.into(),
-            backend: AnalysisBackend::Java,
-            availability: UnitAvailability::Ready,
-            source_languages: vec![SourceLanguage::Java],
-            modules: vec!["app".into()],
-            worlds: vec!["main".into()],
-            scopes: vec!["MAIN".into()],
-            producer: "mock".into(),
-            semantic_profile: hash("profile"),
-            input_digest: hash(id),
-            sources: vec![source.clone()],
-            inputs: vec![source],
-        });
+        units.push(java_unit(id, source));
     }
     before.unit_ownership = Some(UnitOwnershipLedger {
         version: UNIT_OWNERSHIP_VERSION,
         units,
     });
     Ok((directory, store, before, template))
+}
+
+pub(super) fn java_unit(id: &str, source: SourceUnit) -> UnitOwnership {
+    UnitOwnership {
+        unit: id.into(),
+        backend: AnalysisBackend::Java,
+        availability: UnitAvailability::Ready,
+        source_languages: vec![SourceLanguage::Java],
+        modules: vec!["app".into()],
+        worlds: vec!["main".into()],
+        scopes: vec!["MAIN".into()],
+        producer: "mock".into(),
+        semantic_profile: hash("profile"),
+        input_digest: hash(id),
+        sources: vec![source.clone()],
+        inputs: vec![source],
+    }
 }

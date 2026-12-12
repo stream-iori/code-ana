@@ -8,26 +8,15 @@ import time
 import unittest
 from contextlib import closing, contextmanager
 
-import java17_e2e
-import multilang_analysis_e2e
+from support.java17 import Java17Harness
+from support.mixed import PreparedMixedHarness
 import python_product_support
-import rust_language_e2e
+from support import rust
 import typescript_product_support
 from product_support import BIN, JavaProductHarness, active_graph
 
 
-def git(root, *args):
-    return subprocess.check_output(
-        ['git', '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.test',
-         '-c', 'commit.gpgsign=false', *args], cwd=root, text=True,
-        stderr=subprocess.STDOUT,
-    ).strip()
-
-
-def commit(root, message):
-    git(root, 'add', '--all', '--force')
-    git(root, 'commit', '-m', message)
-    return git(root, 'rev-parse', 'HEAD')
+from support.git import commit, git
 
 
 class Worktree:
@@ -58,8 +47,8 @@ class Worktree:
         graph = inode = None
         for label, sha in [('before', a), ('after', b)]:
             with self.detached(label, sha):
-                if isinstance(self, rust_language_e2e.RustHarness):
-                    rust_language_e2e.exporter.export(self.project, self.project/'.code-ana/rust-inputs.json')
+                if isinstance(self, rust.RustHarness):
+                    rust.exporter.export(self.project, self.project/'.code-ana/rust-inputs.json')
                 if graph is not None:
                     _, rejected = self.cli('index', '--full', code=1)
                     self.assertEqual(rejected['code'], 'INACTIVE_CHECKOUT')
@@ -134,7 +123,7 @@ class JavaWorktree(Worktree, JavaProductHarness):
         )
 
 
-class Java17Worktree(Worktree, java17_e2e.Java17):
+class Java17Worktree(Worktree, Java17Harness):
     def test_pair(self):
         file = self.source.with_name('History.java')
         first = 'package fixture.modern; class History { record Value(int n){}'
@@ -145,7 +134,7 @@ class Java17Worktree(Worktree, java17_e2e.Java17):
         )
 
 
-class RustWorktree(Worktree, rust_language_e2e.RustHarness):
+class RustWorktree(Worktree, rust.RustHarness):
     verify_pair = True
     def test_pair(self):
         file = self.project/'app/src/main.rs'
@@ -310,7 +299,7 @@ class TypeScriptWorktree(Worktree, Periodic, typescript_product_support.TypeScri
                              'periodic_added')
 
 
-class MixedWorktree(Worktree, multilang_analysis_e2e.PreparedTypeScriptMatrix):
+class MixedWorktree(Worktree, PreparedMixedHarness):
     def test_mixed_units_rebuild_in_detached_checkout(self):
         js = self.prepare_fixture()
         self.config = self.config.replace('[languages.java.analysis]',

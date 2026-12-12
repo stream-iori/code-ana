@@ -5,10 +5,11 @@ from product_support import active_graph
 import contextlib,hashlib,json,os,sqlite3,subprocess,time,unittest
 from product_support import BIN,FIX
 import product_support
-from graph_product_support import canonical_graph
+from graph_product_support import read_graph_snapshot
 
 class GraphProduct(product_support.MockProductHarness):
-    canonical=canonical_graph
+    def canonical(self, revision):
+        return read_graph_snapshot(self.home, revision)
     def test_typed_graph_delta_and_full_update_the_same_file(self):
         first = self.cli('index')[1]['revision']
         before = self.canonical(first)

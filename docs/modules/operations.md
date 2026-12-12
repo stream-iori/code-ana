@@ -1,6 +1,6 @@
 # 诊断与报告
 
-现行报告 schema 5 是同源的 JSON/Markdown 全局摘要。失败、取消、strict 拒绝也保存可用摘要，最终计数不可得用 `measurements_available=false` 表达。执行诊断单独写 JSONL。输入准备的报告见 [统一输入准备](inputs.md)。
+JSON 和 Markdown 使用同一份全局报告摘要，索引报告版本见[公共契约](../contracts.md#现行版本)。失败、取消、strict 拒绝也保存可用摘要，最终计数不可得用 `measurements_available=false` 表达。执行诊断单独写 JSONL。输入准备的报告见 [统一输入准备](inputs.md)。
 
 
 > 对齐 2026-11-24。现行版本与支持范围见 [当前实现](../current-state.md)。
