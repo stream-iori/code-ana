@@ -38,6 +38,7 @@ mod rust_inputs;
 mod scheduler;
 mod task_execution;
 mod task_runner;
+type BoundCommand = TaskCommand<query_service::Route>;
 use ports::IndexService;
 use ports::TaskRepository;
 pub use task_runner::ShutdownReason;

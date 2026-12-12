@@ -14,7 +14,7 @@ enum Lane {
     Maintenance,
 }
 impl Lane {
-    fn of(command: &TaskCommand) -> Self {
+    fn of(command: &BoundCommand) -> Self {
         if command.requires_analysis() {
             Self::Analysis
         } else if command.requires_writer() {
@@ -234,7 +234,7 @@ impl Scheduler {
             .map_err(|_| DomainError::new(ErrorCode::QueueBudget, "").into())
     }
 
-    pub(super) fn admit(&self, command: &TaskCommand, class: QueryClass) -> Result<Admission> {
+    pub(super) fn admit(&self, command: &BoundCommand, class: QueryClass) -> Result<Admission> {
         self.admit_lane(Lane::of(command), class)
     }
 
@@ -363,7 +363,7 @@ impl Scheduler {
 
     pub(super) async fn execute(
         &self,
-        command: &TaskCommand,
+        command: &BoundCommand,
         target: String,
         class: QueryClass,
         cancel: &CancellationToken,
@@ -432,9 +432,10 @@ mod tests {
     fn bulk_admission_cannot_fill_the_read_queue() -> Result<()> {
         let request = Request {
             operation: Operation::Trace,
+            target: "callee".into(),
             ..Default::default()
         };
-        let command = TaskCommand::try_from(&request)?;
+        let command = BoundCommand::bind(&request, query_service::Route::compile)?;
         let scheduler = Scheduler::new(1, 2);
         let _bulk = (0..3)
             .map(|_| scheduler.admit(&command, QueryClass::Heavy))

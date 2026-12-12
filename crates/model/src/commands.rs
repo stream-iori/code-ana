@@ -103,10 +103,10 @@ impl From<&Request> for IndexCommand {
     }
 }
 #[derive(Debug, Clone)]
-pub enum TaskCommand {
+pub enum TaskCommand<Q = Box<QueryRequest>> {
     Index(IndexCommand),
     Compare(Box<compare::Command>),
-    Query(Box<QueryRequest>),
+    Query(Q),
     Doctor,
     Report,
     Gc { execute: bool },
@@ -115,6 +115,14 @@ pub enum TaskCommand {
 impl TryFrom<&Request> for TaskCommand {
     type Error = DomainError;
     fn try_from(r: &Request) -> Result<Self, Self::Error> {
+        Self::bind(r, |request| Ok(Box::new(request.into())))
+    }
+}
+impl<Q> TaskCommand<Q> {
+    pub fn bind<E: From<DomainError>>(
+        r: &Request,
+        query: impl FnOnce(&Request) -> Result<Q, E>,
+    ) -> Result<Self, E> {
         use Operation::*;
         Ok(match r.operation {
             Index => Self::Index(r.into()),
@@ -123,12 +131,10 @@ impl TryFrom<&Request> for TaskCommand {
             Report => Self::Report,
             Gc => Self::Gc { execute: r.execute },
             Recover => Self::Recover,
-            Unspecified => return Err(DomainError::new(ErrorCode::UnsupportedOperation, "")),
-            _ => Self::Query(Box::new(r.into())),
+            Unspecified => return Err(DomainError::new(ErrorCode::UnsupportedOperation, "").into()),
+            _ => Self::Query(query(r)?),
         })
     }
-}
-impl TaskCommand {
     pub fn requires_analysis(&self) -> bool {
         matches!(self, Self::Index(_))
     }

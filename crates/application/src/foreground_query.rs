@@ -34,7 +34,7 @@ pub(super) async fn direct_query(
     let prepare = runtime.clone();
     let paging = execution.paging.clone();
     let binding_trace = trace.clone();
-    let (request, root, project) = tokio::task::spawn_blocking(move || {
+    let (request, root, project, command) = tokio::task::spawn_blocking(move || {
         binding_trace.sync(|| {
             let mut request = if req.operation == Operation::Compare {
                 let mut req = req;
@@ -44,12 +44,11 @@ pub(super) async fn direct_query(
                 paging.restore_request(&req)?
             };
             request.max_output_bytes = request.max_output_bytes.min(MAX_RESULT as u64);
-            let (root, project) = bind_request(&prepare, &mut request)?;
-            Ok::<_, anyhow::Error>((request, root, project))
+            let (root, project, command) = bind_request(&prepare, &mut request)?;
+            Ok::<_, anyhow::Error>((request, root, project, command))
         })
     })
     .await??;
-    let command = TaskCommand::try_from(&request)?;
     let trace = trace.project(&project);
     trace.phase("admission", started);
     if diagnostics::detailed() {
@@ -88,9 +87,12 @@ pub(super) async fn direct_query(
         let check = cancel.clone();
         let worker_trace = trace.clone();
         let store = runtime.query_store();
-        let live_text = query_service::uses_live_text(&command, &request);
-        let live_source = request.cursor.is_empty() && request.worktree_source.is_some();
-        let capture_permit = if live_text || live_source {
+        let live_text = query_service::live_text(&command).cloned();
+        let live_source = matches!(
+            command,
+            TaskCommand::Query(query_service::Route::WorktreeSource)
+        );
+        let capture_permit = if live_text.is_some() || live_source {
             Some(runtime.scheduler.capture(&cancel).await?)
         } else {
             None
@@ -136,6 +138,7 @@ pub(super) async fn direct_query(
                             &store,
                             &root,
                             &worker_request,
+                            live_text.expect("live text capture"),
                             budget,
                             crate::inputs::cancellation(&check, deadline.into_std()),
                         )

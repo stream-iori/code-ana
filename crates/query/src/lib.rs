@@ -4,6 +4,7 @@ use anyhow::{Result, bail, ensure};
 mod annotations;
 mod calls;
 mod command;
+pub use command::CompiledQuery;
 use command::*;
 mod comments;
 mod dispatch;
@@ -134,7 +135,13 @@ fn hierarchy_options(
     );
     Ok(())
 }
-fn preflight_query(request: &Request) -> Result<Option<VisibilityFilter>> {
+#[derive(Clone)]
+struct Filters {
+    visibility: Option<VisibilityFilter>,
+    paths: Option<std::sync::Arc<globset::GlobSet>>,
+}
+
+fn preflight_query(request: &Request, common: Option<&Filters>) -> Result<Filters> {
     ensure!(
         request.search_in == SearchIn::Names
             || request.operation == Operation::SearchCode
@@ -217,19 +224,33 @@ fn preflight_query(request: &Request) -> Result<Option<VisibilityFilter>> {
         request.paths.len() <= 64,
         codeana_model::DomainError::new(codeana_model::ErrorCode::PathFilterBudget, "")
     );
-    for path in &request.paths {
-        ensure!(
-            !path.starts_with('/')
-                && !path.contains('\\')
-                && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidPathFilter, "")
-        );
-        globset::GlobBuilder::new(path)
-            .literal_separator(true)
-            .backslash_escape(false)
-            .build()?;
-    }
-    let visibility = VisibilityFilter::parse(&request.visibility)?;
+    let filters = if let Some(filters) = common {
+        filters.clone()
+    } else {
+        let mut paths = globset::GlobSetBuilder::new();
+        for path in &request.paths {
+            ensure!(
+                !path.starts_with('/')
+                    && !path.contains('\\')
+                    && path.split('/').all(|part| !matches!(part, "" | "." | "..")),
+                codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidPathFilter, "")
+            );
+            paths.add(
+                globset::GlobBuilder::new(path)
+                    .literal_separator(true)
+                    .backslash_escape(false)
+                    .build()?,
+            );
+        }
+        Filters {
+            visibility: VisibilityFilter::parse(&request.visibility)?,
+            paths: if request.paths.is_empty() {
+                None
+            } else {
+                Some(std::sync::Arc::new(paths.build()?))
+            },
+        }
+    };
     ensure!(
         request.depth <= 32,
         codeana_model::DomainError::new(
@@ -252,7 +273,7 @@ fn preflight_query(request: &Request) -> Result<Option<VisibilityFilter>> {
     if request.operation == Operation::Pipeline {
         pipeline::preflight(request)?;
     }
-    Ok(visibility)
+    Ok(filters)
 }
 
 fn validate_code_search(pattern: &str, request: &Request) -> Result<()> {
@@ -354,22 +375,11 @@ fn selector_filter(r: &dyn GraphAccess, req: &Selection) -> Result<FactFilter> {
     filter.annotation = (!req.annotation.is_empty()).then(|| req.annotation.clone());
     filter.visibility = req.visibility;
     filter.synthetic = req.synthetic;
-    if !req.paths.is_empty() {
-        let patterns = req
-            .paths
-            .iter()
-            .map(|p| {
-                globset::GlobBuilder::new(p)
-                    .literal_separator(true)
-                    .backslash_escape(false)
-                    .build()
-                    .map(|g| g.compile_matcher())
-            })
-            .collect::<std::result::Result<Vec<_>, _>>()?;
+    if let Some(patterns) = &req.paths {
         let mut sources = BTreeSet::new();
         for source in &r.manifest().files {
             r.charge(1, 0)?;
-            if patterns.iter().any(|p| p.is_match(&source.path)) {
+            if patterns.is_match(&source.path) {
                 r.charge(1, source.path.len() as u64)?;
                 sources.insert(source.path.clone());
             }
@@ -707,13 +717,38 @@ pub fn resource_output(r: &dyn SourceContext, result: Result<Output>) -> Result<
     }
     Ok(out)
 }
-fn run_query(
-    r: &dyn GraphReader,
-    req: Request,
-    source: &mut source::SourceSession<'_>,
-) -> Result<Output> {
-    let plan = CompiledQuery::compile(req)?;
-    resource_output(r, run_query_inner(r, &plan, &plan.selection, source))
+impl CompiledQuery {
+    fn execute(
+        &self,
+        reader: &dyn GraphReader,
+        mut source: source::SourceSession<'_>,
+    ) -> Result<Output> {
+        resource_output(
+            reader,
+            run_query_inner(reader, self, &self.selection, &mut source),
+        )
+    }
+    pub fn run_verified(
+        &self,
+        reader: &dyn GraphReader,
+        source: SourceReader<'_>,
+    ) -> Result<Output> {
+        self.execute(
+            reader,
+            source::SourceSession::new(source::Input::Verified(source)),
+        )
+    }
+    pub fn stream_search(
+        &self,
+        reader: &dyn GraphReader,
+        sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
+    ) -> Result<Output> {
+        ensure!(
+            matches!(self.action, QueryExecution::SearchCode(_)),
+            DomainError::new(ErrorCode::StreamSearchOperationRequired, "")
+        );
+        resource_output(reader, stream_search_query(reader, &self.selection, sink))
+    }
 }
 
 fn run_query_inner(
@@ -815,7 +850,7 @@ where
     if OPERATIONS.contains(&request.operation.as_str()) {
         CompiledQuery::compile(request).map(drop)
     } else {
-        preflight_query(&request).map(drop)
+        preflight_query(&request, None).map(drop)
     }
 }
 pub fn run<'a, R>(
@@ -826,10 +861,9 @@ pub fn run<'a, R>(
 where
     Request: From<&'a R>,
 {
-    run_query(
+    CompiledQuery::compile(Request::from(request))?.execute(
         reader,
-        Request::from(request),
-        &mut source::SourceSession::new(source::Input::Raw(source)),
+        source::SourceSession::new(source::Input::Raw(source)),
     )
 }
 pub fn run_verified<'a, R>(
@@ -840,11 +874,7 @@ pub fn run_verified<'a, R>(
 where
     Request: From<&'a R>,
 {
-    run_query(
-        reader,
-        Request::from(request),
-        &mut source::SourceSession::new(source::Input::Verified(source)),
-    )
+    CompiledQuery::compile(Request::from(request))?.run_verified(reader, source)
 }
 pub fn stream_search<'a, R>(
     reader: &dyn GraphReader,
@@ -854,12 +884,7 @@ pub fn stream_search<'a, R>(
 where
     Request: From<&'a R>,
 {
-    let plan = CompiledQuery::compile(Request::from(request))?;
-    ensure!(
-        matches!(plan.action, QueryExecution::SearchCode(_)),
-        DomainError::new(ErrorCode::StreamSearchOperationRequired, "")
-    );
-    resource_output(reader, stream_search_query(reader, &plan.selection, sink))
+    CompiledQuery::compile(Request::from(request))?.stream_search(reader, sink)
 }
 
 /// FILES snapshots expose captured bytes without implementing a semantic graph port.
@@ -1867,7 +1892,16 @@ mod tests {
     fn typed_pipeline_can_resolve_call_endpoint_then_read_source() {
         let reader = navigation_fixture();
         let request:Request=serde_json::from_value(json!({"operation":"pipeline","stages":[{"operation":"calls","selector":"caller"},{"operation":"resolve","endpoint":"callee"},{"operation":"source"}]})).unwrap();
-        let output = run(&reader, &request, &|_| Ok(b"class Api {}".to_vec())).unwrap();
+        COMPILES.with(|n| n.set(0));
+        let plan = CompiledQuery::compile(request).unwrap();
+        assert_eq!(COMPILES.with(|n| n.get()), 4);
+        let output = plan
+            .execute(
+                &reader,
+                source::SourceSession::new(source::Input::Raw(&|_| Ok(b"class Api {}".to_vec()))),
+            )
+            .unwrap();
+        assert_eq!(COMPILES.with(|n| n.get()), 4);
         assert_eq!(output.records.len(), 1);
         assert_eq!(output.records[0].wire().unwrap()["path"], "b/Api.java");
         assert_eq!(output.records[0].wire().unwrap()["text"], "class Api {}");

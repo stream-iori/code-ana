@@ -161,14 +161,10 @@ fn validate_stage(
         );
     } else {
         match operation {
-            Operation::SearchText => {
-                text_matcher(&Request {
-                    selector: stage.selector.clone(),
-                    text_regex: request.text_regex,
-                    text_ignore_case: request.text_ignore_case,
-                    ..Default::default()
-                })?;
-            }
+            Operation::SearchText => ensure!(
+                !stage.selector.is_empty(),
+                DomainError::new(ErrorCode::TextPatternRequired, "")
+            ),
             Operation::SearchComments => codeana_comment_search::validate_query(&stage.selector)?,
             Operation::SearchCode => super::validate_code_search(&stage.selector, request)?,
             Operation::Overview => ensure!(
@@ -201,8 +197,8 @@ fn validate_stage(
     Ok(output)
 }
 
-pub(super) fn compile(req: &Request) -> Result<Vec<CompiledStage>> {
-    req.stages
+pub(super) fn compile(req: &mut Request, common: &Filters) -> Result<Vec<CompiledStage>> {
+    std::mem::take(&mut req.stages)
         .iter()
         .enumerate()
         .map(|(i, stage)| {
@@ -225,9 +221,9 @@ pub(super) fn compile(req: &Request) -> Result<Vec<CompiledStage>> {
             s.algorithm = stage.algorithm;
             s.analysis_world = stage.analysis_world;
             s.unique = stage.unique;
-            s.stages.clear();
             s.max_records = 10000;
-            let query = CompiledQuery::compile(s).with_context(|| PipelineStageIndex(i))?;
+            let query = CompiledQuery::compile_with(s, Some(common))
+                .with_context(|| PipelineStageIndex(i))?;
             Ok(CompiledStage {
                 operation: stage.operation,
                 endpoint: stage.endpoint,

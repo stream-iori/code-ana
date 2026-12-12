@@ -20,6 +20,7 @@ struct Plan {
 }
 
 struct Branch {
+    plan: Arc<codeana_query::CompiledQuery>,
     name: String,
     request: Request,
 }
@@ -118,8 +119,10 @@ impl Plan {
                 },
                 ..Default::default()
             };
-            preflight_request(&req)?;
+            input_contract::validate(&req)?;
+            let plan = Arc::new(codeana_query::CompiledQuery::compile((&req).into())?);
             branches.push(Branch {
+                plan,
                 name: entry.name.clone(),
                 request: req,
             });
@@ -539,6 +542,7 @@ async fn run_branch(
     trace.phase("branch_queue", started);
     let budget = ResourceBudget::new(limits);
     let req = branch.request.clone();
+    let plan = branch.plan.clone();
     let lease = bound.lease.clone();
     let token = cancel.clone();
     let worker_trace = trace.clone();
@@ -547,7 +551,7 @@ async fn run_branch(
         let _permit = permit;
         worker_trace.phase("blocking_wait", blocking);
         timings::source_scope(worker_trace, || {
-            query_branch(&store, lease, &req, budget, &token)
+            query_branch(&store, lease, &req, &plan, budget, &token)
         })
     })
     .await;
@@ -601,6 +605,7 @@ fn query_branch(
     store: &Store,
     lease: RevisionLease,
     req: &Request,
+    plan: &codeana_query::CompiledQuery,
     budget: ResourceBudget,
     cancel: &CancellationToken,
 ) -> Result<Output> {
@@ -643,7 +648,7 @@ fn query_branch(
                         crate::query_service::read_source(store, unit, location, cancel)
                     },
                 };
-                codeana_query::run_verified(&guarded, req, source)
+                plan.run_verified(&guarded, source)
             })
             .inspect_err(|error| {
                 if !cancel.is_cancelled() && !resource_error(error) {

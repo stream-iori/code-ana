@@ -26,7 +26,7 @@ impl OperationRouter {
     }
     pub(super) fn execute(
         &self,
-        command: &TaskCommand,
+        command: &BoundCommand,
         req: &Request,
         cancel: &CancellationToken,
         active_tasks: usize,

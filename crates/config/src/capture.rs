@@ -378,7 +378,9 @@ fn capture_metered(
     } else {
         None
     };
-    let text_search = request.operation == Operation::SearchText;
+    let text_search = request.operation == Operation::SearchText
+        || (request.operation == Operation::Pipeline
+            && matches!(request.stages.as_slice(), [stage] if stage.operation == Operation::SearchText));
     let files_only = text_search;
     let mut spool = tempfile::Builder::new();
     spool.prefix("codeana-capture-");

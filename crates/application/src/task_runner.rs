@@ -92,7 +92,7 @@ struct Submission {
     project: String,
     worktree: Option<String>,
     request: Request,
-    command: TaskCommand,
+    command: BoundCommand,
     job: Arc<Job>,
     _admission: Admission,
     _activity: Activity,
@@ -288,7 +288,7 @@ impl TaskRunner {
             !req.request_id.is_empty(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdRequired, "")
         );
-        let (root, project) = bind_request(runtime, &mut req)?;
+        let (root, project, command) = bind_request(runtime, &mut req)?;
         let worktree = (req.operation == Operation::Index).then(|| project_target(&project));
         let admission = runtime.submissions.lock().unwrap();
         if periodic
@@ -321,7 +321,6 @@ impl TaskRunner {
             activity
         };
         let activity = activity.ok_or_else(|| DomainError::new(ErrorCode::DaemonDraining, ""))?;
-        let command = TaskCommand::try_from(&req)?;
         let queue_permit = match runtime.scheduler.admit(&command, QueryClass::of(&req)) {
             Ok(permit) => permit,
             Err(error) => {
@@ -331,7 +330,7 @@ impl TaskRunner {
                 return Err(error);
             }
         };
-        let query_budget = if query_service::uses_live_text(&command, &req) {
+        let query_budget = if query_service::live_text(&command).is_some() {
             Some(ResourceBudget::new(codeana_config::query_limits(
                 &root,
                 &runtime.store.home,
@@ -433,7 +432,8 @@ impl TaskRunner {
         let control = &submission.job.control;
         let cancel = &control.token;
         let is_index = submission.command.requires_analysis();
-        let capture = is_index || query_service::uses_live_text(&submission.command, req);
+        let text = query_service::live_text(&submission.command).cloned();
+        let capture = is_index || text.is_some();
         if !capture {
             return None;
         }
@@ -500,6 +500,7 @@ impl TaskRunner {
                         &store,
                         &root,
                         &req,
+                        text.expect("live text capture"),
                         budget,
                         crate::inputs::cancellation(&token, deadline),
                     )
@@ -772,7 +773,10 @@ impl TaskRunner {
     }
 }
 
-pub(super) fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(PathBuf, String)> {
+pub(super) fn bind_request(
+    runtime: &TaskService,
+    req: &mut Request,
+) -> Result<(PathBuf, String, BoundCommand)> {
     ensure!(
         req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
         codeana_model::DomainError::new(codeana_model::ErrorCode::DeadlineBudget, "")
@@ -785,14 +789,17 @@ pub(super) fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(
         )
     );
     input_contract::validate(req)?;
-    codeana_query::preflight(req)?;
+    let command = BoundCommand::bind(req, query_service::Route::compile)?;
+    if !matches!(command, TaskCommand::Query(_)) {
+        codeana_query::preflight(req)?;
+    }
     let root = project_path(Path::new(&req.project))?;
     let path = root
         .to_str()
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
     if req.operation == Operation::Compare {
         req.project = path.into();
-        return Ok((root.clone(), codeana_config::identity(&root).0));
+        return Ok((root.clone(), codeana_config::identity(&root).0, command));
     }
     // Registered queries bind to the same worktree identity as the published
     // graph. Index submissions revalidate the identity against the filesystem.
@@ -812,7 +819,7 @@ pub(super) fn bind_request(runtime: &TaskService, req: &mut Request) -> Result<(
         _ => return Err(DomainError::new(ErrorCode::ProjectNotRegistered, "").into()),
     };
     req.project = path.into();
-    Ok((root, project))
+    Ok((root, project, command))
 }
 
 pub(super) fn task_failure(e: anyhow::Error) -> TaskResult {
@@ -1582,7 +1589,7 @@ mod lifecycle_tests {
             selector: "greet".into(),
             ..Default::default()
         };
-        let (_, project) = bind_request(&runtime, &mut request).unwrap();
+        let (_, project, _) = bind_request(&runtime, &mut request).unwrap();
         assert_eq!(project, "published-project");
         assert_eq!(
             store.project_path(&request.project).unwrap().1,

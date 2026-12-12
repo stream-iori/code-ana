@@ -137,6 +137,7 @@ impl PagingService {
     pub(crate) fn search_page(
         &self,
         req: &Request,
+        query: &codeana_query::CompiledQuery,
         project: &str,
         reader: &dyn GraphReader,
         cancel: &CancellationToken,
@@ -144,7 +145,7 @@ impl PagingService {
     ) -> Result<TaskResult> {
         let mut records = PageRecords::default();
         let limit = QueryPageLimits::from(req).records()?;
-        let mut output = codeana_query::stream_search(reader, req, &mut |batch| {
+        let mut output = query.stream_search(reader, &mut |batch| {
             ensure!(
                 !cancel.is_cancelled(),
                 codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
@@ -161,13 +162,12 @@ impl PagingService {
     pub(crate) fn text_page(
         &self,
         req: &Request,
-        selection: &Request,
+        selection: &codeana_query::CompiledQuery,
         reader: &dyn SourceContext,
         source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
         cancel: &CancellationToken,
         binding: (ReadBasis, Option<String>, bool),
     ) -> Result<TaskResult> {
-        codeana_query::preflight(selection)?;
         let (basis, revision, stale) = binding;
         let owned_budget;
         let budget = match reader.resource_budget() {
@@ -184,11 +184,11 @@ impl PagingService {
             inner: reader,
             budget,
         };
-        let candidates = if !selection.text_regex && !selection.text_ignore_case {
+        let candidates = if let Some(pattern) = selection.literal_pattern() {
             match self.store.text_candidates_budgeted(
                 reader.manifest(),
                 &reader.revision().archive,
-                &selection.selector,
+                pattern,
                 &|s| {
                     budget.charge(1, s.size)?;
                     source(s)
@@ -239,9 +239,8 @@ impl PagingService {
         };
         let mut records = PageRecords::default();
         let limit = QueryPageLimits::from(req).records()?;
-        let mut output = codeana_query::stream_text_candidates(
+        let mut output = selection.stream_text_candidates(
             reader,
-            selection,
             source,
             candidates.as_ref(),
             &mut |batch| {

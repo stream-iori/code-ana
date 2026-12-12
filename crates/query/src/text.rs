@@ -130,27 +130,27 @@ fn lines(
     Ok(())
 }
 
-fn stream_text_candidates_query(
-    reader: &dyn SourceContext,
-    req: Request,
-    read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
-    candidates: Option<&BTreeSet<(String, String)>>,
-    sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
-) -> Result<Output> {
-    let plan = CompiledQuery::compile(req)?;
-    let QueryExecution::SearchText(pattern) = plan.action else {
-        bail!(DomainError::new(ErrorCode::StreamTextOperationRequired, ""));
-    };
-    scan(
-        reader,
-        &plan.selection,
-        &pattern,
-        read_source,
-        candidates,
-        sink,
-    )
+impl CompiledQuery {
+    pub fn stream_text_candidates(
+        &self,
+        reader: &dyn SourceContext,
+        read_source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
+        candidates: Option<&BTreeSet<(String, String)>>,
+        sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
+    ) -> Result<Output> {
+        let QueryExecution::SearchText(pattern) = &self.action else {
+            bail!(DomainError::new(ErrorCode::StreamTextOperationRequired, ""));
+        };
+        scan(
+            reader,
+            &self.selection,
+            pattern,
+            read_source,
+            candidates,
+            sink,
+        )
+    }
 }
-
 pub(super) fn scan(
     reader: &dyn SourceContext,
     req: &Selection,
@@ -159,16 +159,6 @@ pub(super) fn scan(
     candidates: Option<&BTreeSet<(String, String)>>,
     sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
 ) -> Result<Output> {
-    let mut paths = globset::GlobSetBuilder::new();
-    for path in &req.paths {
-        paths.add(
-            globset::GlobBuilder::new(path)
-                .literal_separator(true)
-                .backslash_escape(false)
-                .build()?,
-        );
-    }
-    let paths = paths.build()?;
     let mut evidence = selection_evidence(reader, req);
     for source in &reader.manifest().files {
         if reader.charge(1, 0).is_err() {
@@ -177,7 +167,10 @@ pub(super) fn scan(
         if (!req.scope.is_empty() && req.scope != "ALL" && req.scope != source.scope)
             || (!req.module.is_empty() && req.module != source.module)
             || (!req.world.is_empty() && req.world != source.world)
-            || (!req.paths.is_empty() && !paths.is_match(&source.path))
+            || req
+                .paths
+                .as_ref()
+                .is_some_and(|paths| !paths.is_match(&source.path))
         {
             continue;
         }
@@ -243,7 +236,8 @@ pub fn stream_text<'a, R>(
 where
     Request: From<&'a R>,
 {
-    stream_text_candidates_query(reader, Request::from(request), source, None, sink)
+    CompiledQuery::compile(Request::from(request))?
+        .stream_text_candidates(reader, source, None, sink)
 }
 pub fn stream_text_candidates<'a, R>(
     reader: &dyn SourceContext,
@@ -255,7 +249,8 @@ pub fn stream_text_candidates<'a, R>(
 where
     Request: From<&'a R>,
 {
-    stream_text_candidates_query(reader, Request::from(request), source, candidates, sink)
+    CompiledQuery::compile(Request::from(request))?
+        .stream_text_candidates(reader, source, candidates, sink)
 }
 
 #[cfg(test)]

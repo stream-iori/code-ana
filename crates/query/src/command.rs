@@ -12,7 +12,7 @@ pub(super) struct Selection {
     pub signature: String,
     pub package: String,
     pub package_prefix: String,
-    pub paths: Vec<String>,
+    pub paths: Option<std::sync::Arc<globset::GlobSet>>,
     pub entity_kind: String,
     pub annotation: String,
     pub visibility: Option<VisibilityFilter>,
@@ -104,16 +104,56 @@ pub(super) struct CompiledStage {
     pub query: CompiledQuery,
 }
 
-pub(super) struct CompiledQuery {
-    pub selection: Selection,
-    pub source: SourceOptions,
-    pub all_coverage: bool,
-    pub action: QueryExecution,
+pub struct CompiledQuery {
+    pub(super) selection: Selection,
+    pub(super) source: SourceOptions,
+    pub(super) all_coverage: bool,
+    pub(super) action: QueryExecution,
 }
 
+#[cfg(test)]
+thread_local! { pub(super) static COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
 impl CompiledQuery {
+    pub fn is_name_search(&self) -> bool {
+        matches!(self.action, QueryExecution::SearchCode(SearchIn::Names))
+    }
+    pub fn source_mode(&self) -> SourceMode {
+        self.source.mode
+    }
+    pub fn output_source_mode(&self) -> Option<SourceMode> {
+        match &self.action {
+            QueryExecution::Graph(GraphOperation::Source) => Some(self.source.mode),
+            QueryExecution::Graph(GraphOperation::Pipeline(stages)) => {
+                stages.last()?.query.output_source_mode()
+            }
+            _ => None,
+        }
+    }
+    pub fn text(&self) -> Option<&Self> {
+        match &self.action {
+            QueryExecution::SearchText(_) => Some(self),
+            QueryExecution::Graph(GraphOperation::Pipeline(stages)) if stages.len() == 1 => {
+                stages[0].query.text()
+            }
+            _ => None,
+        }
+    }
+    pub fn literal_pattern(&self) -> Option<&str> {
+        match &self.action {
+            QueryExecution::SearchText(TextPattern { matcher: None, .. }) => {
+                Some(&self.selection.selector)
+            }
+            _ => None,
+        }
+    }
     pub fn compile(req: Request) -> Result<Self> {
-        let visibility = preflight_query(&req)?;
+        Self::compile_with(req, None)
+    }
+    pub(super) fn compile_with(mut req: Request, common: Option<&Filters>) -> Result<Self> {
+        #[cfg(test)]
+        COMPILES.with(|n| n.set(n.get() + 1));
+        let filters = preflight_query(&req, common)?;
         let page = QueryPageLimits::from(&req);
         let traversal = Traversal {
             direction: req.direction,
@@ -209,7 +249,9 @@ impl CompiledQuery {
                 analysis_world: req.analysis_world,
                 depth: req.depth,
             })),
-            Operation::Pipeline => graph(GraphOperation::Pipeline(pipeline::compile(&req)?)),
+            Operation::Pipeline => graph(GraphOperation::Pipeline(pipeline::compile(
+                &mut req, &filters,
+            )?)),
             op => bail!(DomainError::new(
                 ErrorCode::UnsupportedOperation,
                 op.to_string()
@@ -232,10 +274,10 @@ impl CompiledQuery {
                 signature: req.signature,
                 package: req.package,
                 package_prefix: req.package_prefix,
-                paths: req.paths,
+                paths: filters.paths,
                 entity_kind: req.entity_kind,
                 annotation: req.annotation,
-                visibility,
+                visibility: filters.visibility,
                 synthetic: req.synthetic,
             },
         })

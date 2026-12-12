@@ -1,6 +1,6 @@
 //! Fixed-context graph/text queries and frozen-page delivery; no maintenance commands.
 use super::*;
-use codeana_query::{SourceLocation, SourceReader};
+use codeana_query::{CompiledQuery, SourceLocation, SourceReader};
 #[derive(Clone)]
 pub(super) struct QueryService {
     store: Store,
@@ -12,7 +12,7 @@ impl QueryService {
     }
     pub(super) fn execute(
         &self,
-        query: &QueryRequest,
+        route: &Route,
         req: &Request,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
@@ -20,16 +20,13 @@ impl QueryService {
             !cancel.is_cancelled(),
             DomainError::new(ErrorCode::Cancelled, "")
         );
-        ensure!(
-            codeana_query::OPERATIONS.contains(&query.operation.as_str()),
-            DomainError::new(ErrorCode::UnsupportedOperation, query.operation.to_string())
-        );
         let root = Path::new(&req.project);
         let (project, checkout) = self.store.project_path(&req.project)?;
-
-        if !req.cursor.is_empty() {
-            return self.paging.continue_page(req, &project);
-        }
+        let query = match route {
+            Route::FrozenPage => return self.paging.continue_page(req, &project),
+            Route::GraphQuery(plan) => plan,
+            _ => bail!(DomainError::new(ErrorCode::CaptureRequired, "")),
+        };
         let budget = ResourceBudget::new(codeana_config::query_limits(root, &self.store.home)?);
         let binding = timings::query_phase("pin_revision", || {
             self.store
@@ -84,7 +81,7 @@ impl QueryService {
     #[allow(clippy::too_many_arguments)]
     fn read_graph(
         &self,
-        query: &QueryRequest,
+        query: &CompiledQuery,
         req: &Request,
         root: &Path,
         project: &str,
@@ -96,20 +93,20 @@ impl QueryService {
             inner: reader,
             cancel,
         };
-        if query.operation == Operation::SearchCode && query.search_in == SearchIn::Names {
+        if query.is_name_search() {
             return self
                 .paging
-                .search_page(req, project, &guarded, cancel, stale);
+                .search_page(req, query, project, &guarded, cancel, stale);
         }
         let source = SourceReader {
             locate: &|mode, unit| locate_source(root, reader.revision(), cancel, mode, unit),
             read: &|unit, location| read_source(&self.store, unit, location, cancel),
         };
-        if let Some(selection) = text_selection(req) {
-            let mode = selection.source_mode.unwrap_or_default();
+        if let Some(selection) = query.text() {
+            let mode = selection.source_mode();
             return self.paging.text_page(
                 req,
-                selection.as_ref(),
+                selection,
                 &guarded,
                 &|unit| source.bytes(mode, unit),
                 cancel,
@@ -120,18 +117,9 @@ impl QueryService {
                 ),
             );
         }
-        let mut out = timings::query_phase("query_execute", || {
-            codeana_query::run_verified(&guarded, query, source)
-        })?;
-        let source_mode = if query.operation == Operation::Source {
-            Some(query.source_mode.unwrap_or_default())
-        } else {
-            query
-                .stages
-                .last()
-                .filter(|stage| stage.operation == Operation::Source)
-                .map(|stage| stage.source_mode.unwrap_or_default())
-        };
+        let mut out =
+            timings::query_phase("query_execute", || query.run_verified(&guarded, source))?;
+        let source_mode = query.output_source_mode();
         if out
             .records
             .iter()
@@ -159,33 +147,44 @@ pub(super) fn read_basis(req: &Request, mode: SourceMode, capture: String) -> Re
     }
 }
 
-pub(super) fn text_selection(req: &Request) -> Option<std::borrow::Cow<'_, Request>> {
-    if req.operation == Operation::SearchText {
-        return Some(std::borrow::Cow::Borrowed(req));
-    }
-    if req.operation == Operation::Pipeline
-        && let [stage] = req.stages.as_slice()
-        && stage.operation == Operation::SearchText
-    {
-        let mut query = req.clone();
-        query.operation = stage.operation;
-        query.selector.clone_from(&stage.selector);
-        query.source_mode = stage.source_mode;
-        query.stages.clear();
-        return Some(std::borrow::Cow::Owned(query));
-    }
-    None
+#[derive(Clone)]
+pub(super) enum Route {
+    FrozenPage,
+    WorktreeSource,
+    WorktreeText(Arc<CompiledQuery>),
+    GraphQuery(Arc<CompiledQuery>),
 }
 
-pub(super) fn uses_live_text(_command: &TaskCommand, request: &Request) -> bool {
-    request.cursor.is_empty()
-        && text_selection(request)
-            .is_some_and(|q| q.source_mode.unwrap_or_default() == SourceMode::Worktree)
+impl Route {
+    pub(super) fn compile(req: &Request) -> Result<Self> {
+        if !req.cursor.is_empty() {
+            return Ok(Self::FrozenPage);
+        }
+        let plan = CompiledQuery::compile(req.into())?;
+        if req.worktree_source.is_some() {
+            return Ok(Self::WorktreeSource);
+        }
+        if plan
+            .text()
+            .is_some_and(|text| text.source_mode() == SourceMode::Worktree)
+        {
+            return Ok(Self::WorktreeText(Arc::new(plan)));
+        }
+        Ok(Self::GraphQuery(Arc::new(plan)))
+    }
+}
+
+pub(super) fn live_text(command: &BoundCommand) -> Option<&Arc<CompiledQuery>> {
+    match command {
+        TaskCommand::Query(Route::WorktreeText(plan)) => Some(plan),
+        _ => None,
+    }
 }
 
 /// Owned evidence from the guard and eager capture. Queued text jobs keep frozen bytes
 /// without holding the active graph reader while they wait for execution.
 pub(super) struct PreparedLiveText {
+    plan: Arc<CompiledQuery>,
     budget: ResourceBudget,
     binding: Option<(String, bool)>,
     capture: Option<Capture>,
@@ -196,10 +195,12 @@ impl PreparedLiveText {
         store: &Store,
         root: &Path,
         req: &Request,
+        plan: Arc<CompiledQuery>,
         budget: ResourceBudget,
         cancelled: codeana_config::CaptureCancellation,
     ) -> Result<Self> {
         let mut prepared = Self {
+            plan,
             budget,
             binding: None,
             capture: None,
@@ -217,14 +218,8 @@ impl PreparedLiveText {
         prepared.binding = lease
             .as_ref()
             .map(|bound| (bound.revision().id.to_string(), bound.stale()));
-        let selection = text_selection(req).expect("worktree text selection");
         codeana_storage::test_fault(&store.home, "before_capture")?;
-        match codeana_config::capture_controlled(
-            root,
-            &selection,
-            Some(&prepared.budget),
-            cancelled,
-        ) {
+        match codeana_config::capture_controlled(root, req, Some(&prepared.budget), cancelled) {
             Ok(capture) => prepared.capture = Some(capture),
             Err(error) if resource_error(&error) => (),
             Err(error) => return Err(error),
@@ -244,9 +239,15 @@ impl PreparedLiveText {
             DomainError::new(ErrorCode::Cancelled, "")
         );
         match self.capture {
-            Some(capture) => {
-                execute_live_text(paging, req, capture, &self.budget, cancel, self.binding)
-            }
+            Some(capture) => execute_live_text(
+                paging,
+                req,
+                &self.plan,
+                capture,
+                &self.budget,
+                cancel,
+                self.binding,
+            ),
             None => paging.resource_page(
                 req,
                 project,
@@ -306,6 +307,7 @@ pub(super) fn execute_worktree_source(
 fn execute_live_text(
     paging: &paging::PagingService,
     req: &Request,
+    plan: &CompiledQuery,
     c: Capture,
     budget: &ResourceBudget,
     cancel: &CancellationToken,
@@ -332,10 +334,10 @@ fn execute_live_text(
         inner: &reader,
         budget,
     };
-    let selection = text_selection(req).expect("text request");
+    let selection = plan.text().expect("compiled worktree text");
     paging.text_page(
         req,
-        selection.as_ref(),
+        selection,
         &reader,
         &|s| {
             ensure!(
