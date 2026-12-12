@@ -103,6 +103,8 @@ def rust_violations(path, source):
     path = pathlib.Path(path).as_posix()
     index_sources = {'crates/application/src/indexing.rs', 'crates/application/src/rust_inputs.rs'}
     if path in index_sources or path.startswith('crates/application/src/indexing/'):
+        if re.search(r'\bIndexCheckpoint\b', code):
+            failures.append('index checkpoint I/O belongs in the storage adapter')
         if re.search(r'\b(?:Engine|Store|TaskRepository)\b|\.\s*jobs\b', code):
             failures.append('index receives task context and index ports, not the global runtime/store')
     if filename in ('paging.rs', 'reports.rs', 'worker_service.rs', 'query_service.rs'):

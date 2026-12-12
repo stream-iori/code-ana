@@ -89,7 +89,7 @@ impl IndexTask {
         );
     }
 
-    fn clear_checkpoint_after_receipt(&self, checkpoint: Arc<codeana_storage::IndexCheckpoint>) {
+    fn clear_checkpoint_after_receipt(&self, checkpoint: crate::ports::Checkpoint) {
         let trace = self.task.trace.clone();
         self.task.after_receipt(move || {
             if let Err(error) = checkpoint.clear() {
@@ -280,11 +280,10 @@ impl IndexTask {
                     "--resume requires real analysis units"
                 )
             );
-            let checkpoint = Arc::new(self.index.checkpoint(&c.target, &c.checkout)?);
-            if let Some(marker) = checkpoint.publication()?
-                && let Some(receipt) = checkpoint.committed(&marker.task)?
+            let checkpoint = self.index.checkpoint(&c.target, &c.checkout)?;
+            if let Some(receipt) =
+                checkpoint.committed_request(&Self::checkpoint_request_identity(req, &c))?
                 && receipt.revision == baseline_head.as_str()
-                && marker.request_identity == Self::checkpoint_request_identity(req, &c)
             {
                 let evidence = self
                     .worktree

@@ -2,7 +2,7 @@
 use crate::Event;
 use anyhow::{Result, ensure};
 use codeana_config::CapturedBlob;
-use codeana_graph_io::records::Record as GraphRecord;
+use codeana_graph_io::{archive::GraphArchive, records::Record as GraphRecord};
 use codeana_model::*;
 use std::{collections::BTreeMap, path::Path};
 use tokio_util::sync::CancellationToken;
@@ -276,22 +276,123 @@ impl<R: IndexRepository> IndexService<R> {
     }
 }
 
+pub(super) type Checkpoint = std::sync::Arc<dyn CheckpointPort>;
+pub(super) trait CheckpointPort: Send + Sync {
+    fn committed_request(&self, identity: &str) -> Result<Option<IndexCommit>>;
+    fn begin(&self, identity: String) -> Result<()>;
+    fn unit(&self, unit: &AnalysisUnitId) -> Result<Option<(AnalysisHeader, GraphArchive)>>;
+    fn save_unit(
+        &self,
+        unit: &AnalysisUnitId,
+        header: &AnalysisHeader,
+        archive: &GraphArchive,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()>;
+    fn restore_batches(
+        &self,
+        unit: &AnalysisUnitId,
+        spool: &Path,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()>;
+    fn save_batch(
+        &self,
+        unit: &AnalysisUnitId,
+        spool: &Path,
+        id: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()>;
+    fn publishing(&self, task: &TaskId, identity: String) -> Result<()>;
+    fn clear(&self) -> Result<()>;
+}
+pub(super) trait CheckpointRepository: IndexRepository {
+    fn checkpoint(&self, target: &str, checkout: &str) -> Result<Checkpoint>;
+    fn discard_checkpoint(&self, target: &str, checkout: &str) -> Result<()>;
+}
+
+impl<R: CheckpointRepository> IndexService<R> {
+    pub fn checkpoint(&self, target: &str, checkout: &str) -> Result<Checkpoint> {
+        self.repository.checkpoint(target, checkout)
+    }
+    pub fn discard_checkpoint(&self, target: &str, checkout: &str) -> Result<()> {
+        self.repository.discard_checkpoint(target, checkout)
+    }
+}
+
 pub(super) mod storage {
     use super::*;
     use codeana_storage::{InstalledBlobs, ReadContext, StagedCandidate, Store};
     #[derive(Clone)]
     pub struct IndexAdapter(pub Store);
-    impl IndexService<IndexAdapter> {
-        pub fn checkpoint(
+    impl CheckpointPort for codeana_storage::IndexCheckpoint {
+        fn committed_request(&self, identity: &str) -> Result<Option<IndexCommit>> {
+            match self.publication()? {
+                Some(marker) if marker.request_identity == identity => self.committed(&marker.task),
+                _ => Ok(None),
+            }
+        }
+        fn begin(&self, identity: String) -> Result<()> {
+            self.begin(identity)
+        }
+        fn unit(&self, unit: &AnalysisUnitId) -> Result<Option<(AnalysisHeader, GraphArchive)>> {
+            self.unit(unit)
+        }
+        fn save_unit(
             &self,
-            target: &str,
-            checkout: &str,
-        ) -> Result<codeana_storage::IndexCheckpoint> {
-            self.repository.0.index_checkpoint(target, checkout)
+            unit: &AnalysisUnitId,
+            header: &AnalysisHeader,
+            archive: &GraphArchive,
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            self.save_unit(unit, header, archive, check)
         }
-        pub fn discard_checkpoint(&self, target: &str, checkout: &str) -> Result<()> {
-            self.repository.0.discard_index_checkpoint(target, checkout)
+        fn restore_batches(
+            &self,
+            unit: &AnalysisUnitId,
+            spool: &Path,
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            self.restore_batches(unit, spool, check)
         }
+        fn save_batch(
+            &self,
+            unit: &AnalysisUnitId,
+            spool: &Path,
+            id: &str,
+            check: &dyn Fn() -> Result<()>,
+        ) -> Result<()> {
+            self.save_batch(unit, spool, id, check)
+        }
+        fn publishing(&self, task: &TaskId, identity: String) -> Result<()> {
+            self.publishing(task, identity)
+        }
+        fn clear(&self) -> Result<()> {
+            self.clear()
+        }
+    }
+    impl CheckpointRepository for IndexAdapter {
+        fn checkpoint(&self, target: &str, checkout: &str) -> Result<Checkpoint> {
+            Ok(std::sync::Arc::new(
+                self.0.index_checkpoint(target, checkout)?,
+            ))
+        }
+        fn discard_checkpoint(&self, target: &str, checkout: &str) -> Result<()> {
+            self.0.discard_index_checkpoint(target, checkout)
+        }
+    }
+    #[cfg(test)]
+    pub(crate) fn test_index_task(home: &Path) -> Result<crate::indexing::IndexTask> {
+        let store = Store::open(home)?;
+        Ok(crate::indexing::IndexTask {
+            index: IndexService::new(IndexAdapter(store.clone())),
+            worktree: std::sync::Arc::new(IndexAdapter(store.clone())),
+            task: crate::task_runner::TaskContext::for_test(std::sync::Arc::new(store.clone())),
+            workers: std::sync::Arc::new(crate::worker_service::WorkerService::new(
+                store.home.clone(),
+                None,
+                Default::default(),
+            )),
+            reports: crate::reports::ReportService::new(store),
+        })
     }
     impl IndexWorktree for IndexAdapter {
         fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {

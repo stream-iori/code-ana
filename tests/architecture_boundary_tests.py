@@ -9,6 +9,12 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_index_checkpoint_is_an_adapter_detail(self):
+        for path in ['indexing.rs', 'indexing/execution/delivery.rs']:
+            path = 'crates/application/src/' + path
+            self.assertTrue(architecture.rust_violations(path, 'use codeana_storage::IndexCheckpoint as Handle;'))
+            self.assertFalse(architecture.rust_violations(path, 'use crate::ports::Checkpoint;'))
+
     def test_tree_sitter_is_confined_to_the_syntax_component(self):
         graph, _ = architecture.dependency_graph(architecture.ROOT)
         graph['codeana-application'].add('tree-sitter-java')

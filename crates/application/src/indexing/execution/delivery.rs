@@ -41,7 +41,7 @@ impl IndexTask {
         sessions: &mut RunningUnits,
         delivery: UnitDelivery,
         expected: &RevisionId,
-        checkpoint: Option<&Arc<IndexCheckpoint>>,
+        checkpoint: Option<&Checkpoint>,
         cancel: &CancellationToken,
     ) -> Result<(AnalysisMode, StagedCandidate, UnitOutcomes)> {
         let UnitDelivery {
@@ -154,7 +154,7 @@ impl IndexTask {
         revision: &Revision,
         expected: &RevisionId,
         scratch: &Path,
-        checkpoint: Option<&Arc<IndexCheckpoint>>,
+        checkpoint: Option<&Checkpoint>,
         cancel: &CancellationToken,
     ) -> Result<(ArchiveInput, UnitOutcome)> {
         let (unit_profile, old) = self

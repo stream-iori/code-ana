@@ -1,6 +1,6 @@
 use super::*;
 
-use crate::worker_service::WorkerService;
+use crate::ports::storage::test_index_task;
 use codeana_contracts::{
     envelope,
     worker::{Begin, envelope::Body},
@@ -17,8 +17,8 @@ fn regression_cancel_after_begin() -> Result<()> {
 
 async fn cancel_during_staging() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let store = codeana_storage::Store::open(home.path())?;
-    let checkpoint = Arc::new(store.index_checkpoint("target", "checkout")?);
+    let task = test_index_task(home.path())?;
+    let checkpoint = task.index.checkpoint("target", "checkout")?;
     let spool = tempfile::tempdir()?;
     let directory = Arc::new(tempfile::tempdir()?);
     let inputs = Arc::new(crate::supervisor::InputLease::directory(directory.clone()));
@@ -35,7 +35,7 @@ async fn cancel_during_staging() -> Result<()> {
         .push(codeana_worker_runtime::checkpoint::CAPABILITY.to_owned());
     let mut unit =
         RunningUnit::test_session(worker, PreparedInput::Fixture(directory.path().to_owned()));
-    let task = task(store);
+
     let rev = Revision {
         archive: Default::default(),
         unit_ownership: None,
@@ -134,27 +134,11 @@ async fn cancel_during_staging() -> Result<()> {
     Ok(())
 }
 
-fn task(store: codeana_storage::Store) -> IndexTask {
-    let task = crate::task_runner::TaskContext::for_test(Arc::new(store.clone()));
-    let task = IndexTask {
-        index: IndexService::new(IndexAdapter(store.clone())),
-        worktree: Arc::new(IndexAdapter(store.clone())),
-        task,
-        workers: Arc::new(WorkerService::new(
-            store.home.clone(),
-            None,
-            Default::default(),
-        )),
-        reports: crate::reports::ReportService::new(store),
-    };
-    task
-}
-
 #[tokio::test]
 async fn checkpoint_failure_waits_for_the_analysis_to_release_its_writer() -> Result<()> {
     let home = tempfile::tempdir()?;
-    let store = codeana_storage::Store::open(home.path())?;
-    let checkpoint = Arc::new(store.index_checkpoint("target", "checkout")?);
+    let task = test_index_task(home.path())?;
+    let checkpoint = task.index.checkpoint("target", "checkout")?;
     let attempt = CancellationToken::new();
     let mut joined = false;
     let writer = async {
@@ -163,7 +147,7 @@ async fn checkpoint_failure_waits_for_the_analysis_to_release_its_writer() -> Re
         joined = true;
         Err::<(), _>(anyhow::anyhow!("interrupted"))
     };
-    let error = task(store)
+    let error = task
         .with_checkpoints(
             writer,
             Some((&checkpoint, &home.path().join("absent"))),

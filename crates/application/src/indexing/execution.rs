@@ -7,6 +7,7 @@ use super::{
     StagedCandidate,
     unit_plan::{DeliveryPlan, ResumePlan, UnitOutcome, UnitStagingPlan},
 };
+use crate::ports::Checkpoint;
 use crate::{
     Event,
     analysis_unit::{PreparedInput, RunningUnit, RunningUnits, validate_java_context},
@@ -25,7 +26,6 @@ use codeana_model::{
     SourceLanguage, TaskResult, UnitAvailability, UnitUpdate, UnitUpdateKind, digest, hash, key,
     publication_language,
 };
-use codeana_storage::IndexCheckpoint;
 use delivery::UnitDelivery;
 use std::{
     collections::BTreeSet,
@@ -51,7 +51,7 @@ struct StagedUnits {
     producer: String,
     outcomes: UnitOutcomes,
     analyze_ms: u64,
-    checkpoint: Option<Arc<IndexCheckpoint>>,
+    checkpoint: Option<Checkpoint>,
 }
 
 impl IndexTask {
@@ -71,7 +71,7 @@ impl IndexTask {
         mut capture: Capture,
         plan: &IndexPlan,
         baseline: Option<&Revision>,
-        checkpoint: Option<&Arc<IndexCheckpoint>>,
+        checkpoint: Option<&Checkpoint>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         self.task.phase("preparing_workers");
@@ -220,7 +220,7 @@ impl IndexTask {
         plan: &IndexPlan,
         baseline: Option<&Revision>,
         sessions: &mut RunningUnits,
-        checkpoint: Option<&Arc<IndexCheckpoint>>,
+        checkpoint: Option<&Checkpoint>,
         cancel: &CancellationToken,
     ) -> Result<Option<StagedUnits>> {
         let contexts = sessions
@@ -439,7 +439,7 @@ impl IndexTask {
 
     async fn prepare_batch_spool(
         &self,
-        store: &Arc<IndexCheckpoint>,
+        store: &Checkpoint,
         unit: &AnalysisUnitId,
         scratch: &std::path::Path,
         cancel: &CancellationToken,
@@ -463,7 +463,7 @@ impl IndexTask {
     async fn with_checkpoints<T>(
         &self,
         analysis: impl Future<Output = Result<T>>,
-        batch: Option<(&Arc<IndexCheckpoint>, &std::path::Path)>,
+        batch: Option<(&Checkpoint, &std::path::Path)>,
         unit: &AnalysisUnitId,
         attempt: &CancellationToken,
     ) -> Result<T> {
@@ -492,7 +492,7 @@ impl IndexTask {
 
     async fn receive_batch_checkpoints(
         &self,
-        store: &Arc<IndexCheckpoint>,
+        store: &Checkpoint,
         unit: &AnalysisUnitId,
         spool: &std::path::Path,
         cancel: &CancellationToken,
@@ -797,7 +797,7 @@ impl IndexTask {
         expected: &RevisionId,
         additional: Vec<codeana_contracts::graph::Row>,
         staging_context: GraphStagingContext,
-        batch: Option<(&Arc<IndexCheckpoint>, &std::path::Path)>,
+        batch: Option<(&Checkpoint, &std::path::Path)>,
         cancel: &CancellationToken,
     ) -> Result<((AnalysisMode, StagedCandidate), UnitOutcome)> {
         let owner = unit.unit.clone();
