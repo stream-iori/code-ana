@@ -94,21 +94,20 @@ async fn analyze(
         let spool = Spool::open(&request.checkpoint_spool)?;
         codeana_graph_io::producer::produce(&sender, u64::MAX, u64::MAX, &check, |push| {
             codeana_python_adaptor::frozen::visit_worlds(&config, &check, &meter, |world, solve| {
-                let emit =
-                    |mut push: &mut dyn FnMut(codeana_contracts::graph::Row) -> Result<()>| {
-                        eprintln!("codeana-python-world=solve {world}");
-                        Capture::checkpoint("python_world_solve", [1, 0]);
-                        let analysis = solve()?;
-                        Capture::checkpoint("python_world_retained", [1, analysis.modules.len()]);
-                        let _records = Timer::start(Metric::PythonRecords, 0, false);
-                        codeana_python_adaptor::records::emit_with_context(
-                            &[analysis],
-                            &manifest,
-                            &request.profile,
-                            &meter,
-                            &mut push,
-                        )
-                    };
+                let emit = |push: &mut dyn FnMut(codeana_contracts::graph::Row) -> Result<()>| {
+                    eprintln!("codeana-python-world=solve {world}");
+                    Capture::checkpoint("python_world_solve", [1, 0]);
+                    let analysis = solve()?;
+                    Capture::checkpoint("python_world_retained", [1, analysis.modules.len()]);
+                    let _records = Timer::start(Metric::PythonRecords, 0, false);
+                    codeana_python_adaptor::records::emit_with_context(
+                        &[analysis],
+                        &manifest,
+                        &request.profile,
+                        &meter,
+                        push,
+                    )
+                };
                 let Some(spool) = &spool else {
                     return emit(push);
                 };
