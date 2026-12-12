@@ -1,5 +1,6 @@
 //! Daemon lifecycle, activity leases, task observation, recovery and maintenance.
 use super::*;
+use tokio::sync::Notify;
 pub(crate) struct TaskService {
     pub(super) store: Store,
     pub(super) tasks: Arc<dyn TaskRepository>,
@@ -26,6 +27,8 @@ impl TaskService {
                 last_activity: Instant::now(),
                 active: 0,
                 reason: None,
+                exit_check: Arc::new(Notify::new()),
+                pending_stops: 0,
             })),
             work_cancel: CancellationToken::new(),
             shutdown: CancellationToken::new(),
@@ -95,6 +98,12 @@ impl TaskService {
         if changed {
             state.reason = Some(reason);
         }
+        if reason.cancels_work() {
+            // Do not let the last lease race ahead of cancellation bookkeeping.
+            state.pending_stops += 1;
+        } else {
+            state.exit_check.notify_one();
+        }
         drop(state);
         if changed {
             Trace::default().event(
@@ -112,11 +121,14 @@ impl TaskService {
         for job in self.jobs.lock().unwrap().values() {
             job.control.cancel();
         }
+        let mut state = self.lifecycle.lock().unwrap();
+        state.pending_stops -= 1;
+        state.exit_check.notify_one();
     }
 
     fn should_exit(&self) -> bool {
         let mut state = self.lifecycle.lock().unwrap();
-        if state.active != 0 {
+        if state.active != 0 || state.pending_stops != 0 {
             return false;
         }
         if state.reason.is_some() {
@@ -206,20 +218,14 @@ impl TaskService {
             "blob_sweep_failed",
         );
         let e = self.clone();
+        let exit_check = self.lifecycle.lock().unwrap().exit_check.clone();
         tokio::spawn(async move {
             loop {
-                tokio::time::sleep(Duration::from_secs(1)).await;
-                if e.shutdown.is_cancelled() {
-                    break;
-                }
-                for j in e.jobs.lock().unwrap().values() {
-                    if !j.detached
-                        && !j.submitting.load(Ordering::SeqCst)
-                        && j.watchers.load(Ordering::SeqCst) == 0
-                        && j.disconnected.lock().unwrap().elapsed() > Duration::from_secs(10)
-                    {
-                        j.control.cancel();
-                    }
+                // notify_one retains a permit even before the first poll.
+                tokio::select! {
+                    _ = e.shutdown.cancelled() => break,
+                    _ = exit_check.notified() => {},
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => e.cancel_disconnected(),
                 }
                 if e.should_exit() {
                     e.shutdown.cancel();
@@ -227,6 +233,17 @@ impl TaskService {
                 }
             }
         });
+    }
+    fn cancel_disconnected(&self) {
+        for j in self.jobs.lock().unwrap().values() {
+            if !j.detached
+                && !j.submitting.load(Ordering::SeqCst)
+                && j.watchers.load(Ordering::SeqCst) == 0
+                && j.disconnected.lock().unwrap().elapsed() > Duration::from_secs(10)
+            {
+                j.control.cancel();
+            }
+        }
     }
     fn background_cleanup(
         &self,
@@ -263,6 +280,8 @@ pub(crate) struct BatchAdmission {
 }
 
 struct Lifecycle {
+    exit_check: Arc<Notify>,
+    pending_stops: usize,
     last_activity: Instant,
     active: usize,
     reason: Option<ShutdownReason>,
@@ -273,6 +292,9 @@ impl Drop for Activity {
     fn drop(&mut self) {
         let mut state = self.0.lock().unwrap();
         state.active -= 1;
+        if state.active == 0 && state.reason.is_some() {
+            state.exit_check.notify_one();
+        }
         state.last_activity = Instant::now();
     }
 }
@@ -313,6 +335,39 @@ mod tests {
         assert!(runtime.should_exit());
         assert_eq!(runtime.shutdown_reason(), Some(ShutdownReason::Idle));
         assert!(runtime.begin_activity().is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn shutdown_wakes_before_first_poll_and_after_the_last_lease() {
+        for reason in [
+            ShutdownReason::Drain,
+            ShutdownReason::Stop,
+            ShutdownReason::Signal,
+        ] {
+            for busy in [true, false] {
+                let home = tempfile::tempdir().unwrap();
+                let runtime =
+                    TaskService::new(Store::open(home.path()).unwrap(), &Default::default())
+                        .unwrap();
+                let lease = busy.then(|| runtime.begin_activity().unwrap());
+                let now = tokio::time::Instant::now();
+                if reason.cancels_work() {
+                    runtime.cancel_all(reason);
+                } else {
+                    runtime.drain();
+                }
+                runtime.maintenance();
+                tokio::task::yield_now().await;
+                assert!(runtime.begin_activity().is_none());
+                if busy {
+                    assert!(!runtime.shutdown.is_cancelled());
+                    drop(lease);
+                }
+                runtime.shutdown.cancelled().await;
+                assert_eq!(tokio::time::Instant::now(), now);
+                assert_eq!(runtime.batch_token().is_cancelled(), reason.cancels_work());
+            }
+        }
     }
 
     #[test]

@@ -68,13 +68,16 @@ class ProductHarness(unittest.TestCase):
         start = time.monotonic_ns()
         try:
             self.stop()
+            removed = time.monotonic_ns()
             self.temp.cleanup()
+            self.record_time('directory_cleanup', removed)
         finally:
             self.record_time('cleanup', start)
 
 
     def stop(self, kill=False):
         if self.daemon is not None:
+            waiting = time.monotonic_ns()
             if self.daemon.poll() is None:
                 self.daemon.kill() if kill else self.daemon.terminate()
             try:
@@ -82,6 +85,7 @@ class ProductHarness(unittest.TestCase):
             except subprocess.TimeoutExpired:
                 self.daemon.kill()
                 self.daemon.wait(timeout=5)
+            self.record_time('daemon_wait', waiting)
             self.daemon = None
         if self.log is not None:
             self.log.close()

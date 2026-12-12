@@ -1,5 +1,7 @@
 # CLI 与 daemon
 
+显式 drain 立即拒绝新工作，返回时原任务可能仍在运行。stop 和信号触发取消。关闭请求和最后一份活动租约释放时主动唤醒退出检查，锁内检查在途任务和取消登记。空闲超时、断连任务清理继续定时检查。停止或重启遇到正在关闭的监听端口时，按记录的 PID 和启动时间核对原进程退出。
+
 [任务入口](../../crates/application/src/task_runner.rs)串联注册、捕获、执行和终态。准入、捕获、终态写入和 daemon 生命周期分别在 [task_runner 子模块](../../crates/application/src/task_runner/) 内维护。终态只准备一次，写入成功后运行一次清理并通知观察者。重启按提交回执恢复发布状态。
 
 [worker 分析请求](../../crates/application/src/worker/analysis.rs)只允许在首个 Delta 的 Begin 前转为 Full，重试更换 attempt 并沿用原截止时间。流和归档共用校验、背压取消和写入等待逻辑。

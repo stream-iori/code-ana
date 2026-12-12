@@ -1,7 +1,7 @@
 use super::*;
 use codeana_application::DoctorRuntime;
 use codeana_model::{DomainError, ErrorCode, TaskResult};
-use connection::{DaemonProbe, probe, verified_process};
+use connection::{DaemonProbe, probe, verified_process, wait_for_exit};
 
 #[derive(Subcommand)]
 pub(super) enum DaemonAction {
@@ -9,7 +9,7 @@ pub(super) enum DaemonAction {
     Start(LocalOutputArgs),
     #[command(about = "Check service state without starting it")]
     Status(LocalOutputArgs),
-    #[command(about = "Stop accepting work and let active tasks finish")]
+    #[command(about = "Reject new work. Active tasks may still be draining when this returns")]
     Drain(LocalOutputArgs),
     #[command(about = "Cancel active work and wait for the service to exit")]
     Stop(ShutdownArgs),
@@ -29,9 +29,11 @@ pub(super) struct ShutdownArgs {
 pub(super) enum TaskAction {
     #[command(about = "Read the current state of a task")]
     Status(TaskArgs),
-    #[command(about = "Follow task events through completion")]
+    #[command(
+        about = "Follow events through completion. Reconnect with --after-seq using last_seq"
+    )]
     Watch(TaskWatchArgs),
-    #[command(about = "Request task cancellation")]
+    #[command(about = "Request cancellation. Check task status for final state and publication")]
     Cancel(TaskArgs),
 }
 
@@ -83,22 +85,6 @@ async fn start(home: &Path, mut state: DaemonProbe) -> Result<Connection> {
     }
 }
 
-async fn wait_for_exit(endpoint: &Endpoint, seconds: u64) -> Result<bool> {
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
-    loop {
-        if verified_process(endpoint)? == Some(false) {
-            return Ok(true);
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Ok(false);
-        }
-        tokio::time::sleep_until(
-            (tokio::time::Instant::now() + Duration::from_millis(100)).min(deadline),
-        )
-        .await;
-    }
-}
-
 pub(super) async fn daemon(home: &Path, action: DaemonAction) -> Result<i32> {
     let output = match &action {
         DaemonAction::Start(output)
@@ -107,7 +93,12 @@ pub(super) async fn daemon(home: &Path, action: DaemonAction) -> Result<i32> {
         DaemonAction::Stop(args) | DaemonAction::Restart(args) => &args.output,
     };
     output_io::preflight(output.export.as_deref())?;
-    let state = probe(home).await?;
+    let state = match &action {
+        DaemonAction::Stop(args) | DaemonAction::Restart(args) => {
+            connection::probe_for_shutdown(home, args.deadline_seconds).await?
+        }
+        _ => probe(home).await?,
+    };
     match (&action, state) {
         (DaemonAction::Start(_), state) => {
             let mut connection = start(home, state).await?;

@@ -322,7 +322,27 @@ pub(super) fn verified_process(endpoint: &Endpoint) -> Result<Option<bool>> {
     ))
 }
 
+pub(super) async fn wait_for_exit(endpoint: &Endpoint, seconds: u64) -> Result<bool> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if verified_process(endpoint)? == Some(false) {
+            return Ok(true);
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Ok(false);
+        }
+        tokio::time::sleep_until(
+            (tokio::time::Instant::now() + Duration::from_millis(100)).min(deadline),
+        )
+        .await;
+    }
+}
+
 pub(super) async fn probe(home: &Path) -> Result<DaemonProbe> {
+    probe_for_shutdown(home, 0).await
+}
+
+pub(super) async fn probe_for_shutdown(home: &Path, seconds: u64) -> Result<DaemonProbe> {
     let Some(home) = codeana_application::inspect_home(home)? else {
         return Ok(DaemonProbe::Stopped);
     };
@@ -337,6 +357,15 @@ pub(super) async fn probe(home: &Path) -> Result<DaemonProbe> {
         Ok(connection) => Ok(DaemonProbe::Ready(Box::new(connection))),
         Err(error) if refuses_start(&error) => Err(error),
         Err(error) => {
+            // During drain the transport closes before resources and the lock are released.
+            // Only wait for the captured generation. Never send stop to its replacement.
+            if seconds > 0
+                && verified_process(&endpoint)? == Some(true)
+                && daemon_lock_held(&home)?
+                && wait_for_exit(&endpoint, seconds).await?
+            {
+                return Ok(DaemonProbe::Stopped);
+            }
             if verified_process(&endpoint)? == Some(false) {
                 // A graceful shutdown removes its endpoint before releasing the lock.
                 if read_endpoint(&home)?.is_none() && !daemon_lock_held(&home)? {
