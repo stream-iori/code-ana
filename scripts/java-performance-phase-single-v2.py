@@ -11,13 +11,11 @@ import sys
 import time
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
-import sys
 sys.path.insert(0, str(ROOT / 'scripts'))
 from active_graph import active_graph
 from cli_response import decode_response
 sys.path.insert(0, str(ROOT / 'tests'))
-from acceptance_support import sha256
-from acceptance_support import atomic_json
+from acceptance_support import atomic_json, sha256
 
 
 def canonical_query_records(records, operation):
@@ -88,12 +86,10 @@ def main():
         with (args.evidence / 'index.stdout').open('wb') as out, (args.evidence / 'index.stderr').open('wb') as err:
             execution = subprocess.run(command + ['index', 'build', '--full', '--timeout', str(args.deadline_seconds), '--json', '--detail'], stdout=out, stderr=err, timeout=args.deadline_seconds+30)
         row['index_seconds'] = time.monotonic() - start
-        lines = (args.evidence / 'index.stdout').read_text().splitlines()
-        terminal = [decode_response('\n'.join(lines))[1]]
-        records = decode_response('\n'.join(lines))[0]
-        if execution.returncode or len(terminal) != 1 or terminal[0].get('publication') != 'published' or not records:
+        records, terminal = decode_response((args.evidence / 'index.stdout').read_text())
+        if execution.returncode or terminal.get('publication') != 'published' or not records:
             raise ValueError('PERFORMANCE_INDEX_NOT_PUBLISHED')
-        row.update(revision=terminal[0]['revision'], terminal=terminal[0], records=records)
+        row.update(revision=terminal['revision'], terminal=terminal, records=records)
         database = active_graph(args.home, row['revision'])
         start = time.monotonic()
         if expected.get('graph_encoding') != 'anatomist-logical-rows':
@@ -127,8 +123,8 @@ def main():
         queries = [('resolve', ['resolve', chosen['symbol_id'], '--unique']),
                    ('structure', ['structure', chosen['symbol_id']]),
                    ('source', ['source', chosen['source_file']]),
-                   ('search', 'code', ['search', 'code', chosen['symbol_id']]),
-                   ('search', 'text', ['search', 'text', chosen['symbol_id'].split('.')[-1], '--path', chosen['source_file']]),
+                   ('search-code', ['search', 'code', chosen['symbol_id']]),
+                   ('search-text', ['search', 'text', chosen['symbol_id'].split('.')[-1], '--path', chosen['source_file']]),
                    ('overview', ['overview'])]
         for name, argv in queries:
             if name != 'overview':
@@ -138,16 +134,14 @@ def main():
             elapsed = time.monotonic() - start
             (args.evidence / (name + '.stdout')).write_text(result.stdout)
             (args.evidence / (name + '.stderr')).write_text(result.stderr)
-            terminals = [decode_response(result.stdout)[1]]
-            if (result.returncode or len(terminals) != 1 or terminals[0]['revision'] != row['revision']
-                    or not decode_response(result.stdout)[0]):
+            actual_records, terminal = decode_response(result.stdout)
+            if result.returncode or terminal['revision'] != row['revision'] or not actual_records:
                 raise ValueError('PERFORMANCE_QUERY_FAILED: ' + name)
-            actual_records = decode_response(result.stdout)[0]
             if 'expected_records' in plan:
                 expected_records=plan['expected_records'].get(name)
                 if expected_records is None or canonical_query_records(actual_records,name)!=canonical_query_records(expected_records,name):
                     raise ValueError('PERFORMANCE_QUERY_RESULT_DRIFT: '+name)
-            row['queries'].append(dict(id=name, seconds=elapsed, records=len(decode_response(result.stdout)[0]), terminal=terminals[0]))
+            row['queries'].append(dict(id=name, seconds=elapsed, records=len(actual_records), terminal=terminal))
         start = time.monotonic()
         with sqlite3.connect('file:' + str(database.resolve()) + '?mode=ro', uri=True) as connection:
             row['storage'] = dict(page_size=connection.execute('PRAGMA page_size').fetchone()[0],

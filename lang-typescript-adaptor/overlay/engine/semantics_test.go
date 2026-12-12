@@ -60,7 +60,11 @@ func semanticProjectFixture(t *testing.T, sources map[string]string, auxiliary m
 		}
 	}
 	for name, text := range sources {
-		if err := os.WriteFile(filepath.Join(request.ProjectRoot, name), []byte(text), 0600); err != nil {
+		file := filepath.Join(request.ProjectRoot, name)
+		if err := os.MkdirAll(filepath.Dir(file), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(text), 0600); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -520,5 +524,38 @@ func TestNestedProgramUsesPublicationRootForEverySemanticSource(t *testing.T) {
 	}
 	if sourceDiagnostics == 0 {
 		t.Fatal("missing diagnostic for the bad argument")
+	}
+}
+
+func TestScopedPackageCallsKeepEvidenceWithoutPublishingTheDeclaration(t *testing.T) {
+	program, _ := semanticFixture(t, map[string]string{
+		"entry.ts":                            "import {fetchValue} from '@sample/api'; fetchValue();",
+		"node_modules/@sample/api/index.d.ts": "export declare function fetchValue(): string;",
+	}, map[string]bool{"index.d.ts": true})
+	facts, err := program.Semantics(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := callsIn(facts, "entry.ts")
+	if len(calls) != 1 || calls[0].TargetKind != "external" || calls[0].Target != "" {
+		t.Fatalf("package call must stay external: %+v", calls)
+	}
+	evidence := facts.externalEvidence[calls[0].External]
+	if evidence == nil || evidence.OriginKind != "js_package" || evidence.OriginIdentity != "@sample/api" || len(evidence.Sha256) != 64 {
+		t.Fatalf("missing package provenance: %+v", evidence)
+	}
+	for _, decl := range facts.Declarations {
+		if strings.Contains(decl.File, "node_modules") {
+			t.Fatalf("dependency declaration escaped into the project: %+v", decl)
+		}
+	}
+}
+
+func TestDeclarationDepthLimitRejectsTheWholeFile(t *testing.T) {
+	source := "export const shallow = 1; const nested = " + strings.Repeat("(", 520) + "1" + strings.Repeat(")", 520) + ";"
+	program, _ := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
+	facts, err := program.Semantics(context.Background())
+	if facts != nil || err == nil || !strings.Contains(err.Error(), "compiler nesting limit") {
+		t.Fatalf("depth error must discard shallow declarations: %v, %v", facts != nil, err)
 	}
 }

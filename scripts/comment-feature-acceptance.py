@@ -105,11 +105,11 @@ def run(args):
         completed=subprocess.run(base+argv+['--json','--detail'],capture_output=True,text=True,timeout=600)
         (output/(name+'.stdout')).write_text(completed.stdout)
         (output/(name+'.stderr')).write_text(completed.stderr)
-        records = decode_response(completed.stdout)[0]
-        terminals = [decode_response(completed.stdout)[1]]
-        if completed.returncode or len(terminals)!=1 or not terminals[0]['evidence']['semantic'] or not terminals[0]['evidence']['enumeration']:
+        records, terminal = decode_response(completed.stdout)
+        evidence = terminal['evidence']
+        if completed.returncode or not evidence['semantic'] or not evidence['enumeration']:
             raise ValueError('COMMENT_ACCEPTANCE_FAILED: '+name+' '+completed.stdout[-3000:]+' '+completed.stderr[-1000:])
-        return records,terminals[0]
+        return records, terminal
     daemon=None
     receipt=dict(kind='comment_feature_'+args.mode,status='failed',fixture_sha256=sha(args.directory/'fixture.json'),
                  native_accepted=False,performance_accepted=False,cache_policy='independent_empty_application_state',
@@ -123,7 +123,7 @@ def run(args):
                     raise ValueError('ACCEPTANCE_DAEMON_START_FAILED')
                 time.sleep(.05)
             started=time.monotonic()
-            _,terminal=cli('index', 'build',['index', 'build','--full','--strict','--timeout','600'])
+            _,terminal=cli('index', ['index', 'build','--full','--strict','--timeout','600'])
             if args.mode=='measurement':receipt['index_seconds']=time.monotonic()-started
             receipt['revision']=terminal['revision']
             db_path=active_graph(home, terminal['revision'])

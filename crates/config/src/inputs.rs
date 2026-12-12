@@ -189,14 +189,6 @@ pub fn unit_config_text(config: &ProjectConfig) -> Result<String> {
     Ok(toml::to_string(&UnitConfig::from_project(config))?)
 }
 /// The supplied parent must have already resolved common task policy.
-pub fn resolve_unit(
-    project: &Path,
-    request: &CaptureOptions,
-    parent: &ResolvedContext,
-    text: &str,
-) -> Result<ResolvedContext> {
-    resolve_unit_using(project, request, parent, text, &LiveInputs)
-}
 fn resolve_unit_using(
     project: &Path,
     request: &CaptureOptions,

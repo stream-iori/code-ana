@@ -178,7 +178,7 @@ def run(args):
                 (evidence/(operation+'.stderr')).write_text(response.stderr)
                 query_results[operation] = dict(exit_code=response.returncode, records=len(rows), terminal=end)
             receipt['queries'] = query_results
-            if terminal.get('report', 'show') and terminal['report'] != 'pending':
+            if terminal.get('report') and terminal['report'] != 'pending':
                 response, rows, _ = cli('report', 'show', terminal['report'], '--max-bytes', '8388608', timeout=30)
                 if response.returncode == 0 and rows:
                     (evidence/'report.json').write_text(json.dumps(rows[0], ensure_ascii=False, indent=2)+'\n')

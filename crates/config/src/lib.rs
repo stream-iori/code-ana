@@ -22,8 +22,7 @@ use capture::source_ownership;
 pub use capture::{
     CaptureCancellation, CapturedBlob, DeclaredLink, EntryKind, FileIdentity, FrozenUnitView,
     ObservationSet, ResolutionObservation, capture, capture_controlled, capture_index,
-    capture_query, capture_worktree_file, identity, inputs_changed, python_inventory_changed,
-    require_java,
+    capture_worktree_file, identity, inputs_changed, python_inventory_changed, require_java,
 };
 use capture::{CaptureManifest, register_captured};
 pub use capture::{CaptureReader as InputCaptureReader, SealedCapture as SealedInputs};

@@ -68,10 +68,10 @@ def main():
             time.sleep(.05)
         with (a.evidence/'index.stdout').open('w') as out,(a.evidence/'index.stderr').open('w') as err:
             result=subprocess.run(cmd+['index', 'build','--full','--timeout','86400', '--json', '--detail'],stdout=out,stderr=err,timeout=86430)
-        terminals=[decode_response((a.evidence/'index.stdout').read_text())[1]]
-        if result.returncode or len(terminals)!=1 or terminals[0]['publication']!='published':raise RuntimeError('GRAPH_INDEX_NOT_PUBLISHED: '+str(terminals))
-        db=active_graph(home, terminals[0]['revision'])
-        receipt.update(database=str(db),database_bytes=db.stat().st_size,terminal=terminals[0],graph=graph(db),reference_graph=graph(a.reference))
+        _, terminal = decode_response((a.evidence/'index.stdout').read_text())
+        if result.returncode or terminal['publication']!='published':raise RuntimeError('GRAPH_INDEX_NOT_PUBLISHED: '+str(terminal))
+        db=active_graph(home, terminal['revision'])
+        receipt.update(database=str(db),database_bytes=db.stat().st_size,terminal=terminal,graph=graph(db),reference_graph=graph(a.reference))
         receipt['differences']=[t for t in receipt['graph'] if receipt['graph'][t]!=receipt['reference_graph'][t]]
         receipt['status']='passed' if not receipt['differences'] else 'different'
     except Exception as e:receipt.update(status='failed',error=str(e));raise

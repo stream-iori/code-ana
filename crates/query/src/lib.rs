@@ -31,7 +31,6 @@ use serde_json::{Value, json};
 pub use source::{SourceLocation, SourceReader, worktree_snippets};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use text::text_matcher;
-pub use text::{stream_text, stream_text_candidates};
 fn select(r: &dyn GraphAccess, f: FactFilter) -> Result<Vec<Fact>> {
     r.select(&f).map_err(anyhow::Error::new)
 }
@@ -891,26 +890,5 @@ where
         source::SourceSession::new(source::Input::Raw(source)),
     )
 }
-pub fn run_verified<'a, R>(
-    reader: &dyn GraphReader,
-    request: &'a R,
-    source: SourceReader<'_>,
-) -> Result<Output>
-where
-    OperationArgs: From<&'a R>,
-{
-    CompiledQuery::compile(OperationArgs::from(request))?.run_verified(reader, source)
-}
-pub fn stream_search<'a, R>(
-    reader: &dyn GraphReader,
-    request: &'a R,
-    sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
-) -> Result<Output>
-where
-    OperationArgs: From<&'a R>,
-{
-    CompiledQuery::compile(OperationArgs::from(request))?.stream_search(reader, sink)
-}
-
 #[cfg(test)]
 mod tests;

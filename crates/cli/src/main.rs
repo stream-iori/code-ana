@@ -22,14 +22,6 @@ use std::{
 use tonic::transport::Channel;
 mod commands;
 use commands::*;
-fn parse_source_lines(value: &str) -> Result<(u32, u32), &'static str> {
-    let range = value
-        .split_once(':')
-        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
-        .filter(|&(start, end)| start > 0 && start <= end);
-    range.ok_or("use START:END with 1 <= START <= END")
-}
-
 struct WatchOptions<'a> {
     after_seq: u64,
     export: Option<&'a Path>,
@@ -231,7 +223,7 @@ async fn run() -> Result<i32> {
     if let Command::Compare(args) = &cli.command {
         return branch_compare::execute(&cli, args).await;
     }
-    if let Some(query) = command_contract::query_mut(&mut cli.command) {
+    if let Some(query) = cli.command.query_mut() {
         output_io::preflight(query.delivery.export.as_deref())?;
     }
     if let Command::Query(QueryAction::Batch { plan, json, strict }) = &cli.command {

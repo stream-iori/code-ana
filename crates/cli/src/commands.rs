@@ -273,3 +273,43 @@ pub(super) struct OverviewArgs {
     #[arg(long, default_value_t = 0)]
     pub(super) package_depth: u32,
 }
+
+impl Command {
+    pub(super) fn query_mut(&mut self) -> Option<&mut QueryArgs> {
+        match self {
+            Command::Index(IndexAction::Activate(a) | IndexAction::Build(a)) => Some(&mut a.query),
+            Command::Index(IndexAction::Prepare(a) | IndexAction::Resume(a)) => Some(a),
+            Command::Report(ReportAction::Show(a)) => Some(&mut a.query),
+            Command::Report(ReportAction::Compare(a)) => Some(&mut a.query),
+            Command::Query(QueryAction::Pipeline(a)) => Some(a.as_mut()),
+            Command::Doctor(a)
+            | Command::Resolve(a)
+            | Command::Search(SearchAction::Code(a))
+            | Command::Search(SearchAction::Comments(a))
+            | Command::Structure(a)
+            | Command::Calls(a)
+            | Command::CallSites(a)
+            | Command::References(a)
+            | Command::Source(a)
+            | Command::Annotations(a)
+            | Command::Relations(RelationsAction::Type(a))
+            | Command::Relations(RelationsAction::Callable(a))
+            | Command::Relations(RelationsAction::Runtime(a))
+            | Command::Dispatch(a)
+            | Command::Trace(a)
+            | Command::Overview(a)
+            | Command::Search(SearchAction::Text(a))
+            | Command::Storage(StorageAction::Gc(a))
+            | Command::Storage(StorageAction::Recover(a)) => Some(a),
+            _ => None,
+        }
+    }
+}
+
+fn parse_source_lines(value: &str) -> Result<(u32, u32), &'static str> {
+    let range = value
+        .split_once(':')
+        .and_then(|(start, end)| Some((start.parse().ok()?, end.parse().ok()?)))
+        .filter(|&(start, end)| start > 0 && start <= end);
+    range.ok_or("use START:END with 1 <= START <= END")
+}

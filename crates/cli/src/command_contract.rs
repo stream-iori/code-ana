@@ -561,7 +561,7 @@ where
     validate(&matches)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
     if let Some((_, _, sub)) = leaf_matches(&matches)
-        && let Some(query) = query_mut(&mut cli.command)
+        && let Some(query) = cli.command.query_mut()
     {
         query.supplied = explicit(sub)
             .into_iter()
@@ -707,36 +707,6 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
         }
     }
     Ok(())
-}
-
-pub fn query_mut(command: &mut Command) -> Option<&mut QueryArgs> {
-    match command {
-        Command::Index(IndexAction::Activate(a) | IndexAction::Build(a)) => Some(&mut a.query),
-        Command::Index(IndexAction::Prepare(a) | IndexAction::Resume(a)) => Some(a),
-        Command::Report(ReportAction::Show(a)) => Some(&mut a.query),
-        Command::Report(ReportAction::Compare(a)) => Some(&mut a.query),
-        Command::Query(QueryAction::Pipeline(a)) => Some(a.as_mut()),
-        Command::Doctor(a)
-        | Command::Resolve(a)
-        | Command::Search(SearchAction::Code(a))
-        | Command::Search(SearchAction::Comments(a))
-        | Command::Structure(a)
-        | Command::Calls(a)
-        | Command::CallSites(a)
-        | Command::References(a)
-        | Command::Source(a)
-        | Command::Annotations(a)
-        | Command::Relations(RelationsAction::Type(a))
-        | Command::Relations(RelationsAction::Callable(a))
-        | Command::Relations(RelationsAction::Runtime(a))
-        | Command::Dispatch(a)
-        | Command::Trace(a)
-        | Command::Overview(a)
-        | Command::Search(SearchAction::Text(a))
-        | Command::Storage(StorageAction::Gc(a))
-        | Command::Storage(StorageAction::Recover(a)) => Some(a),
-        _ => None,
-    }
 }
 
 #[cfg(test)]

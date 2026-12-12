@@ -748,6 +748,40 @@ mod tests {
     use super::*;
     use codeana_model::AnalysisBackend;
 
+    #[test]
+    fn preparation_reports_the_mode_and_reason_as_a_pair() {
+        use PreparationOutcome::*;
+        for (outcome, mode, reason) in [
+            (Semantic, InputMode::Semantic, None),
+            (
+                SourceOnlyRequested,
+                InputMode::SourceOnly,
+                Some("SOURCE_ONLY_REQUESTED"),
+            ),
+            (
+                ClasspathUnavailable,
+                InputMode::SourceOnly,
+                Some("CLASSPATH_UNAVAILABLE"),
+            ),
+            (
+                PythonDependencyMissing,
+                InputMode::Semantic,
+                Some("PYTHON_DEPENDENCY_ROOT_MISSING"),
+            ),
+            (
+                FilesOnly,
+                InputMode::FilesOnly,
+                Some("INPUT_CONTEXT_UNAVAILABLE"),
+            ),
+        ] {
+            assert_eq!(
+                (outcome.mode(), outcome.reason()),
+                (mode, reason),
+                "{outcome:?}"
+            );
+        }
+    }
+
     fn artifact(path: &str) -> InputArtifact {
         InputArtifact {
             path: path.into(),

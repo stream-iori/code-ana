@@ -227,32 +227,6 @@ pub(super) fn scan(
     })
 }
 
-pub fn stream_text<'a, R>(
-    reader: &dyn SourceContext,
-    request: &'a R,
-    source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
-    sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
-) -> Result<Output>
-where
-    OperationArgs: From<&'a R>,
-{
-    CompiledQuery::compile(OperationArgs::from(request))?
-        .stream_text_candidates(reader, source, None, sink)
-}
-pub fn stream_text_candidates<'a, R>(
-    reader: &dyn SourceContext,
-    request: &'a R,
-    source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
-    candidates: Option<&BTreeSet<(String, String)>>,
-    sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
-) -> Result<Output>
-where
-    OperationArgs: From<&'a R>,
-{
-    CompiledQuery::compile(OperationArgs::from(request))?
-        .stream_text_candidates(reader, source, candidates, sink)
-}
-
 #[cfg(test)]
 mod tests {
     struct NoBudget;

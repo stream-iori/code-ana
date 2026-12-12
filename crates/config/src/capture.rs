@@ -306,13 +306,6 @@ pub type CaptureCancellation = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 pub fn capture(root: &Path, request: &CaptureOptions) -> Result<Capture> {
     capture_metered(root, request, None, None, None, None)
 }
-pub fn capture_query(
-    root: &Path,
-    request: &CaptureOptions,
-    budget: &ResourceBudget,
-) -> Result<Capture> {
-    capture_metered(root, request, Some(budget), None, None, None)
-}
 pub fn capture_controlled(
     root: &Path,
     request: &CaptureOptions,

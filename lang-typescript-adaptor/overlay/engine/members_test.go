@@ -114,3 +114,46 @@ const view = <UI.Component><Local /><div /><span>text</span></UI.Component>;
 		t.Fatal("missing/duplicate heritage or JSX became runtime call", want, components, facts.Calls)
 	}
 }
+
+func TestDeclarationNamesAndVisibilityForAnonymousAndDestructuredMembers(t *testing.T) {
+	program, _ := semanticFixture(t, map[string]string{
+		"entry.ts": `export enum Access { Reader, Writer }
+export interface Factory { new (value: string): object }
+const record = { value: 1 };
+const { value: renamed } = record;
+export default function () { return renamed; }
+`,
+	}, nil)
+	facts, err := program.Semantics(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := map[string]string{
+		"Reader":                "enum_member",
+		"Writer":                "enum_member",
+		"<construct_signature>": "construct_signature",
+		"renamed":               "variable",
+		"default":               "function",
+	}
+	for _, declaration := range facts.Declarations {
+		if declaration.Kind == "variable" && declaration.Name == "{ value: renamed }" {
+			t.Errorf("binding pattern emitted as a variable: %+v", declaration)
+		}
+		kind, ok := expected[declaration.Name]
+		if !ok {
+			continue
+		}
+		visibility := "public"
+		if declaration.Name == "renamed" {
+			visibility = "module"
+		}
+		synthetic := kind == "construct_signature" || declaration.Name == "default"
+		if declaration.Kind != kind || declaration.Visibility != visibility || declaration.Synthetic != synthetic {
+			t.Errorf("unexpected declaration: %+v", declaration)
+		}
+		delete(expected, declaration.Name)
+	}
+	if len(expected) > 0 {
+		t.Errorf("missing declarations: %v", expected)
+	}
+}

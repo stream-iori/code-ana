@@ -10,9 +10,18 @@ async fn frozen_source_is_delivered_and_acknowledged() -> Result<()> {
     Ok(())
 }
 
-async fn frozen_source_session(spool: Option<&std::path::Path>) -> Result<String> {
-    let scratch = tempfile::tempdir()?;
-    let mut config = fixture::config(&scratch, &[("main.py", "def answer():\n    return 42\n")]);
+struct AnalysisSession {
+    client: UnixStream,
+    frames: FrameReader,
+    worker: tokio::task::JoinHandle<Result<()>>,
+    request: w::Envelope,
+}
+
+async fn prepare_analysis(
+    scratch: &tempfile::TempDir,
+    spool: Option<&std::path::Path>,
+) -> Result<AnalysisSession> {
+    let mut config = fixture::config(scratch, &[("main.py", "def answer():\n    return 42\n")]);
     let file = &config.files[0];
     if spool.is_some() {
         let mut second = config.inputs.contexts[0].clone();
@@ -88,23 +97,62 @@ async fn frozen_source_session(spool: Option<&std::path::Path>) -> Result<String
             .any(|cap| cap == codeana_worker_runtime::checkpoint::CAPABILITY),
         spool.is_some()
     );
+    let request = envelope(
+        "analyze",
+        Body::Analyze(w::Analyze {
+            full: true,
+            deadline_ms: Some(0),
+            manifest: Some(map(&manifest)?),
+            profile: "fixture".into(),
+            checkpoint_spool: spool
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            ..Default::default()
+        }),
+    );
+    Ok(AnalysisSession {
+        client,
+        frames,
+        worker,
+        request,
+    })
+}
+
+#[tokio::test]
+async fn queued_cancellation_preempts_analysis_and_replies_on_the_same_attempt() -> Result<()> {
+    use tokio::io::AsyncWriteExt;
+    let scratch = tempfile::tempdir()?;
+    let AnalysisSession {
+        mut client,
+        mut frames,
+        worker,
+        request,
+    } = prepare_analysis(&scratch, None).await?;
+    // Deliver both frames in one write so there is no scheduler race with analysis.
+    let mut commands = Vec::new();
+    write_frame(&mut commands, &request).await?;
     write_frame(
-        &mut client,
-        &envelope(
-            "analyze",
-            Body::Analyze(w::Analyze {
-                full: true,
-                deadline_ms: Some(0),
-                manifest: Some(map(&manifest)?),
-                profile: "fixture".into(),
-                checkpoint_spool: spool
-                    .map(|path| path.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                ..Default::default()
-            }),
-        ),
+        &mut commands,
+        &envelope("analyze", Body::Cancel(w::Cancel {})),
     )
     .await?;
+    client.write_all(&commands).await?;
+    let response = tokio::time::timeout(Duration::from_secs(5), frames.next(&mut client)).await??;
+    assert_eq!(response.attempt, "analyze");
+    assert!(matches!(response.body, Some(Body::Failure(failure)) if failure.code == "CANCELLED"));
+    tokio::time::timeout(Duration::from_secs(5), worker).await???;
+    Ok(())
+}
+
+async fn frozen_source_session(spool: Option<&std::path::Path>) -> Result<String> {
+    let scratch = tempfile::tempdir()?;
+    let AnalysisSession {
+        mut client,
+        mut frames,
+        worker,
+        request,
+    } = prepare_analysis(&scratch, spool).await?;
+    write_frame(&mut client, &request).await?;
     assert!(matches!(
         frames.next(&mut client).await?.body,
         Some(Body::Begin(_))

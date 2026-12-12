@@ -42,11 +42,11 @@ class TypeScriptProduct(TypeScriptHarness):
         digest = hashlib.sha256(declaration.read_bytes()).hexdigest()
         self.assertGreater(index[0]['source_archive']['omitted_instances'], 0)
         self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
-        call = self.cli_record('calls', 'exercise', '--revision', result['context']['revision'])
+        call = self.cli_record('calls', 'exercise', '--revision', result['revision'])
         self.assertTrue(call['to'].startswith('external:'))
         self.assertEqual(call['target_kind'], 'function')
         self.assertEqual(call['target_origin'], dict(kind='js_package', identity='sample', sha256=digest))
-        _, text = self.cli('search', 'text', 'fetch', '--path', '**/*.d.ts', '--source-mode', 'archive', '--revision', result['context']['revision'])
+        _, text = self.cli('search', 'text', 'fetch', '--path', '**/*.d.ts', '--source-mode', 'archive', '--revision', result['revision'])
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 

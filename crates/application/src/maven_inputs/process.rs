@@ -334,3 +334,61 @@ impl Drop for Session {
         self.join();
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn early_exit_retains_status_and_log_at_each_protocol_boundary() -> Result<()> {
+        let cancel = AtomicBool::new(false);
+        for after_metadata in [false, true] {
+            let mut child = Command::new("python3");
+            child.args([
+                "-c",
+                r#"
+import sys
+if sys.argv[1] == 'true':
+    print('CODEANA_MAVEN_INPUTS_READY:nonce', flush=True)
+print('worker stopped before the next marker', file=sys.stderr)
+sys.exit(12)
+"#,
+                &after_metadata.to_string(),
+            ]);
+            let mut session = Session::start(&mut child, "nonce", 5)?;
+            let error = if after_metadata {
+                session.ready(&cancel)?;
+                session.classpath_ready(0, &cancel).unwrap_err()
+            } else {
+                session.ready(&cancel).unwrap_err()
+            };
+            let Some(MavenFailure::Exited { status, log }) = error.downcast_ref() else {
+                panic!("unexpected error: {error:#}");
+            };
+            assert_eq!(status.code(), Some(12));
+            assert!(log.contains("worker stopped before the next marker"));
+            assert!(permits_files_only(&error));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn selection_with_a_blocked_pipe_stops_at_the_deadline() -> Result<()> {
+        let mut child = Command::new("python3");
+        child.args(["-c", "import time; time.sleep(30)"]);
+        let mut session = Session::start(&mut child, "nonce", 5)?;
+        session.deadline = Instant::now() + Duration::from_millis(150);
+        let error = session
+            .selection(&vec![b'x'; 2 * 1024 * 1024], &AtomicBool::new(false))
+            .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<codeana_model::DomainError>()
+                .unwrap()
+                .code,
+            codeana_model::ErrorCode::MavenInputsTimeout
+        );
+        assert!(!permits_files_only(&error));
+        Ok(())
+    }
+}

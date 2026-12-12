@@ -110,12 +110,12 @@ def main():
                 print(json.dumps(dict(seconds=report['seconds'], samples=len(report['samples']), processes=report['processes'])), flush=True)
                 next_progress += 60
             time.sleep(1)
-        terminals = [decode_response((output/'index.stdout').read_text())[1]]
-        if index.returncode or len(terminals) != 1 or terminals[0].get('publication') != 'published' or wanted:
+        _, terminal = decode_response((output/'index.stdout').read_text())
+        if index.returncode or terminal.get('publication') != 'published' or wanted:
             raise ValueError('PROFILE_INDEX_OR_SAMPLES_INCOMPLETE')
         if any(sha(Path(p)) != digest for p, digest in inputs.items()):
             raise ValueError('PROFILE_INPUT_DRIFT')
-        report.update(status='passed', terminal=terminals[0])
+        report.update(status='passed', terminal=terminal)
     except BaseException as error:
         report.update(status='failed', failure=str(error))
     finally:
