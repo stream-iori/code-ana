@@ -12,10 +12,10 @@ from acceptance_support import summarize
 from acceptance_support import iter_tests
 
 
-BACKENDS = frozenset({'java', 'rust', 'python', 'typescript'})
+BACKENDS = frozenset({'java', 'rust', 'python', 'typescript', 'go'})
 PLATFORM = f'{platform.system().lower()}-{platform.machine()}'
 TS_COMPONENT_GROUPS = frozenset({'ts-inputs', 'ts-handoff', 'ts-resolution', 'ts-spelling', 'ts-graph'})
-GROUPS = frozenset({'rust', 'fast', 'smoke', 'full', 'g1', 'native-crash', 'release-ts', 'go'}) | TS_COMPONENT_GROUPS
+GROUPS = frozenset({'rust', 'fast', 'smoke', 'full', 'g1', 'native-crash', 'release-ts', 'ts-engine'}) | TS_COMPONENT_GROUPS
 
 
 @dataclass(frozen=True)

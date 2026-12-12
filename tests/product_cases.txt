@@ -268,3 +268,10 @@ full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_so
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_strict_failure_retains_head
 full | exclusive | timing | typescript_resources_e2e.TypeScriptResources.test_captured_source_file_budget_retains_head
 full | exclusive | timing | typescript_resources_e2e.TypeScriptResources.test_single_graph_row_limit_is_independent_of_total_archive_limit
+full,smoke | normal | isolated-home | go_product_e2e.GoProduct.test_go_program
+full | normal | isolated-home | go_product_e2e.GoProduct.test_inventory_and_replacement
+full | normal | isolated-home | go_product_e2e.GoProduct.test_strict_and_corrupt_graph_preserve_revision
+full | normal | isolated-home | go_product_e2e.GoProduct.test_reject_unsupported_inputs
+full | exclusive | process-lifecycle | index_checkpoint_e2e.BackendBatchCheckpoint.test_go_unit
+full | heavy | worker-memory | multilang_analysis_e2e.PreparedGoMatrix.test_all_backends_share_prepared_units_and_one_publication
+full | exclusive | process-lifecycle | go_product_e2e.GoProduct.test_cancel_worker_preserves_head

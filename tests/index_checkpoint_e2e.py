@@ -409,6 +409,31 @@ class BackendBatchCheckpoint(CheckpointHarness):
         full = self.cli('index', '--full', timeout=120)[1]['revision']
         self.assertEqual(canonical_graph(self, full), expected)
 
+    @requires_backends('go')
+    def test_go_unit(self):
+        for name in ['stock','store']:
+            self.write(name+'/go.mod', f'module example.org/{name}\ngo 1.23\n')
+            self.write(name+'/stock.go', f'package {name}\nfunc Stock() int {{ return 42 }}\n')
+        self.configure('go', ''.join(f'[[inputs.entries]]\nid="{n}"\nlanguage="go"\nroot="{n}"\n'
+                                     for n in ('stock','store')))
+        first = self.cli('index', '--prepare', timeout=90)[1]['revision']
+        expected = canonical_graph(self, first)
+        self.pause_at('checkpoint_unit_committed')
+        children = subprocess.check_output(['ps','-axo','pid=,ppid=,comm='], text=True)
+        workers = {int(pid) for pid,parent,cmd in (line.split(None,2) for line in children.splitlines())
+                   if int(parent) == self.daemon.pid and cmd.endswith('codeana-go-worker')}
+        self.assertTrue(workers)
+        ProductHarness.stop(self, kill=True)
+        def exited():
+            processes = subprocess.check_output(['ps','-axo','pid='], text=True)
+            return not workers.intersection(map(int, processes.split()))
+        self.wait_until(exited, 'Go workers exit when the daemon closes its sockets')
+        self.spawn_daemon()
+        self.assertEqual(self.cli('overview')[1]['revision'], first)
+        resumed = self.cli('index', '--full', '--resume', timeout=90)[1]['revision']
+        self.assertEqual(canonical_graph(self, resumed), expected)
+        self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))
+
     @requires_backends('typescript')
     def test_typescript_program(self):
         self.write('tsconfig.json', json.dumps({'compilerOptions': {'noLib': True, 'allowJs': True,

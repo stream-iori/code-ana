@@ -397,7 +397,7 @@ backends = ["typescript"]
 
 [[scenario]]
 id = "go-cancel-discards-partial-facts"
-group = "go"
+group = "ts-engine"
 level = "unit"
 selector = "TestCancelledExtractionDoesNotReturnPartialFacts"
 backends = ["typescript"]
@@ -405,7 +405,7 @@ platform = "darwin-arm64"
 
 [[scenario]]
 id = "go-cancel-typed-failure"
-group = "go"
+group = "ts-engine"
 level = "unit"
 selector = "TestCancellationAndDeadlineHaveDifferentWireFailures"
 backends = ["typescript"]
@@ -514,3 +514,54 @@ id = "publication-keeps-graph-file"
 group = "fast"
 level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_typed_graph_delta_and_full_update_the_same_file"
+
+[[scenario]]
+id = "backend-go"
+group = "smoke"
+level = "e2e"
+selector = "go_product_e2e.GoProduct.test_go_program"
+backends = ["go"]
+
+[[scenario]]
+id = "go-inputs"
+group = "full"
+level = "e2e"
+selector = "go_product_e2e.GoProduct.test_inventory_and_replacement"
+backends = ["go"]
+
+[[scenario]]
+id = "go-strict"
+group = "full"
+level = "e2e"
+selector = "go_product_e2e.GoProduct.test_strict_and_corrupt_graph_preserve_revision"
+backends = ["go"]
+
+[[scenario]]
+id = "go-unsupported"
+group = "full"
+level = "e2e"
+selector = "go_product_e2e.GoProduct.test_reject_unsupported_inputs"
+backends = ["go"]
+
+[[scenario]]
+id = "go-checkpoint"
+group = "full"
+level = "e2e"
+selector = "index_checkpoint_e2e.BackendBatchCheckpoint.test_go_unit"
+backends = ["go"]
+exclusive = true
+
+[[scenario]]
+id = "go-prepared-matrix"
+group = "full"
+level = "e2e"
+selector = "multilang_analysis_e2e.PreparedGoMatrix.test_all_backends_share_prepared_units_and_one_publication"
+backends = ["java", "rust", "python", "typescript", "go"]
+
+[[scenario]]
+id = "go-real-cancel"
+group = "full"
+level = "e2e"
+selector = "go_product_e2e.GoProduct.test_cancel_worker_preserves_head"
+backends = ["go"]
+exclusive = true

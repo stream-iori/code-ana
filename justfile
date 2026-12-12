@@ -350,3 +350,43 @@ test-typescript sdk evidence:
   CODEANA_TYPESCRIPT_SDK='{{sdk}}' python3 tests/typescript_product_e2e.py --evidence '{{evidence}}/product'
   CODEANA_TYPESCRIPT_SDK='{{sdk}}' python3 tests/typescript_resources_e2e.py --evidence '{{evidence}}/resources'
   CODEANA_TYPESCRIPT_SDK='{{sdk}}' python3 tests/typescript_faults_e2e.py --evidence '{{evidence}}/faults'
+
+# Go uses a separate pinned Go SDK. Cargo builds do not invoke Go.
+build-go-native:
+  python3 scripts/build-go-native.py
+
+test-go-semantics:
+  python3 scripts/test-go.py semantics
+
+test-go-core:
+  cargo test -p codeana-syntax -p codeana-go-worker --locked
+  cargo test -p codeana-config -p codeana-model -p codeana-contracts -p codeana-storage --locked
+
+build-go:
+  cargo build -p codeana-cli -p codeana-daemon -p codeana-go-worker --locked
+
+test-go-inputs: build-go
+  python3 scripts/test-go.py inputs
+
+test-go-graph: build-go
+  python3 scripts/test-go.py graph
+
+test-go-product: build-go
+  python3 scripts/test-go.py product
+
+test-go-faults: build-go
+  python3 scripts/test-go.py faults
+
+test-go-multilang:
+  cargo build --workspace --locked
+  python3 scripts/test-go.py multilang
+
+package-go output:
+  cargo build --release --locked -p codeana-cli -p codeana-daemon -p codeana-go-worker
+  python3 scripts/package-go.py --output '{{output}}'
+
+test-go-release package:
+  python3 scripts/test-go.py release --package '{{package}}'
+
+test-go-performance-once package evidence:
+  python3 tests/go_performance_once.py --package '{{package}}' --evidence '{{evidence}}'

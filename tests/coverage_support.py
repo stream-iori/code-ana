@@ -12,7 +12,7 @@ import xml.etree.ElementTree as ET
 ROOT = Path(__file__).resolve().parents[1]
 RUST_CRATES = frozenset({
     'application', 'cli', 'config', 'contracts', 'derived-cache', 'graph-io', 'input-io',
-    'java-worker', 'model', 'query', 'rust-worker', 'storage', 'typescript-worker',
+    'go-worker', 'java-worker', 'model', 'query', 'rust-worker', 'storage', 'typescript-worker',
     'worker-runtime', 'comment-search', 'syntax',
 })
 JAVA_MODULES = ('analysis-core', 'framework-lombok', 'framework-spring', 'framework-sofa',
@@ -44,6 +44,8 @@ def source_scope(path):
     if (parts[0] == 'lang-java-adaptor' and parts[1] in JAVA_MODULES
             and parts[2:5] == ('src', 'main', 'java') and path.endswith('.java')):
         return 'java', parts[1]
+    if path.startswith('lang-go-adaptor/') and path.endswith('.go') and not path.endswith(('_test.go', '.pb.go')):
+        return 'golang', 'go-adaptor'
     if path.startswith(GO_OVERLAY) and path.endswith('.go') and not path.endswith(('_test.go', '.pb.go')):
         return 'go', Path(path).parent.as_posix().removeprefix(GO_OVERLAY)
     return None
@@ -183,6 +185,9 @@ def read_go(path):
             source, start, start_col, end, end_col, weight, count = match.groups()
             _, separator, relative = source.partition('/codeana/')
             name = GO_OVERLAY + relative
+            if source.startswith('codeana.local/go-adaptor/'):
+                separator = '/'
+                name = 'lang-go-adaptor/' + source.removeprefix('codeana.local/go-adaptor/')
             if separator and source_scope(name):
                 file = result.setdefault(name, FileCoverage())
                 # Each block is distinct even when its line interval is shared.
@@ -221,7 +226,7 @@ def coverage_summary(files, changed=None, root=ROOT):
                 missing.append(name)
                 continue
         entry = groups.setdefault(module_name, {
-            'unit': 'statements' if scope == 'go' else 'lines',
+            'unit': 'statements' if scope in {'go', 'golang'} else 'lines',
             'covered': 0, 'total': 0, 'branches_covered': 0, 'branches_total': 0,
         })
         covered, total = file.totals(None if changed is None else changed[name])

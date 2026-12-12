@@ -44,13 +44,13 @@ FULL_MODULES = (
     'comment_lifecycle_e2e', 'comment_ownership_e2e', 'java_native_environment', 'java_maven_alignment',
     'python_language_e2e', 'python_comment_e2e', 'python_inputs_test', 'comment_mixed_e2e',
     'prepared_inputs_e2e', 'multilang_analysis_e2e', 'index_checkpoint_e2e', 'typescript_product_e2e',
-    'typescript_resources_e2e', 'typescript_faults_e2e',
+    'typescript_resources_e2e', 'typescript_faults_e2e', 'go_product_e2e',
 )
 CARGO = ['cargo', 'test', '--workspace', '--locked']
 TARGET = ROOT/'target'
 RUST_COVERAGE = TARGET/'coverage-build/rust'
 RUNTIME_NAMES = tuple(f'codeana-{name}' for name in
-                      ('cli', 'daemon', 'mock-worker', 'java-worker', 'rust-worker', 'typescript-worker',
+                      ('cli', 'daemon', 'mock-worker', 'go-worker', 'java-worker', 'rust-worker', 'typescript-worker',
                        'export-java-inputs'))
 JAVA_FIXTURE_JOBS = 2
 STAGE_JOURNAL = TARGET/'.local-gate-staged.json'
@@ -59,6 +59,8 @@ CLI_CONTRACT_PATHS = {
     'crates/cli/src/command_contract.rs',
 }
 BACKEND_PATHS = {
+    'go': ('lang-go-adaptor/', 'crates/go-worker/', 'tests/go_', 'fixtures/go/', 'proto/codeana/go/',
+           'scripts/build-go-native.py', 'scripts/package-go.py', 'scripts/test-go'),
     'java': ('lang-java-adaptor/', 'crates/java-worker/', 'tests/java_', 'tests/java17_', 'tests/java25_'),
     'rust': ('lang-rust-adaptor/', 'crates/rust-worker/', 'tests/rust_language_', 'tests/rust_comment_'),
     'python': ('lang-python-adaptor/', 'scripts/export-python-inputs.py', 'tests/python_'),
@@ -331,6 +333,8 @@ class LocalGate:
         for key in ('CODEANA_TEST_BIN', 'CODEANA_TEST_FIXTURES', 'RUST_TEST_THREADS',
                     'CODEANA_TEST_FAULT', 'CODEANA_TEST_REAL_JAVA', 'LLVM_PROFILE_FILE', 'CARGO_TARGET_DIR'):
             self.env.pop(key, None)
+        self.go_sdk = Path(self.env.get('CODEANA_GO_SDK', ROOT/'target/lib/go/current')).resolve()
+        self.env['CODEANA_GO_SDK'] = str(self.go_sdk)
         self.ts_sdk = Path(self.env.get('CODEANA_TYPESCRIPT_SDK', ROOT/'target/lib/typescript/current')).resolve()
         self.env['CODEANA_TYPESCRIPT_SDK'] = str(self.ts_sdk)
         self.env['CODEANA_JAVA_BACKEND'] = 'native'
@@ -368,12 +372,17 @@ class LocalGate:
                 lifecycle = Path(self.env.get('CODEANA_TEST_JAVA_BUNDLE',
                                               ROOT/'lang-java-adaptor/target/native'))
                 files.extend(sdk_files(lifecycle))
+        if 'go' in backends:
+            files.extend(sdk_files(self.go_sdk))
         if 'typescript' in backends:
             files.extend(sdk_files(self.ts_sdk))
         if self.args.profile in ('full', 'verify'):
             fixture = Path(self.env.get('CODEANA_TEST_TS_FIXTURE_SDK',
                                         TARGET/'typescript-c-abi/analysis4/fixture-sdk')).resolve()
             files.extend(sdk_files(fixture))
+        if 'golang' in scopes:
+            home = Path(self.env.setdefault('CODEANA_TEST_GO_HOME', str(ROOT/'target/ts-facts-tools/go')))
+            files.extend(home/name for name in read_json(ROOT/'lang-go-adaptor/toolchain.lock.json')['tools_sha256'])
         if 'go' in scopes:
             self.coverage_tools({'go'})
             lock = read_json(ROOT/'lang-typescript-adaptor/upstream.lock.json')
@@ -523,6 +532,8 @@ class LocalGate:
         if 'java' in backends:
             files.extend(sdk_files(self.java_sdk))
             files.append(Path(self.env['CODEANA_TEST_MAVEN_WORKER']))
+        if 'go' in backends:
+            files.extend(sdk_files(self.go_sdk))
         if 'typescript' in backends:
             files.extend(sdk_files(self.ts_sdk))
         return files
@@ -666,7 +677,7 @@ class LocalGate:
                 self.check_pr_coverage(coverage)
             for name, (group, scope) in after.items():
                 if group == 'full':
-                    self.collect_coverage({'python', 'go'})
+                    self.collect_coverage({'python', 'go', 'golang'})
                 execute(name, group, scope)
 
     def rust_coverage_environment(self):
@@ -774,7 +785,7 @@ class LocalGate:
             self.python('java-native-crash', native[0].selector)
             require(before == identities(sdk_files(self.java_sdk)), 'Native crash fixture did not restore the SDK')
         self.result['native_crash_scenario'] = native[0].id
-        self.collect_coverage({'rust', 'python', 'go', 'java'})
+        self.collect_coverage({'rust', 'python', 'go', 'golang', 'java'})
 
     def repeat_process_scenarios(self):
         cases = [row for row in self.rows if row.id in {'process-cancellation-reaps', 'maven-timeout-after-metadata'}]
@@ -908,6 +919,13 @@ class LocalGate:
                                          '--manifest-path', manifest, '--lcov', '--output-path', report],
                       env=environment, timeout=1800, outputs=(report,))
             self.files.update(read_lcov(report, scope))
+        if 'golang' in scopes and not any(source_scope(name)[0] == 'golang' for name in self.files):
+            report = directory/'go-adaptor.out'
+            self.python('coverage-go-adaptor', 'scripts/test-go.py', 'semantics', '--coverage', report,
+                        outputs=(report,))
+            parsed = read_go(report)
+            require(parsed, 'Go adaptor coverage missing')
+            self.files.update(parsed)
         if 'go' in scopes and not any(source_scope(name)[0] == 'go' for name in self.files):
             environment = dict(self.env, PATH=str(Path(self.env['CODEANA_TEST_PROTOC']).parent)
                                + os.pathsep + self.env['PATH'])
@@ -917,7 +935,7 @@ class LocalGate:
                                       '--go-home', Path(self.env['CODEANA_TEST_GO_HOME']).resolve(),
                                       '--output', directory/'unused-sdk', env=environment, timeout=900,
                                       artifacts=('receipt.json', 'go-tests.log', 'go-coverage.out'))
-            required, _ = group_cases(self.rows, {'go'}, BACKENDS)
+            required, _ = group_cases(self.rows, {'ts-engine'}, BACKENDS)
             names = re.findall(r'^--- PASS: (Test\w+) \(', (go/'go-tests.log').read_text(), re.M)
             result = verify_required(required, [dict(id=name, status='passed') for name in names])
             self.result['go_scenarios'] = result
@@ -962,6 +980,11 @@ class LocalGate:
                         outputs=(directory/'receipt.json',), timeout=1800)
             for shard in read_json(directory/'receipt.json')['shards'].values():
                 verify_evidence(shard['evidence'])
+        go_package = self.output/'go-package'
+        self.python('go-package', 'scripts/package-go.py', '--output', go_package,
+                    outputs=(go_package/'manifest.json', go_package/'SHA256SUMS'))
+        self.python('go-package-product', 'scripts/test-go.py','release', '--package',go_package,
+                    timeout=900)
         with self.staged_paths((), typescript_package=True):
             self.python_evidence('typescript-package', 'tests/typescript_release_e2e.py', '--package',
                                  self.args.ts_package.resolve())
@@ -988,7 +1011,7 @@ class LocalGate:
             self.doc_pr = profile == 'pr' and docs_only(paths)
             scopes = {source_scope(path)[0] for path, lines in changed.items() if lines}
         if profile in ('full', 'verify'):
-            scopes = {'rust', 'python', 'java', 'go'}
+            scopes = {'rust', 'python', 'java', 'go', 'golang'}
         if profile in ('full', 'verify', 'release'):
             backends = BACKENDS
         elif profile == 'suite':

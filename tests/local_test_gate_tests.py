@@ -152,7 +152,7 @@ class SelectionTests(unittest.TestCase):
                 tests, _, exclusions = selected_suite('checkpoints', {backend})
                 self.assertEqual({t._testMethodName for t in tests}, {
                     {'java': 'test_resumes_one_reactor', 'rust': 'test_rust_crate_worlds',
-                     'python': 'test_python_worlds', 'typescript': 'test_typescript_program'}[backend]})
+                     'python': 'test_python_worlds', 'typescript': 'test_typescript_program', 'go': 'test_go_unit'}[backend]})
                 self.assertTrue(all(exclusions.values()))
         tests, _, excluded = selected_suite('checkpoints', BACKENDS)
         self.assertFalse(excluded)

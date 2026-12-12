@@ -277,10 +277,10 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         # Start the isolated daemon and catalog before counting publications.
         self.cli('daemon', 'start')
         first = publish('--prepare','--full')
-        self.assertEqual({u['backend'] for u in self.catalog()['units']},{'java','rust','python','typescript'})
-        self.assertEqual(len(self.catalog()['units']),4)
+        self.assertEqual({u['backend'] for u in self.catalog()['units']}, self.required_backends)
+        self.assertEqual(len(self.catalog()['units']), len(self.required_backends))
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())
-        self.assert_delivery(first, {'java', 'rust', 'python', 'typescript'}, 'publication')
+        self.assert_delivery(first, self.required_backends, 'publication')
         expected = canonical_graph(self,first['revision'])
         repeated = self.cli('index', '--prepare', timeout=180)[1]
         self.assertEqual(canonical_graph(self,repeated['revision']),expected)
@@ -300,6 +300,8 @@ class PreparedTypeScriptMatrix(PreparedHarness):
             ('rust', 'rust/src/lib.rs', 'pub fn stock() -> i32 { 2 }'),
             ('python', 'python/stock.py', 'def stock():\n    return 2'),
         ]
+        if 'go' in self.required_backends:
+            edits.append(('go', 'go/stock.go', 'package stock\nfunc Stock() int { return 2 }'))
         for backend, path, body in edits:
             with self.subTest(changed=backend):
                 if path:
@@ -315,6 +317,20 @@ class PreparedTypeScriptMatrix(PreparedHarness):
 
     def db_catalog(self):
         return contextlib.closing(sqlite3.connect(self.home/'catalog.db'))
+
+
+class PreparedGoMatrix(PreparedTypeScriptMatrix):
+    required_backends = PreparedTypeScriptMatrix.required_backends | {'go'}
+
+    def prepare_fixture(self):
+        js = super().prepare_fixture()
+        (self.project/'go').mkdir()
+        (self.project/'go/go.mod').write_text('module example.org/stock\ngo 1.23\n')
+        (self.project/'go/stock.go').write_text('package stock\nfunc Stock() int { return 1 }\n')
+        self.config += ('[languages.go]\nenabled=true\n[[inputs.entries]]\n'
+                        'id="go"\nlanguage="go"\nroot="go"\n')
+        self.write_config()
+        return js
 
 
 def ordinary_case(backends):
@@ -335,7 +351,7 @@ for combination in [('java','typescript'),('rust','typescript'),('python','types
 def cases(backends):
     from acceptance_support import iter_tests
     tests = []
-    for cls in (MultilangAnalysis, OrdinaryMatrix, PreparedTypeScriptMatrix):
+    for cls in (MultilangAnalysis, OrdinaryMatrix, PreparedTypeScriptMatrix, PreparedGoMatrix):
         tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(cls)))
     return select_cases(tests, backends)
 
@@ -346,8 +362,8 @@ def main():
     parser.add_argument('--evidence', type=pathlib.Path)
     args = parser.parse_args()
     backends = args.backends.split(',')
-    if not backends or len(set(backends))!=len(backends) or set(backends)-{'java','rust','python','typescript'}:
-        parser.error('declare distinct java,rust,python,typescript backends')
+    if not backends or len(set(backends))!=len(backends) or set(backends)-{'java','rust','python','typescript','go'}:
+        parser.error('declare distinct java,rust,python,typescript,go backends')
     tests, excluded = cases(backends)
     if not tests:
         parser.error('empty declared product scope')
