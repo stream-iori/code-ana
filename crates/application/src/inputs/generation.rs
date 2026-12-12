@@ -175,31 +175,48 @@ struct EntryPreparation<'a> {
     cancel: &'a AtomicBool,
 }
 
-struct UnitConfiguration {
-    child: ProjectConfig,
-    mode: InputMode,
-    reason: Option<String>,
+#[derive(Clone, Copy, Debug)]
+enum PreparationOutcome {
+    Semantic,
+    SourceOnlyRequested,
+    ClasspathUnavailable,
+    PythonDependencyMissing,
+    FilesOnly,
+}
+
+impl PreparationOutcome {
+    fn mode(self) -> InputMode {
+        match self {
+            Self::Semantic | Self::PythonDependencyMissing => InputMode::Semantic,
+            Self::SourceOnlyRequested | Self::ClasspathUnavailable => InputMode::SourceOnly,
+            Self::FilesOnly => InputMode::FilesOnly,
+        }
+    }
+
+    fn reason(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Semantic => return None,
+            Self::SourceOnlyRequested => "SOURCE_ONLY_REQUESTED",
+            Self::ClasspathUnavailable => "CLASSPATH_UNAVAILABLE",
+            Self::PythonDependencyMissing => "PYTHON_DEPENDENCY_ROOT_MISSING",
+            Self::FilesOnly => "INPUT_CONTEXT_UNAVAILABLE",
+        })
+    }
 }
 
 impl EntryPreparation<'_> {
     fn prepare(
         &self,
         files: &EntryFiles,
-        child: ProjectConfig,
+        mut child: ProjectConfig,
         members: Vec<String>,
         plain: bool,
         private: bool,
     ) -> Result<PreparedUnit> {
-        let mut state = UnitConfiguration {
-            child,
-            mode: InputMode::Semantic,
-            reason: None,
-        };
-        let success = if plain {
+        let outcome = if plain {
             ensure!(
-                !state.child.modules.is_empty()
-                    && state
-                        .child
+                !child.modules.is_empty()
+                    && child
                         .modules
                         .iter()
                         .all(|module| !module.source_roots.is_empty()),
@@ -209,20 +226,20 @@ impl EntryPreparation<'_> {
                 &files.log,
                 "prepared explicit Java sources; no Maven execution\n",
             )?;
-            true
+            PreparationOutcome::Semantic
         } else {
             match self.entry.language.as_str() {
-                "java" => self.java(files, &mut state)?,
-                "go" => self.go(files, &mut state)?,
-                "rust" => self.rust(files, &mut state)?,
-                "python" => self.python(files, &mut state, &members)?,
+                "java" => self.java(files, &mut child)?,
+                "go" => self.go(files, &mut child)?,
+                "rust" => self.rust(files, &mut child)?,
+                "python" => self.python(files, &mut child, &members)?,
                 _ => bail!("INPUT_LANGUAGE"),
             }
         };
-        self.finish(files, state, members, plain, private, success)
+        self.finish(files, child, members, plain, private, outcome)
     }
 
-    fn java(&self, files: &EntryFiles, state: &mut UnitConfiguration) -> Result<bool> {
+    fn java(&self, files: &EntryFiles, child: &mut ProjectConfig) -> Result<PreparationOutcome> {
         let Self {
             project,
             config,
@@ -287,20 +304,16 @@ impl EntryPreparation<'_> {
                 if let Some(failure) = &mut inputs.dependency_failure {
                     failure.module = names[&failure.module].clone();
                 }
-                if !inputs.resolved_classpath {
-                    state.mode = InputMode::SourceOnly;
-                    state.reason = Some(
-                        if inputs.dependency_mode
-                            == codeana_config::java_inputs::DependencyMode::SourceOnlyRequested
-                        {
-                            "SOURCE_ONLY_REQUESTED"
-                        } else {
-                            "CLASSPATH_UNAVAILABLE"
-                        }
-                        .into(),
-                    );
-                }
-                state.child.modules = inputs
+                let outcome = if inputs.resolved_classpath {
+                    PreparationOutcome::Semantic
+                } else if inputs.dependency_mode
+                    == codeana_config::java_inputs::DependencyMode::SourceOnlyRequested
+                {
+                    PreparationOutcome::SourceOnlyRequested
+                } else {
+                    PreparationOutcome::ClasspathUnavailable
+                };
+                child.modules = inputs
                     .modules
                     .iter()
                     .map(|m| {
@@ -334,22 +347,25 @@ impl EntryPreparation<'_> {
                     })
                     .collect();
                 write_json(&files.normalized, &inputs)?;
-                fs::write(&files.log, state.reason.as_deref().unwrap_or("prepared"))?;
-                true
+                fs::write(&files.log, outcome.reason().unwrap_or("prepared"))?;
+                outcome
             }
             Err(error) => {
-                let message = format!("{error:#}");
-                let ordinary = message.starts_with("MAVEN_INPUTS_FAILED status=exit status:")
-                    || message.contains("pom.xml required inside project")
-                    || message.contains("Maven executable required");
-                ensure!(ordinary && !cancel.load(Ordering::Acquire), "{message}");
-                fs::write(&files.log, crate::input_process::failure_details(&message))?;
-                false
+                if cancel.load(Ordering::Acquire)
+                    || !crate::maven_inputs::permits_files_only(&error)
+                {
+                    return Err(error);
+                }
+                fs::write(
+                    &files.log,
+                    crate::input_process::failure_details(&format!("{error:#}")),
+                )?;
+                PreparationOutcome::FilesOnly
             }
         })
     }
 
-    fn go(&self, files: &EntryFiles, state: &mut UnitConfiguration) -> Result<bool> {
+    fn go(&self, files: &EntryFiles, child: &mut ProjectConfig) -> Result<PreparationOutcome> {
         let entry = self.entry;
         let (sdk, adapter) = crate::go_inputs::sdk()?;
         let root = checked_path(self.project, &entry.root)?;
@@ -381,8 +397,8 @@ impl EntryPreparation<'_> {
         let bytes = codeana_config::bounded_read(&files.raw, 32 << 20)?;
         let summary: Summary = serde_json::from_slice(&bytes)?;
         let module = module_id(entry, &entry.root, self.config);
-        if state.child.modules.is_empty() {
-            state.child.modules.push(Module {
+        if child.modules.is_empty() {
+            child.modules.push(Module {
                 id: module.clone(),
                 language: "go".into(),
                 root: entry.root.clone(),
@@ -402,10 +418,10 @@ impl EntryPreparation<'_> {
                 selected: summary.selected,
             },
         )?;
-        Ok(true)
+        Ok(PreparationOutcome::Semantic)
     }
 
-    fn rust(&self, files: &EntryFiles, state: &mut UnitConfiguration) -> Result<bool> {
+    fn rust(&self, files: &EntryFiles, child: &mut ProjectConfig) -> Result<PreparationOutcome> {
         let Self {
             project,
             config,
@@ -441,7 +457,7 @@ impl EntryPreparation<'_> {
         Ok(if run(&mut command, &files.log, cancel, 300)? {
             let mut inputs: rust::Inputs = serde_json::from_slice(&fs::read(&files.raw)?)?;
             inputs.validate().map_err(anyhow::Error::msg)?;
-            state.child.modules.clear();
+            child.modules.clear();
             let mut seen = BTreeSet::new();
             for input in inputs.crates.iter_mut().filter(|c| c.publish) {
                 input.module = module_id(entry, &input.directory, config);
@@ -455,23 +471,23 @@ impl EntryPreparation<'_> {
                     module.id = input.module.clone();
                     module.root = input.directory.clone();
                     module.language = "rust".into();
-                    state.child.modules.push(module);
+                    child.modules.push(module);
                 }
             }
-            inputs.policy = codeana_config::rust_inputs::policy(&state.child)?;
+            inputs.policy = codeana_config::rust_inputs::policy(child)?;
             write_json(&files.normalized, &inputs)?;
-            true
+            PreparationOutcome::Semantic
         } else {
-            false
+            PreparationOutcome::FilesOnly
         })
     }
 
     fn python(
         &self,
         files: &EntryFiles,
-        state: &mut UnitConfiguration,
+        child: &mut ProjectConfig,
         members: &[String],
-    ) -> Result<bool> {
+    ) -> Result<PreparationOutcome> {
         let Self {
             project,
             config,
@@ -505,7 +521,7 @@ impl EntryPreparation<'_> {
         Ok(if run(&mut command, &files.log, cancel, 300)? {
             let inputs: python::Inputs = serde_json::from_slice(&fs::read(&files.raw)?)?;
             inputs.validate().map_err(anyhow::Error::msg)?;
-            state.child.modules.clear();
+            child.modules.clear();
             let mut seen = BTreeSet::new();
             for root in inputs
                 .roots
@@ -522,35 +538,36 @@ impl EntryPreparation<'_> {
                         ..Default::default()
                     });
                     module.source_roots.clear();
-                    state.child.modules.push(module);
+                    child.modules.push(module);
                 }
             }
-            if inputs.contexts.iter().any(|c| !c.gaps.is_empty()) {
-                state.reason = Some("PYTHON_DEPENDENCY_ROOT_MISSING".into());
-            }
             write_json(&files.normalized, &inputs)?;
-            true
+            if inputs.contexts.iter().any(|c| !c.gaps.is_empty()) {
+                PreparationOutcome::PythonDependencyMissing
+            } else {
+                PreparationOutcome::Semantic
+            }
         } else {
-            false
+            PreparationOutcome::FilesOnly
         })
     }
 
     fn finish(
         &self,
         files: &EntryFiles,
-        state: UnitConfiguration,
+        mut child: ProjectConfig,
         members: Vec<String>,
         plain: bool,
         private: bool,
-        success: bool,
+        outcome: PreparationOutcome,
     ) -> Result<PreparedUnit> {
         let Self { entry, paths, .. } = *self;
-        let UnitConfiguration {
-            mut child,
-            mut mode,
-            mut reason,
-        } = state;
-        if private && (!success || reason.as_deref() == Some("PYTHON_DEPENDENCY_ROOT_MISSING")) {
+        if private
+            && matches!(
+                outcome,
+                PreparationOutcome::FilesOnly | PreparationOutcome::PythonDependencyMissing
+            )
+        {
             let detail = fs::read_to_string(&files.log).unwrap_or_default();
             let detail = detail
                 .lines()
@@ -568,7 +585,7 @@ impl EntryPreparation<'_> {
             ));
         }
         let mut artifacts = vec![];
-        let configuration = if success {
+        let configuration = if !matches!(outcome, PreparationOutcome::FilesOnly) {
             let normalized_path = if plain {
                 String::new()
             } else {
@@ -622,8 +639,6 @@ impl EntryPreparation<'_> {
             }
             Some(paths.artifact(&path)?)
         } else {
-            mode = InputMode::FilesOnly;
-            reason = Some("INPUT_CONTEXT_UNAVAILABLE".into());
             None
         };
         Ok(PreparedUnit {
@@ -655,8 +670,8 @@ impl EntryPreparation<'_> {
                         .clone()
                 })
                 .collect(),
-            mode,
-            reason,
+            mode: outcome.mode(),
+            reason: outcome.reason().map(str::to_owned),
             log: Some(paths.artifact(&files.log)?.path),
             config: configuration,
             artifacts,
@@ -828,20 +843,18 @@ mod tests {
         };
         let files = EntryFiles::new(project.to_owned(), &entry);
         fs::write(&files.log, "metadata reader started\nmissing dependency\n")?;
-        let state = || UnitConfiguration {
-            child: ProjectConfig::default(),
-            mode: InputMode::Semantic,
-            reason: Some("PYTHON_DEPENDENCY_ROOT_MISSING".into()),
-        };
-        for success in [false, true] {
+        for outcome in [
+            PreparationOutcome::FilesOnly,
+            PreparationOutcome::PythonDependencyMissing,
+        ] {
             let error = prepare
                 .finish(
                     &files,
-                    state(),
+                    ProjectConfig::default(),
                     vec![entry.id.clone()],
                     false,
                     true,
-                    success,
+                    outcome,
                 )
                 .unwrap_err();
             let reason = error.downcast_ref::<codeana_model::DomainError>().unwrap();
@@ -849,7 +862,14 @@ mod tests {
             assert!(error.to_string().contains("missing dependency"));
             assert!(!error.to_string().contains("metadata reader started"));
         }
-        let unit = prepare.finish(&files, state(), vec![entry.id.clone()], false, false, false)?;
+        let unit = prepare.finish(
+            &files,
+            ProjectConfig::default(),
+            vec![entry.id.clone()],
+            false,
+            false,
+            PreparationOutcome::FilesOnly,
+        )?;
         assert_eq!(unit.mode, InputMode::FilesOnly);
         assert_eq!(unit.reason.as_deref(), Some("INPUT_CONTEXT_UNAVAILABLE"));
         assert_eq!(unit.log.as_deref(), Some("artifacts/prepare.log"));

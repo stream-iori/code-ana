@@ -5,6 +5,7 @@ edition.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+thiserror.workspace = true
 prost.workspace = true
 codeana-worker-runtime = { path = "../worker-runtime" }
 codeana-graph-io = { path = "../graph-io" }

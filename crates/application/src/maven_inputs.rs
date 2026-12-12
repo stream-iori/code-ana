@@ -20,6 +20,53 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
+mod model;
+mod process;
+mod protocol;
+
+use model::assemble_export;
+use process::Session;
+use protocol::*;
+
+#[derive(Debug, thiserror::Error)]
+enum MavenFailure {
+    #[error("Maven executable required")]
+    MissingExecutable,
+    #[error("pom.xml required inside project")]
+    MissingPom,
+    #[error("MAVEN_INPUTS_FAILED status={status}: {log}")]
+    Exited {
+        status: std::process::ExitStatus,
+        log: String,
+    },
+}
+
+pub(crate) fn permits_files_only(error: &anyhow::Error) -> bool {
+    match error.downcast_ref::<MavenFailure>() {
+        Some(MavenFailure::MissingExecutable | MavenFailure::MissingPom) => true,
+        Some(MavenFailure::Exited { status, .. }) => status.code().is_some_and(|code| code != 0),
+        None => false,
+    }
+}
+
+#[test]
+fn files_only_requires_a_typed_recoverable_failure() {
+    use std::os::unix::process::ExitStatusExt;
+    for cause in [MavenFailure::MissingExecutable, MavenFailure::MissingPom] {
+        assert!(!permits_files_only(&anyhow::anyhow!(cause.to_string())));
+        assert!(permits_files_only(
+            &anyhow::Error::new(cause).context("discovery")
+        ));
+    }
+    for (raw, expected) in [(0, false), (9, false), (256, true)] {
+        let cause = MavenFailure::Exited {
+            status: std::process::ExitStatus::from_raw(raw),
+            log: String::new(),
+        };
+        assert_eq!(permits_files_only(&cause.into()), expected);
+    }
+}
+
 const MAX_RESPONSE: u64 = 32 * 1024 * 1024;
 const MAX_LOG: usize = 32 * 1024 * 1024;
 
@@ -107,95 +154,7 @@ fn executable(value: &str) -> Result<PathBuf> {
             return Ok(path.canonicalize()?);
         }
     }
-    bail!("Maven executable required")
-}
-fn parse(text: &str) -> Result<Document<'_>> {
-    ensure!(
-        !text.to_ascii_uppercase().contains("<!DOCTYPE")
-            && !text.to_ascii_uppercase().contains("<!ENTITY"),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::MavenResponseEntity, "")
-    );
-    Ok(Document::parse_with_options(
-        text,
-        ParsingOptions {
-            nodes_limit: 1_000_000,
-            ..Default::default()
-        },
-    )?)
-}
-fn attr<'a, 'i>(node: Node<'a, 'i>, key: &str) -> Result<&'a str> {
-    node.attribute(key)
-        .with_context(|| format!("MAVEN_RESPONSE_ATTRIBUTE: {key}"))
-}
-fn children<'a, 'i>(node: Node<'a, 'i>, name: &'a str) -> impl Iterator<Item = Node<'a, 'i>> {
-    node.children()
-        .filter(move |n| n.is_element() && n.tag_name().name() == name)
-}
-fn response(directory: &Path, name: &str, nonce: &str) -> Result<(String, String)> {
-    let path = directory.join(format!("{name}.xml"));
-    let receipt = directory.join(format!("{name}.sha256"));
-    ensure!(
-        path.is_file()
-            && fs::metadata(&path)?.len() <= MAX_RESPONSE
-            && receipt.is_file()
-            && fs::metadata(&receipt)?.len() <= 128,
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::MavenReceiptMissingOrOversized,
-            ""
-        )
-    );
-    let mut data = Vec::new();
-    fs::File::open(path)?
-        .take(MAX_RESPONSE + 1)
-        .read_to_end(&mut data)?;
-    ensure!(
-        data.len() as u64 <= MAX_RESPONSE,
-        codeana_model::DomainError::new(
-            codeana_model::ErrorCode::MavenReceiptMissingOrOversized,
-            ""
-        )
-    );
-    let digest = hash(&data);
-    ensure!(
-        fs::read_to_string(receipt)?.trim() == digest,
-        codeana_model::DomainError::new(codeana_model::ErrorCode::MavenReceiptChecksum, "")
-    );
-    let text = String::from_utf8(data)?;
-    let document = parse(&text)?;
-    let root = document.root_element();
-    ensure!(
-        root.has_tag_name(if name == "dependency-failure" {
-            "maven-dependency-failure"
-        } else {
-            "maven-inputs"
-        }) && root.attribute("format") == Some("maven-inputs-v2")
-            && root.attribute("nonce") == Some(nonce),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::MavenReceiptIdentity, "")
-    );
-    Ok((text, digest))
-}
-fn write_utf(out: &mut Vec<u8>, text: &str) -> Result<()> {
-    let mut bytes = Vec::new();
-    for c in text.encode_utf16() {
-        if (1..=127).contains(&c) {
-            bytes.push(c as u8);
-        } else if c <= 2047 {
-            bytes.extend([192 | (c >> 6) as u8, 128 | (c & 63) as u8]);
-        } else {
-            bytes.extend([
-                224 | (c >> 12) as u8,
-                128 | ((c >> 6) & 63) as u8,
-                128 | (c & 63) as u8,
-            ]);
-        }
-    }
-    ensure!(
-        bytes.len() <= 65535,
-        "Maven selection path exceeds protocol budget"
-    );
-    out.extend((bytes.len() as u16).to_be_bytes());
-    out.extend(bytes);
-    Ok(())
+    bail!(MavenFailure::MissingExecutable)
 }
 fn prerequisite_modules(
     xml: &str,
@@ -266,332 +225,6 @@ fn prerequisite_modules(
     Ok(pending)
 }
 
-struct Logs {
-    tail: Mutex<VecDeque<u8>>,
-    total: AtomicUsize,
-    ready: AtomicBool,
-    classpath_ready: AtomicUsize,
-    dependency_failed: AtomicUsize,
-    protocol_error: AtomicBool,
-    complete: AtomicBool,
-    closed: AtomicBool,
-}
-impl Logs {
-    fn drain(
-        self: Arc<Self>,
-        mut stream: impl Read + AsRawFd + Send + 'static,
-        nonce: String,
-    ) -> Result<thread::JoinHandle<()>> {
-        let fd = stream.as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        ensure!(
-            flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenLogPipe,
-                format!("{}", std::io::Error::last_os_error())
-            )
-        );
-        Ok(thread::spawn(move || {
-            let mut buffer = [0; 4096];
-            let mut pending = Vec::new();
-            while !self.closed.load(Ordering::Acquire) {
-                let n = match stream.read(&mut buffer) {
-                    Ok(n) => n,
-                    Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
-                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(10));
-                        continue;
-                    }
-                    Err(_) => break,
-                };
-                if n == 0 {
-                    break;
-                }
-                self.total.fetch_add(n, Ordering::Relaxed);
-                if let Ok(mut tail) = self.tail.lock() {
-                    tail.extend(&buffer[..n]);
-                    while tail.len() > 8192 {
-                        tail.pop_front();
-                    }
-                }
-                pending.extend(&buffer[..n]);
-                if pending.len() > 65536 {
-                    pending.drain(..pending.len() - 65536);
-                }
-                while let Some(end) = pending.iter().position(|b| *b == b'\n') {
-                    let line: Vec<_> = pending.drain(..=end).collect();
-                    let s = String::from_utf8_lossy(&line);
-                    let s = s.trim();
-                    if s == format!("CODEANA_MAVEN_INPUTS_READY:{nonce}")
-                        && self.ready.swap(true, Ordering::AcqRel)
-                    {
-                        self.protocol_error.store(true, Ordering::Release);
-                    }
-                    for (name, failed) in [("CLASSPATH_READY", false), ("DEPENDENCY_FAILED", true)]
-                    {
-                        if let Some(suffix) =
-                            s.strip_prefix(&format!("CODEANA_MAVEN_{name}:{nonce}:"))
-                        {
-                            let round = suffix.parse::<usize>().ok().filter(|r| *r <= 256);
-                            let valid = if let Some(round) = round {
-                                if failed {
-                                    self.classpath_ready.load(Ordering::Acquire) == round
-                                        && self
-                                            .dependency_failed
-                                            .compare_exchange(
-                                                0,
-                                                round + 1,
-                                                Ordering::AcqRel,
-                                                Ordering::Acquire,
-                                            )
-                                            .is_ok()
-                                } else {
-                                    self.dependency_failed.load(Ordering::Acquire) == 0
-                                        && self
-                                            .classpath_ready
-                                            .compare_exchange(
-                                                round,
-                                                round + 1,
-                                                Ordering::AcqRel,
-                                                Ordering::Acquire,
-                                            )
-                                            .is_ok()
-                                }
-                            } else {
-                                false
-                            };
-                            if !valid {
-                                self.protocol_error.store(true, Ordering::Release);
-                            }
-                        }
-                    }
-                    if s.contains("CODEANA_MAVEN_INPUTS_COMPLETE") {
-                        self.complete.store(true, Ordering::Release);
-                    }
-                }
-            }
-        }))
-    }
-    fn text(&self) -> String {
-        self.tail
-            .lock()
-            .map(|b| String::from_utf8_lossy(&b.iter().copied().collect::<Vec<_>>()).into_owned())
-            .unwrap_or_default()
-    }
-}
-struct Session {
-    child: Child,
-    logs: Arc<Logs>,
-    readers: Vec<thread::JoinHandle<()>>,
-    deadline: Instant,
-}
-impl Session {
-    fn selection(&mut self, bytes: &[u8], cancel: &AtomicBool) -> Result<()> {
-        let mut input = self
-            .child
-            .stdin
-            .take()
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenStdin,
-                "",
-            ))?;
-        let fd = input.as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        ensure!(
-            flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenSelectionPipe,
-                format!("{}", std::io::Error::last_os_error())
-            )
-        );
-        let mut written = 0;
-        while written < bytes.len() {
-            self.check(cancel)?;
-            match input.write(&bytes[written..]) {
-                Ok(0) => bail!(codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::MavenSelectionPipeClosed,
-                    ""
-                )),
-                Ok(count) => written += count,
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                    thread::sleep(Duration::from_millis(25))
-                }
-                Err(error) => return Err(error.into()),
-            }
-        }
-        self.child.stdin = Some(input);
-        Ok(())
-    }
-    fn start(command: &mut Command, nonce: &str, timeout: u64) -> Result<Self> {
-        let child = command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .process_group(0)
-            .spawn()?;
-        let logs = Arc::new(Logs {
-            tail: Mutex::new(VecDeque::new()),
-            total: AtomicUsize::new(0),
-            ready: AtomicBool::new(false),
-            classpath_ready: AtomicUsize::new(0),
-            dependency_failed: AtomicUsize::new(0),
-            protocol_error: AtomicBool::new(false),
-            complete: AtomicBool::new(false),
-            closed: AtomicBool::new(false),
-        });
-        let mut session = Self {
-            child,
-            logs,
-            readers: Vec::new(),
-            deadline: Instant::now() + Duration::from_secs(timeout),
-        };
-        session.readers.push(
-            session.logs.clone().drain(
-                session
-                    .child
-                    .stdout
-                    .take()
-                    .context(codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::MavenStdout,
-                        "",
-                    ))?,
-                nonce.into(),
-            )?,
-        );
-        session.readers.push(
-            session.logs.clone().drain(
-                session
-                    .child
-                    .stderr
-                    .take()
-                    .context(codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::MavenStderr,
-                        "",
-                    ))?,
-                nonce.into(),
-            )?,
-        );
-        Ok(session)
-    }
-    fn check(&self, cancel: &AtomicBool) -> Result<()> {
-        ensure!(
-            !self.logs.protocol_error.load(Ordering::Acquire),
-            "MAVEN_RESPONSE_SEQUENCE"
-        );
-        ensure!(
-            !cancel.load(Ordering::Acquire),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::MavenInputsCancelled, "")
-        );
-        ensure!(
-            self.logs.total.load(Ordering::Relaxed) <= MAX_LOG,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::MavenLogBudget, "")
-        );
-        ensure!(
-            Instant::now() < self.deadline,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::MavenInputsTimeout, "")
-        );
-        Ok(())
-    }
-    fn ready(&mut self, cancel: &AtomicBool) -> Result<()> {
-        loop {
-            self.check(cancel)?;
-            if self.logs.ready.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            if let Some(status) = self.child.try_wait()? {
-                self.join();
-                self.check(cancel)?;
-                if self.logs.ready.load(Ordering::Acquire) {
-                    return Ok(());
-                }
-                bail!("MAVEN_INPUTS_FAILED status={status}: {}", self.logs.text());
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-    }
-    fn classpath_ready(&mut self, round: usize, cancel: &AtomicBool) -> Result<bool> {
-        loop {
-            self.check(cancel)?;
-            if self.logs.classpath_ready.load(Ordering::Acquire) > round {
-                return Ok(true);
-            }
-            if self.logs.dependency_failed.load(Ordering::Acquire) == round + 1 {
-                return Ok(false);
-            }
-            if let Some(status) = self.child.try_wait()? {
-                self.join();
-                self.check(cancel)?;
-                // The process can exit before a reader observes its final marker.
-                if self.logs.classpath_ready.load(Ordering::Acquire) > round {
-                    return Ok(true);
-                }
-                if self.logs.dependency_failed.load(Ordering::Acquire) == round + 1 {
-                    return Ok(false);
-                }
-                bail!("MAVEN_INPUTS_FAILED status={status}: {}", self.logs.text());
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-    }
-    fn finish(&mut self, cancel: &AtomicBool) -> Result<()> {
-        loop {
-            self.check(cancel)?;
-            if let Some(status) = self.child.try_wait()? {
-                self.join();
-                self.check(cancel)?;
-                ensure!(
-                    !self.logs.closed.load(Ordering::Acquire),
-                    "MAVEN_CLEANUP_INCOMPLETE"
-                );
-                ensure!(
-                    status.code() == Some(1) && self.logs.complete.load(Ordering::Acquire),
-                    "MAVEN_INPUTS_FAILED status={status}: {}",
-                    self.logs.text()
-                );
-                return Ok(());
-            }
-            thread::sleep(Duration::from_millis(25));
-        }
-    }
-    fn join(&mut self) {
-        let until = Instant::now() + Duration::from_secs(2);
-        while self.readers.iter().any(|r| !r.is_finished()) && Instant::now() < until {
-            thread::sleep(Duration::from_millis(10));
-        }
-        if self.readers.iter().any(|r| !r.is_finished()) {
-            // A descendant may still hold a log FD after Maven exits. Reap the owned group.
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-            }
-            // An escaped descendant can retain a pipe outside the owned group. Reader shutdown
-            // must still finish within the export deadline instead of blocking on inherited FDs.
-            self.logs.closed.store(true, Ordering::Release);
-        }
-        for reader in self.readers.drain(..) {
-            let _ = reader.join();
-        }
-    }
-}
-impl Drop for Session {
-    fn drop(&mut self) {
-        if self.child.try_wait().ok().flatten().is_none() {
-            unsafe {
-                libc::kill(-(self.child.id() as i32), libc::SIGTERM);
-            }
-            let until = Instant::now() + Duration::from_secs(2);
-            while Instant::now() < until && self.child.try_wait().ok().flatten().is_none() {
-                thread::sleep(Duration::from_millis(25));
-            }
-            if self.child.try_wait().ok().flatten().is_none() {
-                unsafe {
-                    libc::kill(-(self.child.id() as i32), libc::SIGKILL);
-                }
-                let _ = self.child.wait();
-            }
-        }
-        self.join();
-    }
-}
 fn unique(values: &[String]) -> Vec<String> {
     let mut seen = BTreeSet::new();
     values
@@ -603,62 +236,6 @@ fn unique(values: &[String]) -> Vec<String> {
 
 pub(crate) use crate::input_process::failure_details;
 
-#[allow(clippy::too_many_arguments)] // Receipt identity spans the immutable export attempt and its current selection.
-fn dependency_failure(
-    directory: &Path,
-    nonce: &str,
-    round: usize,
-    metadata_hash: &str,
-    root: &Path,
-    names: &BTreeMap<PathBuf, String>,
-    attempted: &BTreeSet<PathBuf>,
-) -> Result<(DependencyFailure, String)> {
-    let (text, digest) = response(directory, "dependency-failure", nonce)?;
-    let document = parse(&text)?;
-    let node = document.root_element();
-    ensure!(
-        attr(node, "round")?.parse::<usize>()? == round
-            && attr(node, "metadata-sha256")? == metadata_hash,
-        "MAVEN_FAILURE_IDENTITY"
-    );
-    let (metadata, current_hash) = response(directory, "metadata", nonce)?;
-    ensure!(current_hash == metadata_hash, "MAVEN_METADATA_CHANGED");
-    let path = inside(root, attr(node, "directory")?)?;
-    ensure!(attempted.contains(&path), "MAVEN_FAILURE_MODULE");
-    let module = names.get(&path).context("MAVEN_FAILURE_MODULE")?.clone();
-    let pom = inside(root, attr(node, "pom")?)?;
-    let model = parse(&metadata)?;
-    let owner = children(model.root_element(), "module")
-        .find(|m| m.attribute("directory") == path.to_str())
-        .context("MAVEN_FAILURE_MODULE")?;
-    ensure!(owner.attribute("pom") == pom.to_str(), "MAVEN_FAILURE_POM");
-    // Do not assume the effective POM is literally <module>/pom.xml.
-    ensure!(
-        children(owner, "model-input").any(|i| i.attribute("path") == pom.to_str()),
-        "MAVEN_FAILURE_POM"
-    );
-    if directory.join("inputs.xml").exists() {
-        let (inputs, _) = response(directory, "inputs", nonce)?;
-        let inputs = parse(&inputs)?;
-        ensure!(
-            attr(inputs.root_element(), "round")?
-                .parse::<usize>()?
-                .checked_add(1)
-                == Some(round),
-            "MAVEN_CONFLICTING_TERMINAL"
-        );
-    }
-    Ok((
-        DependencyFailure {
-            module,
-            pom: relative(root, &pom)?,
-            coordinate: failure_details(attr(node, "coordinate")?),
-            reason: failure_details(node.text().unwrap_or_default()),
-            round: round as u32,
-        },
-        digest,
-    ))
-}
 fn controls(root: &Path) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
     if root.join(".mvn").is_dir() {
@@ -758,8 +335,9 @@ fn prepare_export(options: &ExportOptions) -> Result<PreparedExport> {
         .manifest
         .clone()
         .unwrap_or_else(|| root.join("pom.xml"));
+    ensure!(manifest.is_file(), MavenFailure::MissingPom);
     ensure!(
-        manifest.is_file() && manifest.canonicalize()?.starts_with(&root),
+        manifest.canonicalize()?.starts_with(&root),
         "pom.xml required inside project"
     );
     ensure!(
@@ -1044,327 +622,6 @@ fn discover_export(
         failed,
         classpath_rounds,
     })
-}
-fn assemble_export(
-    prepared: PreparedExport,
-    discovered: ExportDiscovery,
-    session: &Session,
-    options: &ExportOptions,
-    cancel: &AtomicBool,
-) -> Result<(JavaInputs, tempfile::TempDir)> {
-    let PreparedExport {
-        root,
-        scopes,
-        profiles,
-        extension,
-        mut external,
-        mut control,
-        nonce,
-        tests,
-        tmp,
-        ..
-    } = prepared;
-    let ExportDiscovery {
-        names,
-        selected,
-        metadata_hash,
-        inputs,
-        inputs_hash,
-        failed,
-        classpath_rounds,
-    } = discovered;
-    let doc = parse(&inputs)?;
-    let inventory: Vec<_> = children(doc.root_element(), "module").collect();
-    ensure!(
-        inventory.len() == names.len(),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::MavenModuleInventoryChanged, "")
-    );
-    let mut observed = BTreeSet::new();
-    let mut records = Vec::new();
-    let mut active = Vec::new();
-    let mut model_hashes = Vec::new();
-    let mut artifact_hashes: BTreeMap<PathBuf, String> = BTreeMap::new();
-    for node in inventory {
-        session.check(cancel)?;
-        let directory = inside(&root, attr(node, "directory")?)?;
-        ensure!(
-            observed.insert(directory.clone()),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenModuleInventoryChanged,
-                ""
-            )
-        );
-        let module = names
-            .get(&directory)
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenModuleInventoryChanged,
-                "",
-            ))?;
-        let physical = relative(&root, &directory)?;
-        let model = children(node, "effective-model")
-            .next()
-            .and_then(|n| n.text())
-            .context(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenEffectiveModelMissing,
-                "",
-            ))?;
-        let parsed = parse(model)?;
-        let packaging = children(parsed.root_element(), "packaging")
-            .next()
-            .and_then(|n| n.text())
-            .unwrap_or("jar");
-        let source_version = match node.attribute("release") {
-            Some("1.8") => "8",
-            Some(version @ ("8" | "17" | "25")) => version,
-            // Aggregators have no source roots and need no compiler version.
-            _ if packaging == "pom" => "8",
-            _ => bail!("explicit Java 8, 17 or 25 effective compiler version required: {module}"),
-        };
-        for item in children(node, "model-input") {
-            let p = resolve(Path::new(attr(item, "path")?))?;
-            let expected = attr(item, "sha256")?;
-            ensure!(
-                p.is_file() && hash_file(&p)? == expected,
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::MavenModelChanged,
-                    format!("{}", p.display())
-                )
-            );
-            if p.starts_with(&root) {
-                control.insert(relative(&root, &p)?, expected.into());
-            } else {
-                external.insert(p.to_string_lossy().into_owned(), expected.into());
-            }
-        }
-        let mut source_roots = Vec::new();
-        let mut resource_roots = Vec::new();
-        let mut outputs = Vec::new();
-        for (tag, scope, generated, resource) in [
-            ("main-root", "MAIN", false, false),
-            ("test-root", "TEST", false, false),
-            ("main-resource", "MAIN", false, true),
-            ("test-resource", "TEST", false, true),
-            ("generated-main-root", "MAIN", true, false),
-            ("generated-test-root", "TEST", true, false),
-        ] {
-            if !(scopes.iter().any(|s| s == scope) || scope == "MAIN" && tests && !resource) {
-                continue;
-            }
-            for item in children(node, tag) {
-                let path = inside(
-                    &root,
-                    item.text().context(codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::MavenRootPath,
-                        "",
-                    ))?,
-                )?;
-                if generated && !path.exists() {
-                    continue;
-                }
-                let mut record = InputRoot {
-                    path: relative_root(&directory, &path),
-                    scope: scope.into(),
-                    generated: false,
-                    generated_from: BTreeMap::new(),
-                };
-                if generated {
-                    let mut proof = BTreeMap::new();
-                    for entry in walkdir::WalkDir::new(&directory)
-                        .into_iter()
-                        .filter_entry(|e| e.file_name() != "target")
-                    {
-                        let entry = entry?;
-                        if entry.file_type().is_file()
-                            && entry.path().extension().is_some_and(|e| e == "java")
-                        {
-                            proof.insert(relative(&root, entry.path())?, hash_file(entry.path())?);
-                        }
-                    }
-                    let pom = relative(&root, &directory.join("pom.xml"))?;
-                    if let Some(value) = control.get(&pom) {
-                        proof.insert(pom, value.clone());
-                    }
-                    record.generated = true;
-                    record.generated_from = proof;
-                }
-                let dest = if resource {
-                    &mut resource_roots
-                } else {
-                    &mut source_roots
-                };
-                if !dest.contains(&record) {
-                    dest.push(record);
-                }
-            }
-        }
-        for item in children(node, "output-root") {
-            outputs.push(relative_root(
-                &directory,
-                &inside(
-                    &root,
-                    item.text().context(codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::MavenOutputRoot,
-                        "",
-                    ))?,
-                )?,
-            ));
-        }
-        let mut dependencies = BTreeMap::new();
-        let mut classpath = BTreeMap::new();
-        let mut order = BTreeMap::new();
-        for (scope, tag) in [("MAIN", "main-dependencies"), ("TEST", "test-dependencies")] {
-            if !(scopes.iter().any(|s| s == scope) || scope == "MAIN" && tests) {
-                continue;
-            }
-            let mut deps = Vec::new();
-            let mut cp = Vec::new();
-            let mut sequence = Vec::new();
-            if let Some(section) = children(node, tag).next() {
-                for item in section.children().filter(|n| n.is_element()) {
-                    match item.tag_name().name() {
-                        "reactor" => {
-                            let path = inside(&root, attr(item, "directory")?)?;
-                            let target = names
-                                .get(&path)
-                                .context(codeana_model::DomainError::new(
-                                    codeana_model::ErrorCode::MavenReactorModule,
-                                    "",
-                                ))?
-                                .clone();
-                            if !deps.contains(&target) {
-                                deps.push(target.clone());
-                            }
-                            sequence.push(DependencyInput::Reactor {
-                                module: target,
-                                coordinate: attr(item, "coordinate")?.into(),
-                                classifier: attr(item, "classifier")?.into(),
-                                extension: attr(item, "extension")?.into(),
-                            });
-                        }
-                        "external" => {
-                            session.check(cancel)?;
-                            let path = resolve(Path::new(attr(item, "path")?))?;
-                            ensure!(
-                                path.is_file(),
-                                codeana_model::DomainError::new(
-                                    codeana_model::ErrorCode::MavenArtifactMissing,
-                                    format!("{}", path.display())
-                                )
-                            );
-                            let digest = if let Some(digest) = artifact_hashes.get(&path) {
-                                digest.clone()
-                            } else {
-                                let digest = hash_file(&path)?;
-                                artifact_hashes.insert(path.clone(), digest.clone());
-                                digest
-                            };
-                            cp.push(Artifact {
-                                path: path.to_string_lossy().into_owned(),
-                                sha256: digest,
-                                coordinate: attr(item, "coordinate")?.into(),
-                                classifier: attr(item, "classifier")?.into(),
-                                extension: attr(item, "extension")?.into(),
-                            });
-                            sequence.push(DependencyInput::Classpath {
-                                index: cp.len() - 1,
-                            });
-                        }
-                        _ => bail!(codeana_model::DomainError::new(
-                            codeana_model::ErrorCode::MavenDependencyKind,
-                            ""
-                        )),
-                    }
-                }
-            }
-            dependencies.insert(scope.into(), deps);
-            classpath.insert(scope.into(), cp);
-            order.insert(scope.into(), sequence);
-        }
-        let model_hash = hash(model.as_bytes());
-        model_hashes.push((physical.clone(), model_hash.clone()));
-        active.push((
-            physical.clone(),
-            children(node, "active-profile")
-                .map(|n| n.text().unwrap_or(""))
-                .collect::<Vec<_>>(),
-        ));
-        records.push(InputModule {
-            id: module.clone(),
-            physical_id: physical.clone(),
-            root: physical,
-            coordinate: attr(node, "coordinate")?.into(),
-            source_version: source_version.into(),
-            packaging: packaging.into(),
-            selected: selected.contains(&directory),
-            resolved_classpath: node.attribute("resolved") == Some("true"),
-            source_roots,
-            resource_roots,
-            output_roots: outputs,
-            dependencies,
-            classpath,
-            dependency_order: order,
-            effective_model_sha256: model_hash,
-        });
-    }
-    for (name, digest) in &control {
-        session.check(cancel)?;
-        ensure!(
-            hash_file(&root.join(name))? == *digest,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenControlChanged,
-                name.to_string()
-            )
-        );
-    }
-    for (name, digest) in &external {
-        session.check(cancel)?;
-        ensure!(
-            hash_file(Path::new(name))? == *digest,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenExternalControlChanged,
-                name.to_string()
-            )
-        );
-    }
-    for (path, digest) in &artifact_hashes {
-        session.check(cancel)?;
-        ensure!(
-            hash_file(path)? == *digest,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenArtifactChanged,
-                format!("{}", path.display())
-            )
-        );
-    }
-    let result = JavaInputs {
-        schema_version: 4,
-        controls: control,
-        external_controls: external,
-        effective_model_sha256: hash(serde_json::to_vec(&model_hashes)?),
-        active_profiles_sha256: hash(serde_json::to_vec(&active)?),
-        selected_profiles: profiles,
-        scopes,
-        resolved_classpath: !options.source_only && failed.is_none(),
-        dependency_mode: if options.source_only {
-            DependencyMode::SourceOnlyRequested
-        } else if failed.is_some() {
-            DependencyMode::SourceOnlyFallback
-        } else {
-            DependencyMode::Resolved
-        },
-        dependency_failure: failed.as_ref().map(|(failure, _)| failure.clone()),
-        receipt: Some(ExportReceipt {
-            nonce,
-            metadata_sha256: metadata_hash,
-            inputs_sha256: inputs_hash,
-            extension_sha256: hash_file(&extension)?,
-            maven_processes: 1,
-            prerequisite_classpath_rounds: classpath_rounds,
-            dependency_failure_sha256: failed.map(|(_, digest)| digest),
-        }),
-        modules: records,
-    };
-    Ok((result, tmp))
 }
 fn write_export(
     output: &Path,
