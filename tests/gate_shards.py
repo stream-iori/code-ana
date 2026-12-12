@@ -9,26 +9,10 @@ import time
 import unittest
 
 from acceptance_support import atomic_json, identities, run_with_receipt, summarize
-from backend_test_support import required_backends
 from gate_processes import Command, Ownership, process_table
 from scenario_support import one_case
 
 
-PARALLEL_MODULES = {
-    'comment_lifecycle_e2e', 'comment_mixed_e2e', 'comment_ownership_e2e',
-    'comment_search_e2e', 'java17_e2e', 'java_graph_storage', 'multilang_analysis_e2e',
-    'prepared_inputs_e2e', 'python_comment_e2e', 'python_inputs_test',
-    'python_language_e2e', 'rust_comment_e2e', 'rust_graph_e2e', 'rust_language_e2e',
-    'typescript_product_e2e',
-}
-HEAVY_MODULES = {
-    'comment_lifecycle_e2e', 'comment_mixed_e2e', 'comment_ownership_e2e',
-    'comment_search_e2e', 'java17_e2e', 'java_graph_storage',
-}
-EXCLUSIVE_CASES = (
-    'budget', 'cancel', 'crash', 'deadline', 'exhaustion', 'limit', 'maven',
-    'quota', 'reaps', 'timeout', 'two_cargo_workspaces',
-)
 LANES = ('normal', 'paired-heavy', 'heavy', 'exclusive')
 SHARD_LIMIT = 8
 SHARD_TIMEOUT = 900
@@ -66,17 +50,28 @@ def attempt_dir(parent):
     return path
 
 
+def product_inventory(path=Path(__file__).with_name('product_cases.txt')):
+    inventory = {}
+    for line in path.read_text().splitlines():
+        if not line.strip() or line.startswith('#'):
+            continue
+        suites, lane, reason, name = line.split(' | ')
+        groups = suites.split(',')
+        require(name and name not in inventory and lane in LANES and reason
+                and len(set(groups)) == len(groups) and set(groups) <= {'fast', 'smoke', 'full'},
+                f'invalid product case: {line}')
+        inventory[name] = dict(groups=groups, lane=lane, reason=reason)
+    return inventory
+
+
+INVENTORY = product_inventory()
+PRODUCT_LANES = {name: spec['lane'] for name, spec in INVENTORY.items()}
+
+
 def runtime_class(case, exclusive, lanes):
     if case.id() in exclusive:
         return 'exclusive'
-    if case.id() in lanes:
-        return lanes[case.id()]
-    module = case.id().split('.', 1)[0]
-    if (module not in PARALLEL_MODULES
-            or any(part in case._testMethodName for part in EXCLUSIVE_CASES)):
-        return 'exclusive'
-    backends = required_backends(case)
-    return 'heavy' if module in HEAVY_MODULES or 'java' in backends or len(backends) > 1 else 'normal'
+    return lanes.get(case.id(), PRODUCT_LANES.get(case.id(), 'exclusive'))
 
 
 def fixture_groups(cases, exclusive, lanes):

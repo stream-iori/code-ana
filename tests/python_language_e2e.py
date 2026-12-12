@@ -19,6 +19,7 @@ from product_support import ProductHarness, ROOT, BIN, FIX, JDK
 
 
 from python_product_support import PythonHarness
+from backend_test_support import requires_backends
 
 
 class PythonLanguage(PythonHarness):
@@ -61,10 +62,12 @@ class PythonLanguage(PythonHarness):
             self.assertEqual(db.execute("SELECT count(*) FROM call_sites WHERE language='java'").fetchone()[0], 0)
         self.assertTrue(self.cli('resolve', 'factory')[0])
         self.assertTrue(self.cli('calls', 'exercise')[0])
+        before = self.canonical(first)
         rows, reused = self.cli('index', timeout=90)
         self.assertEqual(reused['publication'], 'unchanged')
         self.assertEqual(reused['revision'], first)
-        self.assertEqual(self.canonical(first), self.canonical(reused['revision']))
+        self.assertEqual(terminal['manifest'], reused['manifest'])
+        self.assertEqual(before, self.canonical(reused['revision']))
         first = reused['revision']
         self.cli('index', '--strict', code=3, timeout=90)
         self.assertEqual(self.cli('overview')[1]['revision'], first)
@@ -78,6 +81,7 @@ class PythonLanguage(PythonHarness):
         rows, changed = self.cli('index', timeout=90)
         self.assertEqual(rows[0]['mode'], 'full')
         delta_graph = self.canonical(changed['revision'])
+        self.assertNotEqual(before['nodes'], delta_graph['nodes'])
         full = self.cli('index', '--full', timeout=90)[1]['revision']
         self.assertEqual(delta_graph, self.canonical(full))
         declaration = self.cli_record('resolve', 'newline_probe', '--unique', '--revision', full)
@@ -128,6 +132,7 @@ class PythonLanguage(PythonHarness):
         unchanged = self.cli('index', timeout=90)[1]
         self.assertEqual(unchanged['publication'], 'unchanged')
 
+    @requires_backends('rust', 'python')
     def test_rust_and_python_publish_together(self):
         self.add_rust()
         self.export()
@@ -220,8 +225,9 @@ class PythonLanguage(PythonHarness):
         self.assertTrue(self.cli('resolve', 'recovered')[0])
 
 
-class PythonJava(PythonLanguage):
+class PythonJava(PythonHarness):
     """Native Java combinations run separately after the Java fixture gate."""
+    @requires_backends('java', 'rust', 'python')
     def test_java_python_and_three_language_publication(self):
         self.add_java()
         self.export()
@@ -230,11 +236,16 @@ class PythonJava(PythonLanguage):
             self.assertTrue({'java', 'python'} <= {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')})
         self.add_rust()
         self.export()
-        combined = self.cli('index', timeout=180)[1]['revision']
+        published = self.cli('index', timeout=180)[1]
+        combined = published['revision']
         with self.db(combined) as db:
             self.assertTrue({'java', 'rust', 'python'} <= {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')})
-        reused = self.cli('index', timeout=180)[1]['revision']
-        self.assertEqual(self.canonical(combined), self.canonical(reused))
+        before = self.canonical(combined)
+        reused = self.cli('index', timeout=180)[1]
+        self.assertEqual(reused['publication'], 'unchanged')
+        self.assertEqual(reused['revision'], combined)
+        self.assertEqual(reused['manifest'], published['manifest'])
+        self.assertEqual(before, self.canonical(reused['revision']))
 
 
 if __name__ == '__main__':

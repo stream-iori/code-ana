@@ -56,7 +56,10 @@ def main():
         tests.append(batch.QueryBatch('test_revision_guard_rejects_a_moved_head_through_all_query_entries'))
     else:
         module=importlib.import_module('python_language_e2e')
-        tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(module.PythonLanguage)))
+        selected, excluded = select_cases(
+            iter_tests(unittest.defaultTestLoader.loadTestsFromModule(module)), {'rust', 'python'})
+        tests.extend(selected)
+        exclusions.update(excluded)
         module=importlib.import_module('prepared_inputs_e2e')
         for test in iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(module.PreparedInputs)):
             selected, excluded = select_cases([test], {'rust','python'})

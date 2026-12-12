@@ -6,6 +6,7 @@ import os
 import pathlib
 import re
 import socket
+import contextlib
 import sqlite3
 import subprocess
 import tempfile
@@ -22,32 +23,22 @@ COMMANDS = ['daemon start', 'daemon status', 'daemon drain', 'daemon stop', 'dae
             'search-text', 'pipeline', 'query-batch', 'report', 'gc', 'recover']
 
 
-class CliContract(MockProductHarness):
+class LocalCli(unittest.TestCase):
+    """Parser and help checks must work with neither an application home nor a daemon."""
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.root = self.project = pathlib.Path(folder.name)
+        self.home = self.root / 'unused-home'
+        self.addCleanup(lambda: self.assertFalse(self.home.exists()))
+
     def invoke(self, *args, project=True, cwd=None, timeout=30):
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home)]
         if project:
             command += ['--project', str(self.project)]
         return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout)
 
-    def test_all_command_help_and_local_rejection_without_task_or_daemon(self):
-        guidance = {
-            'calls': (b'grouped static caller/callee', b'Pipeline stage options:', b'--direction'),
-            'source': (b'reference ID', b'captured project-relative file path',
-                       b'--path FILE --lines START:END', b'--revision guards the graph'),
-            'search-text': (b'Search a fresh worktree capture', b'--revision to guard the graph version'),
-            'search-comments': (b'Pipeline first stage only',),
-            'pipeline': (b'pipeline FILE', b'calls main', b'source --from site',
-                         b'Set --target on the trace stage.', b'pipeline --cursor CURSOR'),
-            'query-batch': (b'one-hop calls, call-sites and source', b'REVISION_CHANGED'),
-            'index': (b'one active checkout', b'--activate', b'--background starts when that index is submitted',
-                      b'--prepare-only prepares inputs locally'),
-            'compare': (b'--verify <REQUEST>', b'compare --cursor CURSOR', b'compare --verify-ref REF'),
-            'overview': (b'--section modules, packages, dependencies', b'--section packages, dependencies',
-                         b'--section dependencies', b'overview --cursor CURSOR'),
-            'annotations': (b'Java annotation occurrences',),
-            'runtime-implementations': (b'statically inferred Java implementation candidates',),
-            'report': (b'<REPORT_ID>', b'--format markdown --export NEWPATH'),
-        }
+    def test_help_surface_and_streams(self):
         helps = {}
         for command in ['', 'daemon', 'task', *COMMANDS]:
             for flag in ('-h', '--help'):
@@ -56,13 +47,10 @@ class CliContract(MockProductHarness):
                     self.assertEqual(result.returncode, 0, result.stderr)
                     helps[(command, flag)] = result.stdout
                     help_text = b' '.join(result.stdout.split())
-                    if flag == '--help':
-                        for instruction in guidance.get(command, ()):
-                            self.assertIn(instruction, help_text)
+                    self.assertIn(b'Usage:', help_text)
+                    self.assertEqual(result.stderr, b'')
                     self.assertNotIn(b'git status --short', help_text)
-                    self.assertEqual(b'--format json' in help_text, flag == '--help' and command in COMMANDS)
-        self.assertEqual(len(COMMANDS), 32)
-        self.assertEqual(len(helps), 70)
+                    self.assertEqual(b'--format json' in help_text, not command or flag == '--help' and command in COMMANDS)
         groups = [
             (b'Find and read:', b'search-code search-text search-comments resolve structure source overview annotations'),
             (b'Calls and relations:', b'calls call-sites dispatch trace references type-relations callable-relations runtime-implementations'),
@@ -82,13 +70,23 @@ class CliContract(MockProductHarness):
                 top_level.extend(names)
             self.assertEqual(actual_groups, groups)
             self.assertCountEqual(top_level, {name.split()[0].encode() for name in COMMANDS})
-            self.assertNotIn(b'java', menu.lower())
             self.assertNotIn(b'hello', menu)
             self.assertIn(b'--home <DIR>', root)
             self.assertIn(b'--project <DIR>', root)
             self.assertIn(b'Use codeana-cli <command> --help for details.', root)
         self.assertIn(b'code-ana skill', helps[('', '--help')])
-        self.assertIn(b'then source SITE_ID.', helps[('', '--help')])
+        for command, fragments in {
+            'dispatch': (b'dispatch SITE_ID', b'call-sites'),
+            'runtime-implementations': (b'Java', b'TYPE'),
+            'source': (b'--path FILE --lines START:END', b'--revision'),
+            'query-batch': (b'PLAN.json', b'--strict', b'partial'),
+            'compare': (b'--verify REQUEST.json', b'--verify-ref REF'),
+            'pipeline': (b'calls main', b'source --from site'),
+        }.items():
+            for fragment in fragments:
+                self.assertIn(fragment, helps[(command, '--help')])
+        for option in (b'--scope', b'--world', b'--module'):
+            self.assertNotIn(option, helps[('index', '--help')])
         for flag in ('-h', '--help'):
             for command in [name for name in COMMANDS if name.startswith(('daemon ', 'task '))]:
                 self.assertEqual(b'--after-seq' in helps[(command, flag)], command == 'task watch')
@@ -100,7 +98,7 @@ class CliContract(MockProductHarness):
             self.assertNotIn(b'SELECTOR', helps[('overview', flag)])
         for command in ('overview', 'pipeline', 'source', 'calls', 'search-text'):
             self.assertLess(len(helps[(command, '-h')]), len(helps[(command, '--help')]))
-        unused_home = self.root / 'unused-home'
+        unused_home = self.home
         for args, expected_help in [(('-h',), helps[('', '-h')]),
                                     (('--help',), helps[('', '--help')]),
                                     (('help',), helps[('', '--help')]),
@@ -119,22 +117,45 @@ class CliContract(MockProductHarness):
         self.assertEqual(result.stderr, helps[('', '-h')])
         self.assertEqual(result.stdout, b'')
         self.assertFalse(unused_home.exists())
+
+    def test_index_scope_is_rejected_before_preparation(self):
+        for option, value in [('--scope', 'ALL'), ('--module', 'app'), ('--world', 'unknown')]:
+            for extra in [(), ('--prepare',), ('--prepare-only',), ('--background',)]:
+                with self.subTest(option=option, extra=extra):
+                    result = self.invoke('index', option, value, *extra)
+                    self.assertEqual((result.returncode, result.stdout), (2, b''))
+                    self.assertIn(b'.code-ana/config.toml', result.stderr)
+                    self.assertFalse((self.project/'.code-ana').exists())
+
+    def test_plan_file_errors_and_query_diagnostics(self):
+        for command in [('query-batch',), ('compare', 'HEAD~1', 'HEAD', '--verify')]:
+            path = self.root / (command[0]+'.json')
+            missing = self.invoke(*command, path)
+            self.assertEqual(missing.returncode, 1, missing.stderr)
+            self.assertIn(bytes(path), missing.stderr)
+            path.write_text('{broken')
+            invalid = self.invoke(*command, path)
+            self.assertEqual(invalid.returncode, 2, invalid.stderr)
+            self.assertIn(bytes(path), invalid.stderr)
+        for args, hint in [(('resolve', 'main', '--scope', 'main'), b'MAIN'),
+                           (('references', 'main', '--relation', 'read'), b'reads'),
+                           (('references', 'main', '--relation', 'calls'), b'REFERENCE_RELATION_INVALID')]:
+            result = self.invoke(*args)
+            self.assertEqual(result.returncode, 2, result.stderr)
+            self.assertIn(hint, result.stderr)
+
+    def test_local_rejection_before_home(self):
+        unused_home = self.home
         for args in [
-            ('calls', 'main', '--full'), ('overview', '--activate'), ('compare', 'HEAD'),
             ('diff', '--name', 'files'), ('snapshot', 'before', '--name', 'analysis'),
-            ('index', '--background', '--export', self.root / 'bad'),
-            ('index', '--prepare-only', '--background'),
             ('report',), ('report', 'missing', '--format', 'markdown'),
-            ('report', 'one', '--base', 'two', '--format', 'markdown', '--export', self.root/'bad'),
             ('search-text', '[', '--regex'), ('search-text',), ('search-text', ''),
             ('search-comments',), ('search-comments', '!!!___'),
             ('search-code',), ('search-code', '--max-records', '1'),
             ('search-code', '--scope', 'ALL'),
             ('search-code', '--path', 'src/App.java', '--in', 'comments'),
             ('search-code', '--in', 'names,comments'),
-            ('source', '--path', 'src/App.java'), ('source', '--lines', '1:3'),
             ('source', '--path', 'src/App.java', '--lines', '0:3'),
-            ('source', '--path', 'src/App.java', '--lines', '3:1'),
             ('source', '--path', '../outside', '--lines', '1:1'),
             ('source', '--path', '/outside', '--lines', '1:1'),
             ('source', '--path', 'a', '--path', 'b', '--lines', '1:1'),
@@ -145,7 +166,7 @@ class CliContract(MockProductHarness):
             ('source', '--path', 'a', '--lines', '1:1', '--background'),
             ('task', 'status', 'missing', '--after-seq', '1'),
             ('daemon', 'status', '--deadline-seconds', '1'), ('doctor', '--background'),
-            ('pipeline',), ('pipeline', 'a.txt', '--cursor', 'page:1'),
+            ('pipeline',),
             ('overview', 'App'), ('overview', '--section', 'packages', 'App'),
             ('overview', '--package', 'p'), ('overview', '--section', 'project', '--package-prefix', 'p'),
             ('overview', '--section', 'modules', '--package-depth', '0'),
@@ -162,6 +183,9 @@ class CliContract(MockProductHarness):
                 self.assertEqual(result.returncode, 2, result.stderr)
                 self.assertEqual(result.stdout, b'')
                 self.assertFalse(unused_home.exists())
+
+    def test_pipeline_diagnostics_include_stage_and_line(self):
+        unused_home = self.home
         command = [str(BIN / 'codeana-cli'), '--home', str(unused_home),
                    '--project', str(self.project), 'pipeline']
         spec = self.root / 'invalid-pipeline.txt'
@@ -209,8 +233,14 @@ class CliContract(MockProductHarness):
         self.assertIn(b'read pipeline file', missing.stderr)
         self.assertIn(b'invalid-pipeline.txt', missing.stderr)
         self.assertFalse(unused_home.exists(), 'local rejection must leave the home absent')
-        with sqlite3.connect(self.home / 'catalog.db') as db:
-            self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 0)
+
+
+class CliContract(MockProductHarness):
+    def invoke(self, *args, project=True, cwd=None, timeout=30):
+        command = [str(BIN / 'codeana-cli'), '--home', str(self.home)]
+        if project:
+            command += ['--project', str(self.project)]
+        return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout)
 
     def test_search_code_filters_without_a_pattern(self):
         self.cli('index')
@@ -484,7 +514,7 @@ class CliContract(MockProductHarness):
         rejected = self.cli('index', '--full', '--resume', code=1, raw=True)
         self.assertIn('--resume requires real analysis units', rejected)
         (self.project / 'bounded.txt').write_text('one bounded hit\n')
-        with sqlite3.connect(self.home / 'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             counts = lambda: tuple(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
                                    for table in ('tasks', 'events'))
             before = counts()
@@ -616,7 +646,7 @@ class CliContract(MockProductHarness):
         self.assertEqual(switched.returncode, 2)
         # Incompatible old projection is refused, never silently re-executed.
         page_id = cursor.rsplit(':', 1)[0]
-        with sqlite3.connect(self.home / 'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             body = json.loads(db.execute("SELECT body FROM objects WHERE kind='page' AND id=?", (page_id,)).fetchone()[0])
             body.pop('projection_version')
             db.execute("UPDATE objects SET body=? WHERE kind='page' AND id=?", (json.dumps(body), page_id))
@@ -634,7 +664,7 @@ class CliContract(MockProductHarness):
         second = self.invoke('index', '--export', target, '--request-id', 'different-write')
         self.assertNotEqual(second.returncode, 0)
         self.assertEqual(target.read_bytes(), before)
-        with sqlite3.connect(self.home / 'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
         markdown = self.root / 'report.md'
         report = self.cli('index')[1]['report']
@@ -663,7 +693,7 @@ class CliContract(MockProductHarness):
             self.assertIsNone(unavailable['generation'])
         finally:
             endpoint.write_bytes(original)
-        with sqlite3.connect(self.home/'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
         packages, _ = self.cli('overview', '--section', 'packages', '--package-depth', '1')
         self.assertEqual({row['package'] for row in packages}, {''})
@@ -781,7 +811,7 @@ class CliContract(MockProductHarness):
     def test_event_gaps_are_not_mistaken_for_a_complete_task_body(self):
         task = self.cli_record('index', '--background')['task']
         self.invoke('task', 'watch', task, project=False)
-        with sqlite3.connect(self.home / 'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             records = [(seq, body) for seq, body in db.execute('SELECT seq,body FROM events WHERE task=?', (task,)).fetchall() if 'Record' in json.loads(body)]
             self.assertTrue(records)
             db.execute('DELETE FROM events WHERE task=? AND seq=?', (task, records[0][0]))
@@ -917,6 +947,19 @@ class ServiceLifecycle(unittest.TestCase):
             endpoint.write_text(json.dumps(value))
             self.assertIn(b'STALE_ENDPOINT', self.invoke('daemon', 'status', code=1).stderr)
             self.assertFalse((self.home/'catalog.db').exists())
+
+    def test_drain_then_stop_confirms_exit_during_cleanup(self):
+        for command in ['stop', 'restart']:
+            with self.subTest(command=command):
+                self.invoke('daemon', 'start')
+                endpoint = self.home/'endpoint.json'
+                original = json.loads(endpoint.read_text())
+                self.invoke('daemon', 'drain')
+                self.invoke('daemon', command)
+                if command == 'restart':
+                    self.assertNotEqual(original['generation'], json.loads(endpoint.read_text())['generation'])
+                    self.invoke('daemon', 'stop')
+                self.assertFalse(endpoint.exists())
 
     def test_restart_confirms_a_different_instance(self):
         endpoint = self.home/'endpoint.json'

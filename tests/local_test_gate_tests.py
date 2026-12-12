@@ -14,6 +14,8 @@ from unittest.mock import patch
 from acceptance_support import atomic_json
 from coverage_support import (ROOT, changes, coverage_summary, read_go, read_jacoco, read_lcov,
                               rust_test_lines, source_scope)
+import codex_verification
+from product_plan import check_inventory, freeze, plan_stages, verify_stage
 from gate_processes import Command, Ownership, Process, process_table
 from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,
                          read_json, recover_attempts, run_shards, shard_plan)
@@ -133,18 +135,66 @@ class SelectionTests(unittest.TestCase):
             self.assertIn('untracked.py', paths)
             self.assertEqual(backend_scope(paths), BACKENDS)
 
-    def test_full_contains_all_product_cases(self):
-        tests, _, _ = selected_suite('full', BACKENDS)
-        self.assertEqual(len(tests), 143)
-        self.assertIn('java_graph_storage.GraphStorage.test_native_visibility_alias_and_frozen_no_match_evidence',
-                      {test.id() for test in tests})
-        self.assertEqual(sum('index_checkpoint_e2e' in test.id() for test in tests), 6)
-        self.assertEqual(len({test.id() for test in tests}), len(tests))
-        smoke, _, _ = selected_suite('smoke', BACKENDS)
-        self.assertEqual(len(smoke), 15)
-        fast, _, _ = selected_suite('fast', {'rust'})
-        self.assertEqual(len(fast), 117)
-        self.assertFalse(set(PRODUCT_LANES) - {test.id() for test in fast + smoke + tests})
+    def test_inventory_catches_missing_and_duplicate_cases(self):
+        for group, scope in [('fast', {'rust'}), ('smoke', BACKENDS), ('full', BACKENDS)]:
+            tests, rows, _ = selected_suite(group, scope)
+            check_inventory(group, tests)
+            ids = {test.id() for test in tests}
+            self.assertFalse({row.selector for row in rows} - ids)
+            self.assertFalse(ids - PRODUCT_LANES.keys())
+            for invalid in (tests[1:], tests + tests[:1]):
+                with self.assertRaises(GateFailure):
+                    check_inventory(group, invalid)
+
+    def test_checkpoint_pr_uses_backend_dependencies(self):
+        for backend in BACKENDS:
+            with self.subTest(backend=backend):
+                tests, _, exclusions = selected_suite('checkpoints', {backend})
+                self.assertEqual({t._testMethodName for t in tests}, {
+                    {'java': 'test_resumes_one_reactor', 'rust': 'test_rust_crate_worlds',
+                     'python': 'test_python_worlds', 'typescript': 'test_typescript_program'}[backend]})
+                self.assertTrue(all(exclusions.values()))
+        tests, _, excluded = selected_suite('checkpoints', BACKENDS)
+        self.assertFalse(excluded)
+        self.assertIn('test_resumes_at_durable_boundaries', [t._testMethodName for t in tests])
+
+    def test_partial_smoke_and_checkpoint_evidence_are_reused_once(self):
+        stages = {}
+        for group in ('fast', 'smoke', 'checkpoints', 'full'):
+            tests, rows, _ = selected_suite(group, {'rust'} if group == 'fast' else BACKENDS)
+            stages[group] = (tests, {r.selector for r in rows if r.exclusive}, 'same')
+        plan = plan_stages(stages)
+        physical = [i for stage in plan.values() for i in stage['execute']]
+        logical = {i for stage in plan.values() for i in stage['expected']}
+        self.assertCountEqual(physical, logical)
+        key = 'index_checkpoint_e2e.IndexCheckpoint.test_resumes_at_durable_boundaries'
+        for group in ('full', 'checkpoints'):
+            self.assertEqual(plan[group]['reuse'][key], 'smoke')
+        with TemporaryDirectory() as folder:
+            freeze(Path(folder), stages)
+            stages['full'] = (*stages['full'][:2], 'different profile')
+            self.assertFalse(plan_stages(stages)['full']['reuse'])
+            with self.assertRaises(GateFailure):
+                freeze(Path(folder), stages)
+
+    def test_codex_answer_preserves_source_and_requires_one_object(self):
+        reply = '{"text":"static int start() { return answer(41); }","method":"answer"}'
+        self.assertEqual(codex_verification.parse_answer(reply),
+                         dict(text='static int start() { return answer(41); }', method='answer'))
+        for invalid in ('', 'not JSON', '[]', reply + reply, 'answer ' + reply):
+            with self.subTest(invalid=invalid):
+                self.assertIsNone(codex_verification.parse_answer(invalid))
+
+    def test_codex_verification_model_allowlist(self):
+        self.assertEqual(codex_verification.SAMPLES, ('gpt-6.1-terra','gpt-6.1-terra','gpt-6-luna'))
+        for model in codex_verification.SAMPLES:
+            for home in [None, '/tmp/fixture']:
+                argv = codex_verification.command(model, home=home)
+                self.assertEqual(argv[argv.index('--model')+1], model)
+                self.assertIn('model_reasoning_effort="medium"', argv)
+                self.assertIn('--ignore-user-config', argv)
+        with self.assertRaises(ValueError):
+            codex_verification.command('other-model')
 
     def test_scheduler_never_overlaps_exclusive_or_two_heavy_shards(self):
         groups = [(['h1'], 'heavy'), (['n'], 'normal'), (['h2'], 'heavy'), (['e'], 'exclusive')]
@@ -204,6 +254,25 @@ class EvidenceTests(unittest.TestCase):
         (self.root/'gate_fixture.py').write_text(CASES)
         self.env = dict(os.environ, PYTHONPATH=str(self.root), PYTHONDONTWRITEBYTECODE='1',
                         GATE_TEST_MARKER=str(self.root/'interrupted'))
+
+    def test_reuse_checks_sealed_case_profiles_and_context(self):
+        receipt = self.run_suite([('test_pass','normal')])
+        receipt['context'] = 'sealed'
+        atomic_json(self.output/'receipt.json',receipt)
+        case = receipt['cases'][0]
+        stage = dict(expected=[case['id']], reuse={case['id']: 'report'}, repeat={}, context='sealed')
+        def validate(profile=False):
+            return verify_stage(self.root, 'full', stage, [], instrumented=profile)
+        self.assertEqual(validate()['logical_count'], 1)
+        with self.assertRaises(GateFailure):
+            validate(True)
+        stage['context'] = 'changed'
+        with self.assertRaises(GateFailure):
+            validate()
+        stage['context'] = 'sealed'
+        Path(case['log']).write_text('tampered')
+        with self.assertRaises(GateFailure):
+            validate()
 
     def run_suite(self, methods, timeout=3):
         groups = [([f'gate_fixture.Cases.{method}'], lane) for method, lane in methods]

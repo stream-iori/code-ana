@@ -25,7 +25,8 @@ from backend_test_support import select_cases
 from coverage_support import (JAVA_MODULES, ROOT, changes, coverage_summary,
                               read_go, read_jacoco, read_lcov, source_scope)
 from gate_processes import Command, process_table
-from gate_shards import (GateFailure, GateInterrupted, attempt_dir, plan_for, previous_attempts, product_jobs,
+from product_plan import freeze, verify_stage
+from gate_shards import (PRODUCT_LANES, GateFailure, GateInterrupted, attempt_dir, plan_for, previous_attempts, product_jobs,
                          read_json, recover_attempts, require, run_shards, verify_evidence)
 from java_release import JAVA_BINARIES, atomic_binary_copy
 from scenario_support import (BACKENDS, PLATFORM, TS_COMPONENT_GROUPS, group_cases,
@@ -63,25 +64,6 @@ BACKEND_PATHS = {
     'python': ('lang-python-adaptor/', 'scripts/export-python-inputs.py', 'tests/python_'),
     'typescript': ('lang-typescript-adaptor/', 'crates/typescript-worker/', 'tests/typescript_'),
 }
-PRODUCT_LANES = {
-    # Explicit exceptions apply to development product gates. Package gates keep their own policy.
-    'rust_graph_e2e.GraphProduct.test_analysis_saturation_preserves_query_and_idempotency': 'exclusive',
-    'cli_contract_e2e.CliContract.test_all_command_help_and_local_rejection_without_task_or_daemon': 'normal',
-    'cli_contract_e2e.CliContract.test_text_source_grouping_closure_and_explicit_json': 'normal',
-    'cli_contract_e2e.CliContract.test_cursor_only_restores_format_filters_and_frozen_bytes_from_another_cwd': 'normal',
-    'cli_contract_e2e.CliContract.test_source_chunks_preserve_bytes_at_the_minimum_json_budget': 'normal',
-    'cli_contract_e2e.CliContract.test_text_pipeline_can_trace_with_an_explicit_shared_target': 'normal',
-    'query_batch_e2e.QueryBatch.test_batch_orders_branches_joins_sites_and_leaves_no_tasks_or_pages': 'normal',
-    'query_batch_e2e.QueryBatch.test_revision_guard_rejects_a_moved_head_through_all_query_entries': 'normal',
-    'git_worktree_e2e.JavaWorktree.test_pair': 'heavy',
-    'git_worktree_e2e.Java17Worktree.test_pair': 'heavy',
-    'git_worktree_e2e.RustWorktree.test_pair': 'normal',
-    'git_worktree_e2e.PythonWorktree.test_pair': 'normal',
-    'git_worktree_e2e.TypeScriptWorktree.test_pair': 'normal',
-    'git_worktree_e2e.MixedWorktree.test_mixed_units_rebuild_in_detached_checkout': 'heavy',
-}
-
-
 def docs_only(paths):
     return all(path == 'README.md' or (path.startswith('docs/') and path.endswith('.md'))
                for path in paths)
@@ -281,9 +263,9 @@ def cargo_cases(path):
 
 def selected_suite(group, backends):
     rows, excluded = group_cases(scenarios(), {group}, backends)
-    require(rows, f'empty scenario selection for {group}')
+    require(rows or group == 'checkpoints', f'empty scenario selection for {group}')
     expected = registered_cases(rows)
-    modules = {'fast': FAST_MODULES, 'full': FULL_MODULES, 'smoke': ()}[group]
+    modules = {'fast': FAST_MODULES, 'full': FULL_MODULES, 'smoke': (), 'checkpoints': ('index_checkpoint_e2e',)}[group]
     discovered = []
     for name in modules:
         loader = unittest.TestLoader()
@@ -301,17 +283,28 @@ def selected_suite(group, backends):
     return tests, rows, excluded
 
 
-def run_python_suite(output, group, backends, *, jobs, durations, env, omit=()):
+def run_python_suite(output, group, backends, *, jobs, durations, env, plan=None):
     if group == 'smoke':
         jobs = 1
     tests, rows, excluded = selected_suite(group, backends)
-    omit = set(omit)
-    tests = [case for case in tests if case.id() not in omit]
-    rows = [row for row in rows if row.selector not in omit]
+    if plan:
+        require([t.id() for t in tests] == plan['expected'], f'{group} changed after preflight')
+        tests = [case for case in tests if case.id() in plan['execute']]
     groups = plan_for(tests, {row.selector for row in rows if row.exclusive}, lanes=PRODUCT_LANES)
-    receipt = run_shards(output, groups, jobs=jobs, durations=durations, env=env, cwd=ROOT,
-                         balanced=jobs > 1)
-    receipt['required'] = verify_required(rows, receipt['cases'])
+    if groups:
+        receipt = run_shards(output, groups, jobs=jobs, durations=durations, env=env, cwd=ROOT,
+                             balanced=jobs > 1)
+    else:
+        output.mkdir(parents=True, exist_ok=True)
+        receipt = dict(status='passed', executed_count=0, cases=[], shards={}, seconds=0)
+    if plan:
+        receipt.update(verify_stage(output.parent, output.name, plan, receipt['cases'],
+                                    instrumented=bool(env.get('LLVM_PROFILE_FILE'))))
+    logical = receipt['cases'] + receipt.get('references', [])
+    if rows:
+        receipt['required'] = verify_required(rows, logical)
+    else:
+        receipt['required'] = dict(status='passed', expected=[test.id() for test in tests])
     receipt['excluded'] = excluded
     receipt['backends'] = sorted(backends)
     if receipt['required']['status'] != 'passed':
@@ -483,7 +476,7 @@ class LocalGate:
                           **options)
         return log.parent/'evidence'
 
-    def suites(self, group, backends, *, name=None, omit=()):
+    def suites(self, group, backends, *, name=None, plan=None):
         name = name or group
         path = self.output/name
         environment = dict(self.env)
@@ -491,7 +484,7 @@ class LocalGate:
             environment['LLVM_PROFILE_FILE'] = self.product_profile
         try:
             receipt = run_python_suite(path, group, backends, jobs=self.jobs,
-                                       durations=self.durations, env=environment, omit=omit)
+                                       durations=self.durations, env=environment, plan=plan)
         finally:
             report = path/'receipt.json'
             if report.is_file():
@@ -502,7 +495,7 @@ class LocalGate:
         self.durations.update({case['id']: case['elapsed_ms'] for case in receipt['cases']
                                if 'elapsed_ms' in case})
         atomic_json(self.timings_path, self.durations)
-        return {case['id'] for case in receipt['cases']}
+        return receipt
 
     def record_rust(self, group, log):
         required, excluded = group_cases(self.rows, {group}, BACKENDS)
@@ -620,14 +613,46 @@ class LocalGate:
             finally:
                 self.product_profile = None
 
+    def product_stages(self, backends):
+        before, after = {'fast': ('fast', {'rust'})}, {}
+        pr_backends = backend_scope(self.pr[1]) if self.pr else set()
+        if pr_backends:
+            before['smoke'] = ('smoke', pr_backends)
+            if needs_checkpoint_tests(self.pr[1]):
+                before['pr-index-checkpoints'] = ('checkpoints', pr_backends)
+        if self.args.profile in ('full', 'verify'):
+            if pr_backends != backends:
+                after['smoke-full-rest' if pr_backends else 'smoke'] = ('smoke', backends)
+            after['full'] = ('full', backends)
+        return before, after
+
     def run_products(self, backends, coverage):
         with self.product_runtime(backends):
-            self.suites('fast', {'rust'})
-            covered = set()
+            before, after = self.product_stages(backends)
+            # The gate plan seals sources, fixture contents, tools and environment.
+            # Runtime inputs include the instrumented executables and installed SDKs.
+            context = hashlib.sha256(json.dumps([
+                sha256(self.output/'plan.json'), sha256(self.output/'runtime-inputs.json'),
+                self.product_profile]).encode()).hexdigest()
+            stages = {}
+            for name, (group, scope) in (before | after).items():
+                tests, rows, _ = selected_suite(group, scope)
+                stages[name] = (tests, {r.selector for r in rows if r.exclusive}, context)
+            plan = freeze(self.output, stages)
+            totals = self.result['product_counts'] = dict(logical=0, physical=0, reused=0)
+
+            def execute(name, group, scope):
+                receipt = self.suites(group, scope, name=name, plan=plan[name])
+                totals['logical'] += receipt['logical_count']
+                totals['physical'] += receipt['physical_count']
+                totals['reused'] += len(receipt['references'])
+                if group == 'smoke':
+                    self.result['smoke_scenarios'] = receipt['required']
+                self.save()
+
+            for name, (group, scope) in before.items():
+                execute(name, group, scope)
             if self.pr is not None:
-                pr_backends = backend_scope(self.pr[1])
-                if pr_backends:
-                    covered = self.suites('smoke', pr_backends)
                 if {'crates/cli/src/bin/codeana-export-java-inputs.rs',
                     'crates/application/src/maven_inputs.rs'} & set(self.pr[1]):
                     environment = dict(self.env)
@@ -638,35 +663,11 @@ class LocalGate:
                                       env=environment, outputs=artifacts)
                     if self.product_profile:
                         self.raw_profiles.extend(str(path) for path in (log.parent/'profiles').glob('*.profraw'))
-                if needs_checkpoint_tests(self.pr[1]):
-                    environment = dict(self.env)
-                    if self.product_profile:
-                        environment['LLVM_PROFILE_FILE'] = '{attempt}/profiles/checkpoint-%p-%m.profraw'
-                    artifacts = ('{attempt}/profiles',) if self.product_profile else ()
-                    checkpoint_tests = {
-                        'java': 'JavaBatchCheckpoint',
-                        'rust': 'BackendBatchCheckpoint.test_rust_crate_worlds',
-                        'python': 'BackendBatchCheckpoint.test_python_worlds',
-                        'typescript': 'BackendBatchCheckpoint.test_typescript_program',
-                    }
-                    selectors = () if BACKENDS <= pr_backends else tuple(
-                        checkpoint_tests[backend] for backend in sorted(pr_backends))
-                    log = self.python('pr-index-checkpoints', 'tests/index_checkpoint_e2e.py', *selectors,
-                                      env=environment, outputs=artifacts, timeout=600)
-                    if self.product_profile:
-                        self.raw_profiles.extend(str(path) for path in (log.parent/'profiles').glob('*.profraw'))
                 self.check_pr_coverage(coverage)
-            if self.args.profile not in ('full', 'verify'):
-                return
-            tests, rows, _ = selected_suite('smoke', backends)
-            if covered != {case.id() for case in tests}:
-                name = 'smoke-full-rest' if covered else 'smoke'
-                covered.update(self.suites('smoke', backends, name=name, omit=covered))
-            result = verify_required(rows, [dict(id=case, status='passed') for case in sorted(covered)])
-            require(result['status'] == 'passed', 'incomplete full smoke evidence')
-            self.result['smoke_scenarios'] = result
-            self.collect_coverage({'python', 'go'})
-            self.suites('full', backends)
+            for name, (group, scope) in after.items():
+                if group == 'full':
+                    self.collect_coverage({'python', 'go'})
+                execute(name, group, scope)
 
     def rust_coverage_environment(self):
         environment = dict(self.env, CARGO_TARGET_DIR=str(RUST_COVERAGE))
@@ -694,12 +695,16 @@ class LocalGate:
             profile = profile.removesuffix('.profraw') + profile_modifier + '.profraw'
         return log, environment, build_dir, profile
 
-    def fast(self, backends, coverage_runtime=False):
+    def preflight(self):
         self.step('check-docs', ['just', 'check-docs'])
         self.step('check-architecture', ['just', 'check-architecture'])
         self.python('gate-self-tests', 'tests/local_test_gate_tests.py')
+        if self.args.profile in ('full', 'verify'):
+            self.python('java-source-ledger', 'scripts/check-java-migration.py')
         self.python('check-ddl', 'scripts/generate-compact-schema.py', '--check')
         self.step('format', ['cargo', 'fmt', '--all', '--', '--check'])
+
+    def fast(self, backends, coverage_runtime=False):
         if coverage_runtime:
             log, environment, build_dir, raw_profile = self.rust_coverage_environment()
         else:
@@ -1007,6 +1012,8 @@ class LocalGate:
                     require_inactive_runtime()
                 self.plan(scopes, backends)
                 self.save()
+                if not self.doc_pr and self.args.profile in ('pr','fast','full','verify'):
+                    self.preflight()
                 if self.doc_pr:
                     self.step('check-docs', ['just', 'check-docs'])
                     self.check_pr_coverage()

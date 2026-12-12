@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import contextlib
 import sqlite3
 import subprocess
 import time
@@ -199,7 +200,7 @@ class QueryBatch(MockProductHarness):
         self.assertEqual({link['site_id'] for link in result['links']}, set(relation[0]['sites']))
         self.assertEqual(len(result['links']), len(sites))
         self.assertGreater(len(sites), 0)
-        with sqlite3.connect(self.home / 'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM objects WHERE kind='page'").fetchone()[0], 0)
         plan['max_records'] = 1
@@ -369,8 +370,31 @@ class QueryBatch(MockProductHarness):
         while self.cli_record('daemon', 'status')['active_tasks']:
             self.assertLess(time.monotonic(), until, self.daemon_log())
         self.assertEqual(self.batch(self.resolve_plan())['revision'], old)
-        with sqlite3.connect(self.home / 'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
+
+    def test_strict_uses_final_delivery_and_keeps_branch_evidence(self):
+        revision = self.cli('index')[1]['revision']
+        full = self.resolve_plan(revision=revision)
+        limited = dict(branches=[dict(name='sites', operation='call-sites', selector='main')], max_records=1)
+        failed = self.resolve_plan()
+        failed['branches'][1]['selector'] = 'does_not_exist'
+        for plan, expected in [(full, 0), (limited, 3), (failed, 3), (dict(full, revision='missing'), 1)]:
+            for fmt in ('text', 'json'):
+                with self.subTest(plan=plan, fmt=fmt):
+                    args = self.request(plan)
+                    args[-1] = fmt
+                    result = subprocess.run([*args, '--strict'], capture_output=True, timeout=15)
+                    self.assertEqual(result.returncode, expected, result.stdout)
+                    self.assertEqual(result.stderr, b'')
+                    if fmt == 'json' and expected != 1:
+                        receipt = json.loads(result.stdout)
+                        self.assertEqual(receipt['partial'], expected == 3)
+                        self.assertTrue(receipt['branches'][0]['records'])
+                    elif fmt == 'text':
+                        self.assertTrue(result.stdout)
+        self.assertIn('BATCH_INVALID_PLAN', self.batch(dict(full, strict=True), code=2))
+        self.assertIn('MAIN', self.batch(dict(full, scope='main'), code=2))
 
     def test_limited_branch_keeps_the_other_branches_and_evidence(self):
         revision = self.cli('index')[1]['revision']
@@ -391,6 +415,9 @@ class QueryBatch(MockProductHarness):
         self.assertIn('branch first (resolve): 1 / 1 complete', text.stdout)
         self.assertIn('enumeration: limited', text.stdout)
         self.assertIn('next: refine this branch at the returned revision', text.stdout)
+        strict = subprocess.run([*self.request(plan), '--strict'], capture_output=True, timeout=15)
+        self.assertEqual(strict.returncode, 3, strict.stderr)
+        self.assertEqual(json.loads(strict.stdout)['branches'][0]['records'], first['records'])
         self.assertEqual(second['next'], 'refine_branch')
         self.assertIn('resource-usage', text.stdout)
         self.assertIn('COMPUTATION_LIMIT', text.stdout)
