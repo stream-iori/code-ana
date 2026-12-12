@@ -87,6 +87,8 @@ def main():
         for path, digest in lock['go']['tools_sha256'].items():
             if sha(go_home/path) != digest:
                 raise ValueError('GO_TOOLCHAIN_DIGEST')
+        # Coverage helpers invoke go by name. Keep them on the same verified GOROOT.
+        env['PATH'] = str(go_home/'bin') + os.pathsep + env['PATH']
         go = go_home/'bin/go'
         if command('go-version', [go, 'version']).strip() != lock['go']['version']:
             raise ValueError('GO_TOOLCHAIN_VERSION')

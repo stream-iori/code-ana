@@ -230,6 +230,30 @@ const wrapper = () => greet(5);
 	}
 }
 
+func TestComputedPropertyCannotInheritALiteralCallTarget(t *testing.T) {
+	program, _ := semanticFixture(t, map[string]string{
+		"entry.ts": `const handlers = { run() {} };
+declare const key: "run";
+handlers[key]();
+handlers["run"]();`,
+	}, nil)
+	facts, err := program.Semantics(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := callsIn(facts, "entry.ts")
+	if len(calls) != 2 {
+		t.Fatal(calls)
+	}
+	computed, literal := calls[0], calls[1]
+	if computed.TargetKind != "unknown" || computed.Reason != "dynamic_property" || computed.Target != "" || computed.SelectedDeclaration != "" || computed.External != "" {
+		t.Fatal("computed property gained a target", computed)
+	}
+	if literal.TargetKind != "implementation" || literal.Target == "" {
+		t.Fatal("literal property lost its target", literal)
+	}
+}
+
 func TestSemanticIdentitiesAndCoordinatesIgnoreCaptureRootAndScratch(t *testing.T) {
 	source := "\ufeff// 😀\r\nexport function greet(名: number) { return 名; }\r\ngreet(1);greet(1);"
 	program, _ := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
