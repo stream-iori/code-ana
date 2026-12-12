@@ -120,7 +120,7 @@ impl Plan {
                 ..Default::default()
             };
             input_contract::validate(&req)?;
-            let plan = Arc::new(codeana_query::CompiledQuery::compile((&req).into())?);
+            let plan = query_service::compile_query(&req)?;
             branches.push(Branch {
                 plan,
                 name: entry.name.clone(),
@@ -1021,6 +1021,41 @@ mod scheduling_tests {
     use super::*;
     use tokio::sync::{mpsc, oneshot};
     use tokio::time::timeout;
+
+    #[test]
+    fn each_branch_compiles_once_and_cursors_do_not_compile() -> Result<()> {
+        use crate::query_service::{REQUEST_COMPILES, Route};
+        REQUEST_COMPILES.with(|n| n.set(0));
+        let mut request = Request {
+            operation: Operation::SearchCode,
+            selector: "run".into(),
+            ..Default::default()
+        };
+        assert!(matches!(Route::compile(&request)?, Route::GraphQuery(_)));
+        assert_eq!(REQUEST_COMPILES.with(|n| n.get()), 1);
+        request.cursor = "frozen:1".into();
+        assert!(matches!(Route::compile(&request)?, Route::FrozenPage));
+        assert_eq!(REQUEST_COMPILES.with(|n| n.get()), 1);
+        let plan = Plan::parse(&BatchInput {
+            branches: [
+                Operation::Resolve,
+                Operation::Calls,
+                Operation::CallSites,
+                Operation::Source,
+            ]
+            .into_iter()
+            .map(|operation| BatchBranch {
+                name: operation.to_string(),
+                operation,
+                selector: "run".into(),
+                ..Default::default()
+            })
+            .collect(),
+            ..Default::default()
+        })?;
+        assert_eq!(REQUEST_COMPILES.with(|n| n.get()), 1 + plan.branches.len());
+        Ok(())
+    }
 
     #[tokio::test(start_paused = true)]
     async fn two_branches_run_in_parallel_and_results_keep_request_order() {

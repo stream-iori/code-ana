@@ -155,12 +155,21 @@ pub(super) enum Route {
     GraphQuery(Arc<CompiledQuery>),
 }
 
+#[cfg(test)]
+thread_local! { pub(super) static REQUEST_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
+
+pub(super) fn compile_query(req: &Request) -> Result<Arc<CompiledQuery>> {
+    #[cfg(test)]
+    REQUEST_COMPILES.with(|count| count.set(count.get() + 1));
+    Ok(Arc::new(CompiledQuery::compile(req.into())?))
+}
+
 impl Route {
     pub(super) fn compile(req: &Request) -> Result<Self> {
         if !req.cursor.is_empty() {
             return Ok(Self::FrozenPage);
         }
-        let plan = CompiledQuery::compile(req.into())?;
+        let plan = compile_query(req)?;
         if req.worktree_source.is_some() {
             return Ok(Self::WorktreeSource);
         }
@@ -168,9 +177,9 @@ impl Route {
             .text()
             .is_some_and(|text| text.source_mode() == SourceMode::Worktree)
         {
-            return Ok(Self::WorktreeText(Arc::new(plan)));
+            return Ok(Self::WorktreeText(plan));
         }
-        Ok(Self::GraphQuery(Arc::new(plan)))
+        Ok(Self::GraphQuery(plan))
     }
 }
 
