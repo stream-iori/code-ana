@@ -192,7 +192,7 @@ def main():
                     assert read_graph_snapshot(home, repeated)==initial
                     retained=run('head-before-edit','overview')[1]['revision']
                     a.write_text('/** 更新发布库存 */\nexport function sale(value: number) { return value + 2; }\n')
-                    stale=run('stale-input','index',code=1)[1]
+                    stale=run('stale-input','index', 'build',code=1)[1]
                     assert 'TYPESCRIPT_INPUT_STALE' in stale['message']
                     assert run('head-after-stale','overview')[1]['revision']==retained
                     changed=run('changed-full','index', 'build', '--prepare')[1]['revision']

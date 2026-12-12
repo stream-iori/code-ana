@@ -12,7 +12,7 @@ use codeana_model::*;
 use codeana_worker_runtime::{
     FrameReader, analysis,
     ffi::{Notification, Owner},
-    session::{Phase, ReusePolicy, Session},
+    session::{ReusePolicy, Session},
     write_frame,
 };
 use prost::Message;
@@ -130,12 +130,7 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
     let mut state = Session::new(ReusePolicy::FreshProcess);
     let mut selected = None;
     loop {
-        let frame = if state.phase() == Phase::Idle {
-            frames.next_bootstrap(&mut input).await?
-        } else {
-            frames.next(&mut input).await?
-        };
-        state.admit(&frame)?;
+        let frame = state.receive(&mut frames, &mut input).await?;
         let attempt = frame.attempt;
         let result: Result<bool> = async {
             match frame.body {
@@ -255,17 +250,7 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                 Some(Body::Ack(a)) => {
                     owner.call(Native::published).await?;
                     owner.call(Native::close).await?;
-                    write_frame(
-                        &mut output,
-                        &envelope(
-                            &attempt,
-                            Body::Acked(w::Acked {
-                                revision: a.revision,
-                            }),
-                        ),
-                    )
-                    .await?;
-                    state.acked()?;
+                    state.acknowledge(&mut output, a).await?;
                     return Ok(true);
                 }
                 Some(Body::Reuse(_)) => {

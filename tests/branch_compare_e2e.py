@@ -243,7 +243,7 @@ class GitCompare(unittest.TestCase):
             verification.write_text(json.dumps({'after': {
                 'path': 'src.py', 'line': 1, 'column': 20, 'world': 'fixture-world', 'module': 'fixture',
             }}))
-            text = subprocess.run([*command[:-2], '--verify', str(verification)],
+            text = subprocess.run([*command[:-1], '--verify', str(verification)],
                                   capture_output=True, timeout=15, check=True).stdout
             self.assertIn(b'verification: call unknown', text)
             self.assertIn(b'before-binding: unknown daemon_unavailable', text)

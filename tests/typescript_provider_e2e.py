@@ -92,7 +92,7 @@ def main():
         retained=sha256(state/'inputs.json');config(aliases=True,conflict=True)
         assert 'TYPESCRIPT_CONTEXT_CONFLICT' in run('conflict','index', 'build', '--prepare');assert sha256(state/'inputs.json')==retained
         config(aliases=True);old=catalog();old['schema_version']=2;(state/'inputs.json').write_text(json.dumps(old))
-        assert 'INPUT_CATALOG_STALE' in run('old-catalog','index')
+        assert 'INPUT_CATALOG_STALE' in run('old-catalog','index', 'build')
         (state/'legacy-a.json').write_text(json.dumps(original))
         alias=json.loads(json.dumps(original));alias['contexts'][0]['files'].reverse()
         (state/'legacy-b.json').write_text(json.dumps(alias,indent=2))

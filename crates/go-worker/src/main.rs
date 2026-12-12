@@ -10,7 +10,7 @@ use codeana_graph_io::stream::{GraphStream, GraphStreamEvent};
 use codeana_model::*;
 use codeana_worker_runtime::{
     FrameReader, analysis,
-    session::{Phase, ReusePolicy, Session},
+    session::{ReusePolicy, Session},
     write_frame,
 };
 use std::{os::fd::FromRawFd, path::PathBuf};
@@ -117,12 +117,7 @@ async fn main() -> Result<()> {
     let mut state = Session::new(ReusePolicy::FreshProcess);
     let mut selected = None;
     loop {
-        let frame = if state.phase() == Phase::Idle {
-            frames.next_bootstrap(&mut input).await?
-        } else {
-            frames.next(&mut input).await?
-        };
-        state.admit(&frame)?;
+        let frame = state.receive(&mut frames, &mut input).await?;
         let attempt = frame.attempt;
         let result: Result<bool> = async {
             let reply = match frame.body {
@@ -150,11 +145,9 @@ async fn main() -> Result<()> {
                     state.completed()?;
                     response
                 }
-                Some(Body::Ack(a)) => {
-                    state.acked()?;
-                    Body::Acked(w::Acked {
-                        revision: a.revision,
-                    })
+                Some(Body::Ack(ack)) => {
+                    state.acknowledge(&mut output, ack).await?;
+                    return Ok(true);
                 }
                 Some(Body::Reuse(_)) => {
                     state.reused()?;
@@ -164,9 +157,8 @@ async fn main() -> Result<()> {
                 Some(Body::Cancel(_)) => return Ok(true),
                 _ => bail!("GO_UNEXPECTED_MESSAGE"),
             };
-            let done = matches!(reply, Body::Acked(_));
             write_frame(&mut output, &envelope(&attempt, reply)).await?;
-            Ok(done)
+            Ok(false)
         }
         .await;
         match result {

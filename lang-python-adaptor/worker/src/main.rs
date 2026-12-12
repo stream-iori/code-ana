@@ -187,12 +187,7 @@ async fn session(socket: UnixStream) -> Result<()> {
         codeana_worker_runtime::session::ReusePolicy::FreshProcess,
     );
     loop {
-        let frame = if control.attempt().is_none() {
-            frames.next_bootstrap(&mut input).await?
-        } else {
-            frames.next(&mut input).await?
-        };
-        control.admit(&frame)?;
+        let frame = control.receive(&mut frames, &mut input).await?;
         let attempt = frame.attempt;
         match frame.body {
             Some(Body::Hello(h)) => {
@@ -294,10 +289,7 @@ async fn session(socket: UnixStream) -> Result<()> {
                 let result = tokio::select! {
                     biased;
                     incoming = frames.next_cancel(&mut input) => {
-                        codeana_worker_runtime::analysis::expect_cancel(incoming?, &attempt)?;
-                        let failure = w::Failure { code: "CANCELLED".into(), ..Default::default() };
-                        let _ = tokio::time::timeout(std::time::Duration::from_millis(50),
-                            write_frame(&mut writer, &envelope(&attempt, Body::Failure(failure)))).await;
+                        codeana_worker_runtime::analysis::respond_to_cancel(incoming?, &attempt, &mut writer).await?;
                         return Ok(());
                     }
                     result = timings.capture.scope(analyze(config.clone(), manifest, request, &attempt, &mut writer, execution)) => result,
@@ -311,17 +303,7 @@ async fn session(socket: UnixStream) -> Result<()> {
                 control.completed()?;
             }
             Some(Body::Ack(ack)) => {
-                write_frame(
-                    &mut writer,
-                    &envelope(
-                        &attempt,
-                        Body::Acked(w::Acked {
-                            revision: ack.revision,
-                        }),
-                    ),
-                )
-                .await?;
-                control.acked()?;
+                control.acknowledge(&mut writer, ack).await?;
                 return Ok(());
             }
             Some(Body::Cancel(_)) => return Ok(()),

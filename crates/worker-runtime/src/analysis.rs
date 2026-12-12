@@ -9,6 +9,26 @@ pub fn expect_cancel(frame: w::Envelope, attempt: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// A blocked writer must never keep a cancelled single-use worker alive.
+pub async fn respond_to_cancel<W: tokio::io::AsyncWrite + Unpin>(
+    frame: w::Envelope,
+    attempt: &str,
+    writer: &mut W,
+) -> anyhow::Result<()> {
+    expect_cancel(frame, attempt)?;
+    let failure = w::Failure {
+        code: "CANCELLED".into(),
+        ..Default::default()
+    };
+    let response = codeana_contracts::envelope(attempt, w::envelope::Body::Failure(failure));
+    let _ = tokio::time::timeout(
+        std::time::Duration::from_millis(50),
+        crate::write_frame(writer, &response),
+    )
+    .await;
+    Ok(())
+}
+
 /// Map the host's remaining time to this process's monotonic clock.
 pub fn task_deadline(ms: Option<u64>) -> anyhow::Result<Option<std::time::Instant>> {
     let Some(ms) = ms else {

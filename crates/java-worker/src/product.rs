@@ -6,7 +6,7 @@ use codeana_derived_cache::{DerivedCacheLimits, DerivedCacheSession};
 use codeana_model::*;
 use codeana_worker_runtime::{
     FrameReader,
-    session::{Phase, ReusePolicy, Session},
+    session::{ReusePolicy, Session},
     write_frame,
 };
 
@@ -109,13 +109,11 @@ struct WorkerSession<'a> {
 impl WorkerSession<'_> {
     async fn run(mut self) -> Result<()> {
         loop {
-            let frame = if self.control_state.phase() == Phase::Idle {
-                self.frame_reader.next_bootstrap(&mut self.ipc).await?
-            } else {
-                self.frame_reader.next(&mut self.ipc).await?
-            };
             let was_awaiting_ack = self.control_state.awaiting_ack();
-            self.control_state.admit(&frame)?;
+            let frame = self
+                .control_state
+                .receive(&mut self.frame_reader, &mut self.ipc)
+                .await?;
             let attempt = frame.attempt;
             let result = self.handle(&attempt, frame.body, was_awaiting_ack).await;
             let result = match result {
@@ -146,7 +144,7 @@ impl WorkerSession<'_> {
             Body::Hello(hello) => self.hello(attempt, hello).await?,
             Body::Discover(discover) => self.discover(attempt, discover).await?,
             Body::Analyze(analyze) => return self.analyze(attempt, analyze).await,
-            Body::Ack(ack) => self.acknowledge(attempt, ack).await?,
+            Body::Ack(ack) => self.acknowledge(ack).await?,
             Body::Reuse(_) => self.reuse(attempt).await?,
             Body::Cancel(_) => {
                 if was_awaiting_ack && let Some(engine) = &self.native {
@@ -521,7 +519,7 @@ impl WorkerSession<'_> {
         capture.scope(analysis).await
     }
 
-    async fn acknowledge(&mut self, attempt: &str, ack: w::Ack) -> Result<()> {
+    async fn acknowledge(&mut self, ack: w::Ack) -> Result<()> {
         ensure!(
             !ack.revision.is_empty(),
             DomainError::new(ErrorCode::PublishAckState, "")
@@ -542,18 +540,7 @@ impl WorkerSession<'_> {
             }
         }
         self.config = None;
-        self.control_state.acked()?;
-        write_frame(
-            &mut self.ipc,
-            &envelope(
-                attempt,
-                Body::Acked(w::Acked {
-                    revision: ack.revision,
-                }),
-            ),
-        )
-        .await?;
-        Ok(())
+        self.control_state.acknowledge(&mut self.ipc, ack).await
     }
 
     async fn reuse(&mut self, attempt: &str) -> Result<()> {

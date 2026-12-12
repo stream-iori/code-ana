@@ -60,6 +60,39 @@ impl Session {
         matches!(self.phase, Phase::AwaitAck | Phase::Acking)
     }
     /// Discovery and analysis may start new attempts, but only at their legitimate phase.
+    /// Bootstrap frames are deliberately smaller. A reused Java process starts
+    /// a fresh handshake even though it remembers the previous attempt.
+    pub async fn receive<R: tokio::io::AsyncRead + Unpin>(
+        &mut self,
+        frames: &mut crate::FrameReader,
+        input: &mut R,
+    ) -> Result<Envelope> {
+        let frame = if self.phase == Phase::Idle {
+            frames.next_bootstrap(input).await?
+        } else {
+            frames.next(input).await?
+        };
+        self.admit(&frame)?;
+        Ok(frame)
+    }
+
+    /// Acknowledge only after the backend has finished its publication work.
+    pub async fn acknowledge<W: tokio::io::AsyncWrite + Unpin>(
+        &mut self,
+        writer: &mut W,
+        ack: codeana_contracts::worker::Ack,
+    ) -> Result<()> {
+        ensure!(self.phase == Phase::Acking, "PUBLISH_ACK_REQUIRED");
+        let attempt = self
+            .attempt()
+            .ok_or_else(|| anyhow::anyhow!("ATTEMPT_INVALID"))?;
+        let reply = Body::Acked(codeana_contracts::worker::Acked {
+            revision: ack.revision,
+        });
+        crate::write_frame(writer, &codeana_contracts::envelope(attempt, reply)).await?;
+        self.acked()
+    }
+
     pub fn admit(&mut self, frame: &Envelope) -> Result<()> {
         ensure!(
             !frame.attempt.is_empty() && frame.attempt.len() <= 256,
@@ -173,11 +206,49 @@ mod tests {
         assert!(hello_reply(&request, "backend").is_err());
     }
 
+    #[tokio::test]
+    async fn admitted_frames_and_acknowledgements_keep_the_attempt_and_revision() -> Result<()> {
+        let mut state = Session::new(ReusePolicy::HealthyReuse);
+        let mut frames = crate::FrameReader::default();
+        let (mut host, mut worker) = tokio::io::duplex(4096);
+        let mut responses = crate::FrameReader::default();
+        for attempt in ["one", "two"] {
+            for message in [
+                hello(attempt),
+                discover(attempt),
+                analyze(attempt),
+                ack(attempt, "r"),
+            ] {
+                crate::write_frame(&mut host, &message).await?;
+                let frame = state.receive(&mut frames, &mut worker).await?;
+                match frame.body.unwrap() {
+                    Body::Hello(_) => {}
+                    Body::Discover(_) => state.discovered()?,
+                    Body::Analyze(_) => state.completed()?,
+                    Body::Ack(ack) => state.acknowledge(&mut worker, ack).await?,
+                    _ => unreachable!(),
+                }
+            }
+            let response = responses.next(&mut host).await?;
+            assert_eq!(response.attempt, attempt);
+            assert!(matches!(response.body, Some(Body::Acked(result)) if result.revision == "r"));
+            assert_eq!(state.phase(), Phase::Idle);
+        }
+        Ok(())
+    }
     fn hello(id: &str) -> Envelope {
         envelope(id, Body::Hello(w::Hello::default()))
     }
     fn discover(id: &str) -> Envelope {
-        envelope(id, Body::Discover(w::Discover::default()))
+        envelope(
+            id,
+            Body::Discover(w::Discover {
+                unit: "rust".into(),
+                source_languages: vec!["rust".into()],
+                config: Some(w::discover::Config::Rust(Box::default())),
+                ..Default::default()
+            }),
+        )
     }
     fn analyze(id: &str) -> Envelope {
         envelope(id, Body::Analyze(w::Analyze::default()))
