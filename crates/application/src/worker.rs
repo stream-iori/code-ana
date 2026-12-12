@@ -243,6 +243,12 @@ impl Drop for Worker {
     }
 }
 impl Worker {
+    pub(super) fn supports_batches(&self) -> bool {
+        self.context
+            .capabilities
+            .iter()
+            .any(|cap| cap == codeana_worker_runtime::checkpoint::CAPABILITY)
+    }
     pub fn record_origin(&self) -> Result<codeana_graph_io::records::Origin> {
         if self.fixture {
             Ok(codeana_graph_io::records::Origin::Fixture)

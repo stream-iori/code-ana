@@ -3,14 +3,11 @@ use super::*;
 use std::{collections::BTreeMap, path::Path};
 
 pub(super) struct UnitDelivery {
+    pub(super) plan: DeliveryPlan,
     pub(super) revision: Revision,
     pub(super) updates: BTreeMap<AnalysisUnitId, UnitUpdate>,
     pub(super) additional: Vec<codeana_contracts::graph::Row>,
     pub(super) staging_context: GraphStagingContext,
-}
-
-fn use_stream(ready: usize, executing: usize, resume: bool) -> bool {
-    executing == 1 && (!resume || ready == 1)
 }
 
 impl IndexTask {
@@ -46,30 +43,31 @@ impl IndexTask {
         expected: &RevisionId,
         checkpoint: Option<&Arc<IndexCheckpoint>>,
         cancel: &CancellationToken,
-    ) -> Result<(AnalysisMode, StagedCandidate, BTreeSet<AnalysisUnitId>)> {
+    ) -> Result<(AnalysisMode, StagedCandidate, UnitOutcomes)> {
         let UnitDelivery {
+            plan,
             revision,
             mut updates,
             additional,
             staging_context,
         } = delivery;
-        let mut executed = sessions
-            .units
-            .iter()
-            .filter(|unit| {
-                matches!(
-                    updates[&unit.unit].kind,
-                    UnitUpdateKind::Full | UnitUpdateKind::Delta
-                )
-            })
-            .map(|unit| unit.unit.clone())
-            .collect::<BTreeSet<_>>();
-        let (mode, candidate) =
-            if use_stream(sessions.units.len(), executed.len(), checkpoint.is_some()) {
+        let mut outcomes = UnitOutcomes::new();
+        for update in updates.values() {
+            let origin = match update.kind {
+                UnitUpdateKind::Reuse => UnitOutcome::Reused,
+                UnitUpdateKind::Removed => UnitOutcome::Removed,
+                UnitUpdateKind::FilesOnly => UnitOutcome::FilesOnly,
+                _ => continue,
+            };
+            outcomes.insert(update.unit.clone(), origin);
+        }
+        let (mode, candidate) = match plan {
+            DeliveryPlan::Unchanged => anyhow::bail!("unchanged index cannot be staged"),
+            DeliveryPlan::Stream(owner) => {
                 let unit = sessions
                     .units
                     .iter_mut()
-                    .find(|unit| executed.contains(&unit.unit))
+                    .find(|unit| unit.unit == owner)
                     .context("ANALYSIS_UNIT_MISSING")?;
                 let (profile, old) = self
                     .unit_inputs(unit, &updates[&unit.unit], &revision, expected, cancel)
@@ -86,29 +84,33 @@ impl IndexTask {
                     ),
                     None => None,
                 };
-                self.stream_unit(
-                    unit,
-                    revision,
-                    updates.into_values().collect(),
-                    &profile,
-                    old.as_ref(),
-                    expected,
-                    additional,
-                    staging_context,
-                    checkpoint.zip(spool.as_ref().map(|dir| dir.path())),
-                    cancel,
-                )
-                .await?
-            } else {
+                let (candidate, outcome) = self
+                    .stream_unit(
+                        unit,
+                        revision,
+                        updates.into_values().collect(),
+                        &profile,
+                        old.as_ref(),
+                        expected,
+                        additional,
+                        staging_context,
+                        checkpoint.zip(spool.as_ref().map(|dir| dir.path())),
+                        cancel,
+                    )
+                    .await?;
+                outcomes.insert(owner, outcome);
+                candidate
+            }
+            DeliveryPlan::Archives => {
                 let mut archives = vec![];
                 for unit in &mut sessions.units {
                     let update = updates
                         .get_mut(&unit.unit)
                         .context("ANALYSIS_UNIT_MISSING")?;
-                    if !executed.contains(&unit.unit) {
+                    if !update.kind.requires_analysis() {
                         continue;
                     }
-                    let (archive, was_executed) = self
+                    let (archive, outcome) = self
                         .archive_unit(
                             unit,
                             update,
@@ -119,9 +121,7 @@ impl IndexTask {
                             cancel,
                         )
                         .await?;
-                    if !was_executed {
-                        executed.remove(&update.unit);
-                    }
+                    outcomes.insert(update.unit.clone(), outcome);
                     archives.push(archive);
                 }
                 let store = self.index.clone().with_context(Some(staging_context));
@@ -141,8 +141,9 @@ impl IndexTask {
                     )
                 })
                 .await??
-            };
-        Ok((mode, candidate, executed))
+            }
+        };
+        Ok((mode, candidate, outcomes))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -155,7 +156,7 @@ impl IndexTask {
         scratch: &Path,
         checkpoint: Option<&Arc<IndexCheckpoint>>,
         cancel: &CancellationToken,
-    ) -> Result<(ArchiveInput, bool)> {
+    ) -> Result<(ArchiveInput, UnitOutcome)> {
         let (unit_profile, old) = self
             .unit_inputs(unit, update, revision, expected, cancel)
             .await?;
@@ -165,8 +166,8 @@ impl IndexTask {
             .map(|store| store.unit(&update.unit))
             .transpose()?
             .flatten();
-        let was_executed = saved.is_none();
-        let (header, archive) = if let Some((header, archive)) = saved {
+
+        let (header, archive, outcome) = if let Some((header, archive)) = saved {
             ensure!(
                 header.mode == AnalysisMode::Full
                     && header.baseline == expected.as_str()
@@ -184,15 +185,9 @@ impl IndexTask {
                 "unit_checkpoint_hit {}",
                 update.unit
             )))?;
-            (header, archive)
+            (header, archive, UnitOutcome::Restored)
         } else {
-            let batch = checkpoint.filter(|_| {
-                worker
-                    .context
-                    .capabilities
-                    .iter()
-                    .any(|cap| cap == codeana_worker_runtime::checkpoint::CAPABILITY)
-            });
+            let batch = checkpoint.filter(|_| worker.supports_batches());
             let spool = if let Some(store) = batch {
                 Some(
                     self.prepare_batch_spool(store, &update.unit, scratch, cancel)
@@ -245,11 +240,12 @@ impl IndexTask {
                     update.unit
                 )))?;
             }
-            (result.header, result.records)
+            let outcome = UnitOutcome::Analyzed(mode_kind(result.header.mode));
+            (result.header, result.records, outcome)
         };
         record_outcome(update, &header)?;
-        if was_executed {
-            self.unit_result(&update.unit, update.kind)?;
+        if let Some(kind) = outcome.reported_kind() {
+            self.unit_result(&update.unit, kind)?;
         }
 
         unit.input.verify()?;
@@ -259,31 +255,7 @@ impl IndexTask {
                 archive,
                 budget: None,
             },
-            was_executed,
+            outcome,
         ))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::use_stream;
-    #[test]
-    fn delivery_depends_on_executing_units_and_resume() {
-        for (ready, executing, resume, stream) in [
-            (0, 0, false, false),
-            (2, 0, false, false),
-            (1, 1, false, true),
-            (3, 1, false, true),
-            (2, 2, false, false),
-            (1, 1, true, true),
-            (3, 1, true, false),
-            (2, 2, true, false),
-        ] {
-            assert_eq!(
-                use_stream(ready, executing, resume),
-                stream,
-                "{ready}/{executing}/{resume}"
-            );
-        }
     }
 }

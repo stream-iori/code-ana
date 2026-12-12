@@ -4,7 +4,8 @@ mod delivery;
 mod tests;
 use super::{
     CandidateOutcome, CandidatePublication, IndexTask, InstalledBlobs, PublishedIndex,
-    StagedCandidate, unit_plan::UnitStagingPlan,
+    StagedCandidate,
+    unit_plan::{DeliveryPlan, ResumePlan, UnitOutcome, UnitStagingPlan},
 };
 use crate::{
     Event,
@@ -41,12 +42,14 @@ fn check_checkpoint_cancel(cancel: &CancellationToken) -> Result<()> {
     Ok(())
 }
 
+type UnitOutcomes = std::collections::BTreeMap<AnalysisUnitId, UnitOutcome>;
+
 struct StagedUnits {
     candidate: StagedCandidate,
     installed_blobs: Option<InstalledBlobs>,
     mode: AnalysisMode,
     producer: String,
-    executed: BTreeSet<AnalysisUnitId>,
+    outcomes: UnitOutcomes,
     analyze_ms: u64,
     checkpoint: Option<Arc<IndexCheckpoint>>,
 }
@@ -86,9 +89,15 @@ impl IndexTask {
         let result = async {
             self.prepare_units(&capture, plan, &mut sessions, cancel)
                 .await?;
-            ensure!(checkpoint.is_none() || sessions.units.len() >= 2
-                || sessions.units.iter().any(|unit| unit.worker().is_ok_and(|worker| worker.context.capabilities.iter().any(|cap| cap == codeana_worker_runtime::checkpoint::CAPABILITY))),
-                DomainError::new(ErrorCode::InvalidArgument, "--resume requires at least two ready analysis units or one unit with resumable batches"));
+            if checkpoint.is_some() {
+                ResumePlan::validate(
+                    sessions.units.len(),
+                    sessions
+                        .units
+                        .iter()
+                        .any(|unit| unit.worker().is_ok_and(|worker| worker.supports_batches())),
+                )?;
+            }
             if let Some(timings) = &mut timings {
                 timings.phase("worker_context");
             }
@@ -104,31 +113,7 @@ impl IndexTask {
                 )
                 .await?
             else {
-                let old = baseline.context("unchanged index must have a published baseline")?;
-                self.index.read(&old.id)?;
-                let evidence = self.worktree.worktree_evidence(&old.target, &old.id)?;
-                self.worktree.set_stale(&old.target, &old.id, false)?;
-                self.acknowledge_units(&mut sessions, &BTreeSet::new(), &old.id)
-                    .await?;
-                let mut result = TaskResult::success(codeana_model::Output {
-                    revision: old.id.clone(),
-                    producer: old.producer.clone(),
-                    evidence,
-                    ..Default::default()
-                });
-                result.message = "Index inputs unchanged".into();
-                if req.strict
-                    && !result.output.evidence.meets_strict_quality()
-                {
-                    result.publication = codeana_model::PublicationState::Retained;
-                    result.reject_quality();
-                } else {
-                    result.publication = codeana_model::PublicationState::Unchanged;
-                    result.manifest = Some(old.manifest.id());
-                }
-                self.task
-                    .diagnostic("index_unchanged", serde_json::json!({"revision": old.id}));
-                return Ok(result);
+                return self.unchanged(req, baseline, &mut sessions).await;
             };
             self.publish_units(
                 req,
@@ -144,6 +129,37 @@ impl IndexTask {
         .await;
         self.stop_running_units(&mut sessions).await;
         result
+    }
+
+    async fn unchanged(
+        &self,
+        req: &IndexCommand,
+        baseline: Option<&Revision>,
+        sessions: &mut RunningUnits,
+    ) -> Result<TaskResult> {
+        let old = baseline.context("unchanged index must have a published baseline")?;
+        self.index.read(&old.id)?;
+        let evidence = self.worktree.worktree_evidence(&old.target, &old.id)?;
+        self.worktree.set_stale(&old.target, &old.id, false)?;
+        self.acknowledge_units(sessions, &UnitOutcomes::new(), &old.id)
+            .await?;
+        let mut result = TaskResult::success(codeana_model::Output {
+            revision: old.id.clone(),
+            producer: old.producer.clone(),
+            evidence,
+            ..Default::default()
+        });
+        result.message = "Index inputs unchanged".into();
+        if req.strict && !result.output.evidence.meets_strict_quality() {
+            result.publication = codeana_model::PublicationState::Retained;
+            result.reject_quality();
+        } else {
+            result.publication = codeana_model::PublicationState::Unchanged;
+            result.manifest = Some(old.manifest.id());
+        }
+        self.task
+            .diagnostic("index_unchanged", serde_json::json!({"revision": old.id}));
+        Ok(result)
     }
 
     async fn prepare_units(
@@ -237,10 +253,14 @@ impl IndexTask {
             self.mark_stale(&revision.target, &old.id, "analysis_context")?;
         }
         let staging_context = Self::staging_context(capture);
-        let staging = UnitStagingPlan::select(&revision, baseline, capture, req.full)?;
-        let unchanged = staging.unchanged
-            && self.worktree.verified_commit(&capture.target)
-                == capture.index_source.verified_commit;
+        let staging = UnitStagingPlan::select(
+            &revision,
+            baseline,
+            capture,
+            req,
+            self.worktree.verified_commit(&capture.target),
+            sessions.units.len(),
+        )?;
         let updates = staging.updates;
         let additional = availability_rows(capture, plan)?;
         for update in updates.values() {
@@ -263,7 +283,7 @@ impl IndexTask {
                 self.unit_result(&worker.context.unit, UnitUpdateKind::Reuse)?;
             }
         }
-        if unchanged {
+        if staging.delivery == DeliveryPlan::Unchanged {
             for unit in &sessions.units {
                 unit.input.verify()?;
             }
@@ -282,16 +302,17 @@ impl IndexTask {
             blobs.retain(|hash, _| hashes.contains(hash));
             blobs
         });
-        let staging = cancel.child_token();
-        let cancel = &staging;
+        let child = cancel.child_token();
+        let cancel = &child;
         let stage = async {
             let delivery = UnitDelivery {
+                plan: staging.delivery,
                 revision,
                 updates,
                 additional,
                 staging_context,
             };
-            let (result_mode, candidate, executed) = self
+            let (result_mode, candidate, outcomes) = self
                 .deliver_units(sessions, delivery, &plan.baseline, checkpoint, cancel)
                 .await?;
             for unit in plan
@@ -299,14 +320,11 @@ impl IndexTask {
                 .iter()
                 .filter(|u| u.availability != UnitAvailability::Ready)
             {
-                self.unit_result(
-                    &unit.id,
-                    match unit.availability {
-                        UnitAvailability::Removed => UnitUpdateKind::Removed,
-                        UnitAvailability::FilesOnly => UnitUpdateKind::FilesOnly,
-                        UnitAvailability::Ready => unreachable!(),
-                    },
-                )?;
+                let kind = outcomes
+                    .get(&unit.id)
+                    .and_then(|o| o.reported_kind())
+                    .context("ANALYSIS_UNIT_MISSING")?;
+                self.unit_result(&unit.id, kind)?;
             }
             for unit in &sessions.units {
                 unit.input.verify()?;
@@ -317,7 +335,7 @@ impl IndexTask {
                 installed_blobs: None,
                 mode: result_mode,
                 producer,
-                executed,
+                outcomes,
                 analyze_ms,
                 checkpoint: checkpoint.cloned(),
             })
@@ -349,7 +367,7 @@ impl IndexTask {
             installed_blobs,
             mode,
             producer,
-            executed,
+            outcomes,
             analyze_ms,
             checkpoint,
         } = staged;
@@ -400,7 +418,7 @@ impl IndexTask {
             Self::warn_checkpoint_cleanup(&self.task.trace, error);
         }
         let ack = self
-            .acknowledge_units(sessions, &executed, &revision.id)
+            .acknowledge_units(sessions, &outcomes, &revision.id)
             .await?;
         self.finish_index(
             capture,
@@ -533,15 +551,18 @@ impl IndexTask {
     async fn acknowledge_units(
         &self,
         sessions: &mut RunningUnits,
-        executed: &BTreeSet<AnalysisUnitId>,
+        outcomes: &UnitOutcomes,
         revision: &str,
     ) -> Result<Option<String>> {
         let mut ack = None;
         for unit in &mut sessions.units {
-            let was_executed = executed.contains(&unit.unit);
+            let needs_ack = outcomes
+                .get(&unit.unit)
+                .copied()
+                .is_some_and(UnitOutcome::requires_ack);
             let (worker, _) = unit.stream()?;
             // A non-Java reused worker has already exited and needs no Ack.
-            if was_executed && let Err(error) = worker.ack(revision).await {
+            if needs_ack && let Err(error) = worker.ack(revision).await {
                 ack = Some(error.to_string());
                 continue;
             }
@@ -778,7 +799,7 @@ impl IndexTask {
         staging_context: GraphStagingContext,
         batch: Option<(&Arc<IndexCheckpoint>, &std::path::Path)>,
         cancel: &CancellationToken,
-    ) -> Result<(AnalysisMode, StagedCandidate)> {
+    ) -> Result<((AnalysisMode, StagedCandidate), UnitOutcome)> {
         let owner = unit.unit.clone();
         let full = updates
             .iter()
@@ -843,27 +864,18 @@ impl IndexTask {
             Some(task) => Some(task.await?),
             None => None,
         };
-        if let Ok(header) = &receipt {
-            self.unit_result(
-                &owner,
-                match header.mode {
-                    AnalysisMode::Full => UnitUpdateKind::Full,
-                    AnalysisMode::Delta => UnitUpdateKind::Delta,
-                },
-            )?;
-        }
-        let result = match (receipt, staged) {
+        let (header, result) = match (receipt, staged) {
             (Err(transport), Some(Err(storage)))
                 if transport
                     .downcast_ref::<DomainError>()
                     .is_some_and(|e| e.code == ErrorCode::CandidateStreamClosed) =>
             {
-                Err(storage)
+                return Err(storage);
             }
-            (Err(error), _) => Err(error),
-            (Ok(_), Some(candidate)) => candidate,
+            (Err(error), _) => return Err(error),
+            (Ok(header), Some(candidate)) => (header, candidate?),
             (Ok(_), None) => bail!("CANDIDATE_STREAM_NOT_STARTED"),
-        }?;
+        };
         if let Some(metrics) = metrics {
             self.task.diagnostic(
                 "candidate_stream_metrics",
@@ -872,7 +884,16 @@ impl IndexTask {
                 }),
             );
         }
-        Ok(result)
+        let kind = mode_kind(header.mode);
+        self.unit_result(&owner, kind)?;
+        Ok((result, UnitOutcome::Analyzed(kind)))
+    }
+}
+
+fn mode_kind(mode: AnalysisMode) -> UnitUpdateKind {
+    match mode {
+        AnalysisMode::Full => UnitUpdateKind::Full,
+        AnalysisMode::Delta => UnitUpdateKind::Delta,
     }
 }
 
@@ -885,10 +906,7 @@ fn record_outcome(update: &mut UnitUpdate, header: &AnalysisHeader) -> Result<()
         update.kind != UnitUpdateKind::Full || header.mode == AnalysisMode::Full,
         "UNIT_UPDATE_FULL_REQUIRED"
     );
-    update.kind = match header.mode {
-        AnalysisMode::Full => UnitUpdateKind::Full,
-        AnalysisMode::Delta => UnitUpdateKind::Delta,
-    };
+    update.kind = mode_kind(header.mode);
     update.replacements = if update.kind == UnitUpdateKind::Delta {
         header.replacements.clone()
     } else {

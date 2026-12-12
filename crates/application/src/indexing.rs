@@ -17,8 +17,7 @@ use codeana_config::Capture;
 use codeana_model::{
     AnalysisMode, ArchiveStats, BuildContext, CandidateStatistics, DomainError, ErrorCode,
     Evidence, GraphStagingContext, IndexCommand, IndexPublicationOutcome, IndexSummary,
-    IndexTarget, Output, PublicationState, Record, Revision, TaskResult, UNIT_OWNERSHIP_VERSION,
-    UnitAvailability, now,
+    IndexTarget, Output, PublicationState, Record, Revision, TaskResult, now,
 };
 use serde::Serialize;
 use std::{
@@ -314,49 +313,18 @@ impl IndexTask {
             .then(|| self.index.baseline_metadata(&baseline_head))
             .transpose()?;
         let local_baseline = baseline.as_ref().filter(|old| old.checkout == c.checkout);
-        if let Some(old) = local_baseline.filter(|_| !self.workers.is_mock()) {
-            match &old.unit_ownership {
-                Some(ledger) if ledger.version == UNIT_OWNERSHIP_VERSION => {
-                    ledger.validate(&old.manifest).map_err(anyhow::Error::msg)?
-                }
-                _ => ensure!(
-                    req.full || c.effective.config.index.mode == "full",
-                    DomainError::new(ErrorCode::UnitOwnershipRebuildRequired, "run index --full")
-                ),
-            }
-        }
+        let plan = crate::index_plan::IndexPlan::for_capture(
+            &c,
+            local_baseline,
+            baseline_head,
+            req.full,
+            self.workers.is_mock(),
+        )?;
         if let Some(old) = local_baseline
             && !old.manifest.same_captured_inputs(&c.manifest)
         {
             self.mark_stale(&c.target, &old.id, "captured_inputs")?;
         }
-        let mut plan = {
-            crate::index_plan::IndexPlan::with_baseline(
-                &c,
-                local_baseline
-                    .and_then(|r| r.unit_ownership.as_ref())
-                    .filter(|l| l.version == UNIT_OWNERSHIP_VERSION),
-            )?
-        };
-        plan.baseline = baseline_head;
-        if self.workers.is_mock()
-            && let Some(old) = local_baseline
-        {
-            plan.fixture_sources = old.manifest.files.clone();
-        }
-        ensure!(
-            self.workers.is_mock()
-                || plan
-                    .units
-                    .iter()
-                    .any(|u| u.availability == UnitAvailability::Ready)
-                || !c.effective.input_units.is_empty()
-                || local_baseline.is_some(),
-            DomainError::new(
-                ErrorCode::NoEnabledLanguage,
-                "semantic indexing requires an enabled language; existing units can be removed without workers"
-            )
-        );
         for removed in plan.removed() {
             self.task.event(&Event::Progress(format!(
                 "unit_removed {} sources={}",

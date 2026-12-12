@@ -11,6 +11,10 @@ pub enum UnitUpdateKind {
 }
 
 impl UnitUpdateKind {
+    pub fn requires_analysis(self) -> bool {
+        matches!(self, Self::Full | Self::Delta)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Full => "full",

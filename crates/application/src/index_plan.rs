@@ -19,6 +19,52 @@ pub(super) fn language(name: &str) -> Option<AnalysisBackend> {
     SourceLanguage::lookup(name).map(SourceLanguage::backend)
 }
 impl IndexPlan {
+    pub fn for_capture(
+        c: &Capture,
+        local_baseline: Option<&Revision>,
+        baseline_head: RevisionId,
+        full: bool,
+        fixture: bool,
+    ) -> Result<Self> {
+        if let Some(old) = local_baseline.filter(|_| !fixture) {
+            match &old.unit_ownership {
+                Some(ledger) if ledger.version == UNIT_OWNERSHIP_VERSION => {
+                    ledger.validate(&old.manifest).map_err(anyhow::Error::msg)?
+                }
+                _ => ensure!(
+                    full || c.effective.config.index.mode == "full",
+                    DomainError::new(ErrorCode::UnitOwnershipRebuildRequired, "run index --full")
+                ),
+            }
+        }
+        let mut plan = {
+            Self::with_baseline(
+                c,
+                local_baseline
+                    .and_then(|r| r.unit_ownership.as_ref())
+                    .filter(|l| l.version == UNIT_OWNERSHIP_VERSION),
+            )?
+        };
+        plan.baseline = baseline_head;
+        if fixture && let Some(old) = local_baseline {
+            plan.fixture_sources = old.manifest.files.clone();
+        }
+        ensure!(
+            fixture
+                || plan
+                    .units
+                    .iter()
+                    .any(|u| u.availability == UnitAvailability::Ready)
+                || !c.effective.input_units.is_empty()
+                || local_baseline.is_some(),
+            DomainError::new(
+                ErrorCode::NoEnabledLanguage,
+                "semantic indexing requires an enabled language; existing units can be removed without workers"
+            )
+        );
+        Ok(plan)
+    }
+
     pub fn previous_sources(&self, unit: &str) -> &[SourceUnit] {
         self.units
             .iter()
