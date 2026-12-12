@@ -428,28 +428,38 @@ func (b *semanticBuilder) call(c *checker.Checker, file *semanticFile, node *ast
 	if node.Kind == ast.KindNewExpression {
 		call.SyntaxKind = "new"
 	}
+	t, reason := callableType(c, node, errors, start, end)
+	if reason != "" {
+		call.Reason = reason
+		return call, nil
+	}
+	return b.selectSignature(c, node, t, call)
+}
+
+func callableType(c *checker.Checker, node *ast.Node, errors []*ast.Diagnostic, start, end int) (*checker.Type, string) {
 	for _, diagnostic := range errors {
 		if diagnostic.Category() == diagnostics.CategoryError && diagnostic.Pos() <= end && diagnostic.End() >= start {
-			call.Reason = "call_type_error"
-			return call, nil
+			return nil, "call_type_error"
 		}
 	}
 	expression := node.Expression()
 	if expression == nil {
-		return call, nil
+		return nil, "unresolved_signature"
 	}
 	if ast.IsElementAccessExpression(expression) {
 		argument := expression.AsElementAccessExpression().ArgumentExpression
 		if argument == nil || (argument.Kind != ast.KindStringLiteral && argument.Kind != ast.KindNumericLiteral) {
-			call.Reason = "dynamic_property"
-			return call, nil
+			return nil, "dynamic_property"
 		}
 	}
 	t := c.GetTypeAtLocation(expression)
 	if t == nil || t.Flags()&(checker.TypeFlagsAnyOrUnknown|checker.TypeFlagsUnionOrIntersection) != 0 {
-		call.Reason = "dynamic_callee_type"
-		return call, nil
+		return nil, "dynamic_callee_type"
 	}
+	return t, ""
+}
+
+func (b *semanticBuilder) selectSignature(c *checker.Checker, node *ast.Node, t *checker.Type, call SemanticCall) (SemanticCall, error) {
 	signature := c.GetResolvedSignature(node)
 	if signature == nil {
 		return call, nil
@@ -477,6 +487,11 @@ func (b *semanticBuilder) call(c *checker.Checker, file *semanticFile, node *ast
 		}
 		return call, nil
 	}
+	return b.uniqueBody(c, node, selected, call)
+}
+
+func (b *semanticBuilder) uniqueBody(c *checker.Checker, node, selected *ast.Node, call SemanticCall) (SemanticCall, error) {
+	expression := node.Expression()
 	// The compiler may select a body for an inline or immutable local callable.
 	// An arbitrary parameter, mutable variable or structural signature remains
 	// declaration evidence; selecting its signature is not a runtime proof.

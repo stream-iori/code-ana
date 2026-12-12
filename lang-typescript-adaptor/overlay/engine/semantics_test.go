@@ -451,3 +451,50 @@ func TestSemanticStandardLibraryTargetsRemainExternalAndVersioned(t *testing.T) 
 		t.Fatal("stdlib value read missing", mathReads)
 	}
 }
+
+func TestNestedProgramUsesPublicationRootForEverySemanticSource(t *testing.T) {
+	program, _ := semanticFixture(t, map[string]string{
+		"nested.ts": "// nested\nfunction f(x: number) {return x}\nf('wrong');\n",
+	}, nil)
+	program.publicationRoot = filepath.Dir(program.context.Root)
+	facts, err := program.Semantics(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := filepath.Base(program.context.Root) + "/nested.ts"
+	check := func(file string) {
+		t.Helper()
+		if file != want {
+			t.Errorf("source %q, want %q", file, want)
+		}
+	}
+	if len(facts.Declarations) == 0 || len(facts.Calls) == 0 || len(facts.Comments) == 0 || len(facts.References) == 0 || len(facts.Diagnostics) == 0 {
+		t.Fatalf("incomplete nested fixture: %+v", facts)
+	}
+	for _, d := range facts.Declarations {
+		check(d.File)
+	}
+	for _, c := range facts.Calls {
+		check(c.File)
+	}
+	for _, c := range facts.Comments {
+		check(c.File)
+	}
+	for _, r := range facts.References {
+		check(r.File)
+	}
+	sourceDiagnostics := 0
+	for _, d := range facts.Diagnostics {
+		if d.Phase == "context" {
+			if d.File != "" {
+				t.Errorf("context diagnostic attributed to %s", d.File)
+			}
+			continue
+		}
+		check(d.File)
+		sourceDiagnostics++
+	}
+	if sourceDiagnostics == 0 {
+		t.Fatal("missing diagnostic for the bad argument")
+	}
+}

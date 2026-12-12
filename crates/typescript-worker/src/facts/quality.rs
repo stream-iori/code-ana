@@ -36,11 +36,8 @@ impl Quality {
         }
     }
 
-    pub fn call(&mut self, c: &p::CallFact) {
-        if matches!(
-            c.reason.as_str(),
-            "call_type_error" | "unresolved_signature"
-        ) {
+    pub fn call(&mut self, binding: super::projection::CallBinding) {
+        if binding.coverage_gap() {
             self.add("TYPESCRIPT_UNRESOLVED_CALL", &["CALLS", "AGGREGATE"]);
         }
     }

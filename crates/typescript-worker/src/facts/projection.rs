@@ -11,6 +11,68 @@ use codeana_model::{
 use serde_json::json;
 use std::{cell::OnceCell, collections::BTreeMap};
 
+// The compiler selects declarations and bodies. The host only accepts
+// combinations the compiler can emit, preserving the selected overload.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum CallBinding {
+    Internal,
+    External,
+    Dynamic,
+    Unresolved,
+}
+
+impl CallBinding {
+    fn validate(c: &p::CallFact) -> Result<Self> {
+        let internal = !c.target.is_empty() && !c.selected_declaration.is_empty();
+        let external = !c.external.is_empty() && c.external_evidence.is_some();
+        let no_internal = c.target.is_empty() && c.selected_declaration.is_empty();
+        let no_external = c.external.is_empty() && c.external_evidence.is_none();
+        match (c.target_kind.as_str(), c.reason.as_str()) {
+            (
+                "implementation",
+                "selected_constructor_body"
+                | "inline_callable_body"
+                | "immutable_callable_initializer"
+                | "function_symbol_unique_body"
+                | "method_symbol_unique_body",
+            ) if internal && no_external => Ok(Self::Internal),
+            (
+                "declaration",
+                "implicit_constructor_declaration"
+                | "selected_signature"
+                | "multiple_implementations",
+            ) if internal && no_external && c.target == c.selected_declaration => {
+                Ok(Self::Internal)
+            }
+            (
+                "external",
+                "captured_external_declaration" | "implicit_constructor_external_declaration",
+            ) if no_internal && external => Ok(Self::External),
+            ("unknown", "dynamic_property" | "dynamic_callee_type")
+                if no_internal && no_external =>
+            {
+                Ok(Self::Dynamic)
+            }
+            ("unknown", "call_type_error" | "unresolved_signature")
+                if no_internal && no_external =>
+            {
+                Ok(Self::Unresolved)
+            }
+            _ => anyhow::bail!("TYPESCRIPT_CALL_BINDING_INVALID"),
+        }
+    }
+    fn resolution(self) -> &'static str {
+        match self {
+            Self::Internal => "exact",
+            Self::External => "external",
+            Self::Dynamic | Self::Unresolved => "unresolved",
+        }
+    }
+    pub(super) fn coverage_gap(self) -> bool {
+        matches!(self, Self::Unresolved)
+    }
+}
+
 const PRODUCER: &str = "typescript-core";
 const COMMENT_RULE: &str = "typescript-go-comments-v1";
 type Emit<'a> = dyn FnMut(Row) -> Result<()> + 'a;
@@ -209,11 +271,12 @@ impl<'a> Projection<'a> {
                 self.reference(r, emit)
             }
             Call(c) => {
+                let binding = CallBinding::validate(&c)?;
                 self.quality
                     .get_mut(c.file.as_str())
                     .context("TYPESCRIPT_FACT_SOURCE")?
-                    .call(&c);
-                self.call(c, emit)
+                    .call(binding);
+                self.call(c, binding, emit)
             }
             Comment(c) => self.comment(c, emit),
             Diagnostic(d) => {
@@ -501,7 +564,7 @@ impl<'a> Projection<'a> {
         Ok(())
     }
 
-    fn call(&self, c: p::CallFact, emit: &mut Emit<'_>) -> Result<()> {
+    fn call(&self, c: p::CallFact, binding: CallBinding, emit: &mut Emit<'_>) -> Result<()> {
         if !c.selected_declaration.is_empty() {
             self.declaration(&c.selected_declaration)?;
         }
@@ -515,13 +578,7 @@ impl<'a> Projection<'a> {
                 c.external_evidence.as_ref()
             )?);
         }
-        let resolution = if !c.target.is_empty() {
-            "exact"
-        } else if !c.external.is_empty() {
-            "external"
-        } else {
-            "unresolved"
-        };
+        let resolution = binding.resolution();
         self.edge(
             &c.file,
             &c.caller,
@@ -746,4 +803,54 @@ struct Edge<'a> {
     resolution: &'a str,
     ordinal: u64,
     metadata: &'a str,
+}
+
+#[cfg(test)]
+mod call_tests {
+    use super::*;
+
+    #[test]
+    fn unknown_call_reasons_preserve_different_coverage() {
+        for (reason, status) in [
+            ("dynamic_property", "complete"),
+            ("dynamic_callee_type", "complete"),
+            ("call_type_error", "partial"),
+            ("unresolved_signature", "partial"),
+        ] {
+            let mut call = p::CallFact {
+                target_kind: "unknown".into(),
+                reason: reason.into(),
+                ..Default::default()
+            };
+            let binding = CallBinding::validate(&call).unwrap();
+            let mut quality = Quality::default();
+            quality.analyzed = true;
+            quality.call(binding);
+            assert_eq!(binding.resolution(), "unresolved");
+            assert_eq!(quality.coverage("CALLS").0, status);
+            assert_eq!(quality.coverage("AGGREGATE").0, status);
+            assert_eq!(quality.coverage("REFERENCES").0, "complete");
+            call.target = "not-a-target".into();
+            assert!(CallBinding::validate(&call).is_err());
+        }
+    }
+    #[test]
+    fn overload_may_select_a_different_signature_but_cannot_mix_targets() {
+        let mut call = p::CallFact {
+            target_kind: "implementation".into(),
+            target: "body".into(),
+            selected_declaration: "signature".into(),
+            reason: "function_symbol_unique_body".into(),
+            ..Default::default()
+        };
+        assert_eq!(CallBinding::validate(&call).unwrap().resolution(), "exact");
+        call.external = "ambiguous".into();
+        assert!(CallBinding::validate(&call).is_err());
+        call.external.clear();
+        call.target_kind = "declaration".into();
+        call.reason = "selected_signature".into();
+        assert!(CallBinding::validate(&call).is_err());
+        call.target.clone_from(&call.selected_declaration);
+        assert!(CallBinding::validate(&call).is_ok());
+    }
 }
