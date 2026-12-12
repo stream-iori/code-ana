@@ -411,15 +411,15 @@ impl ReadContext {
                     _ => sql.push_str(" AND 0"),
                 }
             }
-            for (column, value) in [
-                ("n.symbol_id", &f.signature),
-                ("n.package", &f.package),
-                ("n.visibility", &f.visibility),
-            ] {
+            for (column, value) in [("n.symbol_id", &f.signature), ("n.package", &f.package)] {
                 if let Some(v) = value {
                     sql.push_str(&format!(" AND {column}=?"));
                     values.push(v.clone());
                 }
+            }
+            if let Some(visibility) = f.visibility {
+                sql.push_str(" AND n.visibility=?");
+                values.push(visibility.as_str().into());
             }
             if let Some(prefix) = &f.package_prefix {
                 sql.push_str(" AND (n.package=? OR instr(n.package,?)=1)");

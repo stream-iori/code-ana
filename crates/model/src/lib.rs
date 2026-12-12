@@ -41,6 +41,8 @@ mod reader;
 pub use reader::*;
 mod records;
 pub use records::*;
+mod visibility;
+pub use visibility::VisibilityFilter;
 mod choices;
 mod delivery;
 pub use delivery::*;
@@ -932,7 +934,7 @@ pub struct FactFilter {
     pub sources: Vec<String>,
     pub entity_kind: Option<String>,
     pub annotation: Option<String>,
-    pub visibility: Option<String>,
+    pub visibility: Option<VisibilityFilter>,
     pub synthetic: Option<bool>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -15,7 +15,7 @@ pub(super) struct Selection {
     pub paths: Vec<String>,
     pub entity_kind: String,
     pub annotation: String,
-    pub visibility: String,
+    pub visibility: Option<VisibilityFilter>,
     pub synthetic: Option<bool>,
 }
 
@@ -113,7 +113,7 @@ pub(super) struct CompiledQuery {
 
 impl CompiledQuery {
     pub fn compile(req: Request) -> Result<Self> {
-        preflight_query(&req)?;
+        let visibility = preflight_query(&req)?;
         let page = QueryPageLimits::from(&req);
         let traversal = Traversal {
             direction: req.direction,
@@ -235,7 +235,7 @@ impl CompiledQuery {
                 paths: req.paths,
                 entity_kind: req.entity_kind,
                 annotation: req.annotation,
-                visibility: req.visibility,
+                visibility,
                 synthetic: req.synthetic,
             },
         })

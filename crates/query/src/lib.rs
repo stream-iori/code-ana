@@ -134,7 +134,7 @@ fn hierarchy_options(
     );
     Ok(())
 }
-fn preflight_query(request: &Request) -> Result<()> {
+fn preflight_query(request: &Request) -> Result<Option<VisibilityFilter>> {
     ensure!(
         request.search_in == SearchIn::Names
             || request.operation == Operation::SearchCode
@@ -229,14 +229,7 @@ fn preflight_query(request: &Request) -> Result<()> {
             .backslash_escape(false)
             .build()?;
     }
-    ensure!(
-        request.visibility.is_empty()
-            || matches!(
-                request.visibility.as_str(),
-                "public" | "protected" | "private" | "package" | "package-private"
-            ),
-        codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidVisibility, "")
-    );
+    let visibility = VisibilityFilter::parse(&request.visibility)?;
     ensure!(
         request.depth <= 32,
         codeana_model::DomainError::new(
@@ -259,7 +252,7 @@ fn preflight_query(request: &Request) -> Result<()> {
     if request.operation == Operation::Pipeline {
         pipeline::preflight(request)?;
     }
-    Ok(())
+    Ok(visibility)
 }
 
 fn validate_code_search(pattern: &str, request: &Request) -> Result<()> {
@@ -359,7 +352,7 @@ fn selector_filter(r: &dyn GraphAccess, req: &Selection) -> Result<FactFilter> {
     filter.package_prefix = (!req.package_prefix.is_empty()).then(|| req.package_prefix.clone());
     filter.entity_kind = (!req.entity_kind.is_empty()).then(|| req.entity_kind.clone());
     filter.annotation = (!req.annotation.is_empty()).then(|| req.annotation.clone());
-    filter.visibility = (!req.visibility.is_empty()).then(|| req.visibility.clone());
+    filter.visibility = req.visibility;
     filter.synthetic = req.synthetic;
     if !req.paths.is_empty() {
         let patterns = req
@@ -822,7 +815,7 @@ where
     if OPERATIONS.contains(&request.operation.as_str()) {
         CompiledQuery::compile(request).map(drop)
     } else {
-        preflight_query(&request)
+        preflight_query(&request).map(drop)
     }
 }
 pub fn run<'a, R>(

@@ -355,6 +355,7 @@ fn configure_arg(
         } else {
             "Worktree capture (default) or archived bytes"
         }),
+        "visibility" => arg.help(codeana_model::VisibilityFilter::HELP),
         "search_in" => arg.help("Declaration names or linked comment evidence"),
         "base" => arg
             .value_name("BASE_REPORT_ID")
