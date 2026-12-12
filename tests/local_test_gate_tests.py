@@ -70,7 +70,8 @@ class Cases(unittest.TestCase):
 class SelectionTests(unittest.TestCase):
     def test_index_delivery_changes_run_checkpoint_cases(self):
         self.assertTrue(needs_checkpoint_tests(['crates/application/src/indexing/execution/delivery.rs']))
-        self.assertTrue(needs_checkpoint_tests(['crates/application/src/task_runner.rs']))
+        for path in ['task_runner.rs', 'task_runner/terminal.rs', 'worker/analysis.rs']:
+            self.assertTrue(needs_checkpoint_tests(['crates/application/src/' + path]))
         self.assertFalse(needs_checkpoint_tests(['crates/query/src/lib.rs']))
 
     def test_product_shards_default_to_two_jobs_with_serial_override(self):

@@ -1,0 +1,337 @@
+//! Daemon lifecycle, activity leases, task observation, recovery and maintenance.
+use super::*;
+pub(crate) struct TaskService {
+    pub(super) store: Store,
+    pub(super) tasks: Arc<dyn TaskRepository>,
+    pub(super) jobs: Mutex<BTreeMap<TaskId, Arc<Job>>>,
+    pub(super) submissions: Mutex<()>,
+    pub(crate) scheduler: scheduler::Scheduler,
+    lifecycle: Arc<Mutex<Lifecycle>>,
+    pub(super) work_cancel: CancellationToken,
+    shutdown: CancellationToken,
+    idle_seconds: u64,
+}
+impl TaskService {
+    pub(crate) fn new(store: Store, user: &codeana_config::UserConfig) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            tasks: Arc::new(store.clone()),
+            store,
+            jobs: Mutex::default(),
+            submissions: Mutex::default(),
+            scheduler: scheduler::Scheduler::new(
+                user.limits.max_workers.unwrap_or(1),
+                user.limits.max_query_tasks.unwrap_or(2),
+            ),
+            lifecycle: Arc::new(Mutex::new(Lifecycle {
+                last_activity: Instant::now(),
+                active: 0,
+                reason: None,
+            })),
+            work_cancel: CancellationToken::new(),
+            shutdown: CancellationToken::new(),
+            idle_seconds: if user.daemon.index_refresh.is_empty() {
+                user.daemon.idle_timeout_seconds.unwrap_or(600)
+            } else {
+                0
+            },
+        }))
+    }
+    pub(crate) fn recover_unfinished(&self) -> Result<()> {
+        for (id, published) in self.tasks.unfinished()? {
+            let mut result = if let Some(rev) = published {
+                Trace::default()
+                    .task(id.as_str())
+                    .revision(&rev.revision)
+                    .event(
+                        "post_publication_interrupted",
+                        Some("recovery"),
+                        Clock::start(),
+                        serde_json::json!({"cause": ErrorCode::DaemonRestarted.as_str()}),
+                    );
+                terminal::recovered_publication(
+                    &rev,
+                    ErrorCode::DaemonRestarted,
+                    "Recovered durable publication; output was not delivered",
+                )
+            } else {
+                TaskResult::failure("DAEMON_RESTARTED", "Task interrupted before publication", 1)
+            };
+            result.gate = GateState::Unknown;
+            result.report = ReportState::Unknown;
+            self.tasks
+                .finish(&id, &result, &[], &Event::result(&result))?;
+        }
+        if let Err(error) = self
+            .store
+            .recover(true)
+            .and_then(|_| self.store.reclaim_abandoned_index_scratch())
+        {
+            Trace::default().event(
+                "recovery_cleanup_failed",
+                None,
+                Clock::start(),
+                serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}),
+            );
+        }
+        Ok(())
+    }
+    pub fn is_draining(&self) -> bool {
+        self.shutdown_reason().is_some()
+    }
+
+    pub fn shutdown_reason(&self) -> Option<ShutdownReason> {
+        self.lifecycle.lock().unwrap().reason
+    }
+
+    pub fn drain(&self) {
+        self.begin_shutdown(ShutdownReason::Drain);
+    }
+
+    fn begin_shutdown(&self, reason: ShutdownReason) {
+        let mut state = self.lifecycle.lock().unwrap();
+        let changed = state.reason.is_none()
+            || state.reason == Some(ShutdownReason::Drain) && reason.cancels_work();
+        let active = state.active;
+        if changed {
+            state.reason = Some(reason);
+        }
+        drop(state);
+        if changed {
+            Trace::default().event(
+                "daemon_draining",
+                None,
+                Clock::start(),
+                serde_json::json!({"reason": reason, "active": active}),
+            );
+        }
+    }
+
+    pub fn cancel_all(&self, reason: ShutdownReason) {
+        self.begin_shutdown(reason);
+        self.work_cancel.cancel();
+        for job in self.jobs.lock().unwrap().values() {
+            job.control.cancel();
+        }
+    }
+
+    fn should_exit(&self) -> bool {
+        let mut state = self.lifecycle.lock().unwrap();
+        if state.active != 0 {
+            return false;
+        }
+        if state.reason.is_some() {
+            return true;
+        }
+        if self.idle_seconds > 0
+            && state.last_activity.elapsed() >= Duration::from_secs(self.idle_seconds)
+        {
+            state.reason = Some(ShutdownReason::Idle);
+            return true;
+        }
+        false
+    }
+
+    pub fn shutdown_token(&self) -> CancellationToken {
+        self.shutdown.clone()
+    }
+    pub fn task(&self, id: &str) -> Result<ports::TaskSnapshot> {
+        self.tasks.get(&TaskId::from(id))
+    }
+    pub fn task_events(&self, id: &str, after: u64) -> Result<Vec<(u64, Event)>> {
+        self.tasks.events(&TaskId::from(id), after)
+    }
+    pub fn pin_task_replay(&self, id: &str) -> Result<codeana_storage::ReplayLease> {
+        self.store.pin_replay(id)
+    }
+    pub fn watch_task(&self, id: &str) -> Option<TaskWatch> {
+        let job = self.jobs.lock().unwrap().get(id).cloned()?;
+        job.watchers.fetch_add(1, Ordering::SeqCst);
+        let events = job.events.subscribe();
+        Some(TaskWatch { job, events })
+    }
+    pub fn touch(&self) {
+        self.lifecycle.lock().unwrap().last_activity = Instant::now();
+    }
+    pub fn active(&self) -> usize {
+        self.lifecycle.lock().unwrap().active
+    }
+    pub(crate) fn begin_activity(&self) -> Option<Activity> {
+        let mut state = self.lifecycle.lock().unwrap();
+        if state.reason.is_some() {
+            return None;
+        }
+        state.active += 1;
+        state.last_activity = Instant::now();
+        Some(Activity(self.lifecycle.clone()))
+    }
+    pub(crate) fn begin_batch(self: &Arc<Self>) -> Result<BatchAdmission> {
+        let activity = self
+            .begin_activity()
+            .ok_or_else(|| DomainError::new(ErrorCode::DaemonDraining, ""))?;
+        Ok(BatchAdmission {
+            _permit: self.scheduler.admit_batch()?,
+            _activity: activity,
+        })
+    }
+    pub(crate) fn batch_token(&self) -> CancellationToken {
+        self.work_cancel.child_token()
+    }
+    pub(crate) fn close_query_readers(&self) {
+        self.store.close_query_readers();
+    }
+    pub(crate) fn query_store(&self) -> Store {
+        self.store.clone()
+    }
+    pub fn cancel(&self, id: &str) -> Result<()> {
+        self.task(id)?;
+        if let Some(job) = self.jobs.lock().unwrap().get(id) {
+            job.control.cancel();
+        }
+        Ok(())
+    }
+    pub fn maintenance(self: &Arc<Self>) {
+        self.background_cleanup(
+            Duration::from_secs(1),
+            Store::reclaim_ready,
+            "index_reclaim_failed",
+        );
+        self.background_cleanup(
+            Duration::from_secs(60),
+            Store::maintain_retention,
+            "retention_failed",
+        );
+        self.background_cleanup(
+            Duration::from_secs(60),
+            Store::sweep_blobs,
+            "blob_sweep_failed",
+        );
+        let e = self.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                if e.shutdown.is_cancelled() {
+                    break;
+                }
+                for j in e.jobs.lock().unwrap().values() {
+                    if !j.detached
+                        && !j.submitting.load(Ordering::SeqCst)
+                        && j.watchers.load(Ordering::SeqCst) == 0
+                        && j.disconnected.lock().unwrap().elapsed() > Duration::from_secs(10)
+                    {
+                        j.control.cancel();
+                    }
+                }
+                if e.should_exit() {
+                    e.shutdown.cancel();
+                    break;
+                }
+            }
+        });
+    }
+    fn background_cleanup(
+        &self,
+        interval: Duration,
+        run: fn(&Store) -> Result<()>,
+        event: &'static str,
+    ) {
+        let store = self.store.clone();
+        let shutdown = self.shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = shutdown.cancelled() => break,
+                    _ = tokio::time::sleep(interval) => {}
+                }
+                let store = store.clone();
+                let result = tokio::task::spawn_blocking(move || run(&store)).await;
+                if let Err(error) = result
+                    .map_err(anyhow::Error::from)
+                    .and_then(|result| result)
+                {
+                    Trace::default().event(event, None, Clock::start(),
+                        serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(&error))}));
+                }
+            }
+        });
+    }
+}
+
+pub(crate) struct BatchAdmission {
+    _permit: Admission,
+    _activity: Activity,
+}
+
+struct Lifecycle {
+    last_activity: Instant,
+    active: usize,
+    reason: Option<ShutdownReason>,
+}
+
+pub(crate) struct Activity(Arc<Mutex<Lifecycle>>);
+impl Drop for Activity {
+    fn drop(&mut self) {
+        let mut state = self.0.lock().unwrap();
+        state.active -= 1;
+        state.last_activity = Instant::now();
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ShutdownReason {
+    Idle,
+    Drain,
+    Stop,
+    Signal,
+}
+impl ShutdownReason {
+    fn cancels_work(self) -> bool {
+        matches!(self, Self::Stop | Self::Signal)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn idle_exit_and_admission_share_the_active_work_gate() {
+        let home = tempfile::tempdir().unwrap();
+        let runtime =
+            TaskService::new(Store::open(home.path()).unwrap(), &Default::default()).unwrap();
+        assert_eq!(runtime.idle_seconds, 600);
+        let activity = runtime.begin_activity().unwrap();
+        let backdate = || {
+            runtime.lifecycle.lock().unwrap().last_activity =
+                Instant::now() - Duration::from_secs(601);
+        };
+        backdate();
+        assert!(!runtime.should_exit());
+        drop(activity);
+        assert!(!runtime.should_exit());
+        backdate();
+        assert!(runtime.should_exit());
+        assert_eq!(runtime.shutdown_reason(), Some(ShutdownReason::Idle));
+        assert!(runtime.begin_activity().is_none());
+    }
+
+    #[test]
+    fn persistent_daemon_drains_then_cancels_admitted_work_on_stop() {
+        let home = tempfile::tempdir().unwrap();
+        let mut user = codeana_config::UserConfig::default();
+        user.daemon.idle_timeout_seconds = Some(0);
+        let runtime = TaskService::new(Store::open(home.path()).unwrap(), &user).unwrap();
+        runtime.lifecycle.lock().unwrap().last_activity = Instant::now() - Duration::from_secs(601);
+        assert!(!runtime.should_exit());
+        let activity = runtime.begin_activity().unwrap();
+        runtime.drain();
+        assert!(runtime.begin_batch().is_err());
+        assert!(!runtime.batch_token().is_cancelled());
+        runtime.cancel_all(ShutdownReason::Stop);
+        assert!(runtime.batch_token().is_cancelled());
+        assert!(!runtime.should_exit());
+        drop(activity);
+        assert!(runtime.should_exit());
+        assert_eq!(runtime.shutdown_reason(), Some(ShutdownReason::Stop));
+    }
+}

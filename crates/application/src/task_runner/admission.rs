@@ -1,0 +1,185 @@
+//! Idempotency, request validation, queue permits and task registration.
+use super::*;
+impl TaskRunner {
+    pub(super) fn register(
+        runtime: &Arc<TaskService>,
+        mut req: Request,
+        trace: Trace,
+        started: Clock,
+        activity: Option<Activity>,
+        periodic: bool,
+        deadline: Instant,
+    ) -> Result<Registration> {
+        if periodic {
+            let path = project_path(Path::new(&req.project))?;
+            let normalized = path
+                .to_str()
+                .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
+            let Some((project, checkout)) = runtime.store.known_project_path(normalized)? else {
+                return Ok(Registration::Skipped(
+                    "unindexed",
+                    key("worktree_path", &[normalized]),
+                ));
+            };
+            let target = project_target(&project);
+            match runtime.store.active_checkout(&target) {
+                None => return Ok(Registration::Skipped("unindexed", target)),
+                Some(active) if active != checkout => {
+                    return Ok(Registration::Skipped("inactive_checkout", target));
+                }
+                _ => {}
+            }
+        }
+        runtime.touch();
+        ensure!(
+            !req.request_id.is_empty(),
+            codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdRequired, "")
+        );
+        let (root, project, command) = bind_request(runtime, &mut req)?;
+        let worktree = (req.operation == Operation::Index).then(|| project_target(&project));
+        let admission = runtime.submissions.lock().unwrap();
+        if periodic
+            && let Some(target) = &worktree
+            && runtime.store.head(target)?.is_empty()
+        {
+            return Ok(Registration::Skipped("unindexed", target.clone()));
+        }
+        if periodic
+            && runtime
+                .jobs
+                .lock()
+                .unwrap()
+                .values()
+                .any(|job| job.refresh_target == worktree)
+        {
+            return Ok(Registration::Skipped(
+                "refresh_in_progress",
+                worktree
+                    .clone()
+                    .expect("periodic refresh targets a worktree"),
+            ));
+        }
+        if let Some(id) = runtime.tasks.find(&req)? {
+            return Ok(Registration::Existing(id));
+        }
+        let activity = if periodic {
+            runtime.begin_activity()
+        } else {
+            activity
+        };
+        let activity = activity.ok_or_else(|| DomainError::new(ErrorCode::DaemonDraining, ""))?;
+        let queue_permit = match runtime.scheduler.admit(&command, QueryClass::of(&req)) {
+            Ok(permit) => permit,
+            Err(error) => {
+                if let Some(id) = runtime.tasks.find(&req)? {
+                    return Ok(Registration::Existing(id));
+                }
+                return Err(error);
+            }
+        };
+        let query_budget = if query_service::live_text(&command).is_some() {
+            Some(ResourceBudget::new(codeana_config::query_limits(
+                &root,
+                &runtime.store.home,
+            )?))
+        } else {
+            None
+        };
+        let id = TaskId::from(new_id("task"));
+        ensure!(
+            Instant::now() < deadline,
+            DomainError::new(ErrorCode::Timeout, "admission")
+        );
+        let (id, new) = runtime.tasks.register(&id, &req)?;
+        if !new {
+            return Ok(Registration::Existing(id));
+        }
+        let is_index = command.requires_analysis();
+        let publication = Arc::new(PublicationFence::default());
+        publication.tighten_deadline(deadline);
+        let job = Arc::new(Job {
+            refresh_target: worktree.clone(),
+            query_budget,
+            trace: trace.task(id.as_str()).project(&project),
+            started,
+            events: tokio::sync::watch::Sender::new(false),
+            control: Arc::new(TaskControl {
+                token: runtime.work_cancel.child_token(),
+                publication,
+                deadline: Some(deadline),
+                index_phase: Mutex::new(is_index.then(|| ("awaiting_capture", Clock::start()))),
+                after_receipt: AfterReceipt::default(),
+                read_pressure: runtime.scheduler.read_pressure(),
+            }),
+            submitting: AtomicBool::new(true),
+            watchers: AtomicUsize::new(0),
+            detached: req.background,
+            disconnected: Mutex::new(Instant::now()),
+        });
+        runtime.jobs.lock().unwrap().insert(id.clone(), job.clone());
+        if job.control.token.is_cancelled() {
+            job.control.cancel();
+        }
+        drop(admission);
+        Ok(Registration::New(Box::new(Submission {
+            id,
+            root,
+            periodic,
+            project,
+            worktree,
+            request: req,
+            command,
+            job,
+            _admission: queue_permit,
+            _activity: activity,
+        })))
+    }
+}
+pub(crate) fn bind_request(
+    runtime: &TaskService,
+    req: &mut Request,
+) -> Result<(PathBuf, String, BoundCommand)> {
+    ensure!(
+        req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
+        codeana_model::DomainError::new(codeana_model::ErrorCode::DeadlineBudget, "")
+    );
+    ensure!(
+        req.max_output_bytes <= 8 * 1024 * 1024,
+        codeana_model::DomainError::new(
+            codeana_model::ErrorCode::OutputBudget,
+            "maximum 8 MiB".to_string()
+        )
+    );
+    input_contract::validate(req)?;
+    let command = BoundCommand::bind(req, query_service::Route::compile)?;
+    if !matches!(command, TaskCommand::Query(_)) {
+        codeana_query::preflight(req)?;
+    }
+    let root = project_path(Path::new(&req.project))?;
+    let path = root
+        .to_str()
+        .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
+    if req.operation == Operation::Compare {
+        req.project = path.into();
+        return Ok((root.clone(), codeana_config::identity(&root).0, command));
+    }
+    // Registered queries bind to the same worktree identity as the published
+    // graph. Index submissions revalidate the identity against the filesystem.
+    let query = codeana_query::OPERATIONS.contains(&req.operation.as_str());
+    let registered = runtime.store.known_project_path(path)?;
+    let (project, _) = match registered {
+        Some(identity) if query || !root.exists() => identity,
+        previous if root.exists() => {
+            let identity = codeana_config::identity(&root);
+            if previous.as_ref() != Some(&identity) {
+                runtime
+                    .store
+                    .register_project(path, &identity.0, &identity.1)?;
+            }
+            identity
+        }
+        _ => return Err(DomainError::new(ErrorCode::ProjectNotRegistered, "").into()),
+    };
+    req.project = path.into();
+    Ok((root, project, command))
+}

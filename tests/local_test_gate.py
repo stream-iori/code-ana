@@ -109,7 +109,7 @@ def needs_checkpoint_tests(paths):
         'lang-rust-adaptor/src/extract.rs', 'lang-python-adaptor/src/frozen.rs',
         'lang-typescript-adaptor/overlay/engine/checkpoint.go',
     }
-    return any(path in checkpoint_paths or path.startswith('crates/application/src/indexing/')
+    return any(path in checkpoint_paths or path.startswith(('crates/application/src/indexing/', 'crates/application/src/task_runner/', 'crates/application/src/worker/'))
                for path in paths)
 
 

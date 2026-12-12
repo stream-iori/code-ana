@@ -9,6 +9,11 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_task_context_stays_narrow_after_module_split(self):
+        for name in ['task_runner.rs', 'task_runner/terminal.rs']:
+            self.assertTrue(architecture.rust_violations('crates/application/src/' + name,
+                'struct TaskContext { repo: TaskRepository }'))
+
     def test_index_checkpoint_is_an_adapter_detail(self):
         for path in ['indexing.rs', 'indexing/execution/delivery.rs']:
             path = 'crates/application/src/' + path
