@@ -122,228 +122,152 @@ public final class JavaCallFacts {
             unresolved.add(unresolved(unit, site, owner, syntax, blocked.reason(), binding));
             return;
         }
+        var edge = new Edge();
+        var evidence = new CallEvidence();
         if (recovered instanceof JavaModeledCallRecovery.ExternalSelected selected) {
-            var edge = new Edge();
-            edge.sourceId = owner;
             edge.isExternal = true;
             edge.externalTargetFqn = selected.target();
-            edge.relation = GraphConstants.Relation.CALLS;
-            edge.confidence = GraphConstants.Confidence.INFERRED;
-            edge.resolution = GraphConstants.Resolution.SOURCE_FALLBACK;
             edge.callKind = recoveredCallKind(site, selected.callKind(), selected.target(), null);
-            edge.sourceFile = sourceFile(path);
-            edge.producerId = ProducerIds.JAVA_CORE;
-            edge.syntaxTarget = syntax;
             edge.receiverStaticType = selected.receiver();
-            edge.context = sites.control(path, site);
-            sites.coordinates(edge, path, site.span());
-            edge.metadata =
-                    Json.writeCompact(
-                            Map.of(
-                                    "bindingResolved",
-                                    false,
-                                    "evidenceComplete",
-                                    false,
-                                    "modeledInput",
-                                    true,
-                                    "targetEvidence",
-                                    "class-file"), model.analysisContext());
-            result.edges.add(edge);
-            return;
-        }
-        if (recovered instanceof JavaModeledCallRecovery.Selected selected) {
-            var edge = new Edge();
-            edge.sourceId = owner;
+            evidence.infer(edge);
+            evidence.metadata.put("modeledInput", true);
+            evidence.metadata.put("targetEvidence", "class-file");
+        } else if (recovered instanceof JavaModeledCallRecovery.Selected selected) {
             edge.targetId = identities.declaration(selected.declaration());
-            edge.relation = GraphConstants.Relation.CALLS;
-            edge.confidence = GraphConstants.Confidence.INFERRED;
-            edge.resolution = GraphConstants.Resolution.SOURCE_FALLBACK;
-            edge.callKind =
-                    recoveredCallKind(site, selected.callKind(), null, selected.declaration());
-            edge.sourceFile = sourceFile(path);
-            edge.producerId = ProducerIds.JAVA_CORE;
-            edge.syntaxTarget = syntax;
+            edge.callKind = recoveredCallKind(site, selected.callKind(), null, selected.declaration());
             edge.receiverStaticType = selected.receiver();
-            edge.context = sites.control(path, site);
-            sites.coordinates(edge, path, site.span());
-            Map<String, Object> metadata = new LinkedHashMap<>();
-            metadata.put("bindingResolved", false);
-            metadata.put("evidenceComplete", false);
+            evidence.infer(edge);
             if (model.declaration(selected.declaration()).origin() != JavaDeclaration.Origin.MODEL)
-                metadata.put("modeledInput", true);
-            var origin =
-                    model.unit(selected.declaration().source())
-                            .extensions()
-                            .generated()
-                            .get(edge.targetId);
-            if (origin != null) {
-                metadata.put("generator", origin.generator());
-                metadata.put("generatorMode", origin.generatorMode());
-                metadata.put("generatedFrom", origin.generatedFrom());
-                metadata.put("bodyAvailable", origin.bodyAvailable());
+                evidence.metadata.put("modeledInput", true);
+            generatedEvidence(selected.declaration(), edge, evidence, false);
+        } else {
+            var target = selectJavac(unit, binding);
+            if (target instanceof Missing missing) {
+                unresolved.add(unresolved(unit, site, owner, syntax, missing.reason(), binding));
+                return;
             }
-            edge.metadata = Json.writeCompact(metadata, model.analysisContext());
-            result.edges.add(edge);
-            return;
+            bindJavac(unit, site, binding, target, edge, evidence);
+            if (!evidence.applyInput(edge, recovery.inputEvidence(site))) {
+                unresolved.add(unresolved(unit, site, owner, syntax, "recovery-budget", binding));
+                return;
+            }
         }
-        if (binding == null
-                || !binding.declarationResolved()
-                || !Set.of("METHOD", "CONSTRUCTOR").contains(binding.kind())) {
-            unresolved.add(
-                    unresolved(
-                            unit,
-                            site,
-                            owner,
-                            syntax,
-                            binding != null && !binding.declarationResolved()
-                                    ? "incomplete-evidence"
-                                    : "binding-unavailable",
-                            binding));
-            return;
-        }
-        Edge edge = new Edge();
         edge.sourceId = owner;
         edge.relation = GraphConstants.Relation.CALLS;
-        edge.confidence = GraphConstants.Confidence.EXTRACTED;
-        edge.callKind = callKind(binding, site);
         edge.sourceFile = sourceFile(path);
         edge.producerId = ProducerIds.JAVA_CORE;
         edge.syntaxTarget = syntax;
-        edge.receiverStaticType = receiver(unit, site, binding);
         edge.context = sites.control(path, site);
         sites.coordinates(edge, path, site.span());
-        JavaModel.TypeLookup lookup =
-                model.type(
-                        binding.binaryOwner().isEmpty() ? binding.owner() : binding.binaryOwner());
-        if (lookup instanceof JavaModel.FoundType found) {
-            List<JavaModel.DeclarationRef> targets =
-                    model.members(found.declaration()).stream()
-                            .filter(
-                                    reference -> {
-                                        JavaSymbol symbol = model.declaration(reference).symbol();
-                                        return symbol.kind().equals(binding.kind())
-                                                && symbol.name().equals(binding.name())
-                                                && matches(unit, binding, reference);
-                                    })
-                            .toList();
-            if (targets.size() != 1) {
-                unresolved.add(
-                        unresolved(
-                                unit,
-                                site,
-                                owner,
-                                syntax,
-                                targets.isEmpty()
-                                        ? "declaration-unavailable"
-                                        : "ambiguous-declaration",
-                                binding));
-                return;
-            }
-            var target = targets.getFirst();
-            edge.targetId = identities.declaration(target);
+        if (!evidence.metadata.isEmpty())
+            edge.metadata = Json.writeCompact(evidence.metadata, model.analysisContext());
+        result.edges.add(edge);
+    }
+
+    private sealed interface JavacTarget permits SourceTarget, ClasspathTarget, Missing {}
+    private record SourceTarget(JavaModel.DeclarationRef declaration) implements JavacTarget {}
+    private record ClasspathTarget(String binaryOwner) implements JavacTarget {}
+    private record Missing(String reason) implements JavacTarget {}
+
+    private JavacTarget selectJavac(JavaUnit unit, JavaBinding binding) {
+        if (binding != null && !binding.declarationResolved())
+            return new Missing("incomplete-evidence");
+        if (binding == null || !Set.of("METHOD", "CONSTRUCTOR").contains(binding.kind()))
+            return new Missing("binding-unavailable");
+        String owner = binding.binaryOwner().isEmpty() ? binding.owner() : binding.binaryOwner();
+        var lookup = model.type(owner);
+        if (lookup instanceof JavaModel.AmbiguousType) return new Missing("ambiguous-owner");
+        if (!(lookup instanceof JavaModel.FoundType found))
+            return binding.owner().isEmpty()
+                    ? new Missing("owner-unavailable")
+                    : new ClasspathTarget(owner);
+        var targets =
+                model.members(found.declaration()).stream()
+                        .filter(reference -> {
+                            JavaSymbol symbol = model.declaration(reference).symbol();
+                            return symbol.kind().equals(binding.kind())
+                                    && symbol.name().equals(binding.name())
+                                    && matches(unit, binding, reference);
+                        })
+                        .toList();
+        return switch (targets.size()) {
+            case 0 -> new Missing("declaration-unavailable");
+            case 1 -> new SourceTarget(targets.getFirst());
+            default -> new Missing("ambiguous-declaration");
+        };
+    }
+
+    private void bindJavac(
+            JavaUnit unit, JavaNode site, JavaBinding binding, JavacTarget target,
+            Edge edge, CallEvidence evidence) {
+        edge.confidence = GraphConstants.Confidence.EXTRACTED;
+        edge.callKind = callKind(binding, site);
+        edge.receiverStaticType = receiver(unit, site, binding);
+        if (target instanceof SourceTarget source) {
+            var ref = source.declaration();
+            edge.targetId = identities.declaration(ref);
             if (binding.descriptor().isEmpty()
                     && unit.types().get(binding.declaredType()).parameters().stream()
                             .anyMatch(parameter -> missingParameter(unit.types(), parameter))) {
-                edge.confidence = GraphConstants.Confidence.INFERRED;
-                edge.resolution = GraphConstants.Resolution.SOURCE_FALLBACK;
-                edge.metadata =
-                        Json.writeCompact(
-                                Map.of(
-                                        "bindingResolved",
-                                        false,
-                                        "evidenceComplete",
-                                        false,
-                                        "targetEvidence",
-                                        "source-declaration"), model.analysisContext());
+                evidence.infer(edge);
+                evidence.metadata.put("targetEvidence", "source-declaration");
             }
-            if (model.declaration(target).origin() == JavaDeclaration.Origin.PROCESSOR) {
-                var origin =
-                        model.unit(target.source()).extensions().generated().get(edge.targetId);
-                if (origin != null)
-                    edge.metadata =
-                            Json.writeCompact(
-                                    Map.of(
-                                            "generator",
-                                            origin.generator(),
-                                            "generatorMode",
-                                            origin.generatorMode(),
-                                            "generatedFrom",
-                                            origin.generatedFrom(),
-                                            "bodyAvailable",
-                                            false,
-                                            "bindingResolved",
-                                            true,
-                                            "evidenceComplete",
-                                            binding.evidenceComplete()), model.analysisContext());
+            var origin = model.declaration(ref).origin();
+            if (origin == JavaDeclaration.Origin.MODEL) evidence.infer(edge);
+            if (origin == JavaDeclaration.Origin.MODEL || origin == JavaDeclaration.Origin.PROCESSOR) {
+                boolean processor = origin == JavaDeclaration.Origin.PROCESSOR;
+                if (generatedEvidence(ref, edge, evidence, true))
+                    evidence.binding(processor, processor && binding.evidenceComplete());
             }
-            if (model.declaration(target).origin() == JavaDeclaration.Origin.MODEL) {
-                edge.confidence = GraphConstants.Confidence.INFERRED;
-                edge.resolution = GraphConstants.Resolution.SOURCE_FALLBACK;
-                var origin =
-                        model.unit(target.source()).extensions().generated().get(edge.targetId);
-                if (origin != null)
-                    edge.metadata =
-                            Json.writeCompact(
-                                    Map.of(
-                                            "generator",
-                                            origin.generator(),
-                                            "generatorMode",
-                                            origin.generatorMode(),
-                                            "generatedFrom",
-                                            origin.generatedFrom(),
-                                            "bodyAvailable",
-                                            origin.bodyAvailable(),
-                                            "bindingResolved",
-                                            false,
-                                            "evidenceComplete",
-                                            false), model.analysisContext());
-            }
-        } else if (lookup instanceof JavaModel.AmbiguousType) {
-            unresolved.add(unresolved(unit, site, owner, syntax, "ambiguous-owner", binding));
-            return;
-        } else {
-            if (binding.owner().isEmpty()) {
-                unresolved.add(unresolved(unit, site, owner, syntax, "owner-unavailable", binding));
-                return;
-            }
+        } else if (target instanceof ClasspathTarget external) {
             edge.isExternal = true;
             edge.externalTargetFqn =
                     JavaTypeNames.binaryCallableId(
                             unit.types(), binding.symbol(), binding.binaryOwner());
-            edge.externalBinaryOwner =
-                    binding.binaryOwner().isEmpty() ? binding.owner() : binding.binaryOwner();
+            edge.externalBinaryOwner = external.binaryOwner();
             edge.externalKind = binding.kind().equals("CONSTRUCTOR") ? "constructor" : "method";
             edge.resolution = GraphConstants.Resolution.CLASSPATH;
         }
-        if (!binding.evidenceComplete()
-                && edge.confidence.equals(GraphConstants.Confidence.EXTRACTED)) {
-            Map<String, Object> metadata = new LinkedHashMap<>();
-            if (edge.metadata != null
-                    && Json.parseTree(edge.metadata, 512, model.analysisContext()) instanceof Map<?, ?> existing)
-                existing.forEach((key, value) -> metadata.put(key.toString(), value));
-            metadata.put("bindingResolved", true);
-            metadata.put("evidenceComplete", false);
-            edge.metadata = Json.writeCompact(metadata, model.analysisContext());
+        if (!binding.evidenceComplete() && edge.confidence.equals(GraphConstants.Confidence.EXTRACTED))
+            evidence.binding(true, false);
+    }
+
+    private boolean generatedEvidence(
+            JavaModel.DeclarationRef target, Edge edge, CallEvidence evidence, boolean javac) {
+        var origin = model.unit(target.source()).extensions().generated().get(edge.targetId);
+        if (origin == null) return false;
+        if (javac) evidence.metadata.clear();
+        evidence.metadata.put("generator", origin.generator());
+        evidence.metadata.put("generatorMode", origin.generatorMode());
+        evidence.metadata.put("generatedFrom", origin.generatedFrom());
+        boolean processor = javac && model.declaration(target).origin() == JavaDeclaration.Origin.PROCESSOR;
+        evidence.metadata.put("bodyAvailable", !processor && origin.bodyAvailable());
+        return true;
+    }
+
+    private static final class CallEvidence {
+        private final Map<String, Object> metadata = new LinkedHashMap<>();
+
+        void binding(boolean resolved, boolean complete) {
+            metadata.put("bindingResolved", resolved);
+            metadata.put("evidenceComplete", complete);
         }
-        var modeledInput = recovery.inputEvidence(site);
-        if (modeledInput == JavaModeledCallRecovery.InputEvidence.INCOMPLETE) {
-            unresolved.add(unresolved(unit, site, owner, syntax, "recovery-budget", binding));
-            return;
-        }
-        if (modeledInput == JavaModeledCallRecovery.InputEvidence.PRESENT
-                && edge.confidence.equals(GraphConstants.Confidence.EXTRACTED)) {
+
+        void infer(Edge edge) {
             edge.confidence = GraphConstants.Confidence.INFERRED;
             edge.resolution = GraphConstants.Resolution.SOURCE_FALLBACK;
-            Map<String, Object> metadata = new LinkedHashMap<>();
-            if (edge.metadata != null
-                    && Json.parseTree(edge.metadata, 512, model.analysisContext()) instanceof Map<?, ?> existing)
-                existing.forEach((key, value) -> metadata.put(key.toString(), value));
-            metadata.put("bindingResolved", false);
-            metadata.put("evidenceComplete", false);
-            metadata.put("modeledInput", true);
-            edge.metadata = Json.writeCompact(metadata, model.analysisContext());
+            binding(false, false);
         }
-        result.edges.add(edge);
+
+        boolean applyInput(Edge edge, JavaModeledCallRecovery.InputEvidence input) {
+            if (input == JavaModeledCallRecovery.InputEvidence.INCOMPLETE) return false;
+            if (input == JavaModeledCallRecovery.InputEvidence.PRESENT
+                    && edge.confidence.equals(GraphConstants.Confidence.EXTRACTED)) {
+                infer(edge);
+                metadata.put("modeledInput", true);
+            }
+            return true;
+        }
     }
 
     private UnresolvedSite unresolved(

@@ -658,8 +658,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "sha256": "4b96b2e4fa92c663a86b3dbb21e92cb23329e264e20db0dd56cd0f4745cae5b8",
-      "migrated_sha256": "dcf7bebf6533fd0669830a878838efb08967c3676d23b3067062e61a3376871c",
-      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external call targets."
+      "migrated_sha256": "e323b7279df368f01875485ac5ec6bde6fbe8bc18cb5b0707bc9628c40d3b0ad",
+      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external call targets. Separate javac selection from evidence and serialize call metadata once."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaDeclarationFacts.java",
