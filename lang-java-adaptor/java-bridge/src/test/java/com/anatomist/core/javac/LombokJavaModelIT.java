@@ -2023,696 +2023,727 @@ class LombokJavaModelIT {
             Path project = Files.createDirectory(directory.resolve("mixed" + release));
             Path helpers = Files.createDirectory(directory.resolve("mixed-helpers" + release));
             Path classes = Files.createDirectory(directory.resolve("mixed-classes" + release));
-            Path parent =
-                    Files.writeString(
-                            helpers.resolve("Parent.java"),
-                            """
-                    package lib;
-                    public class Parent<T extends Number> {
-                        public static class Bounded<T extends Number> { public Bounded(T value) {} }
-                        public <T extends CharSequence> T same(T value) { return value; }
-                        public static <T extends CharSequence> T pair(T first, T second) { return first; }
-                        public static <E> java.util.ArrayList<E> list(E... values) { return new java.util.ArrayList<E>(java.util.Arrays.asList(values)); }
-                        public static <E> java.util.ArrayList<E> list(Iterable<E> values) { return new java.util.ArrayList<E>(); }
-                        public static <E> java.util.ArrayList<E> list(java.util.Iterator<E> values) { return new java.util.ArrayList<E>(); }
-                        public static boolean equals(String first, String second) { return first.equals(second); }
-                        public static boolean equals(Object first, Object second) { return first.equals(second); }
-                        public static String clean(String value) { return value; }
-                        public static java.util.stream.Stream<Object> raw() { return java.util.stream.Stream.empty(); }
-                        public static class Json extends java.util.HashMap<String,Object> {
-                            public Object put(String key, Object value) { return super.put(key, value); }
-                        }
-                        public String pick(String value) { return value; }
-                        public String getText() { return "parent"; }
-                        public final String getFinalText() { return "final"; }
-                    }
-                    """);
-            var compiled =
-                    ProcessRunner.run(
-                            new ProcessRunner.Spec(
-                                    List.of(
-                                            Objects.requireNonNull(JavacBackendIT.home(release))
-                                                    .resolve("bin/javac")
-                                                    .toString(),
-                                            "-proc:none",
-                                            "-d",
-                                            classes.toString(),
-                                            parent.toString()),
-                                    helpers,
-                                    Duration.ofSeconds(30)),
-                            null,
-                            ProcessRunner.capture(ProcessRunner.SMALL_OUTPUT));
-            assertEquals(0, compiled.exitCode(), compiled.diagnostics().stderrTail());
-            Path source =
-                    Files.writeString(
-                            project.resolve("Models.java"),
-                            """
-                    package p;
-                    import static p.SourceFactory.stat;
-                    import static p.SourceFactory.cross;
-                    import static p.MoreFactory.cross;
-                    import static p.SingleImported.chosen;
-                    import static p.WildcardImported.*;
-                    @lombok.Getter class Child extends lib.Parent<Integer> {
-                        String text;
-                        Object pick(Object value) { return value; }
-                    }
-                    class SourceParent extends lib.Parent<Integer> {
-                        public void setValue(String value) {}
-                    }
-                    @lombok.Getter @lombok.Setter class GrandChild extends SourceParent { Object value; }
-                    @lombok.Getter class CovariantParent { Object item; }
-                    class CovariantChild extends CovariantParent {
-                        public String getItem() { return "child"; }
-                    }
-                    class SourceFactory<T extends Number> {
-                        <T extends CharSequence> T same(T value) { return value; }
-                        static <R> R map(Config value, java.util.function.Function<Config,R> fn) {
-                            return fn.apply(value);
-                        }
-                        static <R> R first(R... values) { return values[0]; }
-                        static String stat(String value) { return value; }
-                        static <R> R fixed(lib.Parent<Integer> first, R value) { return value; }
-                        static <R extends Number> java.util.List<R> numeric(R value) { return java.util.Collections.singletonList(value); }
-                        static <R> R loose(int value) { return null; }
-                        static <R> Object opaque(R value) { return value; }
-                        static <K,V> java.util.Map<K,V> supplied(java.util.function.Supplier<java.util.Map<K,V>> factory, String marker) { return factory.get(); }
-                        static <R> R compare(String label, java.util.function.Supplier<R> fresh, java.util.function.Supplier<R> old, java.util.function.BiPredicate<R,R> matcher) { return fresh.get(); }
-                        static void log(String... message) {}
-                        static void run(Object marker, Runnable task) {}
-                        static <R> R run(Object marker, java.util.concurrent.Callable<R> task) { return null; }
-                        static <R> R suppliedBlock(String marker, java.util.function.Supplier<R> task) { return task.get(); }
-                        static String typed(java.util.List<String> values, java.util.Map<String,String> headers) { return values.get(0); }
-                        static String expectClass(Class<? extends String> value) { return "text"; }
-                        static Object cross(Object value) { return value; }
-                    }
-                    class MoreFactory { static String cross(String value) { return value; } }
-                    class SingleImported { static String chosen(Object value) { return "single"; } }
-                    class WildcardImported { static String chosen(String value) { return "wildcard"; } }
-                    @lombok.Getter @lombok.AllArgsConstructor class ConstructNumber<T extends Number> { T value; }
-                    @lombok.Getter @lombok.AllArgsConstructor class ConstructText { String value; }
-                    interface ComponentKind { String name(); }
-                    interface ComponentProperties<T extends ComponentKind> { T getComponent(); }
-                    interface RawFactory<T extends Number, P extends java.util.List<T>> {
-                        void accept(P values);
-                    }
-                    class RawParent {
-                        public final void acceptParent(lib.Parent value) {}
-                    }
-                    @lombok.Getter @lombok.Setter class Config {
-                        Object value; int number; Child child; String text; GrandChild grand; CovariantChild covariant;
-                        SourceFactory<Integer> factory; lib.Parent.Json json;
-                        java.util.List<String> texts; java.lang.reflect.Method method;
-                        java.util.List<java.util.List<String>> groups;
-                        Class<? extends Number> numberClass;
-                        Long timeout; Boolean enabled;
-                        lib.Parent rawParent; RawFactory rawFactory;
-                        java.util.Map<String,String> headers;
-                    }
-                    class Use extends RawParent {
-                        void rawReceiver(Config config, java.util.List<Integer> values) { config.getRawFactory().accept(values); }
-                        void rawInherited(Config config) { acceptParent(config.getRawParent()); }
-                        String rawCast(Config config) { return SourceFactory.typed((java.util.List) config.getTexts(), (java.util.Map) config.getHeaders()); }
-                        String singleImport(Config config) { return chosen(config.getText()); }
-                        void lexicalInherited(Config config) {
-                            Runnable task = new Runnable() { public void run() { acceptParent(config.getRawParent()); } };
-                        }
-                        Object inherited(Config config) { return config.getChild().pick(config.getText()); }
-                        Object implicitNull(Config config) { return config.getChild().pick(null); }
-                        String own(Child child) { return child.getText(); }
-                        void narrower(Config config) { config.getGrand().setValue(config.getText()); }
-                        String covariant(Config config) { return config.getCovariant().getItem(); }
-                        String binaryGeneric(Config config) { return config.getChild().same(config.getText()).trim(); }
-                        String sourceGeneric(Config config) { return config.getFactory().same(config.getText()).trim(); }
-                        Object widenedReturn(Config config) { return config.getFactory().same(config.getText()); }
-                        String sourceExplicit(Config config) { return config.getFactory().<String>same(config.getText()).trim(); }
-                        String binaryExplicit(Config config) { return config.getChild().<String>same(config.getText()).trim(); }
-                        String sourceReference(Config config) { return SourceFactory.map(config, Config::getText).trim(); }
-                        String sourceBlock(Config config) { return SourceFactory.map(config, v -> { return v.getText(); }).trim(); }
-                        String sourceVarargs(Config config) { return SourceFactory.first(config.getText(), config.getText()).trim(); }
-                        String staticImported(Config config) { return stat(config.getText()).trim(); }
-                        Object bridged(Config config) { return config.getJson().put(config.getText(), config.getText()); }
-                        Object multipleImports(Config config) { return cross(config.getValue()); }
-                        String fixed(Config config) { return SourceFactory.fixed(config.getChild(), config.getText()).trim(); }
-                        String polyInvocation(Config config) { return lib.Parent.pair(config.getText(), SourceFactory.loose(1)).trim(); }
-                        String polyAssignment(Config config) { String value = SourceFactory.loose(config.getNumber()); return value.trim(); }
-                        String cast(Config config) { return (String) SourceFactory.opaque(config.getText()); }
-                        String castGeneric(Config config) { return (String) SourceFactory.first(config.getValue()); }
-                        void collectionOverloads(Config config) { config.setTexts(lib.Parent.list(config.getText())); }
-                        Class<?> declaringClass(Config config) { return config.getMethod().getDeclaringClass(); }
-                        Class<?> wildcardWidened(Config config) { return SourceFactory.fixed(config.getChild(), config.getNumberClass()); }
-                        java.util.List<Config> collect(java.util.List<Config> values) {
-                            return values.stream().filter(value -> value.getText() != null).collect(java.util.stream.Collectors.toList());
-                        }
-                        void remove(java.util.List<Config> values) { values.removeIf(value -> value.getNumber() < 1); }
-                        void block(java.util.Map<String,Config> values) { values.forEach((key,value) -> { value.getText().trim(); }); }
-                        void grouping(java.util.List<Config> values) {
-                            values.stream().collect(java.util.stream.Collectors.groupingBy(Config::getText))
-                                .forEach((key,items) -> items.get(0).getNumber());
-                        }
-                        java.util.List<Config> flatten(java.util.List<java.util.List<Config>> values) {
-                            return values.stream().flatMap(java.util.Collection::stream).filter(value -> value.getText() != null).collect(java.util.stream.Collectors.toList());
-                        }
-                        void flattenSetter(Config config) {
-                            config.setTexts(config.getGroups().stream().flatMap(java.util.Collection::stream).collect(java.util.stream.Collectors.toList()));
-                        }
-                        void concurrentMap(java.util.List<Config> values) {
-                            Runnable task = () -> {
-                                java.util.Map<String,Config> mapped = values.stream().collect(java.util.stream.Collectors.toConcurrentMap(Config::getText, c -> c, (a,b) -> a));
-                            };
-                        }
-                        void boundedOptional(Config config, java.util.List<Object> values) {
-                            values.forEach(item -> {
-                                java.util.Optional.ofNullable(item)
-                                    .filter(v -> v instanceof ComponentProperties)
-                                    .map(v -> ((ComponentProperties<?>) v).getComponent())
-                                    .ifPresent(v -> config.setText(v.getClass().getSimpleName() + "." + v.name()));
-                            });
-                        }
-                        String wrappedValueOf(Config config) {
-                            return String.valueOf(config.getTimeout()) + String.valueOf(config.getEnabled());
-                        }
-                        String conditionalAppend(Config config, boolean choose, String text) {
-                            return new StringBuilder().append(config.getText()).append(choose ? text : "").toString();
-                        }
-                        void compoundPredicate(Config config) {
-                            java.util.Optional.ofNullable(config.getChild())
-                                .filter(v -> (v.same(config.getText()) != null && !config.getEnabled()))
-                                .filter(v -> !v.same(config.getText()).isEmpty())
-                                .ifPresent(v -> config.setText(v.same(config.getText())));
-                        }
-                        void expressionRunnable(Config config, java.util.List<Config> values) {
-                            SourceFactory.run(config.getText(), () -> values.forEach(v -> { v.setText(config.getText()); }));
-                        }
-                        ConstructText constructorLambda(Config config) {
-                            return SourceFactory.suppliedBlock(config.getText(), () -> new ConstructText(config.getText()));
-                        }
-                        void runnable(Config config) { SourceFactory.run(config.getText(), () -> { config.setText("changed"); }); }
-                        Config tryFinally(Config config) {
-                            return SourceFactory.suppliedBlock(config.getText(), () -> {
-                                try { config.setText("changed"); return config; }
-                                finally { config.getNumber(); }
-                            });
-                        }
-                        Config tryCatch(Config config) {
-                            return SourceFactory.suppliedBlock(config.getText(), () -> {
-                                try { config.setText("changed"); }
-                                catch (RuntimeException failed) { return null; }
-                                return config;
-                            });
-                        }
-                        void stringConcat(Config config) { SourceFactory.log("id:" + lib.Parent.clean(config.getText()) + ",number:" + config.getNumber()); }
-                        String suppliers(Config config) { return SourceFactory.compare("compare", () -> config.getText(), () -> "old", lib.Parent::equals); }
-                        java.util.List<Config> rawMap(Config config) {
-                            java.util.List<Config> values = lib.Parent.raw().map(value -> {
-                                Config item = new Config(); item.setText(config.getText()); return item;
-                            }).collect(java.util.stream.Collectors.toList());
-                            return values;
-                        }
-                        java.util.Map<String,Object> mapValues(java.util.List<Config> values) {
-                            return values.stream().collect(java.util.stream.Collectors.toMap(Config::getText, c -> c.getTexts()));
-                        }
-                        Object objectDiamond(Config config) {
-                            return java.util.Optional.ofNullable(config.getValue()).orElse(new java.util.HashMap<>());
-                        }
-                        java.util.Map<String,Config> constructorReference(Config config) { return SourceFactory.supplied(java.util.HashMap::new, config.getText()); }
-                        void diamond(Config config) { config.setTexts(new java.util.ArrayList<>()); }
-                        int numberConstruction(Config config) { ConstructNumber<Integer> value = new ConstructNumber<>(config.getNumber()); return value.getValue().intValue(); }
-                        int widenedTarget(Config config) {
-                            java.util.List<Number> values = SourceFactory.numeric(config.getNumber());
-                            return values.get(0).intValue();
-                        }
-                        java.util.Comparator<java.util.Map.Entry<String,Config>> contextual(Config config) {
-                            java.util.Comparator<java.util.Map.Entry<String,Config>> order =
-                                java.util.Comparator.comparing(entry -> entry.getValue().getText());
-                            return order;
-                        }
-                        java.util.Comparator<java.util.Map.Entry<String,Config>> contextualReturn(Config config) {
-                            return java.util.Comparator.comparing(entry -> entry.getValue().getText());
-                        }
-                    }
-                    """);
-            var classpath = List.of(LOMBOK, classes);
-            var facts = new ArrayList<JavaModelExtractor.UnitFacts>();
-            try (var binaries =
-                    JavaBinarySources.open(
-                            classpath,
-                            Objects.requireNonNull(JavacBackendIT.home(release)),
-                            release,
-                            8L * 1024 * 1024)) {
-                var extractor = new JavaModelExtractor(project, binaries);
-                assertTrue(
-                        backend(
-                                        project,
-                                        release,
-                                        List.of(new SourceRoot(project, ".", SourceScope.MAIN)),
-                                        classpath)
-                                .analyzeFiles(
-                                        List.of(source),
-                                        analysis -> extractor.extract(analysis, facts::add))
-                                .complete());
-            }
-            var result = facts.getFirst().facts();
-            for (String method : List.of("inherited", "implicitNull")) {
-                assertTrue(
-                        result.edges.stream()
-                                .anyMatch(
-                                        edge ->
-                                                edge.sourceId.equals(
-                                                                "p.Use#" + method + "(p.Config)")
-                                                        && "lib.Parent#pick(java.lang.String)"
-                                                                .equals(edge.externalTargetFqn)),
-                        "JDK " + release + ": " + method + ": " + result.unresolvedCallSites);
-                assertFalse(
-                        result.edges.stream()
-                                .anyMatch(
-                                        edge ->
-                                                edge.sourceId.equals(
-                                                                "p.Use#" + method + "(p.Config)")
-                                                        && "p.Child#pick(java.lang.Object)"
-                                                                .equals(edge.targetId)));
-            }
-            assertTrue(
-                    result.edges.stream()
-                            .anyMatch(
-                                    edge ->
-                                            edge.sourceId.equals("p.Use#own(p.Child)")
-                                                    && "p.Child#getText()".equals(edge.targetId)
-                                                    && edge.confidence.equals("INFERRED")));
+            compileOverloadParent(helpers, classes, release);
+            Path source = writeOverloadCases(project);
             Path processor =
                     release == 8
                             ? LOMBOK
                             : Path.of(
                                     System.getProperty("user.home"),
                                     ".m2/repository/org/projectlombok/lombok/1.18.38/lombok-1.18.38.jar");
-            var actualFacts = new ArrayList<JavaModelExtractor.UnitFacts>();
-            var actualClasspath = List.of(processor, classes);
-            try (var binaries =
-                    JavaBinarySources.open(
-                            actualClasspath,
-                            Objects.requireNonNull(JavacBackendIT.home(release)),
-                            release,
-                            8L * 1024 * 1024)) {
-                var extractor = new JavaModelExtractor(project, binaries);
-                assertTrue(
-                        backend(
-                                        project,
-                                        release,
-                                        List.of(new SourceRoot(project, ".", SourceScope.MAIN)),
-                                        actualClasspath,
-                                        true)
-                                .analyzeFiles(
-                                        List.of(source),
-                                        analysis -> {
-                                            assertTrue(
-                                                    analysis.units()
-                                                            .getFirst()
-                                                            .hasProcessorEvidence());
-                                            extractor.extract(analysis, actualFacts::add);
-                                        })
-                                .complete());
-            }
-            for (String method :
-                    List.of(
-                            "inherited",
-                            "implicitNull",
-                            "own",
-                            "narrower",
-                            "covariant",
-                            "binaryGeneric",
-                            "sourceGeneric",
-                            "widenedReturn",
-                            "sourceExplicit",
-                            "binaryExplicit",
-                            "sourceReference",
-                            "sourceBlock",
-                            "sourceVarargs",
-                            "staticImported",
-                            "bridged",
-                            "multipleImports",
-                            "contextual",
-                            "contextualReturn",
-                            "fixed",
-                            "widenedTarget",
-                            "cast",
-                            "castGeneric",
-                            "collectionOverloads",
-                            "declaringClass",
-                            "wildcardWidened",
-                            "collect",
-                            "remove",
-                            "block",
-                            "grouping",
-                            "flatten",
-                            "flattenSetter",
-                            "concurrentMap",
-                            "boundedOptional",
-                            "wrappedValueOf",
-                            "conditionalAppend",
-                            "compoundPredicate",
-                            "expressionRunnable",
-                            "rawReceiver",
-                            "rawInherited",
-                            "rawCast",
-                            "singleImport",
-                            "lexicalInherited",
-                            "constructorLambda",
-                            "runnable",
-                            "tryFinally",
-                            "tryCatch",
-                            "stringConcat",
-                            "suppliers",
-                            "rawMap",
-                            "mapValues",
-                            "objectDiamond",
-                            "constructorReference",
-                            "diamond",
-                            "numberConstruction",
-                            "polyInvocation",
-                            "polyAssignment")) {
-                var modeledTargets =
-                        result.edges.stream()
-                                .filter(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.startsWith(
-                                                                "p.Use#" + method + "("))
-                                .map(
-                                        edge ->
-                                                edge.targetId == null
-                                                        ? edge.externalTargetFqn
-                                                        : edge.targetId)
-                                .sorted()
-                                .toList();
-                var actualTargets =
-                        actualFacts.getFirst().facts().edges.stream()
-                                .filter(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.startsWith(
-                                                                "p.Use#" + method + "("))
-                                .map(
-                                        edge ->
-                                                edge.targetId == null
-                                                        ? edge.externalTargetFqn
-                                                        : edge.targetId)
-                                .sorted()
-                                .toList();
-                assertEquals(
-                        actualTargets,
-                        modeledTargets,
-                        "JDK "
-                                + release
-                                + ": "
-                                + method
-                                + ": "
-                                + result.unresolvedCallSites.stream()
-                                        .filter(
-                                                site ->
-                                                        site.callerId()
-                                                                .startsWith(
-                                                                        "p.Use#" + method + "("))
-                                        .toList());
-                var modeledKinds =
-                        result.edges.stream()
-                                .filter(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.startsWith(
-                                                                "p.Use#" + method + "("))
-                                .map(
-                                        edge ->
-                                                (edge.targetId == null
-                                                                ? edge.externalTargetFqn
-                                                                : edge.targetId)
-                                                        + ":"
-                                                        + edge.callKind)
-                                .sorted()
-                                .toList();
-                var actualKinds =
-                        actualFacts.getFirst().facts().edges.stream()
-                                .filter(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.startsWith(
-                                                                "p.Use#" + method + "("))
-                                .map(
-                                        edge ->
-                                                (edge.targetId == null
-                                                                ? edge.externalTargetFqn
-                                                                : edge.targetId)
-                                                        + ":"
-                                                        + edge.callKind)
-                                .sorted()
-                                .toList();
-                assertEquals(actualKinds, modeledKinds, "dispatch JDK " + release + ": " + method);
-            }
-            Path invalid =
-                    Files.writeString(
-                            project.resolve("Invalid.java"),
-                            """
-                    package p;
-                    import static p.Imported.fail;
-                    import static p.WildcardFailure.*;
-                    class Imported { static void fail(Number value) {} }
-                    class WildcardFailure { static String fail(String value) { return value; } }
-                    @lombok.Getter class FinalChild extends lib.Parent { String finalText; }
-                    class SourceFinalParent { public final String getFinalText() { return "parent"; } }
-                    @lombok.Getter class SourceFinalChild extends SourceFinalParent { String finalText; }
-                    @lombok.Getter(lombok.AccessLevel.PRIVATE) class HiddenChild extends lib.Parent {
-                        String text;
-                        String own() { return getText(); }
+            var classpath = List.of(LOMBOK, classes);
+            var modeled = analyzeOverloads(project, source, release, classpath);
+            assertInheritedOverloads(release, modeled);
+            var processed = analyzeProcessedOverloads(project, source, release, processor, classes);
+            assertOverloadParity(release, modeled, processed);
+
+            Path invalid = writeInvalidOverloads(project);
+            assertRejectedOverloads(release, analyzeOverloads(project, invalid, release, classpath));
+            assertJavacRejectsOverloads(project, helpers, classes, release, processor, invalid);
+        }
+    }
+
+    private static void compileOverloadParent(Path helpers, Path classes, int release)
+            throws Exception {
+        Path parent =
+                Files.writeString(
+                        helpers.resolve("Parent.java"),
+                        """
+                package lib;
+                public class Parent<T extends Number> {
+                    public static class Bounded<T extends Number> { public Bounded(T value) {} }
+                    public <T extends CharSequence> T same(T value) { return value; }
+                    public static <T extends CharSequence> T pair(T first, T second) { return first; }
+                    public static <E> java.util.ArrayList<E> list(E... values) { return new java.util.ArrayList<E>(java.util.Arrays.asList(values)); }
+                    public static <E> java.util.ArrayList<E> list(Iterable<E> values) { return new java.util.ArrayList<E>(); }
+                    public static <E> java.util.ArrayList<E> list(java.util.Iterator<E> values) { return new java.util.ArrayList<E>(); }
+                    public static boolean equals(String first, String second) { return first.equals(second); }
+                    public static boolean equals(Object first, Object second) { return first.equals(second); }
+                    public static String clean(String value) { return value; }
+                    public static java.util.stream.Stream<Object> raw() { return java.util.stream.Stream.empty(); }
+                    public static class Json extends java.util.HashMap<String,Object> {
+                        public Object put(String key, Object value) { return super.put(key, value); }
                     }
-                    @lombok.Getter class BoundsConfig { String text; int number; Class<? extends Number> numberClass; }
-                    class BoundsFactory<T extends Number> {
-                        static <K,V> java.util.Map<K,V> supplied(java.util.function.Supplier<java.util.Map<K,V>> factory, String marker) { return factory.get(); }
-                        static <T> void both(java.util.List<T> first, java.util.List<T> second, String marker) {}
-                        static <T> void slots(java.util.Map<T,T> values, String marker) {}
-                        <T extends Number> T only(T value) { return value; }
-                        <T extends CharSequence> T text(T value) { return value; }
-                        static <T extends Number> T loose(int value) { return null; }
-                        static String expectClass(Class<? extends String> value) { return "text"; }
+                    public String pick(String value) { return value; }
+                    public String getText() { return "parent"; }
+                    public final String getFinalText() { return "final"; }
+                }
+                """);
+        var compiled =
+                ProcessRunner.run(
+                        new ProcessRunner.Spec(
+                                List.of(
+                                        Objects.requireNonNull(JavacBackendIT.home(release))
+                                                .resolve("bin/javac")
+                                                .toString(),
+                                        "-proc:none",
+                                        "-d",
+                                        classes.toString(),
+                                        parent.toString()),
+                                helpers,
+                                Duration.ofSeconds(30)),
+                        null,
+                        ProcessRunner.capture(ProcessRunner.SMALL_OUTPUT));
+        assertEquals(0, compiled.exitCode(), compiled.diagnostics().stderrTail());
+    }
+
+    private static Path writeOverloadCases(Path project) throws Exception {
+        return
+                Files.writeString(
+                        project.resolve("Models.java"),
+                        """
+                package p;
+                import static p.SourceFactory.stat;
+                import static p.SourceFactory.cross;
+                import static p.MoreFactory.cross;
+                import static p.SingleImported.chosen;
+                import static p.WildcardImported.*;
+                @lombok.Getter class Child extends lib.Parent<Integer> {
+                    String text;
+                    Object pick(Object value) { return value; }
+                }
+                class SourceParent extends lib.Parent<Integer> {
+                    public void setValue(String value) {}
+                }
+                @lombok.Getter @lombok.Setter class GrandChild extends SourceParent { Object value; }
+                @lombok.Getter class CovariantParent { Object item; }
+                class CovariantChild extends CovariantParent {
+                    public String getItem() { return "child"; }
+                }
+                class SourceFactory<T extends Number> {
+                    <T extends CharSequence> T same(T value) { return value; }
+                    static <R> R map(Config value, java.util.function.Function<Config,R> fn) {
+                        return fn.apply(value);
                     }
-                    @lombok.AllArgsConstructor class NumericBox<T extends Number> { T value; }
-                    class InvalidRawParent { public void outer(Object value) {} }
-                    class Invalid extends InvalidRawParent {
-                        static void lexicalStatic(BoundsConfig c) {
-                            Runnable task = new Runnable() { public void run() { outer(c.getText()); } };
-                        }
-                        void lexicalShadow(BoundsConfig c) {
-                            Runnable task = new Runnable() {
-                                public void outer(Number value) {}
-                                public void run() { outer(c.getText()); }
-                            };
-                        }
-                        Object sourceClassBound(BoundsConfig c) { return new NumericBox<String>(c.getText()); }
-                        Object binaryClassBound(BoundsConfig c) { return new lib.Parent.Bounded<String>(c.getText()); }
-                        java.util.Map<String,BoundsConfig> wrongConstructor(BoundsConfig c) { return BoundsFactory.supplied(java.util.HashMap<Integer,String>::new, c.getText()); }
-                        void separateCaptures(BoundsConfig c, java.util.List<?> first, java.util.List<?> second) { BoundsFactory.both(first, second, c.getText()); }
-                        void separateSlots(BoundsConfig c, java.util.Map<?,?> values) { BoundsFactory.slots(values, c.getText()); }
-                        void illegalImport(BoundsConfig config) { fail(config.getText()); }
-                        Object sourceBound(BoundsConfig c, BoundsFactory<Integer> f) { return f.only(c.getText()); }
-                        Object binaryBound(BoundsConfig c, lib.Parent<Integer> f) { return f.same(c.getNumber()); }
-                        Object sourceExplicitBound(BoundsConfig c, BoundsFactory<Integer> f) { return f.<Number>text(c.getText()); }
-                        Object binaryExplicitBound(BoundsConfig c, lib.Parent<Integer> f) { return f.<Number>same(c.getText()); }
-                        Object polyBound(BoundsConfig c) { return lib.Parent.pair(c.getText(), BoundsFactory.loose(1)); }
-                        String polyAssignmentBound(BoundsConfig c) { String value = BoundsFactory.loose(c.getNumber()); return value; }
-                        String wildcardBound(BoundsConfig c) { return BoundsFactory.expectClass(c.getNumberClass()); }
-                        void numericComparisonBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> value.getText() < 1); }
-                        void logicalNegationBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> !value.getText()); }
-                        void logicalConjunctionBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> true && value.getText()); }
-                        void conditionalBooleanBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> value.getText() ? true : false); }
-                        void blockConditionalBooleanBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> { return value.getText() ? true : false; }); }
-                        java.util.Map<String,Object> fixedCollector(java.util.List<BoundsConfig> values, java.util.stream.Collector<BoundsConfig,?,java.util.Map<String,java.util.List<String>>> collector) {
-                            return values.stream().filter(value -> value.getText() != null).collect(collector);
-                        }
-                        java.util.List<Number> collectorBound(java.util.List<BoundsConfig> values) {
-                            return values.stream().map(value -> value.getText()).collect(java.util.stream.Collectors.toList());
-                        }
-                        String finalGetter(FinalChild value) { return value.getFinalText(); }
-                        String sourceFinalGetter(SourceFinalChild value) { return value.getFinalText(); }
-                        String hiddenGetter(HiddenChild value) { return value.getText(); }
+                    static <R> R first(R... values) { return values[0]; }
+                    static String stat(String value) { return value; }
+                    static <R> R fixed(lib.Parent<Integer> first, R value) { return value; }
+                    static <R extends Number> java.util.List<R> numeric(R value) { return java.util.Collections.singletonList(value); }
+                    static <R> R loose(int value) { return null; }
+                    static <R> Object opaque(R value) { return value; }
+                    static <K,V> java.util.Map<K,V> supplied(java.util.function.Supplier<java.util.Map<K,V>> factory, String marker) { return factory.get(); }
+                    static <R> R compare(String label, java.util.function.Supplier<R> fresh, java.util.function.Supplier<R> old, java.util.function.BiPredicate<R,R> matcher) { return fresh.get(); }
+                    static void log(String... message) {}
+                    static void run(Object marker, Runnable task) {}
+                    static <R> R run(Object marker, java.util.concurrent.Callable<R> task) { return null; }
+                    static <R> R suppliedBlock(String marker, java.util.function.Supplier<R> task) { return task.get(); }
+                    static String typed(java.util.List<String> values, java.util.Map<String,String> headers) { return values.get(0); }
+                    static String expectClass(Class<? extends String> value) { return "text"; }
+                    static Object cross(Object value) { return value; }
+                }
+                class MoreFactory { static String cross(String value) { return value; } }
+                class SingleImported { static String chosen(Object value) { return "single"; } }
+                class WildcardImported { static String chosen(String value) { return "wildcard"; } }
+                @lombok.Getter @lombok.AllArgsConstructor class ConstructNumber<T extends Number> { T value; }
+                @lombok.Getter @lombok.AllArgsConstructor class ConstructText { String value; }
+                interface ComponentKind { String name(); }
+                interface ComponentProperties<T extends ComponentKind> { T getComponent(); }
+                interface RawFactory<T extends Number, P extends java.util.List<T>> {
+                    void accept(P values);
+                }
+                class RawParent {
+                    public final void acceptParent(lib.Parent value) {}
+                }
+                @lombok.Getter @lombok.Setter class Config {
+                    Object value; int number; Child child; String text; GrandChild grand; CovariantChild covariant;
+                    SourceFactory<Integer> factory; lib.Parent.Json json;
+                    java.util.List<String> texts; java.lang.reflect.Method method;
+                    java.util.List<java.util.List<String>> groups;
+                    Class<? extends Number> numberClass;
+                    Long timeout; Boolean enabled;
+                    lib.Parent rawParent; RawFactory rawFactory;
+                    java.util.Map<String,String> headers;
+                }
+                class Use extends RawParent {
+                    void rawReceiver(Config config, java.util.List<Integer> values) { config.getRawFactory().accept(values); }
+                    void rawInherited(Config config) { acceptParent(config.getRawParent()); }
+                    String rawCast(Config config) { return SourceFactory.typed((java.util.List) config.getTexts(), (java.util.Map) config.getHeaders()); }
+                    String singleImport(Config config) { return chosen(config.getText()); }
+                    void lexicalInherited(Config config) {
+                        Runnable task = new Runnable() { public void run() { acceptParent(config.getRawParent()); } };
                     }
-                    """);
-            var invalidFacts = new ArrayList<JavaModelExtractor.UnitFacts>();
-            try (var binaries =
-                    JavaBinarySources.open(
-                            classpath,
-                            Objects.requireNonNull(JavacBackendIT.home(release)),
-                            release,
-                            8L * 1024 * 1024)) {
-                var extractor = new JavaModelExtractor(project, binaries);
-                assertTrue(
-                        backend(
-                                        project,
-                                        release,
-                                        List.of(new SourceRoot(project, ".", SourceScope.MAIN)),
-                                        classpath)
-                                .analyzeFiles(
-                                        List.of(invalid),
-                                        analysis -> extractor.extract(analysis, invalidFacts::add))
-                                .complete());
-            }
-            for (String owner :
-                    List.of(
-                            "p.HiddenChild#own()",
-                            "p.Invalid#finalGetter(p.FinalChild)",
-                            "p.Invalid#sourceFinalGetter(p.SourceFinalChild)",
-                            "p.Invalid#hiddenGetter(p.HiddenChild)"))
-                assertFalse(
-                        invalidFacts.getFirst().facts().edges.stream()
-                                .anyMatch(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.equals(owner)),
-                        "JDK " + release + ": " + owner);
-            for (String method :
-                    List.of(
-                            "sourceBound",
-                            "binaryBound",
-                            "sourceExplicitBound",
-                            "binaryExplicitBound",
-                            "polyBound",
-                            "polyAssignmentBound",
-                            "wildcardBound",
-                            "separateCaptures",
-                            "separateSlots",
-                            "wrongConstructor",
-                            "sourceClassBound",
-                            "binaryClassBound")) {
-                var calls =
-                        invalidFacts.getFirst().facts().edges.stream()
-                                .filter(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.startsWith(
-                                                                "p.Invalid#" + method + "("))
-                                .map(
-                                        edge ->
-                                                edge.targetId == null
-                                                        ? edge.externalTargetFqn
-                                                        : edge.targetId)
-                                .toList();
-                assertTrue(
-                        calls.stream()
-                                .noneMatch(
-                                        target ->
-                                                target.contains("#only(")
-                                                        || target.contains("#same(")
-                                                        || target.contains("#text(")
-                                                        || target.contains("#pair(")
-                                                        || target.contains("#expectClass(")
-                                                        || target.contains("#both(")
-                                                        || target.contains("#slots(")
-                                                        || target.contains("#supplied(")
-                                                        || target.contains("NumericBox#")
-                                                        || target.contains("Bounded#")),
-                        "JDK " + release + ": " + method + ": " + calls);
-            }
-            assertFalse(
-                    invalidFacts.getFirst().facts().edges.stream()
+                    Object inherited(Config config) { return config.getChild().pick(config.getText()); }
+                    Object implicitNull(Config config) { return config.getChild().pick(null); }
+                    String own(Child child) { return child.getText(); }
+                    void narrower(Config config) { config.getGrand().setValue(config.getText()); }
+                    String covariant(Config config) { return config.getCovariant().getItem(); }
+                    String binaryGeneric(Config config) { return config.getChild().same(config.getText()).trim(); }
+                    String sourceGeneric(Config config) { return config.getFactory().same(config.getText()).trim(); }
+                    Object widenedReturn(Config config) { return config.getFactory().same(config.getText()); }
+                    String sourceExplicit(Config config) { return config.getFactory().<String>same(config.getText()).trim(); }
+                    String binaryExplicit(Config config) { return config.getChild().<String>same(config.getText()).trim(); }
+                    String sourceReference(Config config) { return SourceFactory.map(config, Config::getText).trim(); }
+                    String sourceBlock(Config config) { return SourceFactory.map(config, v -> { return v.getText(); }).trim(); }
+                    String sourceVarargs(Config config) { return SourceFactory.first(config.getText(), config.getText()).trim(); }
+                    String staticImported(Config config) { return stat(config.getText()).trim(); }
+                    Object bridged(Config config) { return config.getJson().put(config.getText(), config.getText()); }
+                    Object multipleImports(Config config) { return cross(config.getValue()); }
+                    String fixed(Config config) { return SourceFactory.fixed(config.getChild(), config.getText()).trim(); }
+                    String polyInvocation(Config config) { return lib.Parent.pair(config.getText(), SourceFactory.loose(1)).trim(); }
+                    String polyAssignment(Config config) { String value = SourceFactory.loose(config.getNumber()); return value.trim(); }
+                    String cast(Config config) { return (String) SourceFactory.opaque(config.getText()); }
+                    String castGeneric(Config config) { return (String) SourceFactory.first(config.getValue()); }
+                    void collectionOverloads(Config config) { config.setTexts(lib.Parent.list(config.getText())); }
+                    Class<?> declaringClass(Config config) { return config.getMethod().getDeclaringClass(); }
+                    Class<?> wildcardWidened(Config config) { return SourceFactory.fixed(config.getChild(), config.getNumberClass()); }
+                    java.util.List<Config> collect(java.util.List<Config> values) {
+                        return values.stream().filter(value -> value.getText() != null).collect(java.util.stream.Collectors.toList());
+                    }
+                    void remove(java.util.List<Config> values) { values.removeIf(value -> value.getNumber() < 1); }
+                    void block(java.util.Map<String,Config> values) { values.forEach((key,value) -> { value.getText().trim(); }); }
+                    void grouping(java.util.List<Config> values) {
+                        values.stream().collect(java.util.stream.Collectors.groupingBy(Config::getText))
+                            .forEach((key,items) -> items.get(0).getNumber());
+                    }
+                    java.util.List<Config> flatten(java.util.List<java.util.List<Config>> values) {
+                        return values.stream().flatMap(java.util.Collection::stream).filter(value -> value.getText() != null).collect(java.util.stream.Collectors.toList());
+                    }
+                    void flattenSetter(Config config) {
+                        config.setTexts(config.getGroups().stream().flatMap(java.util.Collection::stream).collect(java.util.stream.Collectors.toList()));
+                    }
+                    void concurrentMap(java.util.List<Config> values) {
+                        Runnable task = () -> {
+                            java.util.Map<String,Config> mapped = values.stream().collect(java.util.stream.Collectors.toConcurrentMap(Config::getText, c -> c, (a,b) -> a));
+                        };
+                    }
+                    void boundedOptional(Config config, java.util.List<Object> values) {
+                        values.forEach(item -> {
+                            java.util.Optional.ofNullable(item)
+                                .filter(v -> v instanceof ComponentProperties)
+                                .map(v -> ((ComponentProperties<?>) v).getComponent())
+                                .ifPresent(v -> config.setText(v.getClass().getSimpleName() + "." + v.name()));
+                        });
+                    }
+                    String wrappedValueOf(Config config) {
+                        return String.valueOf(config.getTimeout()) + String.valueOf(config.getEnabled());
+                    }
+                    String conditionalAppend(Config config, boolean choose, String text) {
+                        return new StringBuilder().append(config.getText()).append(choose ? text : "").toString();
+                    }
+                    void compoundPredicate(Config config) {
+                        java.util.Optional.ofNullable(config.getChild())
+                            .filter(v -> (v.same(config.getText()) != null && !config.getEnabled()))
+                            .filter(v -> !v.same(config.getText()).isEmpty())
+                            .ifPresent(v -> config.setText(v.same(config.getText())));
+                    }
+                    void expressionRunnable(Config config, java.util.List<Config> values) {
+                        SourceFactory.run(config.getText(), () -> values.forEach(v -> { v.setText(config.getText()); }));
+                    }
+                    ConstructText constructorLambda(Config config) {
+                        return SourceFactory.suppliedBlock(config.getText(), () -> new ConstructText(config.getText()));
+                    }
+                    void runnable(Config config) { SourceFactory.run(config.getText(), () -> { config.setText("changed"); }); }
+                    Config tryFinally(Config config) {
+                        return SourceFactory.suppliedBlock(config.getText(), () -> {
+                            try { config.setText("changed"); return config; }
+                            finally { config.getNumber(); }
+                        });
+                    }
+                    Config tryCatch(Config config) {
+                        return SourceFactory.suppliedBlock(config.getText(), () -> {
+                            try { config.setText("changed"); }
+                            catch (RuntimeException failed) { return null; }
+                            return config;
+                        });
+                    }
+                    void stringConcat(Config config) { SourceFactory.log("id:" + lib.Parent.clean(config.getText()) + ",number:" + config.getNumber()); }
+                    String suppliers(Config config) { return SourceFactory.compare("compare", () -> config.getText(), () -> "old", lib.Parent::equals); }
+                    java.util.List<Config> rawMap(Config config) {
+                        java.util.List<Config> values = lib.Parent.raw().map(value -> {
+                            Config item = new Config(); item.setText(config.getText()); return item;
+                        }).collect(java.util.stream.Collectors.toList());
+                        return values;
+                    }
+                    java.util.Map<String,Object> mapValues(java.util.List<Config> values) {
+                        return values.stream().collect(java.util.stream.Collectors.toMap(Config::getText, c -> c.getTexts()));
+                    }
+                    Object objectDiamond(Config config) {
+                        return java.util.Optional.ofNullable(config.getValue()).orElse(new java.util.HashMap<>());
+                    }
+                    java.util.Map<String,Config> constructorReference(Config config) { return SourceFactory.supplied(java.util.HashMap::new, config.getText()); }
+                    void diamond(Config config) { config.setTexts(new java.util.ArrayList<>()); }
+                    int numberConstruction(Config config) { ConstructNumber<Integer> value = new ConstructNumber<>(config.getNumber()); return value.getValue().intValue(); }
+                    int widenedTarget(Config config) {
+                        java.util.List<Number> values = SourceFactory.numeric(config.getNumber());
+                        return values.get(0).intValue();
+                    }
+                    java.util.Comparator<java.util.Map.Entry<String,Config>> contextual(Config config) {
+                        java.util.Comparator<java.util.Map.Entry<String,Config>> order =
+                            java.util.Comparator.comparing(entry -> entry.getValue().getText());
+                        return order;
+                    }
+                    java.util.Comparator<java.util.Map.Entry<String,Config>> contextualReturn(Config config) {
+                        return java.util.Comparator.comparing(entry -> entry.getValue().getText());
+                    }
+                }
+                """);
+    }
+
+    private static List<JavaModelExtractor.UnitFacts> analyzeOverloads(
+            Path project, Path source, int release, List<Path> classpath) throws Exception {
+        var facts = new ArrayList<JavaModelExtractor.UnitFacts>();
+        try (var binaries =
+                JavaBinarySources.open(
+                        classpath,
+                        Objects.requireNonNull(JavacBackendIT.home(release)),
+                        release,
+                        8L * 1024 * 1024)) {
+            var extractor = new JavaModelExtractor(project, binaries);
+            assertTrue(
+                    backend(
+                                    project,
+                                    release,
+                                    List.of(new SourceRoot(project, ".", SourceScope.MAIN)),
+                                    classpath)
+                            .analyzeFiles(
+                                    List.of(source),
+                                    analysis -> extractor.extract(analysis, facts::add))
+                            .complete());
+        }
+        return facts;
+    }
+
+    private static void assertInheritedOverloads(
+            int release, List<JavaModelExtractor.UnitFacts> facts) {
+        var result = facts.getFirst().facts();
+        for (String method : List.of("inherited", "implicitNull")) {
+            assertTrue(
+                    result.edges.stream()
                             .anyMatch(
                                     edge ->
-                                            edge.relation.equals("CALLS")
-                                                    && "p.Imported#fail(java.lang.Number)"
+                                            edge.sourceId.equals(
+                                                            "p.Use#" + method + "(p.Config)")
+                                                    && "lib.Parent#pick(java.lang.String)"
+                                                            .equals(edge.externalTargetFqn)),
+                    "JDK " + release + ": " + method + ": " + result.unresolvedCallSites);
+            assertFalse(
+                    result.edges.stream()
+                            .anyMatch(
+                                    edge ->
+                                            edge.sourceId.equals(
+                                                            "p.Use#" + method + "(p.Config)")
+                                                    && "p.Child#pick(java.lang.Object)"
                                                             .equals(edge.targetId)));
+        }
+        assertTrue(
+                result.edges.stream()
+                        .anyMatch(
+                                edge ->
+                                        edge.sourceId.equals("p.Use#own(p.Child)")
+                                                && "p.Child#getText()".equals(edge.targetId)
+                                                && edge.confidence.equals("INFERRED")));
+    }
+
+    private static List<JavaModelExtractor.UnitFacts> analyzeProcessedOverloads(
+            Path project, Path source, int release, Path processor, Path classes) throws Exception {
+        var actualFacts = new ArrayList<JavaModelExtractor.UnitFacts>();
+        var actualClasspath = List.of(processor, classes);
+        try (var binaries =
+                JavaBinarySources.open(
+                        actualClasspath,
+                        Objects.requireNonNull(JavacBackendIT.home(release)),
+                        release,
+                        8L * 1024 * 1024)) {
+            var extractor = new JavaModelExtractor(project, binaries);
+            assertTrue(
+                    backend(
+                                    project,
+                                    release,
+                                    List.of(new SourceRoot(project, ".", SourceScope.MAIN)),
+                                    actualClasspath,
+                                    true)
+                            .analyzeFiles(
+                                    List.of(source),
+                                    analysis -> {
+                                        assertTrue(
+                                                analysis.units()
+                                                        .getFirst()
+                                                        .hasProcessorEvidence());
+                                        extractor.extract(analysis, actualFacts::add);
+                                    })
+                            .complete());
+        }
+        return actualFacts;
+    }
+
+    private static void assertOverloadParity(
+            int release,
+            List<JavaModelExtractor.UnitFacts> facts,
+            List<JavaModelExtractor.UnitFacts> actualFacts) {
+        var result = facts.getFirst().facts();
+        for (String method :
+                List.of(
+                        "inherited",
+                        "implicitNull",
+                        "own",
+                        "narrower",
+                        "covariant",
+                        "binaryGeneric",
+                        "sourceGeneric",
+                        "widenedReturn",
+                        "sourceExplicit",
+                        "binaryExplicit",
+                        "sourceReference",
+                        "sourceBlock",
+                        "sourceVarargs",
+                        "staticImported",
+                        "bridged",
+                        "multipleImports",
+                        "contextual",
+                        "contextualReturn",
+                        "fixed",
+                        "widenedTarget",
+                        "cast",
+                        "castGeneric",
+                        "collectionOverloads",
+                        "declaringClass",
+                        "wildcardWidened",
+                        "collect",
+                        "remove",
+                        "block",
+                        "grouping",
+                        "flatten",
+                        "flattenSetter",
+                        "concurrentMap",
+                        "boundedOptional",
+                        "wrappedValueOf",
+                        "conditionalAppend",
+                        "compoundPredicate",
+                        "expressionRunnable",
+                        "rawReceiver",
+                        "rawInherited",
+                        "rawCast",
+                        "singleImport",
+                        "lexicalInherited",
+                        "constructorLambda",
+                        "runnable",
+                        "tryFinally",
+                        "tryCatch",
+                        "stringConcat",
+                        "suppliers",
+                        "rawMap",
+                        "mapValues",
+                        "objectDiamond",
+                        "constructorReference",
+                        "diamond",
+                        "numberConstruction",
+                        "polyInvocation",
+                        "polyAssignment")) {
+            var modeledTargets =
+                    result.edges.stream()
+                            .filter(
+                                    edge ->
+                                            edge.relation.equals("CALLS")
+                                                    && edge.sourceId.startsWith(
+                                                            "p.Use#" + method + "("))
+                            .map(
+                                    edge ->
+                                            edge.targetId == null
+                                                    ? edge.externalTargetFqn
+                                                    : edge.targetId)
+                            .sorted()
+                            .toList();
+            var actualTargets =
+                    actualFacts.getFirst().facts().edges.stream()
+                            .filter(
+                                    edge ->
+                                            edge.relation.equals("CALLS")
+                                                    && edge.sourceId.startsWith(
+                                                            "p.Use#" + method + "("))
+                            .map(
+                                    edge ->
+                                            edge.targetId == null
+                                                    ? edge.externalTargetFqn
+                                                    : edge.targetId)
+                            .sorted()
+                            .toList();
+            assertEquals(
+                    actualTargets,
+                    modeledTargets,
+                    "JDK "
+                            + release
+                            + ": "
+                            + method
+                            + ": "
+                            + result.unresolvedCallSites.stream()
+                                    .filter(
+                                            site ->
+                                                    site.callerId()
+                                                            .startsWith(
+                                                                    "p.Use#" + method + "("))
+                                    .toList());
+            var modeledKinds =
+                    result.edges.stream()
+                            .filter(
+                                    edge ->
+                                            edge.relation.equals("CALLS")
+                                                    && edge.sourceId.startsWith(
+                                                            "p.Use#" + method + "("))
+                            .map(
+                                    edge ->
+                                            (edge.targetId == null
+                                                            ? edge.externalTargetFqn
+                                                            : edge.targetId)
+                                                    + ":"
+                                                    + edge.callKind)
+                            .sorted()
+                            .toList();
+            var actualKinds =
+                    actualFacts.getFirst().facts().edges.stream()
+                            .filter(
+                                    edge ->
+                                            edge.relation.equals("CALLS")
+                                                    && edge.sourceId.startsWith(
+                                                            "p.Use#" + method + "("))
+                            .map(
+                                    edge ->
+                                            (edge.targetId == null
+                                                            ? edge.externalTargetFqn
+                                                            : edge.targetId)
+                                                    + ":"
+                                                    + edge.callKind)
+                            .sorted()
+                            .toList();
+            assertEquals(actualKinds, modeledKinds, "dispatch JDK " + release + ": " + method);
+        }
+    }
+
+    private static Path writeInvalidOverloads(Path project) throws Exception {
+        return
+                Files.writeString(
+                        project.resolve("Invalid.java"),
+                        """
+                package p;
+                import static p.Imported.fail;
+                import static p.WildcardFailure.*;
+                class Imported { static void fail(Number value) {} }
+                class WildcardFailure { static String fail(String value) { return value; } }
+                @lombok.Getter class FinalChild extends lib.Parent { String finalText; }
+                class SourceFinalParent { public final String getFinalText() { return "parent"; } }
+                @lombok.Getter class SourceFinalChild extends SourceFinalParent { String finalText; }
+                @lombok.Getter(lombok.AccessLevel.PRIVATE) class HiddenChild extends lib.Parent {
+                    String text;
+                    String own() { return getText(); }
+                }
+                @lombok.Getter class BoundsConfig { String text; int number; Class<? extends Number> numberClass; }
+                class BoundsFactory<T extends Number> {
+                    static <K,V> java.util.Map<K,V> supplied(java.util.function.Supplier<java.util.Map<K,V>> factory, String marker) { return factory.get(); }
+                    static <T> void both(java.util.List<T> first, java.util.List<T> second, String marker) {}
+                    static <T> void slots(java.util.Map<T,T> values, String marker) {}
+                    <T extends Number> T only(T value) { return value; }
+                    <T extends CharSequence> T text(T value) { return value; }
+                    static <T extends Number> T loose(int value) { return null; }
+                    static String expectClass(Class<? extends String> value) { return "text"; }
+                }
+                @lombok.AllArgsConstructor class NumericBox<T extends Number> { T value; }
+                class InvalidRawParent { public void outer(Object value) {} }
+                class Invalid extends InvalidRawParent {
+                    static void lexicalStatic(BoundsConfig c) {
+                        Runnable task = new Runnable() { public void run() { outer(c.getText()); } };
+                    }
+                    void lexicalShadow(BoundsConfig c) {
+                        Runnable task = new Runnable() {
+                            public void outer(Number value) {}
+                            public void run() { outer(c.getText()); }
+                        };
+                    }
+                    Object sourceClassBound(BoundsConfig c) { return new NumericBox<String>(c.getText()); }
+                    Object binaryClassBound(BoundsConfig c) { return new lib.Parent.Bounded<String>(c.getText()); }
+                    java.util.Map<String,BoundsConfig> wrongConstructor(BoundsConfig c) { return BoundsFactory.supplied(java.util.HashMap<Integer,String>::new, c.getText()); }
+                    void separateCaptures(BoundsConfig c, java.util.List<?> first, java.util.List<?> second) { BoundsFactory.both(first, second, c.getText()); }
+                    void separateSlots(BoundsConfig c, java.util.Map<?,?> values) { BoundsFactory.slots(values, c.getText()); }
+                    void illegalImport(BoundsConfig config) { fail(config.getText()); }
+                    Object sourceBound(BoundsConfig c, BoundsFactory<Integer> f) { return f.only(c.getText()); }
+                    Object binaryBound(BoundsConfig c, lib.Parent<Integer> f) { return f.same(c.getNumber()); }
+                    Object sourceExplicitBound(BoundsConfig c, BoundsFactory<Integer> f) { return f.<Number>text(c.getText()); }
+                    Object binaryExplicitBound(BoundsConfig c, lib.Parent<Integer> f) { return f.<Number>same(c.getText()); }
+                    Object polyBound(BoundsConfig c) { return lib.Parent.pair(c.getText(), BoundsFactory.loose(1)); }
+                    String polyAssignmentBound(BoundsConfig c) { String value = BoundsFactory.loose(c.getNumber()); return value; }
+                    String wildcardBound(BoundsConfig c) { return BoundsFactory.expectClass(c.getNumberClass()); }
+                    void numericComparisonBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> value.getText() < 1); }
+                    void logicalNegationBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> !value.getText()); }
+                    void logicalConjunctionBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> true && value.getText()); }
+                    void conditionalBooleanBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> value.getText() ? true : false); }
+                    void blockConditionalBooleanBound(java.util.List<BoundsConfig> values) { values.removeIf(value -> { return value.getText() ? true : false; }); }
+                    java.util.Map<String,Object> fixedCollector(java.util.List<BoundsConfig> values, java.util.stream.Collector<BoundsConfig,?,java.util.Map<String,java.util.List<String>>> collector) {
+                        return values.stream().filter(value -> value.getText() != null).collect(collector);
+                    }
+                    java.util.List<Number> collectorBound(java.util.List<BoundsConfig> values) {
+                        return values.stream().map(value -> value.getText()).collect(java.util.stream.Collectors.toList());
+                    }
+                    String finalGetter(FinalChild value) { return value.getFinalText(); }
+                    String sourceFinalGetter(SourceFinalChild value) { return value.getFinalText(); }
+                    String hiddenGetter(HiddenChild value) { return value.getText(); }
+                }
+                """);
+    }
+
+    private static void assertRejectedOverloads(
+            int release, List<JavaModelExtractor.UnitFacts> invalidFacts) {
+        for (String owner :
+                List.of(
+                        "p.HiddenChild#own()",
+                        "p.Invalid#finalGetter(p.FinalChild)",
+                        "p.Invalid#sourceFinalGetter(p.SourceFinalChild)",
+                        "p.Invalid#hiddenGetter(p.HiddenChild)"))
             assertFalse(
                     invalidFacts.getFirst().facts().edges.stream()
                             .anyMatch(
                                     edge ->
                                             edge.relation.equals("CALLS")
-                                                    && "p.WildcardFailure#fail(java.lang.String)"
-                                                            .equals(edge.targetId)),
-                    "JDK " + release + ": explicit import must shadow on-demand overloads");
+                                                    && edge.sourceId.equals(owner)),
+                    "JDK " + release + ": " + owner);
+        for (String method :
+                List.of(
+                        "sourceBound",
+                        "binaryBound",
+                        "sourceExplicitBound",
+                        "binaryExplicitBound",
+                        "polyBound",
+                        "polyAssignmentBound",
+                        "wildcardBound",
+                        "separateCaptures",
+                        "separateSlots",
+                        "wrongConstructor",
+                        "sourceClassBound",
+                        "binaryClassBound")) {
+            var calls =
+                    invalidFacts.getFirst().facts().edges.stream()
+                            .filter(
+                                    edge ->
+                                            edge.relation.equals("CALLS")
+                                                    && edge.sourceId.startsWith(
+                                                            "p.Invalid#" + method + "("))
+                            .map(
+                                    edge ->
+                                            edge.targetId == null
+                                                    ? edge.externalTargetFqn
+                                                    : edge.targetId)
+                            .toList();
+            assertTrue(
+                    calls.stream()
+                            .noneMatch(
+                                    target ->
+                                            target.contains("#only(")
+                                                    || target.contains("#same(")
+                                                    || target.contains("#text(")
+                                                    || target.contains("#pair(")
+                                                    || target.contains("#expectClass(")
+                                                    || target.contains("#both(")
+                                                    || target.contains("#slots(")
+                                                    || target.contains("#supplied(")
+                                                    || target.contains("NumericBox#")
+                                                    || target.contains("Bounded#")),
+                    "JDK " + release + ": " + method + ": " + calls);
+        }
+        assertFalse(
+                invalidFacts.getFirst().facts().edges.stream()
+                        .anyMatch(
+                                edge ->
+                                        edge.relation.equals("CALLS")
+                                                && "p.Imported#fail(java.lang.Number)"
+                                                        .equals(edge.targetId)));
+        assertFalse(
+                invalidFacts.getFirst().facts().edges.stream()
+                        .anyMatch(
+                                edge ->
+                                        edge.relation.equals("CALLS")
+                                                && "p.WildcardFailure#fail(java.lang.String)"
+                                                        .equals(edge.targetId)),
+                "JDK " + release + ": explicit import must shadow on-demand overloads");
+        assertFalse(
+                invalidFacts.getFirst().facts().edges.stream()
+                        .anyMatch(
+                                edge ->
+                                        edge.relation.equals("CALLS")
+                                                && edge.sourceId.startsWith(
+                                                        "p.Invalid#numericComparisonBound(")
+                                                && "java.util.Collection#removeIf(java.util.function.Predicate)"
+                                                        .equals(edge.externalTargetFqn)));
+        for (String method :
+                List.of(
+                        "logicalNegationBound",
+                        "logicalConjunctionBound",
+                        "conditionalBooleanBound",
+                        "blockConditionalBooleanBound"))
             assertFalse(
                     invalidFacts.getFirst().facts().edges.stream()
                             .anyMatch(
                                     edge ->
                                             edge.relation.equals("CALLS")
                                                     && edge.sourceId.startsWith(
-                                                            "p.Invalid#numericComparisonBound(")
+                                                            "p.Invalid#" + method + "(")
                                                     && "java.util.Collection#removeIf(java.util.function.Predicate)"
-                                                            .equals(edge.externalTargetFqn)));
-            for (String method :
-                    List.of(
-                            "logicalNegationBound",
-                            "logicalConjunctionBound",
-                            "conditionalBooleanBound",
-                            "blockConditionalBooleanBound"))
-                assertFalse(
-                        invalidFacts.getFirst().facts().edges.stream()
-                                .anyMatch(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.startsWith(
-                                                                "p.Invalid#" + method + "(")
-                                                        && "java.util.Collection#removeIf(java.util.function.Predicate)"
-                                                                .equals(edge.externalTargetFqn)),
-                        "JDK " + release + ": " + method);
-            for (String method : List.of("lexicalStatic", "lexicalShadow"))
-                assertFalse(
-                        invalidFacts.getFirst().facts().edges.stream()
-                                .anyMatch(
-                                        edge ->
-                                                edge.relation.equals("CALLS")
-                                                        && edge.sourceId.startsWith(
-                                                                "p.Invalid#" + method + "(")
-                                                        && "p.InvalidRawParent#outer(java.lang.Object)"
-                                                                .equals(edge.targetId)),
-                        "JDK " + release + ": " + method);
+                                                            .equals(edge.externalTargetFqn)),
+                    "JDK " + release + ": " + method);
+        for (String method : List.of("lexicalStatic", "lexicalShadow"))
             assertFalse(
                     invalidFacts.getFirst().facts().edges.stream()
                             .anyMatch(
                                     edge ->
                                             edge.relation.equals("CALLS")
-                                                    && (edge.sourceId.startsWith(
-                                                                    "p.Invalid#collectorBound(")
-                                                            || edge.sourceId.startsWith(
-                                                                    "p.Invalid#fixedCollector("))
-                                                    && "java.util.stream.Stream#collect(java.util.stream.Collector)"
-                                                            .equals(edge.externalTargetFqn)));
-            var invalidCompilation =
-                    ProcessRunner.run(
-                            new ProcessRunner.Spec(
-                                    List.of(
-                                            Objects.requireNonNull(JavacBackendIT.home(release))
-                                                    .resolve("bin/javac")
-                                                    .toString(),
-                                            "-cp",
-                                            processor + java.io.File.pathSeparator + classes,
-                                            "-processorpath",
-                                            processor.toString(),
-                                            "-d",
-                                            helpers.toString(),
-                                            invalid.toString()),
-                                    project,
-                                    Duration.ofSeconds(30)),
-                            null,
-                            ProcessRunner.capture(ProcessRunner.SMALL_OUTPUT));
-            assertNotEquals(0, invalidCompilation.exitCode());
-            assertTrue(
-                    invalidCompilation
-                            .diagnostics()
-                            .stderrTail()
-                            .contains("fail(config.getText())"));
-            assertTrue(
-                    invalidCompilation.diagnostics().stderrTail().contains("BoundsFactory.loose"));
-            assertTrue(invalidCompilation.diagnostics().stderrTail().contains("getFinalText"));
-            assertTrue(invalidCompilation.diagnostics().stderrTail().contains("getText"));
-            assertTrue(invalidCompilation.diagnostics().stderrTail().contains("!value.getText()"));
-            assertTrue(
-                    invalidCompilation
-                            .diagnostics()
-                            .stderrTail()
-                            .contains("true && value.getText()"));
-            assertTrue(
-                    invalidCompilation
-                            .diagnostics()
-                            .stderrTail()
-                            .contains("value.getText() ? true : false"));
-            assertTrue(
-                    invalidCompilation.diagnostics().stderrTail().contains("outer(c.getText())"));
-        }
+                                                    && edge.sourceId.startsWith(
+                                                            "p.Invalid#" + method + "(")
+                                                    && "p.InvalidRawParent#outer(java.lang.Object)"
+                                                            .equals(edge.targetId)),
+                    "JDK " + release + ": " + method);
+        assertFalse(
+                invalidFacts.getFirst().facts().edges.stream()
+                        .anyMatch(
+                                edge ->
+                                        edge.relation.equals("CALLS")
+                                                && (edge.sourceId.startsWith(
+                                                                "p.Invalid#collectorBound(")
+                                                        || edge.sourceId.startsWith(
+                                                                "p.Invalid#fixedCollector("))
+                                                && "java.util.stream.Stream#collect(java.util.stream.Collector)"
+                                                        .equals(edge.externalTargetFqn)));
+    }
+
+    private static void assertJavacRejectsOverloads(
+            Path project, Path helpers, Path classes, int release, Path processor, Path invalid)
+            throws Exception {
+        var invalidCompilation =
+                ProcessRunner.run(
+                        new ProcessRunner.Spec(
+                                List.of(
+                                        Objects.requireNonNull(JavacBackendIT.home(release))
+                                                .resolve("bin/javac")
+                                                .toString(),
+                                        "-cp",
+                                        processor + java.io.File.pathSeparator + classes,
+                                        "-processorpath",
+                                        processor.toString(),
+                                        "-d",
+                                        helpers.toString(),
+                                        invalid.toString()),
+                                project,
+                                Duration.ofSeconds(30)),
+                        null,
+                        ProcessRunner.capture(ProcessRunner.SMALL_OUTPUT));
+        assertNotEquals(0, invalidCompilation.exitCode());
+        assertTrue(
+                invalidCompilation
+                        .diagnostics()
+                        .stderrTail()
+                        .contains("fail(config.getText())"));
+        assertTrue(
+                invalidCompilation.diagnostics().stderrTail().contains("BoundsFactory.loose"));
+        assertTrue(invalidCompilation.diagnostics().stderrTail().contains("getFinalText"));
+        assertTrue(invalidCompilation.diagnostics().stderrTail().contains("getText"));
+        assertTrue(invalidCompilation.diagnostics().stderrTail().contains("!value.getText()"));
+        assertTrue(
+                invalidCompilation
+                        .diagnostics()
+                        .stderrTail()
+                        .contains("true && value.getText()"));
+        assertTrue(
+                invalidCompilation
+                        .diagnostics()
+                        .stderrTail()
+                        .contains("value.getText() ? true : false"));
+        assertTrue(
+                invalidCompilation.diagnostics().stderrTail().contains("outer(c.getText())"));
     }
 
     @Test

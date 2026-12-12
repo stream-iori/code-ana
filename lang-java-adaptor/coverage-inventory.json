@@ -2972,7 +2972,7 @@
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/LombokJavaModelIT.java",
       "sha256": "5ac8f10c889734f32a9d11bf826a3d844df34f5462ff5871545e9558dec1d5ec",
-      "disposition": "copied",
+      "disposition": "boundary-adaptation",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/LombokJavaModelIT.java",
       "test_cases": [
         "com.anatomist.core.javac.LombokJavaModelIT#modeledCallbackTargetsRestoreReferencesWithoutInventingCompilerBindings",

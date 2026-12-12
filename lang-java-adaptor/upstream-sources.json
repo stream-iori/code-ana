@@ -1301,7 +1301,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/LombokJavaModelIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/LombokJavaModelIT.java",
       "sha256": "5ac8f10c889734f32a9d11bf826a3d844df34f5462ff5871545e9558dec1d5ec",
-      "migrated_sha256": "5ac8f10c889734f32a9d11bf826a3d844df34f5462ff5871545e9558dec1d5ec"
+      "migrated_sha256": "7258d59bd6e0dec6a832cdbffdd3ea10f063df62d6ae660f16bc230e0ee2d311",
+      "adaptation": "Separate overload fixtures, javac execution and parity assertions while retaining the original test cases and JDK 8, 17 and 25 coverage."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacParallelWorkerIT.java",

@@ -107,33 +107,35 @@ func TestPreparationInventoryIsDeterministicAndCarriesOnlyIdentities(t *testing.
 }
 
 func TestPreparationRootsLinksAndQuotaAreEnforcedBeforeReading(t *testing.T) {
-	request, execution := preparationFixture(t)
-	request.AllowedRoots = []string{request.ProjectRoot}
-	observed, err := NewObservedFS(request, execution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := observed.ReadFile("/etc/hosts"); ok || observed.Check() == nil {
-		t.Fatal("outside read accepted")
-	}
-	outside := t.TempDir()
-	if err := os.Symlink(outside, request.ProjectRoot+"/escape"); err != nil {
-		t.Fatal(err)
-	}
-	observed, err = NewObservedFS(request, execution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if observed.DirectoryExists(request.ProjectRoot+"/escape") || observed.Check() == nil {
-		t.Fatal("symlink escape accepted")
-	}
-	request.InventoryBytes = 8
-	observed, err = NewObservedFS(request, execution)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := observed.ReadFile(request.ConfigPath); ok || observed.Check() == nil {
-		t.Fatal("quota ignored")
+	for _, boundary := range []string{"outside-root", "symlink-escape", "inventory-quota"} {
+		t.Run(boundary, func(t *testing.T) {
+			request, execution := preparationFixture(t)
+			request.AllowedRoots = []string{request.ProjectRoot}
+			if boundary == "inventory-quota" {
+				request.InventoryBytes = 8
+			}
+			if boundary == "symlink-escape" {
+				if err := os.Symlink(t.TempDir(), request.ProjectRoot+"/escape"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			observed, err := NewObservedFS(request, execution)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var accepted bool
+			switch boundary {
+			case "outside-root":
+				_, accepted = observed.ReadFile("/etc/hosts")
+			case "symlink-escape":
+				accepted = observed.DirectoryExists(request.ProjectRoot + "/escape")
+			case "inventory-quota":
+				_, accepted = observed.ReadFile(request.ConfigPath)
+			}
+			if accepted || observed.Check() == nil {
+				t.Fatalf("%s was accepted or did not record a failure", boundary)
+			}
+		})
 	}
 }
 
