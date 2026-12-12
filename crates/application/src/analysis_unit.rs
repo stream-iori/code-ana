@@ -110,9 +110,9 @@ impl PreparedInput {
             _ => None,
         }
     }
-    pub fn verify(&self) -> Result<()> {
+    pub async fn verify(&self) -> Result<()> {
         if let Self::Java(input) = self {
-            input.verify()?;
+            input.verify().await?;
         }
         Ok(())
     }

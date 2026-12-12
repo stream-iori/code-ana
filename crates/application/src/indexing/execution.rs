@@ -285,7 +285,7 @@ impl IndexTask {
         }
         if staging.delivery == DeliveryPlan::Unchanged {
             for unit in &sessions.units {
-                unit.input.verify()?;
+                unit.input.verify().await?;
             }
             return Ok(None);
         }
@@ -327,7 +327,7 @@ impl IndexTask {
                 self.unit_result(&unit.id, kind)?;
             }
             for unit in &sessions.units {
-                unit.input.verify()?;
+                unit.input.verify().await?;
             }
             let analyze_ms = analyzing.elapsed().as_millis() as u64;
             Ok::<_, anyhow::Error>(StagedUnits {

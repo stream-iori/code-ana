@@ -14,21 +14,23 @@ pub struct PreparedJava {
     pub backend: &'static str,
     pub config: w::JavaConfig,
     pub(super) scratch: std::sync::Arc<tempfile::TempDir>,
-    toolchain: Vec<(PathBuf, String)>,
+    toolchain: std::sync::Arc<[(PathBuf, String)]>,
 }
 impl PreparedJava {
-    pub fn verify(&self) -> Result<()> {
-        for (path, expected) in &self.toolchain {
-            ensure!(
-                hash_file(path)? == *expected,
-                codeana_model::DomainError::new(
-                    codeana_model::ErrorCode::ToolchainInputDrift,
-                    format!("{}", path.display())
-                )
-            );
-        }
-        Ok(())
+    pub async fn verify(&self) -> Result<()> {
+        let inputs = self.toolchain.clone();
+        tokio::task::spawn_blocking(move || verify_toolchain(&inputs)).await?
     }
+}
+
+fn verify_toolchain(inputs: &[(PathBuf, String)]) -> Result<()> {
+    for (path, expected) in inputs {
+        ensure!(
+            hash_file(path).is_ok_and(|digest| digest == *expected),
+            DomainError::new(ErrorCode::ToolchainInputDrift, path.display().to_string())
+        );
+    }
+    Ok(())
 }
 pub fn installed_library() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
@@ -175,7 +177,7 @@ pub fn prepare(c: &Capture, user: &UserConfig, user_home: &Path) -> Result<Prepa
         backend: bundle.backend,
         config,
         scratch: std::sync::Arc::new(inputs.scratch),
-        toolchain: toolchain.inputs,
+        toolchain: toolchain.inputs.into(),
     })
 }
 fn prepare_bundle() -> Result<JavaBundle> {
@@ -786,6 +788,24 @@ fn prepare_config(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn toolchain_is_revalidated_after_sealing_and_before_publication() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("release");
+        std::fs::write(&path, "before")?;
+        let frozen = [(path.clone(), hash_file(&path)?)];
+        verify_toolchain(&frozen)?;
+        std::fs::write(&path, "after")?;
+        let error = verify_toolchain(&frozen).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::ToolchainInputDrift
+        );
+        std::fs::remove_file(path)?;
+        assert!(verify_toolchain(&frozen).is_err());
+        Ok(())
+    }
+
     use super::*;
     #[test]
     fn xml_only_main_and_test_worlds_require_enabled_extensions_and_exact_module() {

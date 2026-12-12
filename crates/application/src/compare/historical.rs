@@ -170,7 +170,7 @@ impl EvidenceRequest<'_> {
         };
         from_worker?;
         let archive = archive.context("RESULT_BEGIN_MISSING")??;
-        unit.input.verify()?;
+        unit.input.verify().await?;
         let anchor = anchor.clone();
         let source = source.clone();
         let kind = self.kind;

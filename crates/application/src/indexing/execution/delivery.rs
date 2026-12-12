@@ -210,8 +210,8 @@ impl IndexTask {
             let result = self
                 .with_checkpoints(analyzing, batch, &update.unit, &attempt)
                 .await?;
-            unit.input.verify()?;
             if let Some(checkpoint) = checkpoint {
+                unit.input.verify().await?;
                 let checkpoint = checkpoint.clone();
                 let id = update.unit.clone();
                 // Full publication derives its owners from the current plan.
@@ -248,7 +248,6 @@ impl IndexTask {
             self.unit_result(&update.unit, kind)?;
         }
 
-        unit.input.verify()?;
         Ok((
             ArchiveInput {
                 origin,
