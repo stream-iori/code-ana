@@ -20,6 +20,16 @@
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
 
+## 五后端重构回归（2026-12-12）
+
+代码提交 `6b7c8ba`，比较基线 `c2077eb`，环境为 macOS ARM64。详见[重构清单](../todo/project-refactoring-plan.md)。本机回执根目录为 `target/refactor-c2077eb/`。
+
+| 验证 | 结果 | 回执 |
+|---|---|---|
+| 综合门禁 | 742 个 Java fixture 用例通过。产品回归实际执行 275 项，289 次逻辑选择中复用 14 次。包含断点恢复、G1 生命周期、TypeScript 输入交接和 Java Native 崩溃恢复检查 | `verify4/receipt.json` |
+| 改动覆盖 | 18 个模块均达到 90%，最低 90.57%，无遗漏映射 | `verify4/coverage/changed.json` |
+| 本机分发回归 | Rust、Python、Go、JS/TS 和 Java 分发检查通过。Java 使用开发版 Native SDK，完整语义差分和容量验收仍待完成 | `release2/receipt.json` |
+
 ## 主流程简化与四后端验收（2026-12-12）
 
 | 路径 | 当前行为 |
@@ -113,7 +123,7 @@ Rust 恢复跳过首批提取，重建共享 HIR/声明目录并封存后续批�
 
 ## 查询和比较的信息协议（2026-11-30）
 
-daemon 15、公开投影 8 和 catalog 10 配套使用，新版在空 home 重建。单查、pipeline 和批次经同一前台查询协议。版本守卫与正文来源独立，比较候选可以使用同 home、同项目的短引用核验。阶段计算限制、跳过和批次分支精查均由回执报告。复验见 [实施与验收](delivery.md#查询与比较信息协议复验)。
+该轮历史测量使用 daemon 15、公开投影 8 和 catalog 10。单查、pipeline 和批次经同一前台查询协议。版本守卫与正文来源独立，比较候选可以使用同 home、同项目的短引用核验。阶段计算限制、跳过和批次分支精查均由回执报告。复验见 [实施与验收](delivery.md#查询与比较信息协议复验)。
 
 | 固定 Java 工作流 | 基线 `7834f9c` → 新协议 |
 |---|---:|

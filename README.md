@@ -1,11 +1,13 @@
 # code-ana
 
-Java、Rust、Python 和 JS/TS 源码分析共用 CLI、daemon、SQLite 发布与查询。Java 使用 javac / Native G1；Rust 使用独立 `lang-rust-adaptor` 和 rust-analyzer HIR，消费显式导出的 schema 2 冻结 Cargo 输入，仅加载项目及一层直接依赖，关闭主动宏展开。Python 使用固定 Pyrefly 1.4.0、显式冻结输入和保守增量，独立 Cargo workspace 构建；不执行目标代码。各语言的动态语义仍有覆盖缺口；files/text 可在无语言配置下运行。
+Java、Rust、Python、Go 和 JS/TS 源码分析共用 CLI、daemon、SQLite 发布与查询。Java 使用 javac / Native G1；Rust 使用独立 `lang-rust-adaptor` 和 rust-analyzer HIR，消费显式导出的 schema 2 冻结 Cargo 输入，仅加载项目及一层直接依赖，关闭主动宏展开。Python 使用固定 Pyrefly 1.4.0、显式冻结输入和保守增量，独立 Cargo workspace 构建；不执行目标代码。各语言的动态语义仍有覆盖缺口；files/text 可在无语言配置下运行。
 
 ```text
-CLI → gRPC daemon ┬→ Java worker → C ABI → Java 25 native → Java 8 javac
+CLI → gRPC daemon ┬→ Java worker → C ABI → Java 25 native → Java 8/17/25 javac
                  ├→ Rust worker → rust-analyzer HIR
-                 └→ Python worker → Pyrefly
+                 ├→ Python worker → Pyrefly
+                 ├→ Go worker → C ABI → Go 共享库
+                 └→ JS/TS worker → C ABI → typescript-go
                          │ GRA1 rows
                          ▼
                   单项目 SQLite revision → 查询 / Git compare
@@ -23,7 +25,7 @@ just test-python # Java fixture → Python 核心和 CLI fixture
 just package-python /absolute/new/package # Rust/Python Release 包；Java SDK 单独安装
 ```
 
-[Rust 配置、选型与范围](docs/modules/rust-worker.md) · [Java 运行与范围](docs/modules/java-worker.md) · [Python 配置与范围](docs/modules/python-worker.md) · [当前验证边界](docs/current-state.md) · [CLI 命令](docs/rust-first.md) · [设计文档](docs/README.md) · [验证入口](docs/delivery.md)
+[Rust 配置、选型与范围](docs/modules/rust-worker.md) · [Java 运行与范围](docs/modules/java-worker.md) · [Python 配置与范围](docs/modules/python-worker.md) · [Go 输入与范围](docs/modules/go-worker.md) · [JS/TS 输入与范围](docs/modules/typescript-worker.md) · [当前验证边界](docs/current-state.md) · [CLI 命令](docs/rust-first.md) · [设计文档](docs/README.md) · [验证入口](docs/delivery.md)
 
 配置 `[inputs]` 后，使用统一入口，不必在 CLI 上传语言专用参数：
 

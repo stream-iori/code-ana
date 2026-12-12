@@ -46,7 +46,7 @@
 
 Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis17`。protobuf 的 graph 枚举号 6 和 Delivery 字段号 11、13 保留为 reserved。
 
-catalog 11 使用空应用 home 重建。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影 8 保留稳定符号 ID，增加正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 38。
+catalog 11 使用空应用 home 重建。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影保留稳定符号 ID、正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 38。
 
 旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/graph_model_version/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
@@ -310,7 +310,7 @@ GRA1 新增 COMMENT=17、COMMENT_LINK=18；保留 reserved 6。两类行必须�
 
 注释查询冻结页采用本页开头列出的公开投影版本。旧投影游标要求重新查询。prepared 清单的 config_sha256 精确匹配原始配置字节，旧例外清单需要重新 index build --prepare。artifact、来源和语义 profile 校验保持。
 
-JavaConfig 必填 target_java（8/17/25），附带 actual_java_version 与 toolchain_aliases。Java 分析请求拒绝缺失或非法的目标版本。SDK manifest 4 在 Java 后端身份中登记 target_java=[8,17,25]、compiler_bridges 映射及每个文件摘要；缺桥、错误摘要和混装 SDK 拒绝。javac-model-v51、compiler batch 2、C ABI 4 保持；Native 构建 JDK 25 与目标 JDK 分开。语义身份变化时根据索引计划全量重建。
+JavaConfig 必填 target_java（8/17/25），附带 actual_java_version 与 toolchain_aliases。Java 分析请求拒绝缺失或非法的目标版本。SDK manifest 在 Java 后端身份中登记 target_java=[8,17,25]、compiler_bridges 映射及每个文件摘要；缺桥、错误摘要和混装 SDK 拒绝。javac-model-v51、compiler batch 2、C ABI 4 保持；Native 构建 JDK 25 与目标 JDK 分开。语义身份变化时根据索引计划全量重建。
 
 prepared 输入清单当前为 schema 3。单元配置 artifact 仅接受 discovery/languages/modules，不包含根 schema/kind、扫描、资源或报告策略；任务公共策略从项目 TOML 一次归一，由原生单元共享。schema 1/2 明确拒绝并要求 index build --prepare，不提供旧配置视图转换。完整性仍以根配置原始 SHA 和各 artifact 原始字节校验。
 

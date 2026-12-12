@@ -39,7 +39,7 @@ codeana-cli references Run
 codeana-cli index
 ```
 
-`index prepare` 可单独生成清单。修改源码、增删文件、修改模块控制文件、选包配置或更换 SDK 后重新准备。普通索引和查询不会补跑 Go 工具。升级到 worker 27 和物理 schema 21 时从空应用 home 建库，保留原 home 以便回退。
+`index prepare` 可单独生成清单。修改源码、增删文件、修改模块控制文件、选包配置或更换 SDK 后重新准备。普通索引和查询不会补跑 Go 工具。按[现行协议](../contracts.md#现行版本)更新 worker 和 SDK 后，使用空应用 home 建库，保留原 home。
 
 ## 输入和发布
 

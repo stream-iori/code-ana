@@ -2,7 +2,7 @@
 
 应用层负责执行顺序。模型维护严格质量、可见性和单元合并规则。查询模块拥有不可变的编译结果。索引按[实际单元结果](modules/indexing.md)确认发布，任务层按[持久化回执](modules/runtime.md)通知观察者。
 
-> 当前 worker 27 使用带期限的任务协议。Java analysis 17、Go analysis 1 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
+> Worker 使用带期限的任务协议。Java、Go 和 TypeScript 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
 
 版本见 [公共契约](contracts.md#现行版本)，本机能力与验收见 [当前实现](current-state.md)。
 

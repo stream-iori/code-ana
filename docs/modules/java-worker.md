@@ -112,7 +112,7 @@ isolate 由固定 OS 线程拥有，Tokio 通过有界命令队列操作。任�
 
 最新正确性、单轮 iopengw 和未完成验收见 [当前实现](../current-state.md)。过期 raw transport 测试及入口已删除，完整来源覆盖与正式放行仍需新的当前版本证据。
 
-Maven 源码模式通过 worker 27 / analysis request 15 传入。`CapturedProject` 将外部依赖模式与已捕获的完整模块拓扑分开。必要的未选中模块只为依赖提供 MAIN 签名和源码。主动源码模式使用独立状态。外部依赖解析失败时，参与的上下文带有 `CLASSPATH_UNAVAILABLE`，质量证据跨增量和复用保留。
+Maven 源码模式通过 worker 的 [Java 分析请求](../contracts.md#现行版本)传入。`CapturedProject` 将外部依赖模式与已捕获的完整模块拓扑分开。必要的未选中模块只为依赖提供 MAIN 签名和源码。主动源码模式使用独立状态。外部依赖解析失败时，参与的上下文带有 `CLASSPATH_UNAVAILABLE`，质量证据跨增量和复用保留。
 
 ## 任务内协作与类型边界（2026-10-16）
 
