@@ -20,9 +20,9 @@ def canonical_graph(self,revision):
         self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0],'ok')
         self.assertEqual(db.execute('PRAGMA foreign_key_check').fetchall(),[])
         self.assertEqual(db.execute('PRAGMA page_size').fetchone()[0],4096)
-        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
+        self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 21)
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name LIKE '%semantic_annotations%'").fetchall())
-        self.assertEqual(db.execute("SELECT value FROM project_meta WHERE key='schema_version'").fetchone()[0],'37')
+        self.assertEqual(db.execute("SELECT value FROM project_meta WHERE key='schema_version'").fetchone()[0],'38')
         self.assertFalse(db.execute("SELECT 1 FROM sqlite_master WHERE name='facts'").fetchall())
         graph={}
         for table in TABLES:

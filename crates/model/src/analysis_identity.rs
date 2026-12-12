@@ -9,12 +9,14 @@ pub enum SourceLanguage {
     Python,
     JavaScript,
     TypeScript,
+    Go,
 }
 
 impl SourceLanguage {
     pub fn lookup(value: &str) -> Option<Self> {
         match value {
             "java" => Some(Self::Java),
+            "go" => Some(Self::Go),
             "rust" => Some(Self::Rust),
             "python" => Some(Self::Python),
             "javascript" => Some(Self::JavaScript),
@@ -25,6 +27,7 @@ impl SourceLanguage {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Java => "java",
+            Self::Go => "go",
             Self::Rust => "rust",
             Self::Python => "python",
             Self::JavaScript => "javascript",
@@ -34,6 +37,7 @@ impl SourceLanguage {
     pub const fn backend(self) -> AnalysisBackend {
         match self {
             Self::Java => AnalysisBackend::Java,
+            Self::Go => AnalysisBackend::Go,
             Self::Rust => AnalysisBackend::Rust,
             Self::Python => AnalysisBackend::Python,
             Self::JavaScript | Self::TypeScript => AnalysisBackend::TypeScript,
@@ -49,13 +53,21 @@ pub enum AnalysisBackend {
     Rust,
     Python,
     TypeScript,
+    Go,
 }
 
 impl AnalysisBackend {
-    pub const ALL: [Self; 4] = [Self::Java, Self::Rust, Self::Python, Self::TypeScript];
+    pub const ALL: [Self; 5] = [
+        Self::Java,
+        Self::Rust,
+        Self::Python,
+        Self::TypeScript,
+        Self::Go,
+    ];
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Java => "java",
+            Self::Go => "go",
             Self::Rust => "rust",
             Self::Python => "python",
             Self::TypeScript => "typescript",
@@ -65,6 +77,7 @@ impl AnalysisBackend {
         matches!(
             (self, language),
             (Self::Java, SourceLanguage::Java)
+                | (Self::Go, SourceLanguage::Go)
                 | (Self::Rust, SourceLanguage::Rust)
                 | (Self::Python, SourceLanguage::Python)
                 | (
@@ -80,7 +93,7 @@ mod tests {
     use super::*;
     #[test]
     fn source_tags_select_only_registered_backends() {
-        for tag in ["java", "rust", "python", "javascript", "typescript"] {
+        for tag in ["java", "rust", "python", "javascript", "typescript", "go"] {
             let source = SourceLanguage::lookup(tag).unwrap();
             assert_eq!(source.as_str(), tag);
             assert!(source.backend().supports(source));

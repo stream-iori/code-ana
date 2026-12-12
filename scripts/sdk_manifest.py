@@ -78,6 +78,13 @@ def validate_manifest(manifest):
             _keys(runtime, ('kind',))
         else:
             raise ValueError('SDK_JAVA_RUNTIME_INVALID')
+    elif kind == 'go':
+        _keys(backend, ('kind','abi','analysis_request','go_version','analysis_proto_sha256'))
+        _positive(backend['abi'])
+        _positive(backend['analysis_request'])
+        if (backend['abi'] != 1 or backend['analysis_request'] != 1 or
+                backend['go_version'] != 'go1.26.2' or not _digest(backend['analysis_proto_sha256'])):
+            raise ValueError('GO_SDK_IDENTITY')
     elif kind == 'typescript':
         _keys(backend, ('kind', 'abi', 'analysis_request', 'upstream_commit', 'typescript_commit',
                         'compiler_version', 'analysis_proto_sha256', 'graph_proto_sha256', 'go_version',

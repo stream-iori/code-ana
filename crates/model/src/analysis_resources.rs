@@ -35,7 +35,7 @@ impl AnalysisLimits {
         }
         Ok(())
     }
-    /// Stable caller order is Java, Rust, Python, TypeScript. Shares are never borrowed.
+    /// Stable caller order is Java, Rust, Python, TypeScript, Go. Shares are never borrowed.
     pub fn partition(self, languages: usize) -> Result<Vec<Self>, AnalysisFailure> {
         self.validate()?;
         if !(1..=crate::AnalysisBackend::ALL.len()).contains(&languages) {

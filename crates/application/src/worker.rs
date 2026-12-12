@@ -11,6 +11,7 @@ pub enum Language<'a> {
     Java(Option<&'a super::java::PreparedJava>),
     Rust(&'a w::RustConfig),
     Python(&'a w::PythonConfig),
+    Go(&'a crate::go_inputs::GoInput),
     TypeScript(&'a crate::typescript_inputs::TypeScriptInput),
 }
 
@@ -35,6 +36,11 @@ pub(super) fn backend_spec(backend: AnalysisBackend) -> BackendSpec {
         AnalysisBackend::Python => BackendSpec {
             producer: codeana_model::python::PRODUCER,
             executable: "codeana-python-worker",
+            incremental: false,
+        },
+        AnalysisBackend::Go => BackendSpec {
+            producer: codeana_model::go::PRODUCER,
+            executable: "codeana-go-worker",
             incremental: false,
         },
         AnalysisBackend::TypeScript => BackendSpec {
@@ -277,6 +283,7 @@ impl Worker {
         };
         let backend = match language {
             Language::Java(_) => AnalysisBackend::Java,
+            Language::Go(_) => AnalysisBackend::Go,
             Language::Rust(_) => AnalysisBackend::Rust,
             Language::Python(_) => AnalysisBackend::Python,
             Language::TypeScript(_) => AnalysisBackend::TypeScript,
@@ -331,6 +338,9 @@ impl Worker {
         }
         if let Some(java) = java {
             cmd.arg(&java.library).arg("--backend").arg(java.backend);
+        }
+        if let Language::Go(input) = language {
+            cmd.arg("--sdk").arg(&input.sdk);
         }
         if let Language::TypeScript(input) = language {
             cmd.arg("--sdk").arg(&input.sdk);
@@ -505,6 +515,7 @@ impl Worker {
                             w::discover::Config::Java(Box::default())
                         }
                         Language::Java(None) => bail!("DISCOVER_CONFIG_REQUIRED"),
+                        Language::Go(g)=>w::discover::Config::Go(g.descriptor.clone()),
                         Language::Rust(r) => w::discover::Config::Rust(Box::new(r.clone())),
                         Language::Python(p) => w::discover::Config::Python(Box::new(p.clone())),
                         Language::TypeScript(t) => {
@@ -583,6 +594,9 @@ impl Worker {
             );
             if matches!(language, Language::Python(_)) {
                 validate_python_context(&worker.context)?;
+            }
+            if let Language::Go(input)=language {
+                ensure!(matches!(&worker.context.details, BackendContext::Go{toolchain,adapter} if toolchain==go::TOOLCHAIN && adapter==&input.adapter),"GO_CONTEXT_IDENTITY");
             }
             if let Language::TypeScript(input) = language {
                 ensure!(

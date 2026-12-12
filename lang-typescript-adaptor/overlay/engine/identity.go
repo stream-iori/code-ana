@@ -17,9 +17,9 @@ var (
 	StandardLibraryDigest string
 	AnalysisProtoSHA256   string
 	GraphProtoSHA256      string
-	WorkerProtocol        = "25"
+	WorkerProtocol        = "27"
 	GraphModel            = "7"
-	GraphSchema           = "37"
+	GraphSchema           = "38"
 )
 
 const ABIVersion uint32 = 1

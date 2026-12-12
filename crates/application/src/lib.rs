@@ -33,6 +33,7 @@ mod input_contract;
 mod operation_router;
 pub use input_contract::input_fields as command_input_fields;
 pub use query_batch::preflight as preflight_query_batch;
+mod go_inputs;
 mod query_service;
 mod rust_inputs;
 mod scheduler;

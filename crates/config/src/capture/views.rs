@@ -370,6 +370,7 @@ pub(super) fn capture_units(
         capture_java_metadata(&child_policy, &mut local)?;
         java_workspace_resources(&child_policy, manifest, &mut local)?;
         java_roles(context, &mut local);
+        go_inputs::capture(policy.root, context, &mut local, policy.reader)?;
         rust_inputs::capture(policy.root, context, &mut local, policy.reader)?;
         python_inputs::capture(policy.root, context, &mut local, policy.reader)?;
         typescript_inputs::capture(policy.root, context, &mut local, policy.reader)?;

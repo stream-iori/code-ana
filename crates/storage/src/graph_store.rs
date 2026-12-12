@@ -19,7 +19,7 @@ mod inserts {
 mod hashes {
     include!("anatomist-hashes.rs");
 }
-pub const SCHEMA_VERSION: i64 = 20;
+pub const SCHEMA_VERSION: i64 = 21;
 pub const SOURCE_SCHEMA_VERSION: i64 = codeana_model::GRAPH_SCHEMA_VERSION as i64;
 pub const PAGE_SIZE: i64 = 4096;
 

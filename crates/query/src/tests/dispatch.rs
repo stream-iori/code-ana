@@ -219,7 +219,13 @@ fn dispatch_respects_receiver_types_and_skips_abstract_override_candidates() {
 }
 #[test]
 fn language_capabilities_never_default_to_java() {
-    for language in [None, Some("future"), Some("rust"), Some("python")] {
+    for language in [
+        None,
+        Some("future"),
+        Some("rust"),
+        Some("python"),
+        Some("go"),
+    ] {
         let mut reader = navigation_fixture();
         for fact in &mut reader.facts {
             fact.attributes.language = language
@@ -234,15 +240,16 @@ fn language_capabilities_never_default_to_java() {
             selector: "site1".into(),
             ..Default::default()
         };
-        if let Some(language @ ("rust" | "python")) = language {
+        if let Some(language @ ("rust" | "python" | "go")) = language {
             let result = run(&reader, &request, &|_| bail!("no source")).unwrap();
             let row = result.records[0].wire().unwrap();
             assert_eq!(
                 row["algorithm"],
-                if language == "rust" {
-                    "rust-analyzer-static"
-                } else {
-                    "pyrefly-static"
+                match language {
+                    "rust" => "rust-analyzer-static",
+                    "go" => "go-types-static",
+                    "python" => "pyrefly-static",
+                    _ => unreachable!(),
                 }
             );
             assert_eq!(row["possible"], false);
@@ -302,7 +309,13 @@ fn language_capabilities_never_default_to_java() {
 }
 #[test]
 fn java_dispatch_does_not_interpret_foreign_or_untyped_declarations() {
-    for language in [None, Some("future"), Some("rust"), Some("python")] {
+    for language in [
+        None,
+        Some("future"),
+        Some("rust"),
+        Some("python"),
+        Some("go"),
+    ] {
         let mut reader = navigation_fixture();
         let target = reader.facts.iter_mut().find(|f| f.id == "callee").unwrap();
         target.attributes.language = language

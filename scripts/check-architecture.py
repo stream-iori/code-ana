@@ -167,7 +167,7 @@ def dependency_violations(graph):
     compilers = {name for names in graph.values() for name in names
                  if name.startswith(('ra_ap_', 'ra-ap-', 'pyrefly'))}
     compilers |= {'codeana-java-worker', 'codeana-rust-worker', 'codeana-python-worker',
-                  'codeana-typescript-worker', 'codeana-rust-adaptor', 'codeana-python-adaptor',
+                  'codeana-go-worker', 'codeana-typescript-worker', 'codeana-rust-adaptor', 'codeana-python-adaptor',
                   'jni', 'jni-sys'}
     constraints = {
         'codeana-query': {'codeana-storage', 'codeana-application', 'rusqlite', 'sqlx', 'diesel'} | compilers,
@@ -203,7 +203,7 @@ def shared_rust_violations(package, source):
     code = scrub(production(source))
     failures = []
     if package in {'codeana-application', 'codeana-contracts', 'codeana-graph-io', 'codeana-worker-runtime', 'codeana-config', 'codeana-model', 'codeana-storage', 'codeana-query'}:
-        if re.search(r'\b(?:ra_ap_\w*|pyrefly\w*|codeana_(?:rust|python)_adaptor|codeana_(?:java|rust|python|typescript)_worker)\b', code):
+        if re.search(r'\b(?:ra_ap_\w*|pyrefly\w*|codeana_(?:rust|python)_adaptor|codeana_(?:java|rust|python|typescript|go)_worker)\b', code):
             failures.append('compiler implementation belongs in its independent worker')
     if package == 'codeana-contracts' and re.search(r'\b(?:mpsc|Semaphore|Condvar)\b', code):
         failures.append('contracts cannot own runtime queues')

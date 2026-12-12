@@ -66,6 +66,16 @@ pub(super) fn witnesses(
         let relative = path.strip_prefix(root).ok()?.to_str()?;
         (relative.is_empty() || safe_path(relative)).then(|| relative.to_owned())
     };
+    let go_roots = visible_controls(effective)
+        .filter_map(ResolvedContext::go_inputs)
+        .map(|i| {
+            if i.root == "." {
+                root.to_owned()
+            } else {
+                root.join(&i.root)
+            }
+        })
+        .collect::<Vec<_>>();
     let mut proof = observations
         .iter()
         .filter_map(|observation| match observation {
@@ -77,7 +87,10 @@ pub(super) fn witnesses(
                 })
             }
             ResolutionObservation::Directory { path, entries }
-                if directories.contains(path.as_path()) =>
+                if directories.contains(path.as_path())
+                    || go_roots.iter().any(|r| {
+                        path.starts_with(r) && !path.starts_with(root.join(".code-ana"))
+                    }) =>
             {
                 Some(InputWitness::Directory {
                     path: relative(path)?,

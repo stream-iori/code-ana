@@ -72,6 +72,10 @@ impl From<&m::BuildContext> for worker::BuildContext {
                 compiler_bridge: toolchain.compiler_bridge.clone(),
                 adapter: toolchain.adapter.clone(),
             })),
+            m::BackendContext::Go { toolchain, adapter } => D::Go(worker::GoBuildContext {
+                toolchain: toolchain.clone(),
+                adapter: adapter.clone(),
+            }),
             m::BackendContext::Rust { toolchain, adapter } => D::Rust(worker::RustBuildContext {
                 toolchain: toolchain.clone(),
                 adapter: adapter.clone(),
@@ -135,6 +139,10 @@ impl TryFrom<&worker::BuildContext> for m::BuildContext {
                     compiler_bridge: v.compiler_bridge.clone(),
                     adapter: v.adapter.clone(),
                 },
+            },
+            D::Go(v) => m::BackendContext::Go {
+                toolchain: v.toolchain.clone(),
+                adapter: v.adapter.clone(),
             },
             D::Rust(v) => m::BackendContext::Rust {
                 toolchain: v.toolchain.clone(),

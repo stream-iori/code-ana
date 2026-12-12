@@ -638,6 +638,7 @@ fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
         value_text(out, &Value::Object(java), 2);
     }
     for (worker, switches, error) in [
+        ("go_worker", ["enabled"].as_slice(), "sdk_error"),
         ("python_worker", ["enabled"].as_slice(), "input_error"),
         (
             "typescript_worker",

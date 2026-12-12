@@ -72,6 +72,9 @@ fn child_config(config: &ProjectConfig, language: &str, root: &str) -> ProjectCo
     if language != "java" {
         child.languages.java = None;
     }
+    if language != "go" {
+        child.languages.go = None;
+    }
     if language != "rust" {
         child.languages.rust = None;
     }

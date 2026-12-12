@@ -40,7 +40,7 @@ class GraphProduct(product_support.MockProductHarness):
         revision = self.cli('index')[1]['revision']
         self.assertFalse((self.home / 'annotations.db').exists())
         with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
+            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 21)
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name LIKE '%semantic_annotations%'").fetchall(), [])
         self.assertTrue(self.cli('annotations', 'app')[0])
 

@@ -8,10 +8,12 @@ pub mod inputs;
 pub mod java_inputs;
 mod lombok;
 use input_reader::{InputReader, LiveInputs};
+mod go_inputs;
 pub mod python_inputs;
 mod resolution;
 pub mod rust_inputs;
 mod schema;
+mod selection;
 mod semantic;
 pub mod typescript_inputs;
 use anyhow::{Context, Result, ensure};
@@ -102,6 +104,9 @@ pub enum UnitInput {
         #[serde(skip)]
         manifest_sha256: Option<String>,
     },
+    Go {
+        metadata: std::sync::Arc<codeana_model::go::Inputs>,
+    },
     Rust {
         metadata: std::sync::Arc<codeana_model::rust::Inputs>,
     },
@@ -116,6 +121,7 @@ impl UnitInput {
     pub const fn backend(&self) -> AnalysisBackend {
         match self {
             Self::Java { .. } => AnalysisBackend::Java,
+            Self::Go { .. } => AnalysisBackend::Go,
             Self::Rust { .. } => AnalysisBackend::Rust,
             Self::Python { .. } => AnalysisBackend::Python,
             Self::TypeScript { .. } => AnalysisBackend::TypeScript,
@@ -132,6 +138,7 @@ impl ResolvedContext {
         let mut languages = Languages::default();
         match input {
             UnitInput::Java { .. } => languages.java = self.config.languages.java.clone(),
+            UnitInput::Go { .. } => languages.go = self.config.languages.go.clone(),
             UnitInput::Rust { .. } => languages.rust = self.config.languages.rust.clone(),
             UnitInput::Python { .. } => languages.python = self.config.languages.python.clone(),
             UnitInput::TypeScript { .. } => {
@@ -183,6 +190,12 @@ impl ResolvedContext {
             UnitInput::Java {
                 manifest_sha256, ..
             } => manifest_sha256.as_deref(),
+            _ => None,
+        })
+    }
+    pub fn go_inputs(&self) -> Option<&codeana_model::go::Inputs> {
+        self.inputs.iter().find_map(|i| match i {
+            UnitInput::Go { metadata } => Some(metadata.as_ref()),
             _ => None,
         })
     }

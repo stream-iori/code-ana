@@ -61,6 +61,7 @@ struct DoctorRecord<'a> {
     java_toolchain: Option<java::ToolchainEvidence>,
     java_toolchain_error: Option<String>,
     python_worker: serde_json::Value,
+    go_worker: serde_json::Value,
     typescript_worker: serde_json::Value,
     preparation: Option<PreparationReadiness<'a>>,
 }
@@ -261,6 +262,21 @@ fn inspect(
                 rust_source_analysis: "rust-analyzer-0.0.349; schema 2 frozen inputs; direct dependencies; no explicit macro expansion",
                 typescript_source_analysis: "pinned typescript-go; JS/TS shared frozen Program; full analysis or identical-input reuse; static bindings; no CHA",
                 python_source_analysis: "pyrefly-1.4.0; explicit frozen inputs; full analysis or identical-input reuse; static bindings; no CHA",
+            },
+            go_worker: {
+                let enabled = effective
+                    .config
+                    .languages
+                    .go
+                    .as_ref()
+                    .is_some_and(|l| l.enabled == Some(true));
+                let sdk = enabled.then(crate::go_inputs::sdk).transpose();
+                serde_json::json!({
+                    "enabled":enabled,"binary_present":inspected_executable.with_file_name(worker::backend_spec(AnalysisBackend::Go).executable).is_file(),
+                    "sdk_error":sdk.as_ref().err().map(|e|format!("{e:#}")),
+                    "readiness":"requires_index_validation","toolchain":go::TOOLCHAIN,"abi":go::ABI,
+                    "analysis_request":go::ANALYSIS,"input_schema":go::INPUT_SCHEMA,"frozen_input_schema":go::FROZEN_INPUT_SCHEMA
+                })
             },
             typescript_worker: {
                 let sdk = crate::typescript_inputs::installed_sdk();

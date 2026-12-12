@@ -104,10 +104,23 @@ pub struct Observability {
 #[serde(default, deny_unknown_fields)]
 pub struct Languages {
     pub java: Option<JavaLanguage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub go: Option<GoLanguage>,
     pub rust: Option<RustLanguage>,
     pub python: Option<PythonLanguage>,
     pub javascript: Option<ScriptLanguage>,
     pub typescript: Option<ScriptLanguage>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GoLanguage {
+    pub enabled: Option<bool>,
+    pub discovery: GoDiscovery,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GoDiscovery {
+    pub inputs_manifest: Option<String>,
 }
 /// JS and TS are explicit source switches over one compiler backend.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

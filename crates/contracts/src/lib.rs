@@ -13,6 +13,11 @@ pub mod protobuf {
             tonic::include_proto!("codeana.worker.v1");
         }
     }
+    pub mod go {
+        pub mod v1 {
+            tonic::include_proto!("codeana.go.v1");
+        }
+    }
     pub mod typescript {
         pub mod v1 {
             tonic::include_proto!("codeana.typescript.v1");
@@ -423,7 +428,7 @@ pub fn validate_envelope_wire(bytes: &[u8]) -> Result<()> {
                     source_languages += 1;
                     ensure!(source_languages <= 2, "CONTEXT_SOURCE_LANGUAGE_BUDGET");
                 }
-                if tag == 4 && (10..=13).contains(&field) {
+                if tag == 4 && matches!(field, 10..=13 | 15) {
                     context_details += 1;
                     ensure!(context_details == 1, "CONTEXT_DETAILS_AMBIGUOUS");
                     if field == 10 {
@@ -441,7 +446,7 @@ pub fn validate_envelope_wire(bytes: &[u8]) -> Result<()> {
                     !matches!((tag, field), (4, 3) | (4, 4)),
                     "LEGACY_BUILD_CONTEXT_REJECTED"
                 );
-                if tag == 3 && matches!(field, 2 | 3 | 4 | 7) {
+                if tag == 3 && matches!(field, 2 | 3 | 4 | 7 | 10) {
                     discovery_configs += 1;
                     ensure!(discovery_configs == 1, "DISCOVER_CONFIG_AMBIGUOUS");
                 }

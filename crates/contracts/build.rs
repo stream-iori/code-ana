@@ -11,6 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut files = ["hello", "task", "worker", "graph", "worker_diagnostics"]
         .map(|s| format!("../../proto/codeana/v1/{s}.proto"))
         .to_vec();
+    files.push("../../proto/codeana/go/v1/analysis.proto".into());
     files.push("../../proto/codeana/typescript/v1/analysis.proto".into());
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").ok_or("OUT_DIR missing")?);
     let descriptor = output.join("codeana-proto.bin");

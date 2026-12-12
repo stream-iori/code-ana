@@ -23,6 +23,10 @@ pub enum BackendContext {
         classpath: Vec<String>,
         toolchain: JavaToolchainContext,
     },
+    Go {
+        toolchain: String,
+        adapter: String,
+    },
     Rust {
         toolchain: String,
         adapter: String,
@@ -72,6 +76,7 @@ impl BackendContext {
     pub const fn backend(&self) -> AnalysisBackend {
         match self {
             Self::Java { .. } => AnalysisBackend::Java,
+            Self::Go { .. } => AnalysisBackend::Go,
             Self::Rust { .. } => AnalysisBackend::Rust,
             Self::Python { .. } => AnalysisBackend::Python,
             Self::TypeScript { .. } => AnalysisBackend::TypeScript,
@@ -82,6 +87,7 @@ impl BuildContext {
     pub fn new(unit: &str, details: BackendContext) -> Self {
         let source_languages = match details.backend() {
             AnalysisBackend::Java => vec![SourceLanguage::Java],
+            AnalysisBackend::Go => vec![SourceLanguage::Go],
             AnalysisBackend::Rust => vec![SourceLanguage::Rust],
             AnalysisBackend::Python => vec![SourceLanguage::Python],
             AnalysisBackend::TypeScript => vec![SourceLanguage::TypeScript],

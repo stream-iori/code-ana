@@ -1568,8 +1568,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/GraphSemantics.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/GraphSemantics.java",
       "sha256": "e937ab52314c15dbcf0e7e6b3bfb6578bf286fdc3ef32632142ab37a6ffb5205",
-      "migrated_sha256": "de545b06352cdce04f8654f9cdd3236ee2181cc41200f8afb98bfbc718971981",
-      "adaptation": "Advance persisted graph semantics to 26 for schema 33 metadata definition/source/ownership observations (compact storage upgrade 9b0008e). C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; frozen Java 8/17 compiler selection and symbol-only comment associations Shared graph semantics 29 adds explicit JS/TS declaration vocabulary and conservative static query policy; existing Java identities and ABI remain unchanged."
+      "migrated_sha256": "fc8c0e75c004f6a62bd697e2d2580442185e4a82aae7ed5cf9fd8bec36e178e7",
+      "adaptation": "Advance persisted graph semantics to 26 for schema 33 metadata definition/source/ownership observations (compact storage upgrade 9b0008e). C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; frozen Java 8/17 compiler selection and symbol-only comment associations Shared graph semantics 29 adds explicit JS/TS declaration vocabulary and conservative static query policy; existing Java identities and ABI remain unchanged. Graph semantics 30 adds Go declarations and static dispatch."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/provider/FactDefaults.java",

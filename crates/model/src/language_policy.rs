@@ -3,14 +3,16 @@
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LanguagePolicy {
     Java,
+    Go,
     Rust,
     Python,
     JavaScript,
     TypeScript,
 }
 impl LanguagePolicy {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Java,
+        Self::Go,
         Self::Rust,
         Self::Python,
         Self::JavaScript,
@@ -19,6 +21,7 @@ impl LanguagePolicy {
     pub fn lookup(language: Option<&str>) -> Option<Self> {
         match language {
             Some("java") => Some(Self::Java),
+            Some("go") => Some(Self::Go),
             Some("rust") => Some(Self::Rust),
             Some("python") => Some(Self::Python),
             Some("javascript") => Some(Self::JavaScript),
@@ -29,6 +32,7 @@ impl LanguagePolicy {
     pub const fn language(self) -> &'static str {
         match self {
             Self::Java => "java",
+            Self::Go => "go",
             Self::Rust => "rust",
             Self::Python => "python",
             Self::JavaScript => "javascript",
@@ -42,6 +46,7 @@ impl LanguagePolicy {
             .and_then(|s| s.to_str());
         match self {
             Self::Java => extension == Some("java"),
+            Self::Go => extension == Some("go"),
             Self::Rust => extension == Some("rs"),
             Self::Python => matches!(extension, Some("py" | "pyi")),
             Self::JavaScript => matches!(extension, Some("js" | "jsx" | "mjs" | "cjs")),
@@ -56,6 +61,11 @@ impl LanguagePolicy {
     pub const fn static_dispatch(self) -> Option<StaticDispatchPolicy> {
         match self {
             Self::Java => None,
+            Self::Go => Some(StaticDispatchPolicy {
+                algorithm: "go-types-static",
+                reason_prefix: "go",
+                cha_error: "GO_CHA_UNSUPPORTED",
+            }),
             Self::Rust => Some(StaticDispatchPolicy {
                 algorithm: "rust-analyzer-static",
                 reason_prefix: "rust",
@@ -81,6 +91,7 @@ impl LanguagePolicy {
     pub const fn runtime_error(self) -> Option<&'static str> {
         match self {
             Self::Java => None,
+            Self::Go => Some("GO_RUNTIME_IMPLEMENTATIONS_UNSUPPORTED"),
             Self::Rust => Some("RUST_RUNTIME_IMPLEMENTATIONS_UNSUPPORTED"),
             Self::Python => Some("PYTHON_RUNTIME_IMPLEMENTATIONS_UNSUPPORTED"),
             Self::JavaScript => Some("JAVASCRIPT_RUNTIME_IMPLEMENTATIONS_UNSUPPORTED"),

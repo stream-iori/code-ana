@@ -49,7 +49,8 @@ pub(super) fn generate(
                 .java
                 .as_ref()
                 .is_some_and(|java| java.discovery.build_system == "plain");
-        if private.is_some() && !plain && matches!(entry.language.as_str(), "java" | "rust") {
+        if private.is_some() && !plain && matches!(entry.language.as_str(), "java" | "rust" | "go")
+        {
             catalog.units.push(existing_unit(
                 project,
                 &preparation.manifest,
@@ -150,6 +151,7 @@ impl EntryFiles {
         let manifest = Path::new(&entry.root).join(entry.manifest.as_deref().unwrap_or(
             match entry.language.as_str() {
                 "java" => "pom.xml",
+                "go" => "go.mod",
                 "rust" => "Cargo.toml",
                 _ => "pyproject.toml",
             },
@@ -211,6 +213,7 @@ impl EntryPreparation<'_> {
         } else {
             match self.entry.language.as_str() {
                 "java" => self.java(files, &mut state)?,
+                "go" => self.go(files, &mut state)?,
                 "rust" => self.rust(files, &mut state)?,
                 "python" => self.python(files, &mut state, &members)?,
                 _ => bail!("INPUT_LANGUAGE"),
@@ -344,6 +347,62 @@ impl EntryPreparation<'_> {
                 false
             }
         })
+    }
+
+    fn go(&self, files: &EntryFiles, state: &mut UnitConfiguration) -> Result<bool> {
+        let entry = self.entry;
+        let (sdk, adapter) = crate::go_inputs::sdk()?;
+        let root = checked_path(self.project, &entry.root)?;
+        ensure!(root.join("go.mod").is_file(), "GO_MODULE_REQUIRED");
+        let mut cmd = Command::new(sdk.join("codeana-go-prepare"));
+        cmd.current_dir(self.project)
+            .arg(&entry.root)
+            .arg(&files.raw)
+            .arg(&entry.go.goos)
+            .arg(&entry.go.goarch)
+            .arg(entry.go.tags.join(","))
+            .arg(if self.config.scan.scopes.iter().any(|s| s == "TEST") {
+                "test"
+            } else {
+                "main"
+            });
+        ensure!(
+            run(&mut cmd, &files.log, self.cancel, 300)?,
+            codeana_model::DomainError::new(
+                codeana_model::ErrorCode::BuildInputRequired,
+                format!("Go preparation failed, see {}", files.log.display())
+            )
+        );
+        #[derive(serde::Deserialize)]
+        struct Summary {
+            inventory: BTreeMap<String, String>,
+            selected: BTreeMap<String, String>,
+        }
+        let bytes = codeana_config::bounded_read(&files.raw, 32 << 20)?;
+        let summary: Summary = serde_json::from_slice(&bytes)?;
+        let module = module_id(entry, &entry.root, self.config);
+        if state.child.modules.is_empty() {
+            state.child.modules.push(Module {
+                id: module.clone(),
+                language: "go".into(),
+                root: entry.root.clone(),
+                manifest: Some("go.mod".into()),
+                ..Default::default()
+            });
+        }
+        write_json(
+            &files.normalized,
+            &codeana_model::go::Inputs {
+                schema_version: codeana_model::go::INPUT_SCHEMA,
+                module,
+                root: entry.root.clone(),
+                adapter,
+                graph_hash: hash(&bytes),
+                inventory: summary.inventory,
+                selected: summary.selected,
+            },
+        )?;
+        Ok(true)
     }
 
     fn rust(&self, files: &EntryFiles, state: &mut UnitConfiguration) -> Result<bool> {
@@ -521,6 +580,15 @@ impl EntryPreparation<'_> {
                     child
                         .languages
                         .java
+                        .as_mut()
+                        .unwrap()
+                        .discovery
+                        .inputs_manifest = Some(normalized_path)
+                }
+                "go" => {
+                    child
+                        .languages
+                        .go
                         .as_mut()
                         .unwrap()
                         .discovery

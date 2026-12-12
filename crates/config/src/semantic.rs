@@ -6,6 +6,9 @@ pub(crate) fn configuration(config: &ProjectConfig) -> String {
     if let Some(java) = &mut languages.java {
         java.discovery.inputs_manifest = None;
     }
+    if let Some(go) = &mut languages.go {
+        go.discovery.inputs_manifest = None;
+    }
     if let Some(rust) = &mut languages.rust {
         rust.discovery.inputs_manifest = None;
     }
@@ -27,6 +30,7 @@ pub(crate) fn context(root: &Path, config: &ProjectConfig, inputs: &[UnitInput])
         .map(|input| {
             let identity = match input {
                 UnitInput::Java { metadata, .. } => metadata.as_ref().map(|m| m.semantic_digest()),
+                UnitInput::Go { metadata } => Some(digest(metadata)),
                 UnitInput::Rust { metadata } => Some(metadata.semantic_digest()),
                 UnitInput::Python { metadata } => Some(digest(metadata)),
                 UnitInput::TypeScript { metadata } => Some(typescript_identity(root, metadata)),

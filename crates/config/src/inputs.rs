@@ -15,6 +15,19 @@ impl Default for InputPreparation {
         }
     }
 }
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GoPreparation {
+    pub goos: String,
+    pub goarch: String,
+    pub tags: Vec<String>,
+    pub cgo_enabled: bool,
+}
+impl GoPreparation {
+    fn is_default(&self) -> bool {
+        self == &Self::default()
+    }
+}
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct InputEntry {
@@ -23,6 +36,8 @@ pub struct InputEntry {
     pub root: String,
     pub manifest: Option<String>,
     pub java: JavaPreparation,
+    #[serde(skip_serializing_if = "GoPreparation::is_default")]
+    pub go: GoPreparation,
     pub rust: RustPreparation,
     pub python: PythonPreparation,
     pub typescript: TypeScriptPreparation,
@@ -293,6 +308,9 @@ pub fn validate(project: &Path, config: &ProjectConfig) -> Result<()> {
                 "java" => config.languages.java.as_ref().is_some_and(|v| {
                     v.enabled == Some(true) && v.discovery.inputs_manifest.is_none()
                 }),
+                "go" => config.languages.go.as_ref().is_some_and(|v| {
+                    v.enabled == Some(true) && v.discovery.inputs_manifest.is_none()
+                }),
                 "rust" => config.languages.rust.as_ref().is_some_and(|v| {
                     v.enabled == Some(true) && v.discovery.inputs_manifest.is_none()
                 }),
@@ -331,6 +349,16 @@ pub fn validate(project: &Path, config: &ProjectConfig) -> Result<()> {
                 "TYPESCRIPT_PREPARATION_OPTIONS"
             );
         }
+        if entry.language == "go" {
+            ensure!(
+                !entry.go.cgo_enabled
+                    && entry.manifest.as_deref().is_none_or(|v| v == "go.mod")
+                    && entry.go.tags.iter().all(|t| !t.is_empty()
+                        && t.bytes()
+                            .all(|b| b.is_ascii_alphanumeric() || b"._".contains(&b))),
+                "GO_PREPARATION_OPTIONS"
+            );
+        }
         if entry.language == "python" {
             ensure!(
                 entry.python.python_version == "3.12" && entry.python.platform == "darwin",
@@ -353,6 +381,14 @@ pub fn validate(project: &Path, config: &ProjectConfig) -> Result<()> {
             config
                 .languages
                 .java
+                .as_ref()
+                .is_some_and(|v| v.enabled == Some(true)),
+        ),
+        (
+            "go",
+            config
+                .languages
+                .go
                 .as_ref()
                 .is_some_and(|v| v.enabled == Some(true)),
         ),
@@ -569,6 +605,11 @@ pub(super) fn resolve_using(
                     SourceLanguage::Java => config
                         .languages
                         .java
+                        .as_ref()
+                        .is_some_and(|language| language.enabled == Some(true)),
+                    SourceLanguage::Go => config
+                        .languages
+                        .go
                         .as_ref()
                         .is_some_and(|language| language.enabled == Some(true)),
                     SourceLanguage::Rust => config

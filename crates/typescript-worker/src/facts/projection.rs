@@ -786,7 +786,7 @@ impl<'a> Projection<'a> {
         emit(
             ProjectMetaRow {
                 key: value("graph_semantics_version"),
-                value: value("29"),
+                value: Some(codeana_model::GRAPH_SEMANTICS_VERSION.to_string()),
             }
             .into_row(""),
         )

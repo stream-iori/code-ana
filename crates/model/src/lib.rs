@@ -33,6 +33,7 @@ pub use operations::*;
 mod baseline;
 pub use baseline::*;
 mod attributes;
+pub mod go;
 pub mod python;
 pub mod rust;
 pub mod typescript;
@@ -57,9 +58,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub const VERSION: u32 = 7;
-pub const GRAPH_SCHEMA_VERSION: u32 = 37;
-pub const GRAPH_SEMANTICS_VERSION: u32 = 29;
-pub const WORKER_PROTOCOL_VERSION: u32 = 26;
+pub const GRAPH_SCHEMA_VERSION: u32 = 38;
+pub const GRAPH_SEMANTICS_VERSION: u32 = 30;
+pub const WORKER_PROTOCOL_VERSION: u32 = 27;
 pub const JAVA_ANALYSIS_VERSION: u32 = 17;
 pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (8, "compiler-bridge.jar"),

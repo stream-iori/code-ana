@@ -68,33 +68,7 @@ pub fn policy(config: &ProjectConfig) -> Result<String> {
     )))
 }
 
-struct Selection {
-    include: globset::GlobSet,
-    exclude: globset::GlobSet,
-    text_only: globset::GlobSet,
-    scopes: Vec<String>,
-}
-impl Selection {
-    fn new(scan: &Scan) -> Result<Self> {
-        let all = vec!["**".to_owned()];
-        Ok(Self {
-            include: glob(if scan.include.is_empty() {
-                &all
-            } else {
-                &scan.include
-            })?,
-            exclude: glob(&scan.exclude)?,
-            text_only: glob(&scan.text_only)?,
-            scopes: scan.scopes.clone(),
-        })
-    }
-    fn matches(&self, path: &InputPath) -> bool {
-        (path.scope.is_empty() || self.scopes.is_empty() || self.scopes.contains(&path.scope))
-            && self.include.is_match(&path.path)
-            && !self.exclude.is_match(&path.path)
-            && !self.text_only.is_match(&path.path)
-    }
-}
+use crate::selection::Selection;
 pub struct InputFilter {
     project: Selection,
     modules: BTreeMap<String, Selection>,
@@ -130,14 +104,14 @@ impl InputFilter {
     }
     pub fn matches(&self, path: &InputPath) -> bool {
         if path.dependency {
-            return self.dependency.matches(path);
+            return self.dependency.matches(&path.path, &path.scope);
         }
-        self.project.matches(path)
+        self.project.matches(&path.path, &path.scope)
             && path
                 .module
                 .as_ref()
                 .and_then(|m| self.modules.get(m))
-                .is_none_or(|m| m.matches(path))
+                .is_none_or(|m| m.matches(&path.path, &path.scope))
     }
 }
 

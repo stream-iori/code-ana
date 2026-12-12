@@ -40,6 +40,7 @@ pub(super) fn instantiability(fact: &Fact) -> (&'static str, &'static str) {
     match LanguagePolicy::lookup(fact.attributes.language.as_ref().map(String::as_str)) {
         Some(LanguagePolicy::Java) => java_policy::instantiability(fact),
         Some(LanguagePolicy::Python) => ("unknown", "python.runtime_instantiability_unknown"),
+        Some(LanguagePolicy::Go) => ("unknown", "go.runtime_instantiability_unknown"),
         Some(LanguagePolicy::Rust) => ("unknown", "rust.runtime_instantiability_unknown"),
         Some(LanguagePolicy::JavaScript) => {
             ("unknown", "javascript.runtime_instantiability_unknown")

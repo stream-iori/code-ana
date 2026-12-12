@@ -5,6 +5,7 @@ message Owner { string world = 1; string producer = 2; string kind = 3; string i
 message SourceUnit { string path = 1; string hash = 2; uint64 size = 3; string module = 4; string world = 5; string scope = 6; string language = 7; bool auxiliary = 8; }
 message Manifest { repeated SourceUnit files = 1; }
 message JavaBuildContext { string source_version = 1; repeated string classpath = 2; string toolchain_digest = 3; string java_home = 4; string actual_java_version = 5; repeated string toolchain_aliases = 6; string compiler_bridge = 7; string adapter = 8; }
+message GoBuildContext { string toolchain = 1; string adapter = 2; }
 message RustBuildContext { string toolchain = 1; string adapter = 2; }
 message PythonBuildContext { string python_version = 1; string platform = 2; string adapter = 3; string backend_commit = 4; }
 message TypeScriptBuildContext { string compiler_version = 1; string upstream_commit = 2; string adapter = 3; }
@@ -14,6 +15,7 @@ message BuildContext {
  repeated string worlds = 8; string semantic_digest = 9;
  oneof details {
   JavaBuildContext java = 10;
+  GoBuildContext go = 15;
   RustBuildContext rust = 11;
   PythonBuildContext python = 12;
   TypeScriptBuildContext typescript = 13;
@@ -56,6 +58,7 @@ message JavaConfig {
  uint32 target_java = 20;
  string actual_java_version = 21; repeated string toolchain_aliases = 22;
 }
+message GoConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; }
 message RustConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; reserved 4, 5; }
 message PythonConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; reserved 4, 5, 6; }
 message TypeScriptConfig { string input = 1; string sha256 = 2; uint64 bytes = 3; reserved 4, 5, 6; }
@@ -63,6 +66,7 @@ message Discover {
  Manifest manifest = 1;
  oneof config {
   JavaConfig java = 2;
+  GoConfig go = 10;
   RustConfig rust = 3;
   PythonConfig python = 4;
   TypeScriptConfig typescript = 7;

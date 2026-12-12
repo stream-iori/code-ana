@@ -13,6 +13,7 @@
 | [设计原则](principles.md) | 已发布证据、版本、新鲜度与 Agent 的判断方式 |
 | [Agent skill](skills/code-ana/SKILL.md) | 分支对比、语义核验与工作区过期处理 |
 | [配置](configuration.md) | 显式语言、外部 Maven metadata、预算和优先级 |
+| [Go 解析与分发](modules/go-worker.md) | 纯 Go 模块、离线准备、测试变体、静态调用与分发验证 |
 | [统一输入准备](modules/inputs.md) | index --prepare、多独立工作区、Python 环境、降级和全局报告 |
 | [Java fixture](examples/java-fixture-config.toml) / [用户配置](examples/user-config.toml) | 目标 Java 8 与本机工具链；使用前替换真实路径 |
 | [本仓 dogfood 配置](examples/codeana-dogfood.toml) | Rust 双工作区、Python 脚本、Java 25 Maven 适配器的联合索引 |
@@ -23,7 +24,7 @@
 | [TypeScript worker](modules/typescript-worker.md) | 冻结输入、Go 事实协议、Rust 组图与普通/prepared 索引 |
 | [worker 运行设施](modules/worker-runtime.md) | IPC 进度、请求状态、终态、FFI owner 与账本交接 |
 | [公共图交付](modules/graph-io.md) | GRA1 原始校验、公共行流、队列配额和 VerifiedEnd |
-| [存储](modules/storage.md) / [查询](modules/query.md) | 物理 schema 20、逻辑 schema 37、只读投影和 pipeline |
+| [存储](modules/storage.md) / [查询](modules/query.md) | 物理 schema 21、逻辑 schema 38、只读投影和 pipeline |
 | [版本与源码](modules/versioning.md) / [诊断与报告](modules/operations.md) | 单项目图库、Git 对比、源码校验和报告 |
 | [决策登记](design-review.md) / [实施与验收](delivery.md) | 已落实决策、剩余门禁与实际测试入口 |
 | [JS/TS 分发](typescript-package.md) | 不可变 SDK 版本、release 包、独立 home 与开发路径恢复 |

@@ -29,6 +29,9 @@ pub fn validate(context: &BuildContext) -> Result<(), DomainError> {
                 .iter()
                 .all(|s| !s.is_empty())
         }
+        codeana_model::BackendContext::Go { toolchain, adapter } => {
+            !toolchain.is_empty() && !adapter.is_empty()
+        }
         codeana_model::BackendContext::Rust { toolchain, adapter } => {
             !toolchain.is_empty() && !adapter.is_empty()
         }

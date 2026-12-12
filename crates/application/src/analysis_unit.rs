@@ -59,6 +59,7 @@ pub(super) enum PreparedInput {
     Fixture(std::path::PathBuf),
     Java(Box<crate::java::PreparedJava>),
     Rust(Box<crate::rust_inputs::RustInput>),
+    Go(Box<crate::go_inputs::GoInput>),
     TypeScript(Box<crate::typescript_inputs::TypeScriptInput>),
     Python(
         codeana_contracts::worker::PythonConfig,
@@ -77,6 +78,7 @@ impl PreparedInput {
             Self::Fixture(_) | Self::Java(_) => AnalysisBackend::Java,
             Self::Rust(_) => AnalysisBackend::Rust,
             Self::TypeScript(_) => AnalysisBackend::TypeScript,
+            Self::Go(_) => AnalysisBackend::Go,
             Self::Python(..) => AnalysisBackend::Python,
         }
     }
@@ -86,6 +88,7 @@ impl PreparedInput {
             Self::Java(input) => crate::worker::Language::Java(Some(input)),
             Self::Rust(input) => crate::worker::Language::Rust(&input.descriptor),
             Self::TypeScript(input) => crate::worker::Language::TypeScript(input),
+            Self::Go(input) => crate::worker::Language::Go(input),
             Self::Python(input, _) => crate::worker::Language::Python(input),
         }
     }
@@ -101,6 +104,7 @@ impl PreparedInput {
             Self::Java(input) => vec![input.scratch.clone()],
             Self::Rust(input) => vec![input.scratch.clone()],
             Self::TypeScript(input) => vec![input.scratch.clone()],
+            Self::Go(input) => vec![input.scratch.clone()],
             Self::Python(_, scratch) => vec![scratch.clone()],
         }
     }
@@ -165,7 +169,7 @@ impl RunningUnit {
             AnalysisBackend::Rust => {
                 PreparedInput::Rust(Box::new(crate::rust_inputs::prepare(&capture, home).await?))
             }
-            AnalysisBackend::Python | AnalysisBackend::TypeScript => {
+            AnalysisBackend::Python | AnalysisBackend::TypeScript | AnalysisBackend::Go => {
                 let captured = capture.clone();
                 let directory = directory.to_owned();
                 tokio::task::spawn_blocking(move || -> Result<PreparedInput> {
@@ -174,6 +178,9 @@ impl RunningUnit {
                             crate::python_inputs::prepare_inputs(&captured, &directory)?,
                             scratch,
                         ),
+                        AnalysisBackend::Go => PreparedInput::Go(Box::new(
+                            crate::go_inputs::prepare(&captured, &directory, scratch)?,
+                        )),
                         AnalysisBackend::TypeScript => PreparedInput::TypeScript(Box::new(
                             crate::typescript_inputs::prepare_inputs(
                                 &captured, &directory, scratch,

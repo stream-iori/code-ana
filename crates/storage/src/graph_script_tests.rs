@@ -44,6 +44,24 @@ fn script_vocabulary_round_trips_through_compact_views_without_widening_java() -
             }
         }
     }
+    for kind in [
+        "package",
+        "function",
+        "struct",
+        "interface",
+        "type_alias",
+        "constant",
+        "variable",
+        "parameter",
+        "type_parameter",
+        "import",
+        "field",
+        "method",
+    ] {
+        insert(&db, &format!("go-{kind}"), "go", kind, None, "local")?;
+    }
+    assert!(insert(&db, "go-ts", "go", "namespace", None, "local").is_err());
+    assert!(insert(&db, "java-go", "java", "package", None, "package").is_err());
     assert!(insert(&db, "java-type-alias", "java", "type_alias", None, "public").is_err());
     assert!(insert(&db, "java-local", "java", "method", None, "local").is_err());
     assert!(insert(&db, "unsupported", "typescript", "invented", None, "public").is_err());
@@ -68,7 +86,7 @@ fn script_vocabulary_round_trips_through_compact_views_without_widening_java() -
             [],
             |r| r.get::<_, String>(0)
         )?,
-        "37"
+        "38"
     );
     Ok(())
 }

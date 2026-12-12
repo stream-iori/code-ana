@@ -25,9 +25,18 @@ pub struct BundleManifest {
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum BackendIdentity {
     Java(crate::java::sdk::Identity),
+    Go(GoIdentity),
     TypeScript(TypeScriptIdentity),
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GoIdentity {
+    pub abi: u32,
+    pub analysis_request: u32,
+    pub go_version: String,
+    pub analysis_proto_sha256: String,
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TypeScriptIdentity {
@@ -104,6 +113,16 @@ impl BundleManifest {
                     );
                 }
             }
+            BackendIdentity::Go(g) => anyhow::ensure!(
+                g.abi == codeana_model::go::ABI
+                    && g.analysis_request == codeana_model::go::ANALYSIS
+                    && g.go_version == codeana_model::go::TOOLCHAIN
+                    && g.analysis_proto_sha256
+                        == codeana_model::hash(include_bytes!(
+                            "../../../proto/codeana/go/v1/analysis.proto"
+                        )),
+                "GO_SDK_IDENTITY"
+            ),
             BackendIdentity::TypeScript(ts) => {
                 anyhow::ensure!(
                     ts.abi > 0
@@ -139,6 +158,7 @@ impl BundleManifest {
     pub fn analysis_backend(&self) -> AnalysisBackend {
         match self.backend {
             BackendIdentity::Java(_) => AnalysisBackend::Java,
+            BackendIdentity::Go(_) => AnalysisBackend::Go,
             BackendIdentity::TypeScript(_) => AnalysisBackend::TypeScript,
         }
     }
@@ -173,10 +193,47 @@ impl BundleManifest {
                     "unsupported"
                 }
     }
+    pub fn go_sdk(root: &std::path::Path) -> anyhow::Result<String> {
+        use anyhow::ensure;
+        let path = root.join("manifest.json");
+        ensure!(
+            path.is_file() && path.metadata()?.len() <= 1 << 20,
+            "GO_SDK_MANIFEST"
+        );
+        let bytes = std::fs::read(path)?;
+        let sdk = Self::parse(&bytes)?;
+        sdk.validate_protocol(AnalysisBackend::Go)?;
+        ensure!(
+            sdk.platform_matches()
+                && sdk.graph_schema == codeana_model::GRAPH_SCHEMA_VERSION
+                && sdk.adapter == codeana_model::go::PRODUCER,
+            "GO_SDK_INCOMPATIBLE"
+        );
+        for name in [
+            "libcodeana_go.dylib",
+            "codeana-go-prepare",
+            "libcodeana_go.h",
+            "toolchain/bin/go",
+            "toolchain/go.env",
+            "toolchain/VERSION",
+            "toolchain.lock.json",
+            "stdlib.json",
+        ] {
+            let path = root.join(name);
+            ensure!(
+                path.is_file()
+                    && !path.is_symlink()
+                    && path.canonicalize()?.starts_with(root)
+                    && sdk.files.get(name) == Some(&codeana_model::hash_file(&path)?),
+                "GO_SDK_FILE: {name}"
+            );
+        }
+        Ok(codeana_model::hash(bytes))
+    }
     pub fn java(&self) -> anyhow::Result<&crate::java::sdk::Identity> {
         match &self.backend {
             BackendIdentity::Java(identity) => Ok(identity),
-            BackendIdentity::TypeScript(_) => anyhow::bail!("SDK_BACKEND_MISMATCH: expected java"),
+            _ => anyhow::bail!("SDK_BACKEND_MISMATCH: expected java"),
         }
     }
 }

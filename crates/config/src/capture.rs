@@ -238,6 +238,9 @@ fn capture_workspace(policy: &CaptureSelection<'_>, manifest: &mut CaptureManife
             {
                 return Ok(());
             }
+            if !files_only && effective.go_inputs().is_some() && p.ends_with(".go") {
+                return Ok(());
+            }
             if !files_only && effective.rust_inputs().is_some() && p.ends_with(".rs") {
                 return Ok(()); // Rust capture applies its filters before reading any source bytes.
             }

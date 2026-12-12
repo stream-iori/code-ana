@@ -187,6 +187,9 @@ pub(crate) fn resolve_config_using(
     let java_inputs = input_reader::in_backend(reader, AnalysisBackend::Java, || {
         discover_java(root, &mut c, language_required, reader)
     })?;
+    let go_inputs = input_reader::in_backend(reader, AnalysisBackend::Go, || {
+        go_inputs::discover(root, &mut c, language_required, reader)
+    })?;
     let rust_inputs = input_reader::in_backend(reader, AnalysisBackend::Rust, || {
         discover_rust(
             root,
@@ -218,6 +221,11 @@ pub(crate) fn resolve_config_using(
         inputs.push(UnitInput::Java {
             metadata: metadata.map(std::sync::Arc::new),
             manifest_sha256,
+        });
+    }
+    if let Some(metadata) = go_inputs {
+        inputs.push(UnitInput::Go {
+            metadata: std::sync::Arc::new(metadata),
         });
     }
     if let Some(metadata) = rust_inputs {
@@ -329,6 +337,10 @@ fn resolve_languages(
                 .as_ref()
                 .is_some_and(|l| l.enabled == Some(true))
             || c.languages
+                .go
+                .as_ref()
+                .is_some_and(|l| l.enabled == Some(true))
+            || c.languages
                 .rust
                 .as_ref()
                 .is_some_and(|l| l.enabled == Some(true))
@@ -387,6 +399,12 @@ fn resolve_languages(
             l.analysis.toolchain = Some(v.clone());
             origins.insert("languages.java.analysis.toolchain".into(), "CLI".into());
         }
+    }
+    if let Some(l) = &c.languages.go {
+        ensure!(
+            l.enabled.is_some(),
+            DomainError::new(ErrorCode::LanguageEnabledRequired, "go")
+        );
     }
     if let Some(l) = &mut c.languages.rust {
         ensure!(

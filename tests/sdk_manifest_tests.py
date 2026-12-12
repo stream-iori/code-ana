@@ -24,6 +24,14 @@ class SdkContract(unittest.TestCase):
         self.assertNotIn('abi', java(jvm, 'jvm')['runtime'])
         with self.assertRaisesRegex(ValueError, 'BACKEND_MISMATCH'):
             java(jvm, 'native')
+        go = copy.deepcopy(jvm)
+        go['backend'] = dict(kind='go', abi=1, analysis_request=1, go_version='go1.26.2',
+                             analysis_proto_sha256='d' * 64)
+        validate_manifest(go)
+        for name, value in [('abi',2),('analysis_request',0),('go_version','other'),
+                            ('analysis_proto_sha256',''),('typescript_commit','c'*40)]:
+            with self.subTest(go=name), self.assertRaises(ValueError):
+                validate_manifest(dict(go, backend=dict(go['backend'], **{name:value})))
         ts = copy.deepcopy(jvm)
         ts['backend'] = dict(kind='typescript', abi=1, analysis_request=1,
             upstream_commit='a' * 40, typescript_commit='d' * 40, compiler_version='7.0.0',

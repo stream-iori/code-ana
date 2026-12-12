@@ -8,6 +8,8 @@
 
 配置实现按 resolution（解析/默认/校验）、discovery（语言输入与模块）、capture（冻结源码/控制文件）、execution（执行预算）拆分；现有导出函数和 TOML 形状保持。注释查询不提供上下文配置；旧 `[query.comments]` 必须删除。
 
+Go 项目需要启用 [Go 配置](modules/go-worker.md)，每个入口指向一个含 go.mod 的目录。首次和选包输入变化后执行 `index --prepare`。
+
 ## 1. 配置分层
 
 ```text

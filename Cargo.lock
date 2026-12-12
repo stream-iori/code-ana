@@ -414,6 +414,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "codeana-go-worker"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "clap",
+ "codeana-contracts",
+ "codeana-graph-io",
+ "codeana-model",
+ "codeana-worker-runtime",
+ "libloading",
+ "prost",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "codeana-graph-io"
 version = "0.1.0"
 dependencies = [

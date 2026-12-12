@@ -2,7 +2,7 @@
 
 应用层负责执行顺序。模型维护严格质量、可见性和单元合并规则。查询模块拥有不可变的编译结果。索引按[实际单元结果](modules/indexing.md)确认发布，任务层按[持久化回执](modules/runtime.md)通知观察者。
 
-> 当前 worker 26 使用带期限的任务协议。Java analysis 17 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
+> 当前 worker 27 使用带期限的任务协议。Java analysis 17、Go analysis 1 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
 
 版本见 [公共契约](contracts.md#现行版本)，本机能力与验收见 [当前实现](current-state.md)。
 
@@ -12,6 +12,7 @@
                        └─ 捕获输入 → IndexPlan → 独立语言 worker
                                                ├─ Java → GraalVM / javac
                                                ├─ Rust → rust-analyzer
+                                               ├─ Go → C ABI → go/parser + go/types
                                                ├─ Python → Pyrefly
                                                └─ JS/TS → typescript-go
                                       ↓ GRA1 行流或封口归档
@@ -53,6 +54,7 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
 | crates/cli、crates/daemon | CLI / gRPC 装配 | 本机用户级服务，按项目/checkout/target 隔离 |
 | lang-rust-adaptor / crates/rust-worker | rust-analyzer HIR 与独立 Rust 语言 worker | schema 2 冻结输入；项目与一层直接依赖，过滤后加载；不主动展开宏或执行构建/过程宏 |
 | lang-python-adaptor/worker | 独立 Python worker 与 Pyrefly | 使用冻结源码和包解析配置，独立 Cargo workspace |
+| crates/go-worker / lang-go-adaptor | [Go worker](modules/go-worker.md) 转换坐标、组图与校验，Go 负责类型检查 | 只有显式准备阶段可以运行 go list |
 | crates/typescript-worker / lang-typescript-adaptor | 独立 JS/TS worker 与固定 typescript-go 共享库 | Go 交付封存语义事实，Rust 核对来源、计算坐标和组图 |
 | crates/java-worker | 独立 Rust host、FFI 线程和异步控制 | 一进程一次 G1 isolate 创建 |
 | crates/mock-worker | 固定 fixture 回放与协议故障注入 | 显式独立 mock home，无任意源码分析能力 |
@@ -127,7 +129,7 @@ NoCode 签名缓存已经接入：公共 derived-cache crate 管理持久目录�
 | 提交点 | `facts.db` 提交新 revision、输入、归档引用与任务回执。catalog 保存任务路由、过期观测和留存对象 |
 | 重启 | SQLite 先恢复回滚日志，再用图库回执修复未完成任务 |
 
-物理 schema 20 通过逻辑 schema 37 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
+物理 schema 21 通过逻辑 schema 38 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
 
 批次和 pipeline 在开始时固定同一 revision。落盘期间提交方排空项目的图读者，淘汰该版本的空闲读连接。新图查询返回 `INDEX_UPDATING`。其他项目查询、默认 `search-text`、Git 对比的文件部分和独立冻结页继续服务。
 
