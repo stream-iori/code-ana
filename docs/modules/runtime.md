@@ -1,5 +1,9 @@
 # CLI 与 daemon
 
+[任务入口](../../crates/application/src/task_runner.rs)串联注册、捕获、执行和终态。准入、捕获、终态写入和 daemon 生命周期分别在 [task_runner 子模块](../../crates/application/src/task_runner/) 内维护。终态只准备一次，写入成功后运行一次清理并通知观察者。重启按提交回执恢复发布状态。
+
+[worker 分析请求](../../crates/application/src/worker/analysis.rs)只允许在首个 Delta 的 Begin 前转为 Full，重试更换 attempt 并沿用原截止时间。流和归档共用校验、背压取消和写入等待逻辑。
+
 > CLI 重构对齐 2026-11-09。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
 
 daemon 是跨 CLI 命令复用的本机常驻进程。单实例锁以用户应用 home 为单位。CLI 连接、执行并退出，后续命令复用运行中的 daemon。每次重新启动产生独立 generation。空闲退出由[用户配置](../configuration.md)控制。

@@ -1,5 +1,7 @@
 # Python worker
 
+每个 world 单独求解并归因诊断。投影按模块和声明起点区分内部、未提取的内部声明、外部和未知目标。未提取的引用只产生缺口，未解析调用保留现场。边、样例和文件覆盖共用这次分类。
+
 > 现行协议见 [公共契约](../contracts.md#现行版本)，本机验收见 [当前实现](../current-state.md)。
 
 现行 adapter 为 `pyrefly-1.4.0-codeana-v7-comments`：统一 `index --prepare` 默认静态检查各入口 pyproject，支持隔离/共享环境与显式模块依赖，输出并仅接受 schema 3。独立导出器同样输出 schema 3、必须显式 --pyproject 才读取元数据。配置与行为见 [统一输入准备](inputs.md)；下文独立导出示例继续有效。
@@ -21,7 +23,7 @@ Python 通过独立 Rust worker 接入固定的 Pyrefly 内核。验收范围及
 | 构建 | `lang-python-adaptor/` 是独立 Cargo workspace，worker 位于其 `worker/`；保留两个锁文件 |
 | 分析线程 | 固定 10 MiB 栈，与上游默认一致；单个 blocking 分析任务，不读取 PYREFLY_STACK_SIZE |
 | 原因 | Pyrefly 要求 unicode-ident ≥1.0.25；现有 Rust 适配器固定 1.0.24，不能合并解析依赖或静默更换 Unicode 版本 |
-| 协议 | worker 26、graph model 7、物理 schema 19 / 逻辑 schema 37 |
+| 协议 | [worker、图模型与存储现行版本](../contracts.md#现行版本) |
 | 环境 | 首轮目标 Python 3.12 / darwin；冻结的有序源码根和辅助依赖根，标准库随固定后端封装 |
 | 执行 | 不执行目标模块、解释器探测、构建、安装、editable hook 或 `.pth` |
 | 来源 | UTF-8（含 BOM）及 ASCII；其他编码明确拒绝；声明使用 UTF-8 字节范围，图列坐标为一基 UTF-16 |

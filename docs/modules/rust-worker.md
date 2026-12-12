@@ -1,5 +1,7 @@
 # Rust 源码分析
 
+注释、实现关系和 HIR 绑定共用按路径与 world 的来源筛选。辅助声明仍进入目录。绑定前计算需处理的来源，绑定后用真实依赖与失败查找确定要替换的记录。
+
 > 现行协议见 [公共契约](../contracts.md#现行版本)，本机验收见 [当前实现](../current-state.md)。
 
 统一入口 `index --prepare` 支持同仓库的多个独立 Cargo workspace，默认仍 offline/locked；拿不到可信依赖图时仅提供文件/文本及明确缺口，不伪造 crate/cfg。原导出器保持，见 [统一输入准备](inputs.md)。

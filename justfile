@@ -26,6 +26,7 @@ smoke:
 
 check-docs:
   python3 scripts/check-docs.py
+  python3 tests/documentation_contract_tests.py
 
 test-fast evidence:
   python3 tests/local_test_gate.py fast {{quote(evidence)}}

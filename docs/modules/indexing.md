@@ -1,5 +1,13 @@
 # 索引编排与增量
 
+| 阶段 | 判断依据 |
+|---|---|
+| 捕获与发现 | `IndexPlan` 固定基线和可用性，`UnitStagingPlan` 读取输入、归属、提交证明与后端能力 |
+| 交付 | `DeliveryPlan` 选择未变化、单路流或归档。完整检查点命中跳过分析。取消先停止生产，再等待全部写入退出 |
+| 发布 | `CheckpointPort` 隔离持久化。存储事务内复核基线，严格模式要求语义和枚举证据都完整。提交后仅向 `UnitOutcome::Analyzed` 对应的 worker 发送 Ack |
+
+Java 在保存新单元检查点前、候选提交前或未变化返回前复核工具链。每次校验均在阻塞线程重读文件。诊断事件 `toolchain_verified` 记录单元、阶段和读取字节数。`unit_reused` 记录完成的复用或退出握手，`unit_acknowledged` 记录确认成功的单元和版本。
+
 普通配置和公共输入清单共用逐单元执行器。CLI 可显式 prepare，daemon 冻结每个单元的输入、选择 Full/Delta/Reuse，并统一处理 Removed/FilesOnly；有效降级进入 partial，strict 拒绝。普通索引只有一个 Full/Delta 单元时使用记录流，即使同时有复用单元。续跑只有一个 Ready 单元且支持批次恢复时使用记录流，多个 Ready 单元走归档。两条路径按需读取各单元的语义配置和增量基线；失败不发布半图。详见 [统一输入准备](inputs.md)。
 
 > 对齐 2026-10-15。现行版本与支持范围见 [当前实现](../current-state.md)；以下验收表是需保持的行为约束，未完成能力单独注明。
@@ -165,7 +173,7 @@ daemon 不自行实现 Java 名称求解或 Rust 宏失效。adapter 负责解�
 
 ## 当前交付与存储边界
 
-Java 封存 GRA1/protobuf 行。Begin/Chunk 只写私有暂存，EOF、SHA 与 End 全部成立才可开始图库提交。Rust 解析引用、hash、序号与调用点，写入物理 schema 20。
+Java 封存 GRA1/protobuf 行。Begin/Chunk 只写私有暂存，EOF、SHA 与 End 全部成立才可开始图库提交。Rust 解析引用、hash、序号与调用点，写入[现行图库](../contracts.md#现行版本)。
 
 增量沿用基线的整数主键和稳定公开序号，直接合并到活动图库。全量索引在同一文件的事务中替换事实。旧物理格式使用空 home 建库。
 
@@ -206,7 +214,7 @@ application/supervisor 的 Process 统一保有 child 与租约。显式关闭�
 
 捕获后固定当前 revision。规划和分析需要查询基线时借用只读连接，暂存完成后释放。写入前关闭本项目的图查询准入，排空读者并重查基线。
 
-每个 worker 的 Receiver 在 Begin 时核对 replacement producer 与当前/历史完整输入的精确 world/path，在 Chunk 时核对当前实例冻结来源、模块/scope 和允许语言，失败后不能生成 VerifiedEnd。历史辅助输入只授权删除旧 owner，不授权发布新语义。fixture 允许其显式测试语言标签，仍须遵守来源/world 范围。公共字典和 metadata 的单元归属由物理 schema 20 保存，混合暂存进一步检查发布范围；读辅助输入不能借用发布权限。
+每个 worker 的 Receiver 在 Begin 时核对 replacement producer 与当前/历史完整输入的精确 world/path，在 Chunk 时核对当前实例冻结来源、模块/scope 和允许语言，失败后不能生成 VerifiedEnd。历史辅助输入只授权删除旧 owner，不授权发布新语义。fixture 允许其显式测试语言标签，仍须遵守来源/world 范围。公共字典和 metadata 的单元归属由图库保存，混合暂存进一步检查发布范围；读辅助输入不能借用发布权限。
 
 Java 的未变判定比较该单元历史 inputs，避免将全项目 FILES 与单元视图直接比较。增量基线的文件、节点、上下文和类型关系仅取该单元声明输入（含辅助绑定）；变更闭包按 path/world 计算，反向依赖只回到该单元输入，交给 Java 的删除 owner 清单进一步只保留该单元可发布源码/资源；显式 fixture 使用独立测试输入。Python 的汇总 coverage 模块还包括冻结输入描述符中的原生上下文模块，与具体源文件的模块归属分别校验。
 

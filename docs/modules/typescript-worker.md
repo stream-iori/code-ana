@@ -1,6 +1,8 @@
 # TypeScript worker
 
-JS/TS 使用独立 Rust worker 装载固定 typescript-go 共享库。普通与 prepared 索引已经接入公共单元执行器；输入或 profile 改变时全量，相同输入通过 Reuse/Reused 认证后复用。每次任务启动新进程，不保留跨任务 Program。
+Go 先排除错误和动态表达式，再选择签名、核实唯一实现。TSF1 保留选中的声明与实际目标。Rust 校验目标、外部证据和原因组合。动态属性和动态被调用方保留未解析现场，只有 `call_type_error`、`unresolved_signature` 两种调用原因直接降低 CALLS 与 AGGREGATE 覆盖。
+
+JS/TS 使用独立 Rust worker 装载固定 typescript-go 共享库。普通与 prepared 索引已经接入公共单元执行器；输入或 profile 改变时全量分析。相同输入可复用已发布的图事实。JS/TS worker 能接收 `Reuse`，宿主当前仅对 Java 使用 `Reuse/Reused`。JS/TS 无需执行时由宿主发送 `Cancel` 并等待退出，每次任务启动新进程。
 
 ```text
 CLI / daemon → 单元 capture / supervisor → Rust TypeScript worker

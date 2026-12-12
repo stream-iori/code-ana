@@ -59,6 +59,22 @@ def check_versions():
         yield f"docs/contracts.md: {name}: missing source check"
 
 
+def check_schema_mentions(text, expected):
+    for number, line in enumerate(text.splitlines(), 1):
+        if line.startswith(("历史版本", "历史记录", "> 历史")):
+            continue
+        for value in re.findall(r"物理\s*schema\s*`?(\d+)", line, re.I):
+            if value != expected:
+                yield f"{number}: stale physical schema {value}, expected {expected}"
+
+
+def check_module_versions():
+    schema = constant("crates/storage/src/graph_store.rs", "SCHEMA_VERSION")
+    for path in sorted((ROOT / "docs/modules").rglob("*.md")):
+        for problem in check_schema_mentions(path.read_text(), schema):
+            yield f"{path.relative_to(ROOT)}:{problem}"
+
+
 def check_links():
     for folder in ("docs", "design"):
         for document in sorted((ROOT / folder).rglob("*.md")):
@@ -84,7 +100,7 @@ def check_links():
 
 if __name__ == "__main__":
     try:
-        errors = [*check_versions(), *check_links()]
+        errors = [*check_versions(), *check_module_versions(), *check_links()]
     except (IndexError, OSError, ValueError) as error:
         raise SystemExit(f"Documentation check failed: {error}")
     if errors:
