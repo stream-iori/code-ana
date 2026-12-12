@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Production typed Anatomist graph regressions; uses the existing executable paths."""
+from itertools import product
 from product_support import active_graph
 import contextlib, hashlib, json, os, sqlite3, unittest, subprocess, zipfile, sys
 from product_support import JavaProductHarness, ROOT, BIN, JDK, MAVEN
@@ -380,6 +381,26 @@ enabled=false
         self.assertTrue(original['nodes'])
         self.assert_reclaimed(first['revision'])
 
+    def test_retained_unchanged_evidence(self):
+        first = self.cli('index', '--full', timeout=180)[1]['revision']
+        graph = active_graph(self.home, first)
+        for semantic, enumeration, strict in product((False, True), repeat=3):
+            with self.subTest(semantic=semantic, enumeration=enumeration, strict=strict):
+                # Isolated fixture: real indexes record complete enumeration, synthesize
+                # both values in the retained snapshot to exercise the unchanged path.
+                with contextlib.closing(sqlite3.connect(graph)) as db:
+                    evidence = json.loads(db.execute('SELECT evidence FROM live_index').fetchone()[0])
+                    evidence.update(semantic=semantic, enumeration=enumeration)
+                    db.execute('UPDATE live_index SET evidence=?', (json.dumps(evidence),))
+                    db.commit()
+                rejected = strict and not (semantic and enumeration)
+                args = ('--strict',) if strict else ()
+                _, result = self.cli('index', *args, code=3 if rejected else 0, timeout=180)
+                self.assertEqual(result['publication'], 'retained' if rejected else 'unchanged')
+                self.assertEqual(result['revision'], first)
+                for field in ('semantic', 'enumeration'):
+                    self.assertEqual(result['evidence'][field], evidence[field])
+
     def test_unchanged_index_preserves_graph_and_fts(self):
         _,first=self.cli('index','--full',timeout=180);before=self.canonical(first['revision'])
         worker=self.java_worker_pid();self.assertIsNotNone(worker)
@@ -440,6 +461,7 @@ def load_tests(loader,tests,pattern):
         'test_graph_full_delta_delete_and_rebuild_in_place',
         'test_search_calls_source_and_external_resolution',
         'test_xml_resource_identity_and_incremental_equivalence',
+        'test_retained_unchanged_evidence',
         'test_unchanged_index_preserves_graph_and_fts',
         'test_worker_cancel_crash_and_restart_preserves_graph']
     if os.environ.get('CODEANA_JAVA_BACKEND', 'native') == 'native':

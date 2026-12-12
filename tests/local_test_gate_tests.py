@@ -135,7 +135,7 @@ class SelectionTests(unittest.TestCase):
 
     def test_full_contains_all_product_cases(self):
         tests, _, _ = selected_suite('full', BACKENDS)
-        self.assertEqual(len(tests), 142)
+        self.assertEqual(len(tests), 143)
         self.assertIn('java_graph_storage.GraphStorage.test_native_visibility_alias_and_frozen_no_match_evidence',
                       {test.id() for test in tests})
         self.assertEqual(sum('index_checkpoint_e2e' in test.id() for test in tests), 6)
@@ -143,7 +143,7 @@ class SelectionTests(unittest.TestCase):
         smoke, _, _ = selected_suite('smoke', BACKENDS)
         self.assertEqual(len(smoke), 15)
         fast, _, _ = selected_suite('fast', {'rust'})
-        self.assertEqual(len(fast), 116)
+        self.assertEqual(len(fast), 117)
         self.assertFalse(set(PRODUCT_LANES) - {test.id() for test in fast + smoke + tests})
 
     def test_scheduler_never_overlaps_exclusive_or_two_heavy_shards(self):

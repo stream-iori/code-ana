@@ -79,6 +79,29 @@ class IndexCheckpoint(CheckpointHarness):
         (java / 'src/main/java/Stock.java').rename(java / 'app/src/main/java/Stock.java')
         (java / 'api/src/main/java/Inventory.java').write_text('public class Inventory {}\n')
 
+    def assert_restored_units(self, result, expected_hits):
+        task = result['report']
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            progress = [item for item, in db.execute(
+                "SELECT json_extract(body, '$.Progress') FROM events "
+                "WHERE task=? AND json_extract(body, '$.Progress') LIKE '%checkpoint_%'", (task,),
+            )]
+        hits = [item.removeprefix('unit_checkpoint_hit ') for item in progress
+                if item.startswith('unit_checkpoint_hit ')]
+        saved = [item.removeprefix('unit_checkpoint_saved ') for item in progress
+                 if item.startswith('unit_checkpoint_saved ')]
+        self.assertEqual(len(hits), expected_hits, progress)
+        self.assertEqual(len(saved), 4 - expected_hits, progress)
+        self.assertEqual(len(set(hits + saved)), 4, progress)
+
+        def acknowledgements():
+            return [row['data']['unit'] for row in daemon_records(self.home)
+                    if row.get('task_id') == task and row['event'] == 'unit_acknowledged']
+
+        self.wait_until(lambda: len(acknowledgements()) >= len(saved), 'worker acknowledgements')
+        self.assertCountEqual(acknowledgements(), saved)
+        return progress
+
     def test_toolchain_drift_never_publishes_or_acknowledges(self):
         # Only mutate a private copy. The same Java installation serves other tests.
         private = self.root / 'jdk'
@@ -91,7 +114,6 @@ class IndexCheckpoint(CheckpointHarness):
         config.write_text(config.read_text().replace(str(JDK), str(private)))
         multilang_analysis_e2e.PreparedTypeScriptMatrix.prepare_fixture(self)
         first = self.cli('index', '--prepare', '--full', timeout=180)[1]['revision']
-
         expected = canonical_graph(self, first)
 
         def reject_drift(task, paused=False):
@@ -119,11 +141,23 @@ class IndexCheckpoint(CheckpointHarness):
         drift_after('unit_update java full', '--full', '--resume')
         self.assertFalse([p for p in (self.home / 'index-checkpoints').glob('*/*/complete.json')
                           if not p.parent.name.startswith(('.', 'batch-'))])
-        reject_drift(self.pause_at('checkpoint_unit_committed'), paused=True)
+
+        def java_checks(task):
+            return [row['data'] for row in daemon_records(self.home)
+                    if row.get('task_id') == task and row['event'] == 'toolchain_verified']
+
+        task = self.pause_at('checkpoint_unit_committed')
+        reject_drift(task, paused=True)
+        self.assertEqual([r['phase'] for r in java_checks(task)], ['checkpoint'])
         drift_after('unit_checkpoint_hit java', '--full', '--resume')
         result = self.cli('index', '--full', '--resume', timeout=180)[1]
         self.assertEqual(result['publication'], 'published')
         self.assertEqual(canonical_graph(self, result['revision']), expected)
+        checks = java_checks(result['report'])
+        self.assertEqual([r['phase'] for r in checks], ['publication'])
+        self.assertGreater(checks[0]['bytes'], 0)
+        # The failed publication had already sealed all four units.
+        self.assert_restored_units(result, 4)
 
     def test_resumes_at_durable_boundaries(self):
         self.config = '''schema_version=1
@@ -208,14 +242,7 @@ source_roots=[{path=".",scope="MAIN"}]
                     self.assertEqual(result['revision'], before)
                     self.assertEqual(set(active_revisions(self.home)), history)
                 else:
-                    with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
-                        progress = [body for body, in db.execute(
-                            'SELECT body FROM events WHERE task=?', (result['report'],),
-                        )]
-                    resumed = [item for item in progress if 'unit_checkpoint_hit ' in item]
-                    saved = [item for item in progress if 'unit_checkpoint_saved ' in item]
-                    self.assertEqual(len(resumed), len(units), progress)
-                    self.assertEqual(len(saved), 4 - len(units), progress)
+                    progress = self.assert_restored_units(result, len(units))
                     if point == 'checkpoint_before_rename':
                         self.assertEqual(sum('batch_checkpoint_hit ' in body for body in progress), 2, progress)
                 first = result['revision']

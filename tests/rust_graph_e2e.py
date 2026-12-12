@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """JDK-free product checks for the typed Anatomist graph contract."""
+from itertools import product
 from product_support import active_graph
 import contextlib,hashlib,json,os,sqlite3,subprocess,time,unittest
 from product_support import BIN,FIX
@@ -42,6 +43,21 @@ class GraphProduct(product_support.MockProductHarness):
             self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name LIKE '%semantic_annotations%'").fetchall(), [])
         self.assertTrue(self.cli('annotations', 'app')[0])
+
+    def test_strict_commit_accepts_only_complete_evidence(self):
+        current = self.cli('index')[1]['revision']
+        for semantic, strict in product((False, True), repeat=2):
+            with self.subTest(semantic=semantic, strict=strict):
+                self.state('base' if semantic else 'partial')
+                rejected = strict and not semantic
+                args = ('--strict',) if strict else ()
+                _, result = self.cli('index', '--full', *args, code=3 if rejected else 0)
+                self.assertEqual(result['publication'], 'retained' if rejected else 'published')
+                self.assertEqual(result['evidence']['semantic'], semantic)
+                self.assertTrue(result['evidence']['enumeration'])
+                after = self.cli('overview')[1]['revision']
+                self.assertEqual(after == current, rejected)
+                current = after
 
     def test_worker_errors_cancel_and_idempotency(self):
         good = self.cli('index')[1]['revision']
