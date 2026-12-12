@@ -575,20 +575,10 @@ impl Extraction<'_> {
             (self.cancelled)()?;
             let source = &self.config.files[*fi];
             let input = &self.config.inputs.crates[*ci];
-            let owner = (source.path.clone(), input.world.clone());
-            if owners.is_some_and(|owners| {
-                !owners.contains(&(source.path.as_str(), input.world.as_str()))
-            }) || !input.publish
-                || self.config.excluded.contains(&owner)
-                || self
-                    .state
-                    .output
-                    .dirty
-                    .as_ref()
-                    .is_some_and(|dirty| !dirty.contains(&owner))
-            {
+            let Some(owner) = selected_owner(self.config, *ci, *fi, owners, &self.state.output)
+            else {
                 continue;
-            }
+            };
             let tree = self.sema.parse_guess_edition(*file);
             let Some(text) = self.state.output.texts.get(&source.path) else {
                 continue;
@@ -933,18 +923,7 @@ impl Extraction<'_> {
         } = &mut self.state;
         for (_, ci, fi, tree, _) in trees.iter() {
             let input = &config.inputs.crates[*ci];
-            if owners.is_some_and(|owners| {
-                !owners.contains(&(config.files[*fi].path.as_str(), input.world.as_str()))
-            }) || !input.publish
-                || config
-                    .excluded
-                    .contains(&(config.files[*fi].path.clone(), input.world.clone()))
-            {
-                continue;
-            }
-            if output.dirty.as_ref().is_some_and(|dirty| {
-                !dirty.contains(&(config.files[*fi].path.clone(), input.world.clone()))
-            }) {
+            if selected_owner(config, *ci, *fi, owners, output).is_none() {
                 continue;
             }
             for implementation in tree.descendants().filter_map(ast::Impl::cast) {
@@ -1016,25 +995,19 @@ impl Extraction<'_> {
             path_cache,
             ..
         } = &mut self.state;
+        let mut catalog = BindingCatalog {
+            anchors,
+            syntax_ids,
+            published,
+            source_cache,
+            path_cache,
+        };
         for (_file, ci, fi, tree, synthetic) in trees.iter() {
             let input = &config.inputs.crates[*ci];
-            if owners.is_some_and(|owners| {
-                !owners.contains(&(config.files[*fi].path.as_str(), input.world.as_str()))
-            }) || !input.publish
-                || config
-                    .excluded
-                    .contains(&(config.files[*fi].path.clone(), input.world.clone()))
-            {
-                continue;
-            }
             let source = &config.files[*fi];
-            if output
-                .dirty
-                .as_ref()
-                .is_some_and(|dirty| !dirty.contains(&(source.path.clone(), input.world.clone())))
-            {
+            let Some(owner) = selected_owner(config, *ci, *fi, owners, output) else {
                 continue;
-            }
+            };
             for node in tree.descendants() {
                 cancelled()?;
                 if !(ast::MethodCallExpr::can_cast(node.kind())
@@ -1056,142 +1029,54 @@ impl Extraction<'_> {
                     .skip(1)
                     .find_map(|n| syntax_ids.get(&n).cloned());
                 let Some(caller) = caller else { continue };
-                let (kind, target, syntax) =
-                    if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
-                        let resolved = sema.resolve_method_call(&call);
-                        let dynamic = resolved.is_some_and(|f| {
-                            matches!(
-                                f.as_assoc_item(&analyzer.db)
-                                    .map(|a| a.container(&analyzer.db)),
-                                Some(ra_ap_hir::AssocItemContainer::Trait(_))
-                            )
-                        });
-                        if dynamic {
-                            output
-                                .gaps
-                                .entry((source.path.clone(), input.world.clone()))
-                                .or_default()
-                                .insert("RUST_DYNAMIC_DISPATCH".into());
-                        }
-                        (
-                            RustRelation::Calls,
-                            if dynamic {
-                                None
-                            } else {
-                                resolved.map(ModuleDef::Function)
-                            },
-                            call.name_ref()
-                                .map(|n| n.text().to_string())
-                                .unwrap_or_default(),
-                        )
-                    } else if let Some(call) = ast::CallExpr::cast(node.clone()) {
-                        let Some(expr) = call.expr() else { continue };
-                        let def = if let ast::Expr::PathExpr(path) = &expr {
-                            path.path()
-                                .and_then(|p| sema.resolve_path(&p))
-                                .and_then(|p| {
-                                    if let PathResolution::Def(
-                                        d @ (ModuleDef::Function(_)
-                                        | ModuleDef::Adt(Adt::Struct(_))
-                                        | ModuleDef::EnumVariant(_)),
-                                    ) = p
-                                    {
-                                        Some(d)
-                                    } else {
-                                        None
-                                    }
-                                })
-                        } else {
-                            None
-                        };
-                        (RustRelation::Calls, def, expr.syntax().text().to_string())
-                    } else if let Some(path) = ast::Path::cast(node.clone()) {
-                        if node.parent().is_some_and(|n| ast::Path::can_cast(n.kind())) {
-                            continue;
-                        }
-                        let resolution = sema.resolve_path(&path);
-                        let def = match resolution {
-                            Some(PathResolution::Def(ModuleDef::BuiltinType(_))) => continue,
-                            Some(PathResolution::Def(d)) => Some(d),
-                            Some(_) => continue,
-                            None => None,
-                        };
-                        (
-                            RustRelation::References,
-                            def,
-                            path.syntax().text().to_string(),
-                        )
-                    } else {
-                        continue;
-                    };
+                let Some(Binding {
+                    kind,
+                    target,
+                    syntax,
+                    dynamic_dispatch,
+                }) = resolve_binding(&node, sema, analyzer)
+                else {
+                    continue;
+                };
+                if dynamic_dispatch {
+                    output
+                        .gaps
+                        .entry(owner.clone())
+                        .or_default()
+                        .insert("RUST_DYNAMIC_DISPATCH".into());
+                }
                 output
                     .lookups
-                    .entry((source.path.clone(), input.world.clone()))
+                    .entry(owner.clone())
                     .or_default()
                     .insert(syntax.clone());
-                let bound = target
-                    .and_then(|d| {
-                        source_cache
-                            .entry(d)
-                            .or_insert_with(|| source_node(sema, d))
-                            .clone()
-                    })
-                    .and_then(|n| {
-                        syntax_ids.get(&n).cloned().or_else(|| {
-                            let original = sema.original_range(&n);
-                            anchors
-                                .get(&anchor(
-                                    original.file_id.file_id(&analyzer.db),
-                                    original.range,
-                                ))
-                                .cloned()
-                        })
-                    });
-                let external = if bound.as_ref().is_none_or(|b| !published.contains(b)) {
-                    target
-                        .filter(|d| {
-                            source_cache
-                                .entry(*d)
-                                .or_insert_with(|| source_node(sema, *d))
-                                .as_ref()
-                                .is_none_or(|n| sema.hir_file_for(n).macro_file().is_none())
-                        })
-                        .and_then(|d| {
-                            path_cache
-                                .entry((d, input.edition.clone()))
-                                .or_insert_with(|| {
-                                    d.canonical_path(&analyzer.db, input.edition.parse().unwrap())
-                                })
-                                .clone()
-                        })
-                } else {
-                    None
-                };
-                let bound = bound.filter(|b| published.contains(b));
+                let (bound, external, external_evidence, resolution) =
+                    match catalog.bind(sema, analyzer, target, &input.edition) {
+                        BoundTarget::Internal(id) => (Some(id), None, None, RustResolution::Exact),
+                        BoundTarget::External(path, def) => (
+                            None,
+                            Some(path),
+                            Some(external_evidence(&analyzer.db, def)),
+                            RustResolution::Exact,
+                        ),
+                        BoundTarget::Unresolved => {
+                            output
+                                .gaps
+                                .entry(owner.clone())
+                                .or_default()
+                                .insert("RUST_UNRESOLVED_REFERENCE".into());
+                            (None, None, None, RustResolution::Unresolved)
+                        }
+                    };
                 let range = if *synthetic {
                     sema.original_range(&node).range
                 } else {
                     node.text_range()
                 };
-                let resolution = if bound.is_some() || external.is_some() {
-                    RustResolution::Exact
-                } else {
-                    RustResolution::Unresolved
-                };
-                if resolution == "unresolved" {
-                    output
-                        .gaps
-                        .entry((source.path.clone(), input.world.clone()))
-                        .or_default()
-                        .insert("RUST_UNRESOLVED_REFERENCE".into());
-                }
                 output.relations.push(Relation {
                     source: caller,
                     target: bound,
-                    external_evidence: external
-                        .as_ref()
-                        .and(target)
-                        .map(|def| external_evidence(&analyzer.db, def)),
+                    external_evidence,
                     external,
                     kind,
                     file: source.path.clone(),
@@ -1204,5 +1089,177 @@ impl Extraction<'_> {
             }
         }
         Ok(())
+    }
+}
+
+// The declaration directory includes auxiliary sources. Only emitted facts are filtered.
+fn selected_owner(
+    config: &AnalysisConfig,
+    ci: usize,
+    fi: usize,
+    batch: Option<&BTreeSet<OwnerRef<'_>>>,
+    output: &Analysis,
+) -> Option<(String, String)> {
+    let input = &config.inputs.crates[ci];
+    let path = &config.files[fi].path;
+    if !input.publish || batch.is_some_and(|b| !b.contains(&(path.as_str(), input.world.as_str())))
+    {
+        return None;
+    }
+    let owner = (path.clone(), input.world.clone());
+    if config.excluded.contains(&owner)
+        || output
+            .dirty
+            .as_ref()
+            .is_some_and(|dirty| !dirty.contains(&owner))
+    {
+        return None;
+    }
+    Some(owner)
+}
+
+struct Binding {
+    kind: RustRelation,
+    target: Option<ModuleDef>,
+    syntax: String,
+    dynamic_dispatch: bool,
+}
+
+fn resolve_binding(
+    node: &SyntaxNode,
+    sema: &Semantics<'_, ra_ap_ide_db::RootDatabase>,
+    analyzer: &AnalyzerFacade,
+) -> Option<Binding> {
+    let mut dynamic_dispatch = false;
+    let (kind, target, syntax) = if let Some(call) = ast::MethodCallExpr::cast(node.clone()) {
+        let resolved = sema.resolve_method_call(&call);
+        let dynamic = resolved.is_some_and(|f| {
+            matches!(
+                f.as_assoc_item(&analyzer.db)
+                    .map(|a| a.container(&analyzer.db)),
+                Some(ra_ap_hir::AssocItemContainer::Trait(_))
+            )
+        });
+        dynamic_dispatch = dynamic;
+        (
+            RustRelation::Calls,
+            if dynamic {
+                None
+            } else {
+                resolved.map(ModuleDef::Function)
+            },
+            call.name_ref()
+                .map(|n| n.text().to_string())
+                .unwrap_or_default(),
+        )
+    } else if let Some(call) = ast::CallExpr::cast(node.clone()) {
+        let expr = call.expr()?;
+        let def = if let ast::Expr::PathExpr(path) = &expr {
+            path.path()
+                .and_then(|p| sema.resolve_path(&p))
+                .and_then(|p| {
+                    if let PathResolution::Def(
+                        d @ (ModuleDef::Function(_)
+                        | ModuleDef::Adt(Adt::Struct(_))
+                        | ModuleDef::EnumVariant(_)),
+                    ) = p
+                    {
+                        Some(d)
+                    } else {
+                        None
+                    }
+                })
+        } else {
+            None
+        };
+        (RustRelation::Calls, def, expr.syntax().text().to_string())
+    } else if let Some(path) = ast::Path::cast(node.clone()) {
+        if node.parent().is_some_and(|n| ast::Path::can_cast(n.kind())) {
+            return None;
+        }
+        let resolution = sema.resolve_path(&path);
+        let def = match resolution {
+            Some(PathResolution::Def(ModuleDef::BuiltinType(_))) => return None,
+            Some(PathResolution::Def(d)) => Some(d),
+            Some(_) => return None,
+            None => None,
+        };
+        (
+            RustRelation::References,
+            def,
+            path.syntax().text().to_string(),
+        )
+    } else {
+        return None;
+    };
+
+    Some(Binding {
+        kind,
+        target,
+        syntax,
+        dynamic_dispatch,
+    })
+}
+
+enum BoundTarget {
+    Internal(String),
+    External(String, ModuleDef),
+    Unresolved,
+}
+
+struct BindingCatalog<'a> {
+    anchors: &'a BTreeMap<Anchor, String>,
+    syntax_ids: &'a std::collections::HashMap<SyntaxNode, String>,
+    published: &'a BTreeSet<String>,
+    source_cache: &'a mut std::collections::HashMap<ModuleDef, Option<SyntaxNode>>,
+    path_cache: &'a mut std::collections::HashMap<(ModuleDef, String), Option<String>>,
+}
+impl BindingCatalog<'_> {
+    fn bind(
+        &mut self,
+        sema: &Semantics<'_, ra_ap_ide_db::RootDatabase>,
+        analyzer: &AnalyzerFacade,
+        target: Option<ModuleDef>,
+        edition: &str,
+    ) -> BoundTarget {
+        let bound = target
+            .and_then(|d| {
+                self.source_cache
+                    .entry(d)
+                    .or_insert_with(|| source_node(sema, d))
+                    .clone()
+            })
+            .and_then(|n| {
+                self.syntax_ids.get(&n).cloned().or_else(|| {
+                    let original = sema.original_range(&n);
+                    self.anchors
+                        .get(&anchor(
+                            original.file_id.file_id(&analyzer.db),
+                            original.range,
+                        ))
+                        .cloned()
+                })
+            });
+        if let Some(id) = bound.filter(|id| self.published.contains(id)) {
+            return BoundTarget::Internal(id);
+        }
+        let external = target
+            .filter(|d| {
+                self.source_cache
+                    .entry(*d)
+                    .or_insert_with(|| source_node(sema, *d))
+                    .as_ref()
+                    .is_none_or(|n| sema.hir_file_for(n).macro_file().is_none())
+            })
+            .and_then(|d| {
+                self.path_cache
+                    .entry((d, edition.to_owned()))
+                    .or_insert_with(|| d.canonical_path(&analyzer.db, edition.parse().unwrap()))
+                    .clone()
+            });
+        match (external, target) {
+            (Some(path), Some(def)) => BoundTarget::External(path, def),
+            _ => BoundTarget::Unresolved,
+        }
     }
 }
