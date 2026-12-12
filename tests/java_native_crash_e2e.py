@@ -12,6 +12,7 @@ import subprocess
 import time
 
 import product_support
+from java_release import atomic_binary_copy
 
 
 def sha(path):
@@ -82,7 +83,8 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         fault_library=case.root/'libcodeana_java.dylib'
         subprocess.run(['cc','-dynamiclib','-o',str(fault_library),str(crash_source)],check=True)
         library = native_dir / 'libcodeana_java.dylib'
-        os.replace(fault_library,library)
+        # The temporary home and installed SDK can be on different volumes.
+        atomic_binary_copy(fault_library, library)
         subprocess.run(['codesign', '--force', '--sign', '-', '--identifier', 'dev.codeana.fixture.native.' + case.root.name, str(library)], check=True, capture_output=True)
         manifest = json.loads((source_bundle / 'native/manifest.json').read_text())
         manifest['files'] = {
@@ -125,9 +127,7 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         case.stop()
         require_stopped_runtime(binary_dir)
         for name in ('libcodeana_java.dylib','manifest.json'):
-            temporary=native_dir/('.restore-'+name)
-            shutil.copy2(saved_bundle/name,temporary)
-            os.replace(temporary,native_dir/name)
+            atomic_binary_copy(saved_bundle / name, native_dir / name)
         saved_bundle=None
         start_daemon(case,binary_dir)
         _,recovered=case.cli('index','--full',timeout=150)
@@ -158,9 +158,7 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         case.stop()
         if saved_bundle is not None:
             for name in ('libcodeana_java.dylib','manifest.json'):
-                temporary=native_dir/('.restore-'+name)
-                shutil.copy2(saved_bundle/name,temporary)
-                os.replace(temporary,native_dir/name)
+                atomic_binary_copy(saved_bundle / name, native_dir / name)
         product_support.BIN = previous_bin
         case.doCleanups()
 
