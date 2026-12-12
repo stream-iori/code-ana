@@ -199,9 +199,10 @@ enabled=false
         _,delta=self.cli('index',timeout=180)
         delta_graph=self.canonical(delta['revision'])
         _,fresh=self.cli('index','--full',timeout=180)
-        self.assertEqual(delta_graph,self.canonical(fresh['revision']))
-        records,unchanged=self.cli('index',timeout=180)
-        self.assertEqual(self.canonical(fresh['revision']),self.canonical(unchanged['revision']))
+        before = self.canonical(fresh['revision'])
+        self.assertEqual(delta_graph, before)
+        records, unchanged = self.cli('index', timeout=180)
+        self.assertEqual(before, self.canonical(unchanged['revision']))
         self.assertEqual(unchanged['revision'],fresh['revision'])
         self.assertEqual(unchanged['publication'],'unchanged')
         self.assertEqual(unchanged['manifest'], fresh['manifest'])
@@ -238,7 +239,7 @@ enabled=false
         subprocess.run([sys.executable,str(ROOT/'scripts/export-rust-inputs.py'),'--project',str(self.project),'--worker',str(BIN/'codeana-rust-worker')],check=True,capture_output=True,text=True)
         first=self.cli('index','--full',timeout=180)[1]['revision']
         def languages(revision):
-            with sqlite3.connect(active_graph(self.home, revision)) as db:
+            with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
                 return dict(db.execute('SELECT language,count(*) FROM nodes GROUP BY language'))
         self.assertGreater(languages(first).get('java',0),0)
         self.assertGreater(languages(first).get('rust',0),0)

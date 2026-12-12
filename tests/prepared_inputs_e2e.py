@@ -402,7 +402,7 @@ vm_classpath=true
         sources['java-left'].write_text(source('ChangedMarker'))
         changed_result = self.cli('index', '--prepare', timeout=180)[1]
         changed = changed_result['revision']
-        with sqlite3.connect(self.home/'catalog.db') as catalog:
+        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as catalog, catalog:
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_result java-left delta%'").fetchone()[0], 0)
         check(changed, 'ChangedMarker')
         self.assert_reclaimed(repeated['revision'])

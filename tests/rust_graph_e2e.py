@@ -39,7 +39,7 @@ class GraphProduct(product_support.MockProductHarness):
         self.cli('index', '--text', 'obsolete note', code=2, raw=True)
         revision = self.cli('index')[1]['revision']
         self.assertFalse((self.home / 'annotations.db').exists())
-        with sqlite3.connect(active_graph(self.home, revision)) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 20)
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name LIKE '%semantic_annotations%'").fetchall(), [])
         self.assertTrue(self.cli('annotations', 'app')[0])
@@ -245,7 +245,7 @@ class GraphProduct(product_support.MockProductHarness):
     def test_old_catalog_requires_new_home(self):
         self.cli('index')
         self.stop()
-        with sqlite3.connect(self.home/'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db, db:
             db.execute('PRAGMA user_version=6')
         with self.assertRaisesRegex(RuntimeError, 'UNSUPPORTED_CATALOG_SCHEMA'):
             self.start()
@@ -440,7 +440,7 @@ class GraphProduct(product_support.MockProductHarness):
         with ThreadPoolExecutor(max_workers=6) as pool:
             tasks = list(pool.map(submit, range(6)))
         self.assertEqual(len(set(tasks)), 1)
-        with sqlite3.connect(self.home / 'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             self.assertEqual(db.execute("SELECT count(*) FROM tasks WHERE request_id='concurrent-repeat'").fetchone()[0], 1)
         self.cli('task', 'cancel', tasks[0], raw=True)
         self.wait_task(tasks[0], 'terminal')
@@ -464,7 +464,7 @@ class GraphProduct(product_support.MockProductHarness):
             self.assertIn('REQUEST_ID_CONFLICT', conflict)
             self.assertEqual(self.cli('overview', '--revision', old, '--deadline-seconds', '2')[1]['revision'], old)
             self.assertIn('QUEUE_BUDGET', self.cli('index', '--background', '--request-id', 'rejected', code=1, raw=True))
-            with sqlite3.connect(self.home / 'catalog.db') as db:
+            with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
                 self.assertEqual(db.execute("SELECT count(*) FROM tasks WHERE request_id='rejected'").fetchone()[0], 0)
         finally:
             for task in tasks:

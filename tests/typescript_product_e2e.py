@@ -5,6 +5,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import contextlib
 import sqlite3
 import unittest
 from typescript_product_support import TypeScriptHarness
@@ -107,7 +108,7 @@ root="other"
 
         digest = hashlib.sha256(recorded).hexdigest()
         checkpoints = active_graph(self.home, first)
-        with sqlite3.connect(checkpoints) as db:
+        with contextlib.closing(sqlite3.connect(checkpoints)) as db, db:
             db.execute("UPDATE checkpoints SET body=x'fe' WHERE hash=?", (digest,))
         rows, result = self.cli('source', ids['tail'], '--source-mode', 'archive', '--revision', first)
         self.assertEqual(rows, [])
@@ -141,7 +142,7 @@ root="other"
         revision = self.index('--prepare', '--full')[1]['revision']
         record = self.cli('resolve', 'tail', '--revision', revision)[0][0]
         self.assertIsNone(record['span'])
-        with sqlite3.connect(active_graph(self.home, revision)) as db:
+        with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
             db.execute('DELETE FROM checkpoints')
         rows, result = self.cli('source', record['id'], '--source-mode', 'archive', '--revision', revision)
         self.assertTrue(result['evidence']['enumeration'])
@@ -205,7 +206,7 @@ root="other"
         (self.project/'.code-ana/inputs.json').unlink()
         ordinary = self.index()[1]['revision']
         self.assertEqual(canonical_graph(self,ordinary),expected)
-        with sqlite3.connect(self.home/'catalog.db') as db:
+        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db, db:
             events = '\n'.join(row[0] for row in db.execute('SELECT body FROM events'))
         self.assertIn('unit_result '+unit['id']+' reuse',events)
         full = self.index('--full')[1]['revision']

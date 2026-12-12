@@ -188,7 +188,7 @@ def main():
                     assert run('incoming-calls','calls',target['id'],'--direction','in')[0]
                     assert run('outgoing-calls','calls','sell','--direction','out')[0]
                     assert run('call-sites','call-sites','sell')[0]
-                    with sqlite3.connect(active_graph(home, first)) as db:
+                    with contextlib.closing(sqlite3.connect(active_graph(home, first))) as db, db:
                         assert db.execute('SELECT count(*) FROM call_site_targets WHERE target_id=?',(target['id'],)).fetchone()[0]==2
                         assert {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}=={'javascript','typescript'}
                     page=run('comment-page','search-comments','发布','--max-records','1')
@@ -210,7 +210,7 @@ def main():
                     assert run('archived-js-source','source',js_target['id'],'--source-mode', 'archive', '--revision',full)[0]
                     b.unlink()
                     deleted=run('deleted-js','index','--prepare')[1]['revision']
-                    with sqlite3.connect(active_graph(home, deleted)) as db:
+                    with contextlib.closing(sqlite3.connect(active_graph(home, deleted))) as db, db:
                         assert db.execute('SELECT count(*) FROM nodes WHERE source_file="b.js"').fetchone()[0]==0
                     assert run('doctor','doctor')[0][0]['typescript_worker']['binary_present']
                     stop(cli,home)

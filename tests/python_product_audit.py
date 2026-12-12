@@ -1,11 +1,12 @@
 """Check frozen call expectations against published typed graph facts."""
 import json
+import contextlib
 import sqlite3
 
 
 def audit_calls(database, cases):
     results = []
-    with sqlite3.connect(database) as db:
+    with contextlib.closing(sqlite3.connect(database)) as db, db:
         for case in cases:
             line, column = case['line']+1, case['character']+1
             if case.get('operation', 'calls') == 'references':
