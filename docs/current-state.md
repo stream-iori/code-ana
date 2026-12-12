@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期 2026-12-01。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-12-12。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -17,6 +17,16 @@
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
+
+## 主流程简化与四后端验收（2026-12-12）
+
+| 路径 | 当前行为 |
+|---|---|
+| 索引 | 按计划选择未变化、流式或归档。失败和取消等待已启动的写入退出。发布后按实际执行结果确认，复用和整单元恢复免发 Ack。Java 工具链在保存检查点、发布和未变化返回前分别复核 |
+| 查询 | 新请求编译一次，pipeline 每个阶段、独立批次每支各一次，冻结续页零次。`package-private` 等价于 `package`。Rust 的 `crate`、`restricted` 和 JS/TS 的 `module`、`namespace`、`local` 需要 `visibility-rust-js-ts-v1`。合法过滤无命中时保留原证据，非法值和不支持的操作报错 |
+| 后端 | Java 分离调用目标与证据，Rust 统一来源筛选与 HIR 绑定，Python 共用目标分类与文件覆盖统计，JS/TS 分离签名和实现选择，投影前校验绑定事实 |
+| 验收 | `8e38961..5b646a0` 在 macOS ARM64 通过 `just test-verify`。快速 117 项、冒烟 15 项、检查点 6 项、完整产品 143 项。另跑单路 Git worktree 17 项。12 个有可执行改动的模块均达到 90% 门槛，最低 90.88% |
+| 边界 | 本轮使用仓库 fixture 和开发态 Native SDK。未跑分发、正式签收、Linux 或性能测量。分批修改、严格模式可达组合和失败回执见[实施记录](../todo/main-flow-refactor-plan.md#14-实施记录)。本地综合回执为 `target/flow-8e38961/verify-4/receipt.json` |
 
 ## Java reactor 内部续跑（2026-12-08）
 
