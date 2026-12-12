@@ -152,7 +152,6 @@ if __name__ == '__main__':
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--candidate', type=Path, default=ROOT/'target/debug')
     parser.add_argument('--codex', action='store_true')
-    parser.add_argument('--model', default='gpt-6.2-sol')
     parser.add_argument('--stage-baseline', action='store_true')
     args = parser.parse_args()
     if args.codex:

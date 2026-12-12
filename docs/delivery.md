@@ -116,15 +116,17 @@ Maven schema 4 的导出协议与 Resolver fixture 走 `just test-java-maven`；
 
 ### CLI 命令与帮助复验
 
-在同机、同 SDK 上构建 `1a64bd6` 基线和待测版。每套用独立 home 索引同一 Java fixture。保存 32 个公开动作、70 个短长帮助、Maven 清单和查询证据。准备和索引在测量之外。Java 包在独立 home 验证自动启动、重建、查询、状态和 Maven 扩展定位。
+在同机、同 SDK 上构建 `30c0e06` 基线和待测版。每套用独立 home 索引同一 Java fixture。保存 32 个公开动作、70 个短长帮助、Maven 清单和查询证据。准备和索引在测量之外。Java 包在独立 home 验证自动启动、重建、查询、状态和 Maven 扩展定位。
 
 ```sh
 just test-java-maven
-just test-pr 1a64bd6 "$PR_EVIDENCE"
+just test-pr 30c0e06 "$PR_EVIDENCE"
 python3 tests/cli_command_budget.py --baseline "$BASE_BIN" --stage-baseline --codex --evidence "$NEW_EVIDENCE"
 ```
 
-测量需要 `tiktoken 0.12.0` 和可运行的 Codex。对按包看概览和从调用现场读正文分别执行每套三个独立会话，保留原始 CLI 调用及 Codex 用量。答案和查询证据应一致，根帮助和短帮助的本地 token 应下降。两项工作流的输入 token 中位数之和应下降，各自的调用数中位数至多等于基线。
+在隔离环境安装 `tiktoken 0.12.0`，使用 `o200k_base`。先校验两版的帮助、调用现场、反向调用、派发、工作区行读取、流水线、批次、版本约束和手工核验。再用独立 Codex 会话验证包概览、无索引读取、现场与派发、部分结果识别。每题每版固定两次 `gpt-6.1-terra`、一次 `gpt-6-luna`，思考强度统一 `medium`，共 24 次。所有预算脚本共用此限制，模型缺失直接报错。
+
+新版本各模型须全部答对，保留 CLI 证据，不能把部分结果当作完整结果。分模型对照首次有效查询比例、每题 CLI 调用次数中位数、重试数和输入 token。首次有效查询比例不得下降，各题调用次数中位数不得增加。完整保留失败回执。
 
 ### CLI 输出与 token 复验
 

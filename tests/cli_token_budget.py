@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Compare the real CLI outputs for fixed Agent tasks, then replay them in Codex."""
 import argparse
+import codex_verification as verification
 from collections import Counter
 from contextlib import contextmanager
 import json
@@ -358,22 +359,18 @@ def sessions(args, questions=None, *, require_each=True):
                       'strings for the sites bound to p.Service#greet. Use the keys total and greet.',
                       dict(total=5, greet=['12:9', '13:9'])),
         }
+    verification.preflight()
     samples = {}
     for case, (question, expected) in questions.items():
         samples[case] = []
-        for i in range(3):
+        for i, model in enumerate(verification.SAMPLES):
             for label in (('base', 'head') if i % 2 == 0 else ('head', 'base')):
                 path = root/f'codex-{case}-{i + 1}-{label}'
                 transcript = (root/label/f'{case}.transcript').read_text()
                 prompt = (f'{question}\nReply with one JSON object. Use only the complete CLI '
                           f'transcript below and do not run tools.\n\n{transcript}')
                 path.with_suffix('.prompt').write_text(prompt)
-                argv = ['codex', 'exec', '--json', '--ephemeral', '--ignore-user-config', '--ignore-rules',
-                        '--sandbox', 'read-only', '--skip-git-repo-check', '--model', args.model,
-                        '-c', 'model_reasoning_effort="low"', '-']
-                proc = subprocess.run(argv, cwd=root, input=prompt, text=True, capture_output=True, timeout=180)
-                path.with_suffix('.jsonl').write_text(proc.stdout)
-                path.with_suffix('.stderr').write_text(proc.stderr)
+                proc = verification.run(model, prompt, root, path)
                 usage, answer, tool_calls = None, None, 0
                 for line in proc.stdout.splitlines():
                     event = json.loads(line)
@@ -382,26 +379,28 @@ def sessions(args, questions=None, *, require_each=True):
                     if event['type'] == 'item.completed':
                         item = event['item']
                         if item['type'] == 'agent_message':
-                            match = re.search(r'\{[^{}]+\}', item.get('text', ''))
-                            if match:
-                                answer = json.loads(match[0])
+                            answer = verification.parse_answer(item.get('text', ''))
                         elif item['type'] != 'reasoning':
                             tool_calls += 1
-                samples[case].append(dict(side=label, pair=i+1, usage=usage, code=proc.returncode,
+                samples[case].append(dict(side=label, pair=i+1, model=model, effort=verification.EFFORT, usage=usage, code=proc.returncode,
                                           answer=answer, correct=answer == expected, tool_calls=tool_calls))
-                save(root/'codex-samples.json', dict(model=args.model, samples=samples))
+                save(root/'codex-samples.json', dict(samples=samples))
                 print(f'{case} {i+1} {label} correct={answer == expected} usage={usage}', flush=True)
     summary = {}
     for case, rows in samples.items():
         assert all(row['correct'] and row['code'] == 0 and row['usage'] and row['tool_calls'] == 0
                    for row in rows), case
-        summary[case] = {label: statistics.median(row['usage']['input_tokens'] for row in rows if row['side'] == label)
-                         for label in ('base', 'head')}
+        for model in verification.MODELS:
+            summary.setdefault(model, {})[case] = {
+                label: statistics.median(row['usage']['input_tokens'] for row in rows
+                                         if row['side'] == label and row['model'] == model)
+                for label in ('base', 'head')}
     save(root/'codex-summary.json', summary)
-    if require_each:
-        assert all(case['head'] < case['base'] for case in summary.values())
-    else:
-        assert sum(case['head'] for case in summary.values()) < sum(case['base'] for case in summary.values())
+    for cases in summary.values():
+        if require_each:
+            assert all(case['head'] < case['base'] for case in cases.values())
+        else:
+            assert sum(case['head'] for case in cases.values()) < sum(case['base'] for case in cases.values())
 
 
 if __name__ == '__main__':
@@ -410,7 +409,6 @@ if __name__ == '__main__':
     parser.add_argument('--baseline', type=Path)
     parser.add_argument('--candidate', type=Path, default=ROOT/'target/debug')
     parser.add_argument('--codex', action='store_true')
-    parser.add_argument('--model', default='gpt-6.2-sol')
     parser.add_argument('--stage-baseline', action='store_true')
     args = parser.parse_args()
     if args.codex:
