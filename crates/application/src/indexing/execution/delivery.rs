@@ -201,6 +201,7 @@ impl IndexTask {
             } else {
                 None
             };
+            let attempt = cancel.child_token();
             let analyzing = worker.analyze(
                 manifest,
                 &unit_profile,
@@ -208,17 +209,12 @@ impl IndexTask {
                 old.as_ref(),
                 update.kind == UnitUpdateKind::Full,
                 spool.as_ref().map(|dir| dir.path()),
-                cancel,
+                &attempt,
             );
-            let result = if let Some((store, dir)) = batch.zip(spool.as_ref()) {
-                tokio::select! {
-                    biased;
-                    failure = self.receive_batch_checkpoints(store, &update.unit, dir.path(), cancel) => { failure?; unreachable!() },
-                    result = analyzing => result?,
-                }
-            } else {
-                analyzing.await?
-            };
+            let batch = batch.zip(spool.as_ref().map(|dir| dir.path()));
+            let result = self
+                .with_checkpoints(analyzing, batch, &update.unit, &attempt)
+                .await?;
             unit.input.verify()?;
             if let Some(checkpoint) = checkpoint {
                 let checkpoint = checkpoint.clone();

@@ -985,7 +985,7 @@ fn validate_python_context(context: &BuildContext) -> Result<()> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use codeana_worker_runtime::write_frame;
     #[tokio::test]
@@ -1074,7 +1074,7 @@ mod tests {
         Ok(())
     }
 
-    fn test_worker(
+    pub(crate) fn test_worker(
         child: tokio::process::Child,
         group: u32,
         inputs: std::sync::Arc<crate::supervisor::InputLease>,

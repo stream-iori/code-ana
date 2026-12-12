@@ -146,7 +146,7 @@ impl IndexPlan {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use codeana_config::inputs::{InputMode, PreparedUnit, ResolvedUnit};
 
@@ -190,7 +190,7 @@ mod tests {
         assert_eq!(plan.removed().next(), Some(&old));
     }
 
-    fn capture() -> Capture {
+    pub(crate) fn capture() -> Capture {
         Capture {
             automatically_prepared: false,
             index_source: Default::default(),

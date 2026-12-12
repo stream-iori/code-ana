@@ -1148,6 +1148,16 @@ pub(super) struct TaskContext {
     updates: tokio::sync::watch::Sender<bool>,
 }
 impl TaskContext {
+    #[cfg(test)]
+    pub(super) fn for_test(events: Arc<dyn ports::TaskEventWriter>) -> Self {
+        Self {
+            id: "test".into(),
+            control: Default::default(),
+            trace: Default::default(),
+            events,
+            updates: tokio::sync::watch::channel(false).0,
+        }
+    }
     pub(super) fn after_receipt(&self, cleanup: impl FnOnce() + Send + 'static) {
         self.control
             .after_receipt

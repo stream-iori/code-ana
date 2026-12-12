@@ -133,6 +133,18 @@ pub(super) struct RunningUnit {
     capture: Capture,
 }
 impl RunningUnit {
+    #[cfg(test)]
+    pub(super) fn test_session(worker: Worker, input: PreparedInput) -> Self {
+        Self {
+            session: Session::Running(Box::new(crate::worker_service::StartedUnit {
+                worker,
+                pool_key: None,
+            })),
+            unit: "java".into(),
+            input,
+            capture: crate::index_plan::tests::capture(),
+        }
+    }
     pub async fn prepare(
         workers: &crate::worker_service::WorkerService,
         capture: Capture,

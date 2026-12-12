@@ -1,5 +1,7 @@
 //! One task executor: backend policy chooses each unit, then one candidate is published.
 mod delivery;
+#[cfg(test)]
+mod tests;
 use super::{
     CandidateOutcome, CandidatePublication, IndexTask, InstalledBlobs, PublishedIndex,
     StagedCandidate, unit_plan::UnitStagingPlan,
@@ -438,21 +440,59 @@ impl IndexTask {
         Ok(dir)
     }
 
+    // Neither branch may be dropped mid-write. Stop polling on normal completion,
+    // or interrupt the worker on checkpoint failure, then join the other branch.
+    async fn with_checkpoints<T>(
+        &self,
+        analysis: impl Future<Output = Result<T>>,
+        batch: Option<(&Arc<IndexCheckpoint>, &std::path::Path)>,
+        unit: &AnalysisUnitId,
+        attempt: &CancellationToken,
+    ) -> Result<T> {
+        let Some((store, spool)) = batch else {
+            return analysis.await;
+        };
+        let done = CancellationToken::new();
+        let receiver = self.receive_batch_checkpoints(store, unit, spool, attempt, &done);
+        tokio::pin!(analysis, receiver);
+        tokio::select! {
+            biased;
+            failure = &mut receiver => {
+                attempt.cancel();
+                let result = analysis.await;
+                failure.and(result)
+            }
+            result = &mut analysis => {
+                done.cancel();
+                let saved = receiver.await;
+                let result = result?;
+                saved?;
+                Ok(result)
+            }
+        }
+    }
+
     async fn receive_batch_checkpoints(
         &self,
         store: &Arc<IndexCheckpoint>,
         unit: &AnalysisUnitId,
         spool: &std::path::Path,
         cancel: &CancellationToken,
+        done: &CancellationToken,
     ) -> Result<()> {
         let mut poll = tokio::time::interval(Duration::from_millis(10));
         poll.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
             tokio::select! {
                 _ = cancel.cancelled() => check_checkpoint_cancel(cancel)?,
+                _ = done.cancelled() => return Ok(()),
                 _ = poll.tick() => (),
             }
             for entry in std::fs::read_dir(spool)? {
+                check_checkpoint_cancel(cancel)?;
+                if done.is_cancelled() {
+                    return Ok(());
+                }
                 let entry = entry?;
                 let name = entry.file_name();
                 let Some((id, event)) = name.to_str().and_then(|name| name.rsplit_once('.')) else {
@@ -751,6 +791,8 @@ impl IndexTask {
         let mut staging = None;
         let mut metrics = None;
         let mut payload = Some((revision, updates, origin, additional, staging_context));
+        let attempt = cancel.child_token();
+        let cancel = &attempt;
         let analyzing = worker.analyze_into(
             manifest,
             profile,
@@ -794,15 +836,9 @@ impl IndexTask {
                 Ok(sender)
             },
         );
-        let receipt = if let Some((store, spool)) = batch {
-            tokio::select! {
-                biased;
-                failure = self.receive_batch_checkpoints(store, &owner, spool, cancel) => { failure?; unreachable!() },
-                receipt = analyzing => receipt,
-            }
-        } else {
-            analyzing.await
-        };
+        let receipt = self
+            .with_checkpoints(analyzing, batch, &owner, cancel)
+            .await;
         let staged = match staging {
             Some(task) => Some(task.await?),
             None => None,
