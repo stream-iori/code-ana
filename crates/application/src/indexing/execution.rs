@@ -55,6 +55,15 @@ struct StagedUnits {
 }
 
 impl IndexTask {
+    async fn verify_inputs(&self, unit: &RunningUnit, phase: &'static str) -> Result<()> {
+        if let Some(bytes) = unit.input.verify().await? {
+            self.task.diagnostic("toolchain_verified", serde_json::json!({
+                "unit": codeana_contracts::diagnostics::safe_id(unit.unit.as_str()), "phase":phase, "bytes": bytes,
+            }));
+        }
+        Ok(())
+    }
+
     async fn stop_running_units(&self, units: &mut crate::analysis_unit::RunningUnits) {
         if crate::analysis_unit::shutdown(units.workers_mut())
             .await
@@ -101,17 +110,16 @@ impl IndexTask {
             if let Some(timings) = &mut timings {
                 timings.phase("worker_context");
             }
-            let Some(staged) = self
-                .stage_units(
-                    req,
-                    &mut capture,
-                    plan,
-                    baseline,
-                    &mut sessions,
-                    checkpoint,
-                    cancel,
-                )
-                .await?
+            let Some(staged) = Box::pin(self.stage_units(
+                req,
+                &mut capture,
+                plan,
+                baseline,
+                &mut sessions,
+                checkpoint,
+                cancel,
+            ))
+            .await?
             else {
                 return self.unchanged(req, baseline, &mut sessions).await;
             };
@@ -275,17 +283,22 @@ impl IndexTask {
         for unit in &mut sessions.units {
             if updates[&unit.unit].kind == UnitUpdateKind::Reuse {
                 let (worker, _) = unit.stream()?;
-                if worker.context.backend() == AnalysisBackend::Java {
+                let handshake = if worker.context.backend() == AnalysisBackend::Java {
                     worker.reuse_java().await?;
+                    "Reuse/Reused"
                 } else {
                     worker.retire_unused().await?;
-                }
+                    "Cancel/exit"
+                };
+                self.task.diagnostic("unit_reused", serde_json::json!({
+                    "unit": codeana_contracts::diagnostics::safe_id(worker.context.unit.as_str()), "handshake":handshake,
+                }));
                 self.unit_result(&worker.context.unit, UnitUpdateKind::Reuse)?;
             }
         }
         if staging.delivery == DeliveryPlan::Unchanged {
             for unit in &sessions.units {
-                unit.input.verify().await?;
+                self.verify_inputs(unit, "unchanged").await?;
             }
             return Ok(None);
         }
@@ -327,7 +340,7 @@ impl IndexTask {
                 self.unit_result(&unit.id, kind)?;
             }
             for unit in &sessions.units {
-                unit.input.verify().await?;
+                self.verify_inputs(unit, "publication").await?;
             }
             let analyze_ms = analyzing.elapsed().as_millis() as u64;
             Ok::<_, anyhow::Error>(StagedUnits {
@@ -562,9 +575,14 @@ impl IndexTask {
                 .is_some_and(UnitOutcome::requires_ack);
             let (worker, _) = unit.stream()?;
             // A non-Java reused worker has already exited and needs no Ack.
-            if needs_ack && let Err(error) = worker.ack(revision).await {
-                ack = Some(error.to_string());
-                continue;
+            if needs_ack {
+                if let Err(error) = worker.ack(revision).await {
+                    ack = Some(error.to_string());
+                    continue;
+                }
+                self.task.diagnostic("unit_acknowledged", serde_json::json!({
+                    "unit": codeana_contracts::diagnostics::safe_id(worker.context.unit.as_str()), "revision": revision,
+                }));
             }
             unit.park(&self.workers, revision);
         }

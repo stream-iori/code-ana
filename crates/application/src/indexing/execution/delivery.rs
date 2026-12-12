@@ -213,7 +213,7 @@ impl IndexTask {
                 .with_checkpoints(analyzing, batch, &update.unit, &attempt)
                 .await?;
             if let Some(checkpoint) = checkpoint {
-                unit.input.verify().await?;
+                self.verify_inputs(unit, "checkpoint").await?;
                 let checkpoint = checkpoint.clone();
                 let id = update.unit.clone();
                 // Full publication derives its owners from the current plan.

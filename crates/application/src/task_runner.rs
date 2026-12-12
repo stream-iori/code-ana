@@ -371,7 +371,7 @@ impl TaskRunner {
             enforce_strict(req, &mut result);
             Ok::<_, anyhow::Error>(result)
         };
-        tokio::pin!(work);
+        let mut work = Box::pin(work);
         let reason = tokio::select! {
             biased;
             result = &mut work => return result,

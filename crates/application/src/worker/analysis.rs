@@ -229,3 +229,19 @@ impl Worker {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn sink_errors_replace_only_secondary_transport_closures() {
+        for (error, expected) in [
+            (ErrorCode::CandidateStreamClosed, "disk failure"),
+            (ErrorCode::Cancelled, "CANCELLED"),
+        ] {
+            let sink = tokio::spawn(async { Err::<(), _>(anyhow::anyhow!("disk failure")) });
+            let result = complete_stream(Err(DomainError::new(error, "").into()), Some(sink)).await;
+            assert!(result.unwrap_err().to_string().contains(expected));
+        }
+    }
+}

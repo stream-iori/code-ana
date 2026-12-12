@@ -334,8 +334,8 @@ impl IndexTask {
         if self.workers.is_mock() {
             return self.index_fixture(req, c, &plan, cancel).await;
         }
-        self.index_units(req, c, &plan, local_baseline, checkpoint.as_ref(), cancel)
-            .await
+        // Keep the archive/stream futures out of the enclosing task and timeout frames.
+        Box::pin(self.index_units(req, c, &plan, local_baseline, checkpoint.as_ref(), cancel)).await
     }
     pub(super) async fn finish_index(
         &self,

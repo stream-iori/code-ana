@@ -163,3 +163,102 @@ async fn checkpoint_failure_waits_for_the_analysis_to_release_its_writer() -> Re
     assert!(joined);
     Ok(())
 }
+
+/// A failing checkpoint sink proves both directions of the join: the analysis
+/// cannot finish the task while a save still owns its spool, and a failed save
+/// cannot release it until the producer has stopped.
+struct FailingSave {
+    started: tokio::sync::Notify,
+    finished: std::sync::atomic::AtomicBool,
+    release: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+}
+
+impl crate::ports::CheckpointPort for FailingSave {
+    fn save_batch(
+        &self,
+        unit: &AnalysisUnitId,
+        spool: &std::path::Path,
+        id: &str,
+        check: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        assert_eq!(unit.as_str(), "unit");
+        assert!(spool.join(format!("{id}.offer")).exists());
+        check()?;
+        self.started.notify_one();
+        self.release
+            .lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(4))?;
+        self.finished
+            .store(true, std::sync::atomic::Ordering::Release);
+        bail!("SAVE_BATCH_FAILED")
+    }
+    fn committed_request(&self, _: &str) -> Result<Option<codeana_model::IndexCommit>> {
+        unreachable!()
+    }
+    fn begin(&self, _: String) -> Result<()> {
+        unreachable!()
+    }
+    fn unit(
+        &self,
+        _: &AnalysisUnitId,
+    ) -> Result<Option<(AnalysisHeader, codeana_graph_io::archive::GraphArchive)>> {
+        unreachable!()
+    }
+    fn save_unit(
+        &self,
+        _: &AnalysisUnitId,
+        _: &AnalysisHeader,
+        _: &codeana_graph_io::archive::GraphArchive,
+        _: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        unreachable!()
+    }
+    fn restore_batches(
+        &self,
+        _: &AnalysisUnitId,
+        _: &std::path::Path,
+        _: &dyn Fn() -> Result<()>,
+    ) -> Result<()> {
+        unreachable!()
+    }
+    fn publishing(&self, _: &codeana_model::TaskId, _: String) -> Result<()> {
+        unreachable!()
+    }
+    fn clear(&self) -> Result<()> {
+        unreachable!()
+    }
+}
+
+#[tokio::test]
+async fn completed_analysis_still_waits_for_a_failing_batch_save() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let task = test_index_task(home.path())?;
+    let spool = tempfile::tempdir()?;
+    std::fs::write(spool.path().join("batch.offer"), [])?;
+    let (release, wait) = std::sync::mpsc::channel();
+    let sink = Arc::new(FailingSave {
+        started: Default::default(),
+        finished: Default::default(),
+        release: std::sync::Mutex::new(wait),
+    });
+    let checkpoint: Checkpoint = sink.clone();
+    let attempt = CancellationToken::new();
+    let unit = "unit".into();
+    let (done, ready) = tokio::sync::oneshot::channel();
+    let analysis = async {
+        sink.started.notified().await;
+        done.send(()).unwrap();
+        Ok(())
+    };
+    let work = task.with_checkpoints(analysis, Some((&checkpoint, spool.path())), &unit, &attempt);
+    tokio::pin!(work);
+    tokio::select! {
+        biased;
+        early = &mut work => panic!("returned before the save finished: {early:?}"),
+        _ = ready => release.send(())?,
+    }
+    assert_eq!(work.await.unwrap_err().to_string(), "SAVE_BATCH_FAILED");
+    assert!(sink.finished.load(std::sync::atomic::Ordering::Acquire));
+    Ok(())
+}

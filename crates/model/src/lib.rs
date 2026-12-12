@@ -91,6 +91,10 @@ pub fn hash(bytes: impl AsRef<[u8]>) -> String {
 }
 /// Streaming file hashing keeps toolchain verification independent of artifact size.
 pub fn hash_file(path: &std::path::Path) -> std::io::Result<String> {
+    hash_file_counted(path).map(|(hash, _)| hash)
+}
+pub fn hash_file_counted(path: &std::path::Path) -> std::io::Result<(String, u64)> {
+    let mut bytes = 0;
     use std::io::Read;
     let mut file = std::fs::File::open(path)?;
     let mut hasher = Sha256::new();
@@ -100,9 +104,10 @@ pub fn hash_file(path: &std::path::Path) -> std::io::Result<String> {
         if n == 0 {
             break;
         }
+        bytes += n as u64;
         hasher.update(&buffer[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    Ok((format!("{:x}", hasher.finalize()), bytes))
 }
 pub fn digest<T: Serialize>(value: &T) -> String {
     hash(serde_json::to_vec(value).expect("serializable domain value"))

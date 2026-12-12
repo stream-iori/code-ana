@@ -17,20 +17,21 @@ pub struct PreparedJava {
     toolchain: std::sync::Arc<[(PathBuf, String)]>,
 }
 impl PreparedJava {
-    pub async fn verify(&self) -> Result<()> {
+    pub async fn verify(&self) -> Result<u64> {
         let inputs = self.toolchain.clone();
         tokio::task::spawn_blocking(move || verify_toolchain(&inputs)).await?
     }
 }
 
-fn verify_toolchain(inputs: &[(PathBuf, String)]) -> Result<()> {
+fn verify_toolchain(inputs: &[(PathBuf, String)]) -> Result<u64> {
+    let mut total = 0;
     for (path, expected) in inputs {
-        ensure!(
-            hash_file(path).is_ok_and(|digest| digest == *expected),
-            DomainError::new(ErrorCode::ToolchainInputDrift, path.display().to_string())
-        );
+        let drift = || DomainError::new(ErrorCode::ToolchainInputDrift, path.display().to_string());
+        let (digest, size) = hash_file_counted(path).map_err(|_| drift())?;
+        ensure!(digest == *expected, drift());
+        total += size;
     }
-    Ok(())
+    Ok(total)
 }
 pub fn installed_library() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
@@ -794,7 +795,7 @@ mod tests {
         let path = dir.path().join("release");
         std::fs::write(&path, "before")?;
         let frozen = [(path.clone(), hash_file(&path)?)];
-        verify_toolchain(&frozen)?;
+        assert_eq!(verify_toolchain(&frozen)?, 6);
         std::fs::write(&path, "after")?;
         let error = verify_toolchain(&frozen).unwrap_err();
         assert_eq!(

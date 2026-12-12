@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real per-unit execution and one publication; no target compilation or mocks."""
 from product_support import active_revisions, revision_metadata
+from diagnostic_log import daemon_records
 import contextlib
 import argparse
 import itertools
@@ -242,6 +243,27 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         self.write_config()
         return js
 
+    def assert_delivery(self, result, analyzed, phase):
+        units = {u['id']: u['backend'] for u in self.catalog()['units']}
+        expected = {unit for unit, backend in units.items() if backend in analyzed}
+        deadline = time.monotonic() + 5
+        while True:
+            records = [row for row in daemon_records(self.home) if row.get('task_id') == result['report']]
+            def events(name):
+                return [row['data'] for row in records if row['event'] == name]
+            acks, reused = events('unit_acknowledged'), events('unit_reused')
+            checks = events('toolchain_verified')
+            if (checks and len(acks) + len(reused) >= len(units)) or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        self.assertCountEqual([ack['unit'] for ack in acks], expected)
+        self.assertTrue(all(ack['revision'] == result['revision'] for ack in acks))
+        self.assertCountEqual([(entry['unit'], entry['handshake']) for entry in reused],
+                              [(unit, 'Reuse/Reused' if units[unit] == 'java' else 'Cancel/exit')
+                               for unit in units.keys() - expected])
+        self.assertEqual([(entry['unit'], entry['phase']) for entry in checks], [('java', phase)])
+        self.assertGreater(checks[0]['bytes'], 0)
+
     def test_all_backends_share_prepared_units_and_one_publication(self):
         js = self.prepare_fixture()
 
@@ -258,11 +280,13 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         self.assertEqual({u['backend'] for u in self.catalog()['units']},{'java','rust','python','typescript'})
         self.assertEqual(len(self.catalog()['units']),4)
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())
+        self.assert_delivery(first, {'java', 'rust', 'python', 'typescript'}, 'publication')
         expected = canonical_graph(self,first['revision'])
         repeated = self.cli('index', '--prepare', timeout=180)[1]
         self.assertEqual(canonical_graph(self,repeated['revision']),expected)
         ordinary = self.cli('index', timeout=180)[1]
         self.assertEqual(canonical_graph(self,ordinary['revision']),expected)
+        self.assert_delivery(ordinary, set(), 'unchanged')
         with self.db_catalog() as db:
             events = '\n'.join(r[0] for r in db.execute('SELECT body FROM events WHERE task=?',(ordinary['report'],)))
         for unit in self.catalog()['units']:
@@ -270,10 +294,21 @@ class PreparedTypeScriptMatrix(PreparedHarness):
         js.write_text('import {stock} from "./a"; stock(2); stock(3);\n')
         self.cli('index',code=1,timeout=180)
         self.assertEqual(self.cli('overview')[1]['revision'],ordinary['revision'])
-        changed = publish('--prepare')
-        changed_graph = canonical_graph(self,changed['revision'])
-        full = publish('--full')
-        self.assertEqual(changed_graph,canonical_graph(self,full['revision']))
+        edits = [
+            ('typescript', None, None),
+            ('java', 'java/src/main/java/Stock.java', 'public class Stock { public static int stock() { return 2; } }'),
+            ('rust', 'rust/src/lib.rs', 'pub fn stock() -> i32 { 2 }'),
+            ('python', 'python/stock.py', 'def stock():\n    return 2'),
+        ]
+        for backend, path, body in edits:
+            with self.subTest(changed=backend):
+                if path:
+                    (self.project/path).write_text(body+'\n')
+                changed = publish('--prepare')
+                self.assert_delivery(changed, {backend}, 'publication')
+                changed_graph = canonical_graph(self, changed['revision'])
+                full = publish('--full')
+                self.assertEqual(changed_graph, canonical_graph(self, full['revision']))
         self.assert_reclaimed(first['revision'])
         self.assertFalse(list(self.project.rglob('target')))
         self.assertFalse(list(self.project.rglob('*.class')))
