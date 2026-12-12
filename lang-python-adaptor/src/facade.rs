@@ -4,7 +4,12 @@ use anyhow::{Context, Result, ensure};
 use codeana_contracts::performance::{Metric, Timer};
 use codeana_model::{AnalysisContext, AnalysisFailure, ExternalTargetKind};
 pub use comments::Comment;
-use pyrefly::state::{load::FileContents, lsp::FindPreference, require::Require, state::State};
+use pyrefly::state::{
+    load::FileContents,
+    lsp::FindPreference,
+    require::Require,
+    state::{State, Transaction},
+};
 use pyrefly_build::{handle::Handle, source_db::map_db::MapDatabase};
 use pyrefly_config::{base::InferReturnTypes, config::ConfigFile, finder::ConfigFinder};
 use pyrefly_python::{
@@ -472,7 +477,27 @@ fn analyze_inner(
     let extracting = std::time::Instant::now();
     let _facts = Timer::start(Metric::PythonFacts, 0, false);
     let transaction = state.transaction();
-    let mut output = Analysis::default();
+    let diagnostics = collect_diagnostics(&transaction, &handles, disk.is_some(), budget, check)?;
+    let mut output = Analysis {
+        diagnostics,
+        ..Default::default()
+    };
+    collect_facts(&transaction, modules, &handles, budget, check, &mut output)?;
+    eprintln!(
+        "codeana-python-timing backend_facts_ms={}",
+        extracting.elapsed().as_millis()
+    );
+    Ok(output)
+}
+
+fn collect_diagnostics(
+    transaction: &Transaction<'_>,
+    handles: &[Handle],
+    on_disk: bool,
+    budget: &AnalysisContext,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<Vec<Diagnostic>> {
+    let mut diagnostics = Vec::new();
     let mut by_path: BTreeMap<String, Vec<Handle>> = BTreeMap::new();
     for handle in transaction.handles() {
         budget.charge(
@@ -509,9 +534,7 @@ fn analyze_inner(
         let path = error.path().as_path().to_string_lossy().into_owned();
         if !impacts.contains_key(&path) {
             let mut affected = BTreeSet::new();
-            let attribution = if disk.is_some()
-                && let Some(origins) = by_path.get(&path)
-            {
+            let attribution = if on_disk && let Some(origins) = by_path.get(&path) {
                 for origin in origins {
                     check()?;
                     for dependent in transaction.get_transitive_rdeps(origin.clone()) {
@@ -537,7 +560,7 @@ fn analyze_inner(
         let (attribution, affected_sources) = impacts[&path].clone();
         let message = error.msg();
         budget.charge(1, 0, message.len() as u64)?;
-        output.diagnostics.push(Diagnostic {
+        diagnostics.push(Diagnostic {
             path,
             code: error.error_kind().to_name().into(),
             message,
@@ -547,7 +570,19 @@ fn analyze_inner(
             affected_sources,
         });
     }
-    for (module, handle) in modules.iter().zip(&handles) {
+
+    Ok(diagnostics)
+}
+
+fn collect_facts(
+    transaction: &Transaction<'_>,
+    modules: &[FrozenModule],
+    handles: &[Handle],
+    budget: &AnalysisContext,
+    check: &dyn Fn() -> Result<()>,
+    output: &mut Analysis,
+) -> Result<()> {
+    for (module, handle) in modules.iter().zip(handles) {
         check()?;
         let ast = transaction.get_ast(handle).context("PYTHON_AST_MISSING")?;
         let facts = ast_facts(&ast.body, budget)?;
@@ -657,17 +692,10 @@ fn analyze_inner(
                     .saturating_add(512),
             )?;
             if let Expr::Call(call) = expr {
-                let mut targets = Vec::new();
-                let mut unknown_reasons = Vec::new();
-                if let Some(ty) = transaction.get_type_trace(handle, call.func.range()) {
-                    call_targets(&ty, &mut targets, &mut unknown_reasons, budget)?;
-                } else {
-                    unknown_reasons.push("type_trace_missing".into());
-                }
-                targets.sort();
-                targets.dedup();
-                unknown_reasons.sort();
-                unknown_reasons.dedup();
+                let (targets, unknown_reasons) = inferred_targets(
+                    transaction.get_type_trace(handle, call.func.range()),
+                    budget,
+                )?;
                 output.calls.push(Call {
                     path: module.path.clone(),
                     start: expr.start().into(),
@@ -723,9 +751,23 @@ fn analyze_inner(
             }
         }
     }
-    eprintln!(
-        "codeana-python-timing backend_facts_ms={}",
-        extracting.elapsed().as_millis()
-    );
-    Ok(output)
+
+    Ok(())
+}
+
+fn inferred_targets(
+    ty: Option<Type>,
+    budget: &AnalysisContext,
+) -> Result<(Vec<Target>, Vec<String>)> {
+    let Some(ty) = ty else {
+        return Ok((Vec::new(), vec!["type_trace_missing".into()]));
+    };
+    let mut targets = Vec::new();
+    let mut reasons = Vec::new();
+    call_targets(&ty, &mut targets, &mut reasons, budget)?;
+    targets.sort();
+    targets.dedup();
+    reasons.sort();
+    reasons.dedup();
+    Ok((targets, reasons))
 }

@@ -84,19 +84,29 @@ struct Rows<'a> {
     hashes: BTreeMap<&'a str, &'a str>,
 }
 
+#[derive(Clone, Copy)]
+enum Endpoint<'a> {
+    Internal(&'a str),
+    MissingInternal,
+    External(&'a Target),
+    Unknown,
+}
+
 impl Rows<'_> {
-    fn missing_internal_target(&self, target: &Target) -> bool {
-        self.declarations
-            .contains_key(&(target.path.as_str(), u32::MAX))
-            && !self.declarations.contains_key(&(
-                target.path.as_str(),
-                if target.start == 0 && target.end == 0 {
-                    u32::MAX
-                } else {
-                    target.start
-                },
-            ))
+    fn endpoint<'a>(&'a self, target: &'a Target) -> Endpoint<'a> {
+        let path = target.path.as_str();
+        let offset = if (target.start, target.end) == (0, 0) {
+            u32::MAX
+        } else {
+            target.start
+        };
+        match self.declarations.get(&(path, offset)) {
+            Some((_, id)) => Endpoint::Internal(id),
+            None if self.declarations.contains_key(&(path, u32::MAX)) => Endpoint::MissingInternal,
+            None => Endpoint::External(target),
+        }
     }
+
     fn owner<'b>(
         &'b self,
         path: &'b str,
@@ -119,26 +129,18 @@ impl Rows<'_> {
         &self,
         location: (&str, &str, (u32, u32)),
         relation: &str,
-        target: Option<&Target>,
+        target: Endpoint<'_>,
         syntax: &str,
         possible: bool,
         reasons: &[String],
     ) -> Result<Row> {
         let (source, file, range) = location;
-        let resolved = target.and_then(|t| {
-            self.declarations.get(&(
-                t.path.as_str(),
-                if t.start == 0 && t.end == 0 {
-                    u32::MAX
-                } else {
-                    t.start
-                },
-            ))
-        });
-        let target = target.filter(|t| {
-            resolved.is_some() || !self.declarations.contains_key(&(t.path.as_str(), u32::MAX))
-        });
-        let external = target.filter(|_| resolved.is_none());
+        let (resolved, external) = match target {
+            Endpoint::Internal(id) => (Some(id), None),
+            Endpoint::External(symbol) => (None, Some(symbol)),
+            Endpoint::MissingInternal | Endpoint::Unknown => (None, None),
+        };
+        let unresolved = resolved.is_none() && external.is_none();
         let mut metadata = json!({"python_unknown_reasons":reasons});
         if let Some(external) = external {
             let kind = if external.path.ends_with(".pyi") {
@@ -163,7 +165,7 @@ impl Rows<'_> {
         let (el, ec) = text.position(range.1)?;
         Ok(EdgeRow {
             source_ref: Some(source.into()),
-            target_ref: resolved.map(|(_, id)| id.clone()),
+            target_ref: resolved.map(str::to_owned),
             external_target_fqn: external.map(|t| t.name.clone()),
             external_target_symbol: external.map(|t| {
                 key(
@@ -179,7 +181,7 @@ impl Rows<'_> {
             provider_id: Some(PRODUCER.into()),
             call_kind: Some("DIRECT".into()),
             confidence: Some(
-                if target.is_none() {
+                if unresolved {
                     "UNRESOLVED"
                 } else if possible {
                     "INFERRED"
@@ -189,7 +191,7 @@ impl Rows<'_> {
                 .into(),
             ),
             resolution: Some(
-                if target.is_none() {
+                if unresolved {
                     "unresolved"
                 } else if possible {
                     "possible"
@@ -213,7 +215,7 @@ impl Rows<'_> {
             source_is_key: Some(1),
             target_is_key: Some(1),
             resolved_source: Some(source.into()),
-            resolved_target: resolved.map(|(_, id)| id.clone()),
+            resolved_target: resolved.map(str::to_owned),
             producer_id: Some(PRODUCER.into()),
             ..Default::default()
         }
@@ -470,6 +472,8 @@ pub fn emit_with_context(
                 )?;
             }
         }
+        let mut gaps = BTreeMap::<&str, BTreeSet<String>>::new();
+        let mut samples = BTreeMap::<&str, Vec<ExtractionSample<'_>>>::new();
         for call in input
             .analysis
             .calls
@@ -479,11 +483,24 @@ pub fn emit_with_context(
             let (_, source) = rows
                 .owner(&call.path, call.start, call.end)
                 .ok_or_else(|| anyhow::anyhow!("PYTHON_CALL_OWNER_MISSING"))?;
+            for reason in &call.unknown_reasons {
+                gaps.entry(&call.path).or_default().insert(reason.clone());
+                let group = samples.entry(reason).or_default();
+                if group.len() < 3 {
+                    group.push(extraction_sample(
+                        &call.path,
+                        call.start,
+                        call.end,
+                        Some(&call.syntax),
+                        &call.targets,
+                    ));
+                }
+            }
             if call.targets.is_empty() {
                 push(rows.edge(
                     (source, &call.path, (call.start, call.end)),
                     "CALLS",
-                    None,
+                    Endpoint::Unknown,
                     &call.syntax,
                     false,
                     &call.unknown_reasons,
@@ -493,7 +510,7 @@ pub fn emit_with_context(
                     push(rows.edge(
                         (source, &call.path, (call.start, call.end)),
                         "CALLS",
-                        Some(target),
+                        rows.endpoint(target),
                         &call.syntax,
                         call.targets.len() > 1 || !call.unknown_reasons.is_empty(),
                         &call.unknown_reasons,
@@ -507,64 +524,32 @@ pub fn emit_with_context(
             .iter()
             .filter(|r| published.contains(r.path.as_str()))
         {
-            if let Some((_, source)) = rows.owner(&reference.path, reference.start, reference.end) {
-                for target in &reference.targets {
-                    // A known source file can contain definitions that this adapter
-                    // does not extract. Keep that gap in coverage, not as an
-                    // external edge without a target. Unresolved calls separately
-                    // retain their call sites.
-                    if rows.missing_internal_target(target) {
-                        continue;
-                    }
+            let owner = rows.owner(&reference.path, reference.start, reference.end);
+            let mut gap = reference
+                .targets
+                .is_empty()
+                .then_some("reference_target_unknown");
+            for target in &reference.targets {
+                let endpoint = rows.endpoint(target);
+                if matches!(endpoint, Endpoint::MissingInternal) {
+                    gap = Some("reference_target_not_extracted");
+                    continue;
+                }
+                if let Some((_, source)) = owner {
                     push(rows.edge(
                         (source, &reference.path, (reference.start, reference.end)),
                         &reference.relation,
-                        Some(target),
+                        endpoint,
                         &target.name,
                         reference.targets.len() > 1,
                         &[],
                     )?)?;
                 }
             }
-        }
-        let mut samples = BTreeMap::<&str, Vec<ExtractionSample<'_>>>::new();
-        for call in input
-            .analysis
-            .calls
-            .iter()
-            .filter(|c| published.contains(c.path.as_str()))
-        {
-            for reason in &call.unknown_reasons {
-                let group = samples.entry(reason).or_default();
-                if group.len() < 3 {
-                    group.push(extraction_sample(
-                        &call.path,
-                        call.start,
-                        call.end,
-                        Some(&call.syntax),
-                        &call.targets,
-                    ));
-                }
-            }
-        }
-        for reference in input
-            .analysis
-            .references
-            .iter()
-            .filter(|r| published.contains(r.path.as_str()))
-        {
-            let reason = if reference.targets.is_empty() {
-                Some("reference_target_unknown")
-            } else if reference
-                .targets
-                .iter()
-                .any(|t| rows.missing_internal_target(t))
-            {
-                Some("reference_target_not_extracted")
-            } else {
-                None
-            };
-            if let Some(reason) = reason {
+            if let Some(reason) = gap {
+                gaps.entry(&reference.path)
+                    .or_default()
+                    .insert(reason.into());
                 let group = samples.entry(reason).or_default();
                 if group.len() < 3 {
                     group.push(extraction_sample(
@@ -586,8 +571,22 @@ pub fn emit_with_context(
         )?;
         let mut context_gaps = BTreeSet::new();
         for diagnostic in &input.analysis.diagnostics {
-            if semantic_error(&diagnostic.code) && diagnostic.attribution == Attribution::Unknown {
-                context_gaps.insert("dependency_impact_unknown".into());
+            if semantic_error(&diagnostic.code) {
+                if diagnostic.attribution == Attribution::Unknown {
+                    context_gaps.insert("dependency_impact_unknown".into());
+                }
+                if published.contains(diagnostic.path.as_str()) {
+                    gaps.entry(&diagnostic.path)
+                        .or_default()
+                        .insert(diagnostic.code.clone());
+                }
+                for consumer in &diagnostic.affected_sources {
+                    if consumer != &diagnostic.path && published.contains(consumer.as_str()) {
+                        gaps.entry(consumer)
+                            .or_default()
+                            .insert(format!("dependency_{}", diagnostic.code));
+                    }
+                }
             }
             let diagnostic_id = key(
                 "python-diagnostic",
@@ -628,34 +627,7 @@ pub fn emit_with_context(
             push(coverage(input, "*", &context_gaps)?)?;
         }
         for file in &published {
-            let mut gaps = input
-                .analysis
-                .calls
-                .iter()
-                .filter(|c| c.path == *file)
-                .flat_map(|c| c.unknown_reasons.iter().cloned())
-                .collect::<BTreeSet<_>>();
-            for diagnostic in &input.analysis.diagnostics {
-                if semantic_error(&diagnostic.code) {
-                    if diagnostic.path == *file {
-                        gaps.insert(diagnostic.code.clone());
-                    } else if diagnostic.affected_sources.contains(*file) {
-                        gaps.insert(format!("dependency_{}", diagnostic.code));
-                    }
-                }
-            }
-            for reference in input.analysis.references.iter().filter(|r| r.path == *file) {
-                if reference.targets.is_empty() {
-                    gaps.insert("reference_target_unknown".into());
-                }
-                if reference
-                    .targets
-                    .iter()
-                    .any(|t| rows.missing_internal_target(t))
-                {
-                    gaps.insert("reference_target_not_extracted".into());
-                }
-            }
+            let gaps = gaps.remove(*file).unwrap_or_default();
             push(coverage(input, file, &gaps)?)?;
         }
     }
