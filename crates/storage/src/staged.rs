@@ -297,7 +297,7 @@ impl Store {
                 "graph_integrity_summary".into(),
                 started.elapsed().as_millis() as u64,
             );
-            if apply.strict && (!summary.evidence.semantic || !summary.evidence.enumeration) {
+            if apply.strict && !summary.evidence.meets_strict_quality() {
                 tx.rollback()?;
                 summary.phase_ms = std::mem::take(&mut candidate.phase_ms);
                 return Ok(IndexPublicationOutcome::Rejected(Box::new(summary)));

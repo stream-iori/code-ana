@@ -997,7 +997,7 @@ pub(super) fn enforce_strict(req: &Request, result: &mut TaskResult) {
     if req.strict
         && result.exit_code == 0
         && result.execution == ExecutionState::Completed
-        && (!result.output.evidence.semantic || !result.output.evidence.enumeration)
+        && !result.output.evidence.meets_strict_quality()
     {
         result.reject_quality();
     }
@@ -1482,6 +1482,40 @@ impl ShutdownReason {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+
+    #[test]
+    fn strict_quality_only_rejects_incomplete_successes() {
+        for semantic in [true, false] {
+            for enumeration in [true, false] {
+                for strict in [true, false] {
+                    let req = Request {
+                        strict,
+                        ..Default::default()
+                    };
+                    let mut result = TaskResult::success(Output {
+                        evidence: Evidence {
+                            semantic,
+                            enumeration,
+                            ..Default::default()
+                        },
+                        ..Default::default()
+                    });
+                    enforce_strict(&req, &mut result);
+                    assert_eq!(
+                        result.exit_code,
+                        if strict && !(semantic && enumeration) {
+                            3
+                        } else {
+                            0
+                        }
+                    );
+                    let mut failure = TaskResult::failure("CANCELLED", "cancelled", 1);
+                    enforce_strict(&req, &mut failure);
+                    assert_eq!(failure.exit_code, 1);
+                }
+            }
+        }
+    }
 
     #[test]
     fn cleanup_runs_once_after_successful_receipt_retry() -> Result<()> {

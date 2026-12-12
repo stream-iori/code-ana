@@ -118,7 +118,7 @@ impl IndexTask {
                 });
                 result.message = "Index inputs unchanged".into();
                 if req.strict
-                    && (!result.output.evidence.semantic || !result.output.evidence.enumeration)
+                    && !result.output.evidence.meets_strict_quality()
                 {
                     result.publication = codeana_model::PublicationState::Retained;
                     result.reject_quality();

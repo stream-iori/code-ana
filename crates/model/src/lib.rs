@@ -678,6 +678,11 @@ pub struct Evidence {
     pub reasons: Vec<String>,
 }
 impl Evidence {
+    /// Analysis quality is independent of page limits and delivery failures.
+    pub fn meets_strict_quality(&self) -> bool {
+        self.semantic && self.enumeration
+    }
+
     pub fn complete() -> Self {
         Self {
             enumeration: true,
