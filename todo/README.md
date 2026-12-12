@@ -4,6 +4,7 @@
 
 | 任务清单 | 工作范围 |
 |---|---|
+| [主流程简化与职责收敛](main-flow-refactor-plan.md) | 待实施。两个缺陷、公共索引与查询流程、任务和 worker 边界。[Java](main-flow-refactor-plan.md#h1-java-调用事实) · [Rust](main-flow-refactor-plan.md#h2-rust-来源筛选与增量) · [Python](main-flow-refactor-plan.md#h3-python-目标分类与覆盖) · [JS/TS](main-flow-refactor-plan.md#h4-javascript-与-typescript-的绑定和组图) · [混合验收](main-flow-refactor-plan.md#h5-四后端混合验收) |
 | [优先重构](refactor.md) | R1 统一公开能力契约 → R2 分离业务结果、公开投影与编码 → R3 收紧操作路由与服务职责 |
 | [CLI 实施与验收](cli-implementation-plan.md) | 按 S0–S7 落实输入/help、投影/编码、分页预算、运行控制、回归与交付 |
 | [查询与建库重叠性能](query-index-overlap-plan.md) | 暂缓。批次尾延迟、发布与回收持锁、周期刷新的资源竞争 |
