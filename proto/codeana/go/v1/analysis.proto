@@ -1,0 +1,26 @@
+syntax = "proto3";
+package codeana.go.v1;
+option go_package = "codeana.local/go-adaptor/internal/wire";
+// A length-framed stream. Byte intervals always refer to unadjusted source bytes.
+message Fact {
+  string file = 1;
+  uint32 start = 2;
+  uint32 end = 3;
+  oneof record {
+    Declaration declaration = 4;
+    Relation relation = 5;
+    Comment comment = 6;
+    Diagnostic diagnostic = 7;
+  }
+}
+message Declaration {
+  string key = 1; string name = 2; string qualified = 3; string package = 4;
+  string kind = 5; string visibility = 6; string parent = 7; string signature = 8;
+}
+message Relation {
+  string owner = 1; string relation = 2; string role = 3; string target = 4;
+  string external = 5; string origin_hash = 6; string selected = 7;
+  string reason = 8; string receiver = 9; string selection = 10; string arguments = 11;
+}
+message Comment { string owner = 1; bool doc = 2; }
+message Diagnostic { string reason = 1; string message = 2; }

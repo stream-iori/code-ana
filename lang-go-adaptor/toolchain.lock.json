@@ -1,0 +1,16 @@
+{
+  "version": "go version go1.26.2 darwin/arm64",
+  "distribution": {
+    "filename": "go1.26.2.darwin-arm64.tar.gz",
+    "os": "darwin",
+    "arch": "arm64",
+    "version": "go1.26.2",
+    "sha256": "32af1522bf3e3ff3975864780a429cc0b41d190ec7bf90faa661d6d64566e7af",
+    "size": 64664058,
+    "kind": "archive"
+  },
+  "tools_sha256": {
+    "bin/go": "005640c7ff93028cb704283b0f737f2db3faf8b51b2561170c769b83905da646",
+    "bin/gofmt": "154d8909923a31793c5dad07dbbcd9a719f711142ca1a92aee166de67ec699c1"
+  }
+}
