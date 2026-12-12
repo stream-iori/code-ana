@@ -253,3 +253,9 @@ JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/
 前台、后台和单段 pipeline 的工作区文本搜索先校验指定的活动图版本，再冻结工作区文件。捕获与搜索共用预算。版本冲突在捕获之前返回，已绑定版本的预算回执保留版本与 stale 状态。
 
 图查询和 batch 分支在读图前把请求转换为对应操作的参数。pipeline 在第一段读图前编译所有阶段，每段只替换前一段产出的选择器。范围过滤和分页预算共用同一套类型。游标继续序列化原请求。
+
+## 声明可见性
+
+`search-code --visibility` 和允许声明过滤的 pipeline 按已入库字段精确匹配。`package-private` 等价于 `package`。通用值包括 `public`、`protected`、`private`。Rust 支持 `crate`、`restricted`，JS/TS 支持 `module`、`namespace`、`local`。后五个值需要 daemon 声明 `visibility-rust-js-ts-v1` 能力。
+
+范围内无匹配声明时返回空记录并保留覆盖证据，例如仅含 Java 的图按 `crate` 过滤。未知值返回 `INVALID_VISIBILITY`，不接受声明过滤的操作仍拒绝该参数。

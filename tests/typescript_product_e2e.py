@@ -13,6 +13,22 @@ from backend_test_support import run_cases, select_cases
 
 
 class TypeScriptProduct(TypeScriptHarness):
+    def test_declaration_visibility_filters(self):
+        with self.a.open('a') as source:
+            source.write('\nexport namespace Zone { function insideZone() {} }\n')
+        with self.b.open('a') as source:
+            source.write('\nfunction moduleOnly() { function nestedOnly() {} nestedOnly(); }\n')
+        self.index('--prepare', '--full')
+        for label, value in [('moduleOnly', 'module'), ('insideZone', 'namespace'), ('nestedOnly', 'local')]:
+            expected, _ = self.cli('search-code', label)
+            filtered, _ = self.cli('search-code', label, '--visibility', value)
+            # The qualified name of nestedOnly also matches the enclosing moduleOnly.
+            exact = [row for row in expected if row['name'] == label]
+            self.assertTrue(exact)
+            self.assertEqual(filtered, exact)
+            self.assertTrue(all(row['attributes']['visibility'] == value for row in filtered))
+            self.assertEqual(self.cli('search-code', label, '--visibility', 'crate')[0], [])
+
     def test_package_declaration_is_bound_without_archiving_its_body(self):
         package = self.script/'node_modules'/'sample'
         package.mkdir(parents=True)

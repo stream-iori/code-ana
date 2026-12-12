@@ -7,11 +7,15 @@ pub enum VisibilityFilter {
     Protected,
     Private,
     Package,
+    Crate,
+    Restricted,
+    Module,
+    Namespace,
+    Local,
 }
 
 impl VisibilityFilter {
-    pub const HELP: &str =
-        "Declaration visibility: public, protected, private, package (alias package-private)";
+    pub const HELP: &str = "Declaration visibility: public, protected, private, package (alias package-private), crate, restricted, module, namespace, local";
 
     pub fn parse(value: &str) -> Result<Option<Self>, DomainError> {
         Ok(Some(match value {
@@ -20,8 +24,20 @@ impl VisibilityFilter {
             "protected" => Self::Protected,
             "private" => Self::Private,
             "package" | "package-private" => Self::Package,
+            "crate" => Self::Crate,
+            "restricted" => Self::Restricted,
+            "module" => Self::Module,
+            "namespace" => Self::Namespace,
+            "local" => Self::Local,
             _ => return Err(DomainError::new(ErrorCode::InvalidVisibility, "")),
         }))
+    }
+
+    pub fn requires_extended_visibility(self) -> bool {
+        matches!(
+            self,
+            Self::Crate | Self::Restricted | Self::Module | Self::Namespace | Self::Local
+        )
     }
 
     pub fn as_str(self) -> &'static str {
@@ -30,6 +46,11 @@ impl VisibilityFilter {
             Self::Protected => "protected",
             Self::Private => "private",
             Self::Package => "package",
+            Self::Crate => "crate",
+            Self::Restricted => "restricted",
+            Self::Module => "module",
+            Self::Namespace => "namespace",
+            Self::Local => "local",
         }
     }
 }
@@ -39,22 +60,24 @@ mod tests {
     #[test]
     fn only_public_spellings_are_accepted() {
         assert_eq!(VisibilityFilter::parse("").unwrap(), None);
-        for v in ["public", "protected", "private", "package"] {
+        for v in [
+            "public",
+            "protected",
+            "private",
+            "package",
+            "crate",
+            "restricted",
+            "module",
+            "namespace",
+            "local",
+        ] {
             assert_eq!(VisibilityFilter::parse(v).unwrap().unwrap().as_str(), v);
         }
         assert_eq!(
             VisibilityFilter::parse("package-private").unwrap(),
             Some(VisibilityFilter::Package)
         );
-        for v in [
-            "crate",
-            "restricted",
-            "module",
-            "namespace",
-            "local",
-            "PUBLIC",
-            " ",
-        ] {
+        for v in ["PUBLIC", " "] {
             assert_eq!(
                 VisibilityFilter::parse(v).unwrap_err().code,
                 ErrorCode::InvalidVisibility

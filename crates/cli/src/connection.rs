@@ -73,6 +73,11 @@ impl Connection {
             for (required, capability) in [
                 (budgeted_query, "query-resources-v1"),
                 (
+                    codeana_model::VisibilityFilter::parse(&req.visibility)?
+                        .is_some_and(codeana_model::VisibilityFilter::requires_extended_visibility),
+                    codeana_contracts::EXTENDED_VISIBILITY_CAPABILITY,
+                ),
+                (
                     matches!(
                         req.operation,
                         Operation::Calls | Operation::Pipeline | Operation::Trace
@@ -446,4 +451,64 @@ fn codeana_query_operation(operation: Operation) -> bool {
             | Operation::SearchText
             | Operation::Pipeline
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn legacy_daemon_needs_upgrade_only_for_extended_visibility() -> Result<()> {
+        let mut conn = Connection {
+            client: TaskServiceClient::new(
+                Channel::from_static("http://127.0.0.1:1").connect_lazy(),
+            ),
+            endpoint: Endpoint {
+                address: String::new(),
+                token: String::new(),
+                generation: String::new(),
+                mock: false,
+                pid: 0,
+                process_started: String::new(),
+                build: None,
+            },
+            capabilities: vec!["query-resources-v1".into(), "call-recursion-v1".into()],
+        };
+        for operation in [Operation::SearchCode, Operation::Pipeline] {
+            for value in [
+                "",
+                "public",
+                "protected",
+                "private",
+                "package",
+                "package-private",
+            ] {
+                conn.check_capabilities(
+                    &Request {
+                        operation,
+                        visibility: value.into(),
+                        ..Default::default()
+                    },
+                    false,
+                )?;
+            }
+            for value in ["crate", "restricted", "module", "namespace", "local"] {
+                let req = Request {
+                    operation,
+                    visibility: value.into(),
+                    ..Default::default()
+                };
+                let err = conn.check_capabilities(&req, false).unwrap_err();
+                assert_eq!(
+                    err.downcast_ref::<DomainError>().unwrap().code,
+                    ErrorCode::DaemonQueryCapabilityUnsupported
+                );
+                conn.capabilities
+                    .push(codeana_contracts::EXTENDED_VISIBILITY_CAPABILITY.into());
+                conn.check_capabilities(&req, false)?;
+                conn.capabilities.pop();
+            }
+        }
+        Ok(())
+    }
 }

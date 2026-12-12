@@ -133,6 +133,32 @@ fn regression_package_visibility() -> Result<()> {
         serde_json::to_value(&package.records)?
     );
     assert_eq!(alias.evidence, package.evidence);
-    assert!(search("invalid").is_err());
+    for value in ["crate", "restricted", "module", "namespace", "local"] {
+        let empty = search(value)?;
+        assert!(empty.records.is_empty());
+        assert_eq!(empty.evidence, package.evidence);
+        let invalid = Request {
+            operation: Operation::Calls,
+            selector: "fixture.Type".into(),
+            visibility: value.into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            codeana_application::preflight_request(&invalid)
+                .unwrap_err()
+                .downcast_ref::<DomainError>()
+                .unwrap()
+                .code,
+            ErrorCode::InvalidArgument
+        );
+    }
+    assert_eq!(
+        search("invalid")
+            .unwrap_err()
+            .downcast_ref::<DomainError>()
+            .unwrap()
+            .code,
+        ErrorCode::InvalidVisibility
+    );
     Ok(())
 }

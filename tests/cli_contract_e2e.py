@@ -233,6 +233,15 @@ class CliContract(MockProductHarness):
 
         plan = self.root / 'filter.plan'
         plan.write_text('search-code\n')
+        _, baseline = self.cli('search-code', '--path', path)
+        help_text = self.invoke('search-code', '--help').stdout
+        for value in ('crate', 'restricted', 'module', 'namespace', 'local'):
+            self.assertIn(value.encode(), help_text)
+            for args in [('search-code',), ('pipeline', plan)]:
+                empty, result = self.cli(*args, '--visibility', value, '--path', path)
+                self.assertEqual(empty, [])
+                self.assertEqual(result['evidence']['semantic'], baseline['evidence']['semantic'])
+                self.assertEqual(result['evidence']['enumeration'], baseline['evidence']['enumeration'])
         pipeline, _ = self.cli('pipeline', plan, '--path', path)
         self.assertCountEqual([row['id'] for row in pipeline], paged_ids)
 

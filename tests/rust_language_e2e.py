@@ -174,6 +174,19 @@ class RustLanguage(RustHarness):
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 
+    def test_declaration_visibility_filters(self):
+        source = self.project/'app/src/main.rs'
+        with source.open('a') as output:
+            output.write('\npub(crate) fn crate_visible() {}\nmod inner { pub(super) fn restricted_visible() {} }\n')
+        self.cli('index', '--full', timeout=90)
+        for value, label, other in [('crate', 'crate_visible', 'restricted'),
+                                    ('restricted', 'restricted_visible', 'crate')]:
+            expected, _ = self.cli('search-code', label)
+            filtered, _ = self.cli('search-code', label, '--visibility', value)
+            self.assertTrue(expected)
+            self.assertEqual(filtered, expected)
+            self.assertEqual(self.cli('search-code', label, '--visibility', other)[0], [])
+
     def test_real_parser_worlds_queries_incremental_and_strict(self):
         rows,terminal=self.cli('index',timeout=90)
         first=terminal['revision']

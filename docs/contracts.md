@@ -257,6 +257,8 @@ Python 当前输入 schema 3，仅接受 3；新增根 module、模块元数据�
 
 物理 schema 17 在保持 schema 9 紧凑表结构的基础上扩展 Python 声明约束，逻辑 schema 36。Python 只发布已绑定目标，不按同名函数跨 world/语言补边。未解析调用继承已验证 source 的 language/provider。缺模块即使被源码 ignore 也计入完整性；严格模式拒绝 partial。详见 [Python worker](modules/python-worker.md)。
 
+声明可见性沿用原字符串字段。`package-private` 在编译时归一为 `package`。仅请求 `crate`、`restricted`、`module`、`namespace`、`local` 时要求 `visibility-rust-js-ts-v1`。合法过滤无匹配项时保持原覆盖证据。
+
 查询资源能力标签为 `query-resources-v1`，直接递归投影为 `call-recursion-v1`。Evidence 新增可选 resource_usage；正常输出省略。protobuf 采用新增字段号，daemon/worker/ABI 版本不变。账本快照按根操作写入，不把共享快照相加；冻结记录仅接受当前投影契约。
 
 ### 分析期限与 worker 终态
