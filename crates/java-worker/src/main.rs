@@ -60,7 +60,7 @@ async fn main() -> Result<()> {
             "{}",
             serde_json::json!({
                 "worker_protocol": codeana_model::WORKER_PROTOCOL_VERSION,
-                "fact_ir": codeana_model::VERSION,
+                "graph_model_version": codeana_model::GRAPH_MODEL_VERSION,
                 "adapter": manifest.adapter,
                 "analysis_request": manifest.java()?.analysis_request,
                 "abi": manifest.java()?.runtime.abi(),

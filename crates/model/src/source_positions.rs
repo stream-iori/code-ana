@@ -79,7 +79,7 @@ impl SourcePositions {
             return None;
         }
         let mut points = Vec::with_capacity(bytes.len() / Self::POINT_BYTES);
-        for chunk in bytes.chunks_exact(Self::POINT_BYTES) {
+        for chunk in bytes.as_chunks::<{ Self::POINT_BYTES }>().0 {
             let offset = usize::try_from(u64::from_le_bytes(chunk[..8].try_into().ok()?)).ok()?;
             let line = u32::from_le_bytes(chunk[8..12].try_into().ok()?);
             let column = u32::from_le_bytes(chunk[12..].try_into().ok()?);

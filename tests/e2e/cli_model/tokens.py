@@ -25,7 +25,7 @@ QUESTIONS = {
 
 
 def many_files(trial, project, endpoints):
-    args = ['--compact'] if trial.compact else ['--format', 'json']
+    args = [] if trial.compact else ['--json']
     trial.run('many', project, 'compare', '--help')
     page = trial.run('many', project, 'compare', *endpoints, *args)
     files, pages = [], 0
@@ -46,7 +46,7 @@ def many_files(trial, project, endpoints):
             value = json.loads(page)
             cursor = value['delivery']['cursor']
             files.extend((row['status'], row['before_path'], row['after_path'])
-                         for row in value['records'][1:])
+                         for row in value['data']['records'][1:])
         if not cursor:
             break
         page = trial.run('many', project, 'compare', '--cursor', cursor,
@@ -56,8 +56,8 @@ def many_files(trial, project, endpoints):
 
 
 def java_tasks(trial, project, endpoints, plan, verify):
-    indexed = json.loads(trial.run('setup', project, 'index', '--format', 'json'))
-    args = ['--compact'] if trial.compact else ['--format', 'json']
+    indexed = json.loads(trial.run('setup', project, 'index', 'build', '--json'))
+    args = [] if trial.compact else ['--json']
     trial.run('binding', project, 'compare', '--help')
     compare = trial.run('binding', project, 'compare', *endpoints, *args)
     if trial.compact:
@@ -66,7 +66,7 @@ def java_tasks(trial, project, endpoints, plan, verify):
         assert BEFORE_SYMBOL not in compare or 'incoming calls resolved' in compare
         assert AFTER_SYMBOL in compare
     else:
-        comparison, file = json.loads(compare)['records']
+        comparison, file = json.loads(compare)['data']['records']
         assert comparison['graph']['matched_endpoints'] == ['after']
         assert file['current']['verify_candidate']['after']['column'] == 39
         assert any(r['target'] == AFTER_SYMBOL for r in file['current']['relations'])
@@ -77,24 +77,24 @@ def java_tasks(trial, project, endpoints, plan, verify):
         for symbol in (BEFORE_SYMBOL, AFTER_SYMBOL):
             assert f'target: {symbol}' in checked
     else:
-        binding = json.loads(checked)['records'][1]
+        binding = json.loads(checked)['data']['records'][1]
         assert binding['outcome'] == 'target_changed'
         assert [binding[s]['targets'][0]['id'] for s in ('before', 'after')] == [BEFORE_SYMBOL, AFTER_SYMBOL]
         assert [binding[s]['basis']['source'] for s in ('before', 'after')] == ['historical_worker', 'active_graph']
 
     legacy_sites = json.loads(trial.run('setup', project, 'call-sites', *MAIN,
-                                       '--format', 'json'))['records']
+                                       '--json'))['data']['records']
     assert len(legacy_sites) == 5
     trial.run('sites', project, 'call-sites', '--help')
     sites = trial.run('sites', project, 'call-sites', *MAIN,
-                      *(['--compact'] if trial.compact else []))
+                      *([] if trial.compact else []))
     for row in legacy_sites:
         at = row['range']
         position = f"@{at['begin_line']}:{at['begin_column']}–{at['end_line']}:{at['end_column']}"
         assert row['id'] in sites and position in sites
         assert all(target['target'] in sites for target in row['call_targets'])
-    trial.run('batch', project, 'query-batch', '--help')
-    batch = trial.run('batch', project, 'query-batch', str(plan), project=True)
+    trial.run('batch', project, 'query', 'batch', '--help')
+    batch = trial.run('batch', project, 'query', 'batch', str(plan), project=True)
     if trial.compact:
         assert 'branch sites (call-sites): 5 / 5 complete' in batch
         assert all(site['id'] in batch for site in legacy_sites)
@@ -102,14 +102,14 @@ def java_tasks(trial, project, endpoints, plan, verify):
     else:
         value = json.loads(batch)
         assert not value['partial']
-        relations, sites = (branch['records'] for branch in value['branches'])
+        relations, sites = (branch['data']['records'] for branch in value['data']['branches'])
         links = {(next(i for i, row in enumerate(relations, 1)
                        if link['site_id'] in row['sites'] and
                        all(row[key] == link[key] for key in ('from', 'to', 'kind'))),
                   next(i for i, row in enumerate(sites, 1) if row['id'] == link['site_id']))
-                 for link in value['links']}
+                 for link in value['data']['links']}
     assert len(links) == 5
-    return sorted(links), indexed['result']['report'], legacy_sites[0]['id']
+    return sorted(links), indexed['status']['report'], legacy_sites[0]['id']
 
 
 def measure(args):

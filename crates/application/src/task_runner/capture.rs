@@ -71,7 +71,7 @@ impl TaskRunner {
         let root = submission.root.clone();
         let req = req.clone();
         let store = runtime.store.clone();
-        let home = store.home.clone();
+        let home = store.home().to_path_buf();
         let job = submission.job.clone();
         let periodic = submission.periodic;
         let deadline = control.deadline().into_std();
@@ -87,8 +87,14 @@ impl TaskRunner {
                     if is_index {
                         codeana_storage::test_fault(&home, "before_capture")?;
                         let started = Clock::start();
-                        let capture =
-                            capture_worktree(&store, &root, &req, &token, deadline, periodic)?;
+                        let capture = capture_worktree(
+                            store.as_ref(),
+                            &root,
+                            &req,
+                            &token,
+                            deadline,
+                            periodic,
+                        )?;
                         job.trace.event(
                             "index_capture_timing",
                             None,
@@ -110,7 +116,7 @@ impl TaskRunner {
                     }
                     let budget = job.query_budget.clone().expect("live text budget");
                     query_service::PreparedLiveText::capture(
-                        &store,
+                        store.as_ref(),
                         &root,
                         &req,
                         text.expect("live text capture"),
@@ -137,7 +143,7 @@ impl TaskRunner {
     }
 }
 fn capture_worktree(
-    store: &Store,
+    store: &dyn WorktreeRepository,
     root: &Path,
     request: &Request,
     token: &CancellationToken,
@@ -154,7 +160,7 @@ fn capture_worktree(
         !foreign || request.activate && !periodic,
         DomainError::new(
             ErrorCode::InactiveCheckout,
-            "run index --activate to transfer the active graph"
+            "run index activate to transfer the active graph"
         )
     );
     if !request.expected_revision.is_empty() {
@@ -164,7 +170,7 @@ fn capture_worktree(
         );
     }
     let head = store.head(&target)?;
-    let captured = codeana_config::capture_index(root, request, &store.home, None, cancel.clone());
+    let captured = codeana_config::capture_index(root, request, store.home(), None, cancel.clone());
     let error = match captured {
         Ok(capture)
             if periodic
@@ -180,7 +186,7 @@ fn capture_worktree(
         {
             DomainError::new(
                 ErrorCode::BuildInputRequired,
-                "Python file inventory changed; run index --prepare",
+                "Python file inventory changed; run index build --prepare",
             )
             .into()
         }
@@ -216,7 +222,7 @@ fn capture_worktree(
     }
     if preparation_needed && periodic {
         let prepared = diagnostics::measure("index_refresh_prepare", || {
-            crate::inputs::capture_static(root, &store.home, request, token, deadline)
+            crate::inputs::capture_static(root, store.home(), request, token, deadline)
         })?;
         if let Some(capture) = prepared {
             ensure!(

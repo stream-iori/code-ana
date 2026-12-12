@@ -50,4 +50,4 @@ Maven 项目先由用户显式准备 metadata：
 
 构建脚本通过 SDKMAN 匹配 Java 17 与 25，合并指向同一安装的别名。使用 `CODEANA_JAVA17_HOME` 或 `CODEANA_JAVA25_HOME` 指定 SDKMAN 别名或绝对路径。运行 `python3 scripts/resolve-sdkman-java.py 25` 查看实际目标 JDK 路径。
 
-产品仍要求在用户配置的 toolchains 中显式登记该路径，在项目 languages.java.analysis 中设置 source_version 和对应 toolchain 别名；实际主版本不匹配会在分析前拒绝。Java 8 的配置保持可用，混合目标版本拒绝。schema 4 SDK 的 Java 后端身份登记 8／17／25 桥及摘要，Native 的 ABI/GC/build_mode 位于 backend.runtime，缺桥、旧协议、摘要错误或混装包拒绝；Rust 和三语言 worker 应成套更新，旧图库使用 index --full。
+产品仍要求在用户配置的 toolchains 中显式登记该路径，在项目 languages.java.analysis 中设置 source_version 和对应 toolchain 别名；实际主版本不匹配会在分析前拒绝。Java 8 的配置保持可用，混合目标版本拒绝。schema 4 SDK 的 Java 后端身份登记 8／17／25 桥及摘要，Native 的 ABI/GC/build_mode 位于 backend.runtime，缺桥、旧协议、摘要错误或混装包拒绝；Rust 和三语言 worker 应成套更新，旧图库使用 index build --full。

@@ -45,13 +45,13 @@ class LocalCli(unittest.TestCase):
                     self.assertIn(b'Usage:', help_text)
                     self.assertEqual(result.stderr, b'')
                     self.assertNotIn(b'git status --short', help_text)
-                    self.assertEqual(b'--format json' in help_text, not command or flag == '--help' and command in COMMANDS)
+                    self.assertEqual(b'--json' in help_text, flag == '--help' and command in COMMANDS)
         groups = [
-            (b'Find and read:', b'search-code search-text search-comments resolve structure source overview annotations'),
-            (b'Calls and relations:', b'calls call-sites dispatch trace references type-relations callable-relations runtime-implementations'),
-            (b'Index and compare:', b'index compare'),
-            (b'Compose queries:', b'pipeline query-batch'),
-            (b'Diagnostics and maintenance:', b'doctor report daemon task gc recover'),
+            (b'Find and read:', b'search resolve structure source overview annotations'),
+            (b'Calls and relations:', b'calls call-sites dispatch trace references relations'),
+            (b'Index and compare:', b'index compare report'),
+            (b'Compose queries:', b'query'),
+            (b'Diagnostics and maintenance:', b'doctor daemon task storage'),
         ]
         for flag in ('-h', '--help'):
             root = helps[('', flag)]
@@ -72,26 +72,26 @@ class LocalCli(unittest.TestCase):
         self.assertIn(b'code-ana skill', helps[('', '--help')])
         for command, fragments in {
             'dispatch': (b'dispatch SITE_ID', b'call-sites'),
-            'runtime-implementations': (b'Java', b'TYPE'),
+            'relations runtime': (b'Java', b'TYPE'),
             'source': (b'--path FILE --lines START:END', b'--revision'),
-            'query-batch': (b'PLAN.json', b'--strict', b'partial'),
+            'query batch': (b'PLAN.json', b'--strict', b'partial'),
             'compare': (b'--verify REQUEST.json', b'--verify-ref REF'),
-            'pipeline': (b'calls main', b'source --from site'),
+            'query pipeline': (b'calls main', b'source --from site'),
         }.items():
             for fragment in fragments:
                 self.assertIn(fragment, helps[(command, '--help')])
         for option in (b'--scope', b'--world', b'--module'):
-            self.assertNotIn(option, helps[('index', '--help')])
+            self.assertNotIn(option, helps[('index build', '--help')])
         for flag in ('-h', '--help'):
             for command in [name for name in COMMANDS if name.startswith(('daemon ', 'task '))]:
                 self.assertEqual(b'--after-seq' in helps[(command, flag)], command == 'task watch')
-                self.assertEqual(b'--deadline-seconds' in helps[(command, flag)],
+                self.assertEqual(b'--timeout' in helps[(command, flag)],
                                  command in ('daemon stop', 'daemon restart'))
                 self.assertNotIn(b'--project', helps[(command, flag)])
             self.assertNotIn(b'--compact', helps[('compare', flag)])
-            self.assertEqual(b'--compact' in helps[('call-sites', flag)], flag == '--help')
+            self.assertNotIn(b'--compact', helps[('call-sites', flag)])
             self.assertNotIn(b'SELECTOR', helps[('overview', flag)])
-        for command in ('overview', 'pipeline', 'source', 'calls', 'search-text'):
+        for command in ('overview', 'query pipeline', 'source', 'calls', 'search text'):
             self.assertLess(len(helps[(command, '-h')]), len(helps[(command, '--help')]))
         unused_home = self.home
         for args, expected_help in [(('-h',), helps[('', '-h')]),
@@ -115,15 +115,15 @@ class LocalCli(unittest.TestCase):
 
     def test_index_scope_is_rejected_before_preparation(self):
         for option, value in [('--scope', 'ALL'), ('--module', 'app'), ('--world', 'unknown')]:
-            for extra in [(), ('--prepare',), ('--prepare-only',), ('--background',)]:
+            for action,*extra in [('build',), ('build','--prepare'), ('prepare',), ('build','--background')]:
                 with self.subTest(option=option, extra=extra):
-                    result = self.invoke('index', option, value, *extra)
+                    result = self.invoke('index', action, option, value, *extra)
                     self.assertEqual((result.returncode, result.stdout), (2, b''))
                     self.assertIn(b'.code-ana/config.toml', result.stderr)
                     self.assertFalse((self.project/'.code-ana').exists())
 
     def test_plan_file_errors_and_query_diagnostics(self):
-        for command in [('query-batch',), ('compare', 'HEAD~1', 'HEAD', '--verify')]:
+        for command in [('query', 'batch',), ('compare', 'HEAD~1', 'HEAD', '--verify')]:
             path = self.root / (command[0]+'.json')
             missing = self.invoke(*command, path)
             self.assertEqual(missing.returncode, 1, missing.stderr)
@@ -143,13 +143,13 @@ class LocalCli(unittest.TestCase):
         unused_home = self.home
         for args in [
             ('diff', '--name', 'files'), ('snapshot', 'before', '--name', 'analysis'),
-            ('report',), ('report', 'missing', '--format', 'markdown'),
-            ('search-text', '[', '--regex'), ('search-text',), ('search-text', ''),
-            ('search-comments',), ('search-comments', '!!!___'),
-            ('search-code',), ('search-code', '--max-records', '1'),
-            ('search-code', '--scope', 'ALL'),
-            ('search-code', '--path', 'src/App.java', '--in', 'comments'),
-            ('search-code', '--in', 'names,comments'),
+            ('report', 'show',), ('report', 'show', 'missing', '--markdown'),
+            ('search', 'text', '[', '--regex'), ('search', 'text',), ('search', 'text', ''),
+            ('search', 'comments',), ('search', 'comments', '!!!___'),
+            ('search', 'code',), ('search', 'code', '--limit', '1'),
+            ('search', 'code', '--scope', 'ALL'),
+            ('search', 'code', '--path', 'src/App.java', '--in', 'comments'),
+            ('search', 'code', '--in', 'names,comments'),
             ('source', '--path', 'src/App.java', '--lines', '0:3'),
             ('source', '--path', '../outside', '--lines', '1:1'),
             ('source', '--path', '/outside', '--lines', '1:1'),
@@ -160,15 +160,15 @@ class LocalCli(unittest.TestCase):
             ('source', '--path', 'a', '--lines', '1:1', '--source-mode', 'archive'),
             ('source', '--path', 'a', '--lines', '1:1', '--background'),
             ('task', 'status', 'missing', '--after-seq', '1'),
-            ('daemon', 'status', '--deadline-seconds', '1'), ('doctor', '--background'),
-            ('pipeline',),
+            ('daemon', 'status', '--timeout', '1'), ('doctor', '--background'),
+            ('query', 'pipeline',),
             ('overview', 'App'), ('overview', '--section', 'packages', 'App'),
             ('overview', '--package', 'p'), ('overview', '--section', 'project', '--package-prefix', 'p'),
             ('overview', '--section', 'modules', '--package-depth', '0'),
             ('overview', '--section', 'packages', '--direction', 'out'),
             ('overview', '--section', 'project', '--relation', 'calls'),
-            ('type-relations', 'p.App', '--depth', '1'),
-            ('callable-relations', 'main', '--depth', '1'),
+            ('relations', 'type', 'p.App', '--depth', '1'),
+            ('relations', 'callable', 'main', '--depth', '1'),
             ('compare', '--compact', 'HEAD~1', 'HEAD'), ('java-inputs', 'export'),
         ]:
             with self.subTest(args=args):
@@ -182,11 +182,11 @@ class LocalCli(unittest.TestCase):
     def test_pipeline_diagnostics_include_stage_and_line(self):
         unused_home = self.home
         command = [str(BIN / 'codeana-cli'), '--home', str(unused_home),
-                   '--project', str(self.project), 'pipeline']
+                   '--project', str(self.project), 'query', 'pipeline']
         spec = self.root / 'invalid-pipeline.txt'
         for contents, diagnostics in [
             (b'resolve main --revision rev_1\n', (b'line 1 (resolve)', b'--revision', b'outer')),
-            (b'resolve main\n\ncalls --max-records=1\n', (b'line 3 (calls)', b'--max-records', b'outer')),
+            (b'resolve main\n\ncalls --limit=1\n', (b'line 3 (calls)', b'--limit', b'outer')),
             (b'trace main\n', (b'line 1 (trace)', b'--target', b'trace stage')),
             (b'resolve main --kind method\n', (b'line 1 (resolve)', b'--kind', b'outer')),
             (b'source --meta\n', (b'line 1 (source)', b'--meta', b'this stage')),
@@ -238,56 +238,56 @@ class CliContract(MockProductHarness):
         return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout)
 
     def test_search_code_filters_without_a_pattern(self):
-        self.cli('index')
+        self.cli('index', 'build')
         path = 'src/App.java'
-        all_rows, _ = self.cli('search-code', '--path', path)
+        all_rows, _ = self.cli('search', 'code', '--path', path)
         self.assertGreater(len(all_rows), 1)
         self.assertTrue(all(row['source'] == path for row in all_rows))
         expected = next(row for row in all_rows if row['name'] == 'greet')
-        selected, _ = self.cli('search-code', '--path', path, '--signature', expected['signature'])
+        selected, _ = self.cli('search', 'code', '--path', path, '--signature', expected['signature'])
         self.assertEqual([row['id'] for row in selected], [expected['id']])
-        self.assertEqual(self.cli('search-code', '--path', 'missing.java')[0], [])
+        self.assertEqual(self.cli('search', 'code', '--path', 'missing.java')[0], [])
 
-        args = ('search-code', '--format', 'json', '--max-records', '1')
+        args = ('search', 'code', '--json', '--limit', '1')
         page = json.loads(self.invoke(*args, '--path', path).stdout)
-        paged_ids = [row['id'] for row in page['records']]
+        paged_ids = [row['id'] for row in page['data']['records']]
         while cursor := page['delivery']['cursor']:
             page = json.loads(self.invoke(*args, '--cursor', cursor).stdout)
-            paged_ids.extend(row['id'] for row in page['records'])
+            paged_ids.extend(row['id'] for row in page['data']['records'])
         self.assertEqual(paged_ids, [row['id'] for row in all_rows])
 
         plan = self.root / 'filter.plan'
         plan.write_text('search-code\n')
-        _, baseline = self.cli('search-code', '--path', path)
-        help_text = self.invoke('search-code', '--help').stdout
+        _, baseline = self.cli('search', 'code', '--path', path)
+        help_text = self.invoke('search', 'code', '--help').stdout
         for value in ('crate', 'restricted', 'module', 'namespace', 'local'):
             self.assertIn(value.encode(), help_text)
-            for args in [('search-code',), ('pipeline', plan)]:
+            for args in [('search', 'code',), ('query', 'pipeline', plan)]:
                 empty, result = self.cli(*args, '--visibility', value, '--path', path)
                 self.assertEqual(empty, [])
                 self.assertEqual(result['evidence']['semantic'], baseline['evidence']['semantic'])
                 self.assertEqual(result['evidence']['enumeration'], baseline['evidence']['enumeration'])
-        pipeline, _ = self.cli('pipeline', plan, '--path', path)
+        pipeline, _ = self.cli('query', 'pipeline', plan, '--path', path)
         self.assertCountEqual([row['id'] for row in pipeline], paged_ids)
 
     def test_empty_relationships_and_strict_rejections_keep_their_evidence(self):
-        clean = self.cli('index')[1]['revision']
+        clean = self.cli('index', 'build')[1]['revision']
         complete = self.invoke('calls', 'greet', '--strict')
         self.assertEqual(complete.returncode, 0, complete.stderr)
         self.assertIn(b'No relations in the current index.', complete.stdout)
-        page = self.invoke('call-sites', 'main', '--strict', '--max-records', '1')
+        page = self.invoke('call-sites', 'main', '--strict', '--limit', '1')
         self.assertEqual(page.returncode, 0, page.stderr)
         self.assertIn(b'cursor: ', page.stdout)
 
         self.state('partial')
-        _, rejected = self.cli('index', '--strict', code=3)
+        _, rejected = self.cli('index', 'build', '--strict', code=3)
         self.assertEqual(rejected['code'], 'QUALITY_GATE_REJECTED')
         self.assertEqual(rejected['publication'], 'retained')
         self.assertEqual(rejected['execution'], 'completed')
         self.assertEqual(self.cli('overview')[1]['revision'], clean)
-        partial = self.cli('index')[1]['revision']
+        partial = self.cli('index', 'build')[1]['revision']
         self.assertNotEqual(partial, clean)
-        _, rejected = self.cli('index', '--strict', code=3)
+        _, rejected = self.cli('index', 'build', '--strict', code=3)
         self.assertEqual(rejected['code'], 'QUALITY_GATE_REJECTED')
         self.assertEqual(self.cli('overview')[1]['revision'], partial)
 
@@ -305,7 +305,7 @@ class CliContract(MockProductHarness):
         self.assertIn(b'SYMBOL_NOT_FOUND', missing.stdout)
 
     def test_text_source_grouping_closure_and_explicit_json(self):
-        indexed = self.invoke('index')
+        indexed = self.invoke('index', 'build')
         self.assertEqual(indexed.returncode, 0, indexed.stderr)
         text = indexed.stdout.decode()
         self.assertTrue(text.endswith('end\n'))
@@ -316,14 +316,14 @@ class CliContract(MockProductHarness):
         self.assertRegex(text, r'manifest: [0-9a-f]{64}\n')
         for field in ('codeana-text-v1', 'record {', 'producer:', 'profile:'):
             self.assertNotIn(field, text)
-        rows = self.cli('search-code', 'greet')[0]
+        rows = self.cli('search', 'code', 'greet')[0]
         source = self.invoke('source', rows[0]['id'])
         self.assertEqual(source.returncode, 0, source.stderr)
         text = source.stdout.decode()
         self.assertIn('```java\n', text)
         self.assertNotIn(' | ', text)
         self.assertTrue(text.endswith('end\n'))
-        rendered = self.invoke('search-code', 'greet').stdout.decode()
+        rendered = self.invoke('search', 'code', 'greet').stdout.decode()
         self.assertTrue(rendered.startswith(f'revision: {revision}\n'))
         self.assertEqual(rendered.count('revision: '), 1)
         self.assertNotIn('stale:', rendered)
@@ -338,13 +338,13 @@ class CliContract(MockProductHarness):
         self.assertIn('target: greet', sites)
         self.assertNotIn('stable_hash:', sites)
         self.assertEqual(len(re.findall(r'^  call_site ', sites, re.M)), 2)
-        structured = json.loads(self.invoke('source', rows[0]['id'], '--format', 'json').stdout)
-        self.assertEqual(len(structured['records']), 1)
+        structured = json.loads(self.invoke('source', rows[0]['id'], '--json').stdout)
+        self.assertEqual(len(structured['data']['records']), 1)
         self.assertEqual(structured['delivery']['state'], 'complete')
-        self.assertIn('hello', structured['records'][0]['text'])
+        self.assertIn('hello', structured['data']['records'][0]['text'])
 
     def test_checked_source_modes_match_across_query_entries(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         source = self.project / 'src/App.java'
         original = source.read_bytes()
         source.write_bytes(original + b'\r\n// new_worktree_marker\r\n')
@@ -356,29 +356,29 @@ class CliContract(MockProductHarness):
         self.assertEqual(captured.returncode, 0, captured.stderr)
         self.assertIn(b'source: archive', captured.stdout)
         self.assertNotIn(b'new_worktree_marker', captured.stdout)
-        live = self.invoke('search-text', 'new_worktree_marker', *guarded)
+        live = self.invoke('search', 'text', 'new_worktree_marker', *guarded)
         self.assertEqual(live.returncode, 0, live.stderr)
         self.assertIn(b'source: worktree capture', live.stdout)
         self.assertIn(b'// new_worktree_marker', live.stdout)
-        stale = self.invoke('search-text', 'new_worktree_marker', '--revision', 'rev_wrong')
+        stale = self.invoke('search', 'text', 'new_worktree_marker', '--revision', 'rev_wrong')
         self.assertIn(b'REVISION_CHANGED', stale.stdout)
         self.assertNotIn(b'// new_worktree_marker', stale.stdout)
 
         selection = self.root / 'source.plan'
         selection.write_text('source src/App.java --source-mode archive\n')
-        pipeline = self.invoke('pipeline', selection, *guarded, '--format', 'json')
-        single = self.invoke('source', 'src/App.java', *guarded, '--source-mode', 'archive', '--format', 'json')
-        self.assertEqual(json.loads(pipeline.stdout)['records'], json.loads(single.stdout)['records'])
+        pipeline = self.invoke('query', 'pipeline', selection, *guarded, '--json')
+        single = self.invoke('source', 'src/App.java', *guarded, '--source-mode', 'archive', '--json')
+        self.assertEqual(json.loads(pipeline.stdout)['data']['records'], json.loads(single.stdout)['data']['records'])
         batch = self.root / 'batch.plan'
         batch.write_text(json.dumps(dict(revision=revision, branches=[
             dict(name=mode, operation='source', selector='src/App.java', source_mode=mode)
             for mode in ('archive', 'worktree')])))
-        result = self.invoke('query-batch', batch, '--format', 'json')
+        result = self.invoke('query', 'batch', batch, '--json')
         self.assertEqual(result.returncode, 0, result.stderr)
-        archive, worktree = json.loads(result.stdout)['branches']
-        self.assertEqual(archive['records'], json.loads(single.stdout)['records'])
+        archive, worktree = json.loads(result.stdout)['data']['branches']
+        self.assertEqual(archive['data']['records'], json.loads(single.stdout)['data']['records'])
         self.assertEqual(archive['evidence']['basis']['source_mode'], 'archive')
-        self.assertEqual(worktree['result']['code'], 'SOURCE_HASH_MISMATCH')
+        self.assertEqual(worktree['error']['code'], 'SOURCE_HASH_MISMATCH')
 
     def test_worktree_search_and_source_ranges_need_no_graph_or_config(self):
         config = self.project / '.code-ana/config.toml'
@@ -389,15 +389,15 @@ class CliContract(MockProductHarness):
         new_file = self.project / 'new.txt'
         new_file.write_bytes('first\r\nfallback 😀\r\nlast'.encode())
 
-        search, _ = self.cli('search-text', 'fallback')
+        search, _ = self.cli('search', 'text', 'fallback')
         self.assertEqual([(row['path'], row['line']) for row in search], [('new.txt', 2)])
         selection = ('source', '--path', 'new.txt', '--lines', '2:99')
-        result = json.loads(self.invoke(*selection, '--format', 'json').stdout)
-        records = result['records']
+        result = json.loads(self.invoke(*selection, '--json').stdout)
+        records = result['data']['records']
         self.assertEqual(''.join(row['text'] for row in records), 'fallback 😀\r\nlast')
         self.assertEqual(records[0]['range']['begin_line'], 2)
         self.assertEqual(records[-1]['range']['end_column'], 5)
-        self.assertEqual(result['result']['revision'], '')
+        self.assertEqual(result['context']['revision'], '')
         self.assertEqual(result['evidence']['basis']['source_mode'], 'worktree')
         self.assertTrue(result['evidence']['basis']['capture'].startswith('worktree_file_'))
         self.assertIn(b'source: worktree capture', self.invoke(*selection).stdout)
@@ -420,21 +420,21 @@ class CliContract(MockProductHarness):
 
         # A broken control is an error for scans. Explicit range reads still work.
         config.write_text('[broken')
-        self.cli('search-text', 'fallback', code=1)
+        self.cli('search', 'text', 'fallback', code=1)
         self.assertEqual(self.cli_record(*selection)['text'], 'fallback 😀\r\nlast')
 
     def test_worktree_source_ranges_freeze_bytes_and_obey_budgets(self):
         path = self.project / 'large.txt'
         raw = '前😀\r\n' + 'a' * 5000
         path.write_bytes(raw.encode())
-        options = ('--format', 'json', '--max-output-bytes', '2048')
+        options = ('--json', '--max-bytes', '2048')
         page = self.invoke('source', '--path', path.name, '--lines', '1:2', *options)
         self.assertEqual(page.returncode, 0, page.stdout + page.stderr)
         data = json.loads(page.stdout)
         self.assertTrue(data['delivery']['cursor'])
         self.assertLessEqual(len(page.stdout), 2048)
         capture = data['evidence']['basis']['capture']
-        records = list(data['records'])
+        records = list(data['data']['records'])
         path.write_text('edited since first page\n')
         while cursor := data['delivery']['cursor']:
             page = self.invoke('source', '--cursor', cursor)
@@ -442,13 +442,13 @@ class CliContract(MockProductHarness):
             self.assertLessEqual(len(page.stdout), 2048)
             data = json.loads(page.stdout)
             self.assertEqual(data['evidence']['basis']['capture'], capture)
-            records.extend(data['records'])
+            records.extend(data['data']['records'])
         self.assertEqual(''.join(row['text'] for row in records), raw)
 
         path.write_text('a' * 120_000)
         limited_page = json.loads(self.invoke('source', '--path', path.name, '--lines', '1:1',
-                                             '--format', 'json').stdout)
-        self.assertEqual(limited_page['result']['code'], 'COMPUTATION_LIMIT')
+                                             '--json').stdout)
+        self.assertEqual(limited_page['error']['code'], 'COMPUTATION_LIMIT')
         self.assertEqual(limited_page['evidence']['basis']['source_mode'], 'worktree')
         self.assertFalse(limited_page['evidence']['enumeration'])
 
@@ -461,17 +461,15 @@ class CliContract(MockProductHarness):
         self.assertFalse(limited['evidence']['enumeration'])
 
     def test_compact_call_sites_keep_occurrence_ids_locations_and_frozen_pages(self):
-        self.cli('index')
+        self.cli('index', 'build')
         args = ('call-sites', 'main', '--direction', 'out')
-        legacy = self.invoke(*args, '--format', 'json')
-        records = json.loads(legacy.stdout)['records']
+        legacy = self.invoke(*args, '--json')
+        records = json.loads(legacy.stdout)['data']['records']
         self.assertGreater(len(records), 1)
-        full = self.invoke(*args, '--compact')
+        full = self.invoke(*args)
         self.assertEqual(full.returncode, 0, full.stderr)
         self.assertEqual(full.stdout.count(b'caller:'), 1)
-        self.assertEqual(self.invoke(*args).stdout, full.stdout)
-        self.assertEqual(self.invoke(*args, '--format', 'text').stdout, full.stdout)
-        self.assertEqual(self.invoke(*args, '--compact', '--format', 'text').stdout, full.stdout)
+        self.assertEqual(self.invoke(*args, '--compact').returncode, 2)
         self.assertGreater(len(self.invoke(*args, '--detail').stdout), len(full.stdout))
         for record in records:
             self.assertIn(record['id'].encode(), full.stdout)
@@ -481,14 +479,11 @@ class CliContract(MockProductHarness):
             for target in record.get('call_targets', []):
                 self.assertIn(target['target'].encode(), full.stdout)
 
-        first = self.invoke(*args, '--compact', '--max-records', '1')
+        first = self.invoke(*args, '--limit', '1')
         cursor = re.search(rb'^cursor: (\S+)', first.stdout, re.M).group(1).decode()
-        mismatch = self.invoke('call-sites', '--cursor', cursor, '--format', 'json')
+        mismatch = self.invoke('call-sites', '--cursor', cursor, '--json')
         self.assertNotEqual(mismatch.returncode, 0)
         self.assertIn(b'CURSOR_OPTIONS_MISMATCH', mismatch.stderr)
-        explicit_text = self.invoke('call-sites', '--cursor', cursor, '--format', 'text')
-        self.assertEqual(explicit_text.returncode, 0, explicit_text.stderr)
-        self.assertEqual(explicit_text.stdout, self.invoke('call-sites', '--cursor', cursor).stdout)
         export = self.root / 'call-sites.txt'
         rest = self.invoke('call-sites', '--cursor', cursor, '--export', export)
         self.assertEqual(rest.returncode, 0, rest.stderr)
@@ -498,16 +493,16 @@ class CliContract(MockProductHarness):
         self.assertNotIn(records[0]['id'], next_page)
         self.assertTrue(all(record['id'] in next_page for record in records[1:]))
 
-        for flags in (('--detail',), ('--background',), ('--format', 'json')):
+        for flags in (('--detail',), ('--background',), ('--json',)):
             invalid = self.invoke(*args, '--compact', *flags)
             self.assertEqual(invalid.returncode, 2)
             self.assertFalse(invalid.stdout)
         # Reuse the public identity rather than selecting an ambiguous short name.
 
     def test_direct_query_bypasses_the_catalog_writer_and_background_is_replayable(self):
-        revision = self.cli('index')[1]['revision']
-        rejected = self.cli('index', '--full', '--resume', code=1, raw=True)
-        self.assertIn('--resume requires real analysis units', rejected)
+        revision = self.cli('index', 'build')[1]['revision']
+        rejected = self.cli('index', 'resume', code=1, raw=True)
+        self.assertIn('index resume requires real analysis units', rejected)
         (self.project / 'bounded.txt').write_text('one bounded hit\n')
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             counts = lambda: tuple(db.execute(f'SELECT count(*) FROM {table}').fetchone()[0]
@@ -515,14 +510,14 @@ class CliContract(MockProductHarness):
             before = counts()
             db.execute('BEGIN IMMEDIATE')
             records = []
-            for args in (('resolve', 'greet'), ('search-code', 'greet'),
-                         ('search-text', 'bounded hit', '--path', 'bounded.txt')):
-                result = self.invoke(*args, '--format', 'json', timeout=3)
+            for args in (('resolve', 'greet'), ('search', 'code', 'greet'),
+                         ('search', 'text', 'bounded hit', '--path', 'bounded.txt')):
+                result = self.invoke(*args, '--json', timeout=3)
                 self.assertEqual(result.returncode, 0, result.stderr)
                 response = json.loads(result.stdout)
-                self.assertTrue(response['records'])
+                self.assertTrue(response['data']['records'])
                 self.assertEqual(response['delivery']['cursor'], '')
-                records.append(response['records'])
+                records.append(response['data']['records'])
             self.assertEqual(counts(), before)
             self.assertEqual(db.execute("SELECT count(*) FROM objects WHERE kind='page'").fetchone()[0], 0)
             db.rollback()
@@ -530,13 +525,13 @@ class CliContract(MockProductHarness):
         self.wait_task(task, 'terminal')
         self.stop()
         self.start()
-        replay = json.loads(self.invoke('task', 'watch', task, '--format', 'json', project=False).stdout)
-        self.assertEqual(replay['result']['revision'], revision)
-        self.assertEqual([event['record'] for event in replay['events'] if 'record' in event], records[0])
+        replay = json.loads(self.invoke('task', 'watch', task, '--json', project=False).stdout)
+        self.assertEqual(replay['context']['revision'], revision)
+        self.assertEqual([event['record'] for event in replay['data']['events'] if 'record' in event], records[0])
 
     def test_direct_query_and_worker_finish_with_diagnostic_writer_paused(self):
         self.require_debug_faults()
-        self.cli('index')
+        self.cli('index', 'build')
         self.stop()
         self.start('pause:diagnostic_writer')
         try:
@@ -546,9 +541,9 @@ class CliContract(MockProductHarness):
                 self.assertLess(time.monotonic(), until)
                 time.sleep(.02)
             self.assertEqual(self.invoke('resolve', 'greet', timeout=3).returncode, 0)
-            self.assertEqual(self.cli('index', '--full', timeout=10)[1]['publication'], 'published')
+            self.assertEqual(self.cli('index', 'build', '--full', timeout=10)[1]['publication'], 'published')
             self.state('hang')
-            task = self.cli_record('index', '--full', '--background')['task']
+            task = self.cli_record('index', 'build', '--full', '--background')['task']
             self.wait_task(task)
             self.cli('task', 'cancel', task)
             self.assertEqual(self.wait_task(task, 'terminal')['terminal']['code'], 'CANCELLED')
@@ -559,13 +554,13 @@ class CliContract(MockProductHarness):
         self.stop()
         with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root / 'timings')):
             self.start()
-            revision = self.cli('index')[1]['revision']
-            reply = self.invoke('resolve', 'greet', '--revision', revision, '--format', 'json')
-            repeated = self.invoke('resolve', 'greet', '--revision', revision, '--format', 'json')
+            revision = self.cli('index', 'build')[1]['revision']
+            reply = self.invoke('resolve', 'greet', '--revision', revision, '--json')
+            repeated = self.invoke('resolve', 'greet', '--revision', revision, '--json')
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(repeated.returncode, 0, repeated.stderr)
         result = json.loads(reply.stdout)
-        self.assertEqual(result['result']['code'], 'OK')
+        self.assertIsNone(result['error'])
         client = [json.loads(line) for line in reply.stderr.splitlines() if line.startswith(b'{')]
         trace_id = next(event['trace_id'] for event in client if event['event'] == 'client_end')
         self.assertTrue({'cli_discovery', 'cli_connect', 'cli_handshake', 'cli_query'}
@@ -595,7 +590,7 @@ class CliContract(MockProductHarness):
         repeated_client = [json.loads(line) for line in repeated.stderr.splitlines() if line.startswith(b'{')]
         repeated_id = next(e['trace_id'] for e in repeated_client if e['event'] == 'client_end')
         self.assertNotEqual(trace_id, repeated_id)
-        self.assertEqual(result['records'], json.loads(repeated.stdout)['records'])
+        self.assertEqual(result['data']['records'], json.loads(repeated.stdout)['data']['records'])
         until = time.monotonic() + 3
         while True:
             warm = [event for event in self.diagnostics() if event.get('trace_id') == repeated_id]
@@ -612,7 +607,7 @@ class CliContract(MockProductHarness):
         self.require_debug_faults()
         self.stop()
         self.start('error:worker_diagnostic_receiver')
-        result = self.cli('index', timeout=10)[1]
+        result = self.cli('index', 'build', timeout=10)[1]
         self.assertEqual(result['publication'], 'published')
         self.assertEqual(self.invoke('resolve', 'greet', timeout=3).returncode, 0)
         self.stop()
@@ -625,19 +620,16 @@ class CliContract(MockProductHarness):
     def test_cursor_only_restores_format_filters_and_frozen_bytes_from_another_cwd(self):
         source = self.project / 'page.txt'
         source.write_text('hit one\nhit two\nhit three\n')
-        first = json.loads(self.invoke('search-text', 'hit', '--path', 'page.txt', '--max-records', '1', '--format', 'json').stdout)
+        first = json.loads(self.invoke('search', 'text', 'hit', '--path', 'page.txt', '--limit', '1', '--json').stdout)
         cursor = first['delivery']['cursor']
         self.assertTrue(cursor)
         self.assertTrue(first['evidence']['enumeration'])
         source.write_text('new workspace\n')
-        remaining = self.invoke('search-text', '--cursor', cursor, '--max-records', '100', project=False, cwd=self.root)
+        remaining = self.invoke('search', 'text', '--cursor', cursor, '--limit', '100', project=False, cwd=self.root)
         self.assertEqual(remaining.returncode, 0, remaining.stderr)
         page = json.loads(remaining.stdout)
-        self.assertEqual([r['text'] for r in page['records']], ['hit two', 'hit three'])
-        mismatch = self.invoke('search-text', '--cursor', cursor, '--format', 'text')
-        self.assertNotEqual(mismatch.returncode, 0)
-        self.assertIn(b'CURSOR_OPTIONS_MISMATCH', mismatch.stderr)
-        switched = self.invoke('search-text', 'new', '--cursor', cursor)
+        self.assertEqual([r['text'] for r in page['data']['records']], ['hit two', 'hit three'])
+        switched = self.invoke('search', 'text', 'new', '--cursor', cursor)
         self.assertEqual(switched.returncode, 2)
         # Incompatible old projection is refused, never silently re-executed.
         page_id = cursor.rsplit(':', 1)[0]
@@ -645,30 +637,41 @@ class CliContract(MockProductHarness):
             body = json.loads(db.execute("SELECT body FROM objects WHERE kind='page' AND id=?", (page_id,)).fetchone()[0])
             body.pop('projection_version')
             db.execute("UPDATE objects SET body=? WHERE kind='page' AND id=?", (json.dumps(body), page_id))
-        old = self.invoke('search-text', '--cursor', cursor)
+        old = self.invoke('search', 'text', '--cursor', cursor)
         self.assertNotEqual(old.returncode, 0)
         self.assertIn(b'INVALID_CURSOR', old.stderr)
 
     def test_export_is_no_clobber_and_does_not_repeat_a_write_task(self):
         target = self.root / 'result.txt'
-        first = self.invoke('index', '--export', target, '--request-id', 'export-once')
+        first = self.invoke('index', 'build', '--export', target, '--request-id', 'export-once')
         self.assertEqual(first.returncode, 0, first.stderr)
         self.assertIn(b'exported:', first.stdout)
         self.assertTrue(target.read_bytes().endswith(b'end\n'))
         before = target.read_bytes()
-        second = self.invoke('index', '--export', target, '--request-id', 'different-write')
+        second = self.invoke('index', 'build', '--export', target, '--request-id', 'different-write')
         self.assertNotEqual(second.returncode, 0)
         self.assertEqual(target.read_bytes(), before)
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
         markdown = self.root / 'report.md'
-        report = self.cli('index')[1]['report']
-        result = self.invoke('report', report, '--format', 'markdown', '--export', markdown)
+        report = self.cli('index', 'build')[1]['report']
+        result = self.invoke('report', 'show', report, '--markdown', '--export', markdown)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertTrue(markdown.read_text().startswith('#'))
+        comparison = self.cli_record('report', 'compare', report, report)
+        self.assertEqual((comparison['base'], comparison['target']), (report, report))
+        self.assertTrue(comparison['comparable'])
+        self.assertTrue(all(delta == 0 for delta in comparison['delta'].values()))
 
     def test_asset_and_readiness_commands_keep_preview_reference_and_execution_distinct(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
+        status = json.loads(self.invoke('daemon', 'status', '--json', project=False).stdout)
+        self.assertEqual(set(status), {'version', 'operation', 'context', 'status', 'data',
+                                       'delivery', 'evidence', 'error'})
+        self.assertEqual((status['version'], status['operation']), (9, 'daemon-status'))
+        self.assertEqual(status['status']['exit_code'], 0)
+        self.assertIsNone(status['error'])
+        self.assertIn('records', status['data'])
         readiness = self.invoke('doctor')
         self.assertEqual(readiness.returncode, 0, readiness.stderr)
         self.assertIn(b'mock_fixture_only', readiness.stdout)
@@ -696,7 +699,7 @@ class CliContract(MockProductHarness):
         self.assertEqual(text.returncode, 0, text.stderr)
         self.assertIn(f'package "" declarations {packages[0]["count"]}\n'.encode(), text.stdout)
         self.assertEqual(self.cli('overview', '--section', 'modules', '--package', 'missing')[0], [])
-        self.assertTrue(self.cli('search-text', ' ')[0])
+        self.assertTrue(self.cli('search', 'text', ' ')[0])
         offline = self.root/'offline-doctor-home'
         result = subprocess.run([str(BIN/'codeana-cli'), '--home', str(offline),
                                  '--project', str(self.project), 'doctor'],
@@ -704,25 +707,25 @@ class CliContract(MockProductHarness):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn(b'daemon: stopped', result.stdout)
         self.assertFalse(offline.exists())
-        preview = self.cli_record('gc')
+        preview = self.cli_record('storage', 'gc')
         self.assertFalse(preview['execute'])
         self.assertIn(revision, preview['protected'])
-        executed = self.cli_record('gc', '--execute')
+        executed = self.cli_record('storage', 'gc', '--apply')
         self.assertTrue(executed['execute'])
         self.assertEqual(self.cli('overview')[1]['revision'], revision)
-        self.assertFalse(self.cli_record('recover')['execute'])
-        self.assertTrue(self.cli_record('recover', '--execute')['execute'])
+        self.assertFalse(self.cli_record('storage', 'recover')['execute'])
+        self.assertTrue(self.cli_record('storage', 'recover', '--apply')['execute'])
         self.assertEqual(self.cli('overview')[1]['revision'], revision)
 
     def test_watch_has_events_once_and_observation_boundary(self):
-        task = self.cli_record('index', '--background')['task']
-        watched = self.invoke('task', 'watch', task, '--format', 'json', '--max-output-bytes', '2048', project=False)
+        task = self.cli_record('index', 'build', '--background')['task']
+        watched = self.invoke('task', 'watch', task, '--json', '--max-bytes', '2048', project=False)
         self.assertEqual(watched.returncode, 0, watched.stderr)
         value = json.loads(watched.stdout)
         self.assertNotIn('records', value)
         self.assertLessEqual(len(watched.stdout), 2048)
-        self.assertEqual(value['result']['publication'], 'published')
-        seqs = [event['seq'] for event in value['events']]
+        self.assertEqual(value['status']['publication'], 'published')
+        seqs = [event['seq'] for event in value['data']['events']]
         self.assertEqual(seqs, sorted(set(seqs)))
         resumed = self.invoke('task', 'watch', task, '--after-seq', '1', project=False)
         self.assertEqual(resumed.returncode, 0, resumed.stderr)
@@ -735,15 +738,15 @@ class CliContract(MockProductHarness):
     def test_source_chunks_preserve_bytes_at_the_minimum_json_budget(self):
         body = ('````\r\nend\n\\"\t中😀' * 25).encode()
         (self.project / 'raw.txt').write_bytes(body)
-        revision = self.cli('index', '--full')[1]['revision']
-        first = self.invoke('source', 'raw.txt', '--source-mode', 'archive', '--revision', revision, '--format', 'json', '--max-output-bytes', '2048')
+        revision = self.cli('index', 'build', '--full')[1]['revision']
+        first = self.invoke('source', 'raw.txt', '--source-mode', 'archive', '--revision', revision, '--json', '--max-bytes', '2048')
         self.assertEqual(first.returncode, 0, first.stderr)
         text = ''
         current = first
         while True:
             self.assertLessEqual(len(current.stdout), 2048)
             value = json.loads(current.stdout)
-            text += ''.join(record['text'] for record in value['records'])
+            text += ''.join(record['text'] for record in value['data']['records'])
             cursor = value['delivery']['cursor']
             if not cursor:
                 break
@@ -752,13 +755,13 @@ class CliContract(MockProductHarness):
         self.assertEqual(text.encode(), body)
 
     def test_text_pipeline_can_trace_with_an_explicit_shared_target(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         path = self.root / 'trace.txt'
         path.write_text('resolve main\ntrace --from entity --target greet\n')
-        rows, _ = self.cli('pipeline', path)
+        rows, _ = self.cli('query', 'pipeline', path)
         self.assertEqual(rows[0]['nodes'], ['main', 'greet'])
         path.write_text('trace greet --target main\nsource --from callee\n')
-        rows, terminal = self.cli('pipeline', path, '--revision', revision)
+        rows, terminal = self.cli('query', 'pipeline', path, '--revision', revision)
         self.assertEqual(rows, [])
         stages = terminal['evidence']['stages']
         skipped = stages[-1]
@@ -767,34 +770,34 @@ class CliContract(MockProductHarness):
         self.assertEqual(skipped['reasons'], ['no_input'])
         self.assertNotIn('basis', terminal['evidence'])
         path.write_text('trace main --target greet\nsource --from callee\n')
-        source, _ = self.cli('pipeline', path, '--revision', revision)
+        source, _ = self.cli('query', 'pipeline', path, '--revision', revision)
         self.assertIn('greet', source[0]['text'])
         path.write_text('resolve main --unique\nsource --from entity\n')
-        source, _ = self.cli('pipeline', path, '--revision', revision)
+        source, _ = self.cli('query', 'pipeline', path, '--revision', revision)
         self.assertIn('greet', source[0]['text'])
         path.write_text('resolve main --unique\ncall-sites --from entity\n')
-        args = ('pipeline', path, '--revision', revision, '--format', 'json')
+        args = ('query', 'pipeline', path, '--revision', revision, '--json')
         complete = self.invoke(*args)
         self.assertEqual(complete.returncode, 0, complete.stderr)
         expected = json.loads(complete.stdout)
-        first = self.invoke(*args, '--max-records', '1')
+        first = self.invoke(*args, '--limit', '1')
         self.assertEqual(first.returncode, 0, first.stderr)
         page = json.loads(first.stdout)
         self.assertEqual(page['delivery']['state'], 'page')
-        self.assertEqual(page['delivery']['total'], len(expected['records']))
+        self.assertEqual(page['delivery']['total'], len(expected['data']['records']))
         self.assertTrue(page['evidence']['enumeration'])
         path.unlink()
         self.state('edited')
-        self.assertNotEqual(self.cli('index')[1]['revision'], revision)
-        records = list(page['records'])
+        self.assertNotEqual(self.cli('index', 'build')[1]['revision'], revision)
+        records = list(page['data']['records'])
         while cursor := page['delivery']['cursor']:
-            resumed = self.invoke('pipeline', '--cursor', cursor, project=False, cwd=self.root)
+            resumed = self.invoke('query', 'pipeline', '--cursor', cursor, project=False, cwd=self.root)
             self.assertEqual(resumed.returncode, 0, resumed.stderr)
             page = json.loads(resumed.stdout)
-            self.assertEqual(page['result']['revision'], revision)
+            self.assertEqual(page['context']['revision'], revision)
             self.assertEqual(page['evidence'], expected['evidence'])
-            records += page['records']
-        self.assertEqual(records, expected['records'])
+            records += page['data']['records']
+        self.assertEqual(records, expected['data']['records'])
 
     def test_removed_history_commands_are_rejected_locally(self):
         self.stop()
@@ -804,7 +807,7 @@ class CliContract(MockProductHarness):
         self.assertIsNone(self.daemon)
 
     def test_event_gaps_are_not_mistaken_for_a_complete_task_body(self):
-        task = self.cli_record('index', '--background')['task']
+        task = self.cli_record('index', 'build', '--background')['task']
         self.invoke('task', 'watch', task, project=False)
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             records = [(seq, body) for seq, body in db.execute('SELECT seq,body FROM events WHERE task=?', (task,)).fetchall() if 'Record' in json.loads(body)]
@@ -817,14 +820,14 @@ class CliContract(MockProductHarness):
         self.assertEqual(self.task(task)['terminal']['publication'], 'published')
 
     def test_limited_computation_does_not_publish_an_invented_total(self):
-        self.cli('index')
+        self.cli('index', 'build')
         config = self.project / '.code-ana/config.toml'
         config.write_text(config.read_text() + '\n[resources.query]\nmax_work=1\n')
         spec = self.root / 'text-query.txt'
         spec.write_text('search-text hello\n')
-        for args in [('search-text', 'hello'), ('pipeline', spec)]:
+        for args in [('search', 'text', 'hello'), ('query', 'pipeline', spec)]:
             with self.subTest(operation=args[0]):
-                result = self.invoke(*args, '--format', 'json')
+                result = self.invoke(*args, '--json')
                 self.assertEqual(result.returncode, 0, result.stderr)
                 value = json.loads(result.stdout)
                 self.assertFalse(value['evidence']['enumeration'])
@@ -832,7 +835,7 @@ class CliContract(MockProductHarness):
 
     def pause_before_publish(self):
         self.require_debug_faults()
-        self.cli('index')
+        self.cli('index', 'build')
         self.stop()
         self.state('edited')
         self.start('pause:before_publish')
@@ -845,10 +848,10 @@ class CliContract(MockProductHarness):
 
     def test_stop_timeout_does_not_claim_exit(self):
         self.pause_before_publish()
-        self.cli_record('index', '--background')
+        self.cli_record('index', 'build', '--background')
         try:
             self.wait_publication_pause()
-            stopped = self.invoke('daemon', 'stop', '--deadline-seconds', '0', project=False)
+            stopped = self.invoke('daemon', 'stop', '--timeout', '0', project=False)
             self.assertEqual(stopped.returncode, 124, stopped.stdout + stopped.stderr)
             self.assertNotIn(b'daemon: stopped', stopped.stdout)
             self.assertIn(b'TIMEOUT', stopped.stdout)
@@ -864,8 +867,8 @@ class CliContract(MockProductHarness):
         self.pause_before_publish()
         path = self.root / 'contended.txt'
         process = subprocess.Popen([str(BIN / 'codeana-cli'), '--home', str(self.home),
-                                   '--project', str(self.project), 'index', '--export', str(path),
-                                   '--format', 'json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+                                   '--project', str(self.project), 'index', 'build', '--export', str(path),
+                                   '--json'], stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             self.wait_publication_pause()
             path.write_text('other writer')
@@ -874,12 +877,12 @@ class CliContract(MockProductHarness):
         stdout, stderr = process.communicate(timeout=20)
         self.assertEqual(process.returncode, 1, stderr)
         value = json.loads(stdout)
-        self.assertEqual(value['result']['publication'], 'published')
-        self.assertEqual(value['result']['execution'], 'completed')
+        self.assertEqual(value['status']['publication'], 'published')
+        self.assertEqual(value['status']['execution'], 'completed')
         self.assertEqual(value['delivery']['state'], 'failed')
-        self.assertEqual(value['result']['code'], 'EXPORT_WRITE_FAILED')
+        self.assertEqual(value['error']['code'], 'EXPORT_WRITE_FAILED')
         self.assertEqual(path.read_text(), 'other writer')
-        self.assertEqual(self.cli('overview')[1]['revision'], value['result']['revision'])
+        self.assertEqual(self.cli('overview')[1]['revision'], value['context']['revision'])
 
     def test_stop_waits_for_the_original_process(self):
         stopped = self.invoke('daemon', 'stop', project=False)
@@ -970,8 +973,8 @@ class ServiceLifecycle(unittest.TestCase):
             self.assertEqual(json.loads(endpoint.read_text())['generation'], before['generation'])
             version = self.invoke('--version').stdout
             self.assertRegex(version, rb'commit ([0-9a-f]{40,64}|unknown) / \w+ / daemon protocol \d+')
-            details = self.invoke('daemon', 'status', '--detail', '--format', 'json')
-            record = json.loads(details.stdout)['records'][0]
+            details = self.invoke('daemon', 'status', '--detail', '--json')
+            record = json.loads(details.stdout)['data']['records'][0]
             self.assertEqual(record['generation'], before['generation'])
             self.assertEqual(record['pid'], before['pid'])
             self.assertEqual(pathlib.Path(record['executable']), (BIN/'codeana-daemon').resolve())

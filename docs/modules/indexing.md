@@ -30,7 +30,7 @@ Java、Rust 保留各自的增量基线与失效闭包；Python 输入变化只�
 
 ## 主动索引与定时刷新
 
-`index --full --resume` 适用于同一 checkout 中至少两个待执行的 Ready 分析单元，或一个声明至少两个可恢复批次的分析单元。首次运行可先执行 `index --prepare-only` 生成输入清单。修改入口或 `[scan]` 后重新准备。再次运行同一续跑命令会重新捕获输入并执行 Discover，只对当前未封存的单元执行 Analyze。`unit_checkpoint_saved` 和 `unit_checkpoint_hit` 分别记录写入与复用。
+`index resume` 适用于同一 checkout 中至少两个待执行的 Ready 分析单元，或一个声明至少两个可恢复批次的分析单元。首次运行可先执行 `index prepare` 生成输入清单。修改入口或 `[scan]` 后重新准备。再次运行同一续跑命令会重新捕获输入并执行 Discover，只对当前未封存的单元执行 Analyze。`unit_checkpoint_saved` 和 `unit_checkpoint_hit` 分别记录写入与复用。
 
 Java 在已有的模块 × `MAIN/TEST` 调度点封存脱离进程的 javac 结果。命中批次恢复声明、诊断及提取所需模型，跳过该次 javac 调用。Spring/SOFA 仍在所有声明可用后统一运行。`batch_checkpoint_saved` 和 `batch_checkpoint_hit` 记录批次进度。完整单元依旧交付 GRA1，并由公共发布路径提交。
 
@@ -42,9 +42,9 @@ Java 在已有的模块 × `MAIN/TEST` 调度点封存脱离进程的 javac 结�
 
 Rust 和 JS/TS 按相对路径确定批次，每批至多 64 个源码归属或文件。单批且有多个成员时均分。
 
-daemon 被强制终止后，可用 `codeana-daemon --home HOME` 在原 home 启动服务，再从同一 checkout 提交 `codeana-cli --home HOME index --full --resume`。提交后的恢复以活动图库中的提交记录为准。任务终态落盘后清理检查点，原任务回执可用 `task watch` 读取。
+daemon 被强制终止后，可用 `codeana-daemon --home HOME` 在原 home 启动服务，再从同一 checkout 提交 `codeana-cli --home HOME index resume`。提交后的恢复以活动图库中的提交记录为准。任务终态落盘后清理检查点，原任务回执可用 `task watch` 读取。
 
-单元的完整 GRA1、结果头与校验摘要共同落盘到应用 home 的 `index-checkpoints`。恢复核对冻结输入、单元来源、分析身份和基线，重新校验归档后走同一个发布事务。参数或输入变化返回 `INDEX_CHECKPOINT_MISMATCH`。普通 `index --full` 重建成功后清理同一目标和 checkout 的旧检查点。活跃检查点受租约保护，home 留存上限为 2 GiB，超过 24 小时的非活动检查点由维护路径清理。
+单元的完整 GRA1、结果头与校验摘要共同落盘到应用 home 的 `index-checkpoints`。恢复核对冻结输入、单元来源、分析身份和基线，重新校验归档后走同一个发布事务。参数或输入变化返回 `INDEX_CHECKPOINT_MISMATCH`。普通 `index build --full` 重建成功后清理同一目标和 checkout 的旧检查点。活跃检查点受租约保护，home 留存上限为 2 GiB，超过 24 小时的非活动检查点由维护路径清理。
 
 前台 `index` 等本次任务终态。收到 `published` 或 `unchanged` 时，用回执的 `revision` 和 `manifest` 确认本次处理的图。显式后台索引通过现有任务终态获取同一回执。若定时任务已经捕获输入，排队的主动任务在取得同一工作区的刷新许可后重新捕获。
 
@@ -191,7 +191,7 @@ worker 终态由所属 RunningUnit 处理。执行单元提交后分别 Ack，Re
 
 PlannedUnit 明确 Ready/FilesOnly/Removed。FilesOnly 和从基线归属清单发现的 Removed 均保留静态后端/实例份额，主机封存零 worker 用量，不能重领或借给 Ready；进程内存只按 Ready 数量分片。普通单元和 prepared 一样使用稳定实例 ID。全部单元禁用/删除时发布空语义及当前 FILES，不启动 Java 兜底；无基线且未启用语言仍报 NO_ENABLED_LANGUAGE。
 
-每个新 revision 持久化 unit_ownership v2。Ready 记录发布语言、模块/world/scope、语义/输入身份、完整输入及各自辅助角色和完整非辅助发布来源，包括零输出；FilesOnly 没有语义发布来源。辅助依赖不取得发布 world。清单与图经同一图库事务提交；删除依据取自旧清单。缺清单或仅有 v1 的旧基线需要 index --full，失败保留当前图。公共执行器处理任意单元 Full/Delta/Reuse 及 Removed/FilesOnly。真实五模式 fixture 与 Full 对照一致。
+每个新 revision 持久化 unit_ownership v2。Ready 记录发布语言、模块/world/scope、语义/输入身份、完整输入及各自辅助角色和完整非辅助发布来源，包括零输出；FilesOnly 没有语义发布来源。辅助依赖不取得发布 world。清单与图经同一图库事务提交；删除依据取自旧清单。缺清单或仅有 v1 的旧基线需要 index build --full，失败保留当前图。公共执行器处理任意单元 Full/Delta/Reuse 及 Removed/FilesOnly。真实五模式 fixture 与 Full 对照一致。
 
 计划记录实际参与的后端和各单元策略。Removed、FilesOnly 由主机处理，无需启动 worker。
 

@@ -31,9 +31,9 @@ class GraphParity(TypeScriptHarness):
         ]
         return {
             'graph': graph,
-            'declarations': self.cli('search-code', 'greet', '--revision', revision)[0],
+            'declarations': self.cli('search', 'code', 'greet', '--revision', revision)[0],
             'calls': self.cli('call-sites', 'exercise', '--revision', revision)[0],
-            'comments': self.cli('search-comments', '库存', '--revision', revision)[0],
+            'comments': self.cli('search', 'comments', '库存', '--revision', revision)[0],
         }
 
 

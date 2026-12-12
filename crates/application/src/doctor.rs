@@ -226,7 +226,7 @@ fn inspect(
                 "missing"
             },
             native_expansion: "determined_during_preparation",
-            execution: "index --prepare; external metadata only; no target compilation",
+            execution: "index build --prepare; external metadata only; no target compilation",
             readiness: "requires_index_validation",
         });
     Ok(Output {
@@ -396,8 +396,8 @@ root = "app"
         let directory = tempfile::tempdir().unwrap();
         let library = directory.path().join("library.dylib");
         std::fs::write(&library, "different from the advertised SHA").unwrap();
-        let manifest = json!({"version":4, "worker_protocol":WORKER_PROTOCOL_VERSION,
-            "fact_ir":VERSION, "graph_schema":codeana_model::GRAPH_SCHEMA_VERSION, "graph_encoding":"GRA1-protobuf-row-v1",
+        let manifest = json!({"version":codeana_contracts::bundle::SCHEMA_VERSION, "worker_protocol":WORKER_PROTOCOL_VERSION,
+            "graph_model_version":GRAPH_MODEL_VERSION, "graph_schema":codeana_model::GRAPH_SCHEMA_VERSION, "graph_encoding":"GRA1-protobuf-row-v1",
             "os":if cfg!(target_os="macos") {"Darwin"} else {"Linux"},
             "arch":if cfg!(target_arch="aarch64") {"arm64"} else {"x86_64"},
             "adapter":codeana_contracts::java::sdk::ADAPTER,

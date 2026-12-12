@@ -22,7 +22,7 @@ from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan
                          read_json, recover_attempts, run_shards, shard_plan)
 from local_test_gate import (BACKENDS, CLI_CONTRACT_PATHS, PRODUCT_LANES, backend_scope,
                              backend_scope_for_path, configure_profile_counters, docs_only,
-                             run_python_suite, selected_suite, needs_checkpoint_tests)
+                             run_python_suite, selected_suite, needs_checkpoint_tests, needs_maven_export_tests)
 from scenario_support import Scenario, group_cases, one_case, scenarios, verify_required
 
 
@@ -72,6 +72,10 @@ class Cases(unittest.TestCase):
 
 class SelectionTests(unittest.TestCase):
     def test_index_delivery_changes_run_checkpoint_cases(self):
+        self.assertTrue(needs_checkpoint_tests(['lang-rust-adaptor/src/extract/batch.rs']))
+        self.assertTrue(needs_checkpoint_tests(['crates/worker-runtime/src/session.rs']))
+        self.assertTrue(needs_maven_export_tests(['crates/application/src/maven_inputs/process.rs']))
+        self.assertFalse(needs_maven_export_tests(['crates/query/src/lib.rs']))
         self.assertTrue(needs_checkpoint_tests(['crates/application/src/indexing/execution/delivery.rs']))
         for path in ['task_runner.rs', 'task_runner/terminal.rs', 'worker/analysis.rs']:
             self.assertTrue(needs_checkpoint_tests(['crates/application/src/' + path]))

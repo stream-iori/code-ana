@@ -50,9 +50,9 @@ class Worktree:
                 if isinstance(self, rust.RustHarness):
                     rust.exporter.export(self.project, self.project/'.code-ana/rust-inputs.json')
                 if graph is not None:
-                    _, rejected = self.cli('index', '--full', code=1)
+                    _, rejected = self.cli('index', 'build', '--full', code=1)
                     self.assertEqual(rejected['code'], 'INACTIVE_CHECKOUT')
-                flags = ('--activate',) if graph is not None else ('--full',)
+                flags = ('activate',) if graph is not None else ('build', '--full')
                 _, result = self.cli('index', *flags, *self.prepare_flags, timeout=150)
                 revision = result['revision']
                 self.assertEqual(result['publication'], 'published')
@@ -185,7 +185,7 @@ class Periodic:
         self.fail(results[:4])
 
     def assert_periodic(self, file, contents, selector):
-        active = self.cli('index', '--prepare', timeout=90)[1]['revision']
+        active = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
         manifest = self.project/'.code-ana/inputs.json'
         before = manifest.read_bytes()
         self.enable_periodic()
@@ -199,7 +199,7 @@ class Periodic:
                                       and result['revision'] == published['revision'])
         self.assertEqual(unchanged['manifest'], published['manifest'])
         response = json.loads(self.cli('overview', raw=True))
-        self.assertNotIn('stale', response['delivery']['context'])
+        self.assertNotIn('stale', response['context'])
         return published['revision']
 
 
@@ -234,11 +234,11 @@ class PythonWorktree(Worktree, Periodic, python_product_support.PythonHarness):
         self.wait_refresh(lambda result: result['publication'] == 'published'
                           and result['revision'] != added
                           and result['revision'] == self.cli('overview')[1]['revision'])
-        self.assertFalse(self.cli('search-code', 'periodic_added')[0])
+        self.assertFalse(self.cli('search', 'code', 'periodic_added')[0])
 
     def test_failed_static_preparation_retries_after_restart(self):
         self.declarative()
-        old = self.cli('index', '--prepare', timeout=90)[1]['revision']
+        old = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
         control = self.project/'pyproject.toml'
         initial = control.read_text()
         control.write_text('[malformed')
@@ -246,35 +246,35 @@ class PythonWorktree(Worktree, Periodic, python_product_support.PythonHarness):
         self.wait_refresh(lambda result: result['execution'] == 'failed'
                           and result['code'] == 'BUILD_INPUT_REQUIRED')
         value = json.loads(self.cli('overview', raw=True))
-        self.assertEqual(value['result']['revision'], old)
-        self.assertTrue(value['delivery']['context']['stale'])
+        self.assertEqual(value['context']['revision'], old)
+        self.assertTrue(value['context']['stale'])
         self.stop()
         self.start_periodic()
         value = json.loads(self.cli('overview', raw=True))
-        self.assertTrue(value['delivery']['context']['stale'])
+        self.assertTrue(value['context']['stale'])
         control.write_text(initial)
         self.wait_refresh(lambda result: result['publication'] == 'unchanged'
                           and result['revision'] == old)
         restored = json.loads(self.cli('overview', raw=True))
-        self.assertEqual(restored['result']['revision'], old)
-        self.assertNotIn('stale', restored['delivery']['context'])
+        self.assertEqual(restored['context']['revision'], old)
+        self.assertNotIn('stale', restored['context'])
         file = self.project/'main.py'
         file.write_text(file.read_text() + '\ndef after_recovery():\n    return 1\n')
         self.wait_refresh(lambda result: result['publication'] == 'published')
         self.assertTrue(self.cli('resolve', 'after_recovery')[0])
         value = json.loads(self.cli('overview', raw=True))
-        self.assertNotIn('stale', value['delivery']['context'])
+        self.assertNotIn('stale', value['context'])
 
     def test_stale_standalone_manifest(self):
-        old = self.cli('index', timeout=90)[1]['revision']
+        old = self.cli('index', 'build', timeout=90)[1]['revision']
         file = self.project/'main.py'
         file.write_text(file.read_text() + '\n# edit standalone inputs\n')
         self.enable_periodic()
         self.wait_refresh(lambda result: result['execution'] == 'failed'
                           and result['code'] == 'BUILD_INPUT_REQUIRED')
         value = json.loads(self.cli('overview', raw=True))
-        self.assertEqual(value['result']['revision'], old)
-        self.assertTrue(value['delivery']['context']['stale'])
+        self.assertEqual(value['context']['revision'], old)
+        self.assertTrue(value['context']['stale'])
 
 
 class TypeScriptWorktree(Worktree, Periodic, typescript_product_support.TypeScriptHarness):
@@ -310,7 +310,7 @@ class MixedWorktree(Worktree, PreparedMixedHarness):
         self.write_config()
         git(self.project, 'init')
         before = commit(self.project, 'before script edit')
-        active = self.cli('index', '--prepare', '--full', timeout=150)[1]['revision']
+        active = self.cli('index', 'build', '--prepare', '--full', timeout=150)[1]['revision']
         js.write_text('import {stock} from "./a"; export function checkoutNew() { return stock(3); }\n')
         git(self.project, 'add', '-f', str(js.relative_to(self.project)))
         git(self.project, 'commit', '-m', 'updated script')
@@ -321,7 +321,7 @@ class MixedWorktree(Worktree, PreparedMixedHarness):
             self.cli('overview', code=1)
             rows, _ = self.cli('compare', before, after)
             self.assertEqual(rows[0]['file_count'], 1)
-            _, result = self.cli('index', '--prepare', '--activate', timeout=150)
+            _, result = self.cli('index', 'activate', '--prepare', timeout=150)
             with self.db(result['revision']) as db:
                 languages = {row[0] for row in db.execute('SELECT DISTINCT language FROM nodes')}
                 self.assertTrue({'java', 'rust', 'python', 'javascript', 'typescript'} <= languages)

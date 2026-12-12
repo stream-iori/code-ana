@@ -93,7 +93,7 @@ class RustLanguage(RustHarness):
                           +' let _: renamed::api::State = renamed::api::State::Ready; }\n')
         inputs = exporter.export(self.project,self.project/'.code-ana/rust-inputs.json')
         self.assertTrue(any(c['name']=='fixture_core' and not c['publish'] for c in inputs['crates']))
-        rows, result = self.cli('index', '--full', timeout=90)
+        rows, result = self.cli('index', 'build', '--full', timeout=90)
         digest = hashlib.sha256((self.project/'core/src/api.rs').read_bytes()).hexdigest()
         self.assertGreater(rows[0]['source_archive']['omitted_instances'],0)
         self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
@@ -106,7 +106,7 @@ class RustLanguage(RustHarness):
                 "SELECT json_extract(external_evidence,'$.target_kind') FROM edges "
                 "WHERE json_extract(external_evidence,'$.target_origin.identity')='fixture_core'")}
         self.assertTrue({'type', 'enum', 'field', 'variable'} <= kinds, kinds)
-        _, text = self.cli('search-text','answer','--path','core/src/**','--source-mode', 'archive', '--revision',result['revision'])
+        _, text = self.cli('search', 'text','answer','--path','core/src/**','--source-mode', 'archive', '--revision',result['revision'])
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 
@@ -114,22 +114,22 @@ class RustLanguage(RustHarness):
         source = self.project/'app/src/main.rs'
         with source.open('a') as output:
             output.write('\npub(crate) fn crate_visible() {}\nmod inner { pub(super) fn restricted_visible() {} }\n')
-        self.cli('index', '--full', timeout=90)
+        self.cli('index', 'build', '--full', timeout=90)
         for value, label, other in [('crate', 'crate_visible', 'restricted'),
                                     ('restricted', 'restricted_visible', 'crate')]:
-            expected, _ = self.cli('search-code', label)
-            filtered, _ = self.cli('search-code', label, '--visibility', value)
+            expected, _ = self.cli('search', 'code', label)
+            filtered, _ = self.cli('search', 'code', label, '--visibility', value)
             self.assertTrue(expected)
             self.assertEqual(filtered, expected)
-            self.assertEqual(self.cli('search-code', label, '--visibility', other)[0], [])
+            self.assertEqual(self.cli('search', 'code', label, '--visibility', other)[0], [])
 
     def test_real_parser_worlds_queries_incremental_and_strict(self):
-        rows,terminal=self.cli('index',timeout=90)
+        rows,terminal=self.cli('index', 'build',timeout=90)
         first=terminal['revision']
         before = self.canonical(first)
         for option, value in [('--scope', 'TEST'), ('--module', 'fixture-app'), ('--world', 'unknown')]:
             with self.subTest(option=option):
-                diagnostic = self.cli('index', '--full', option, value, raw=True, code=2)
+                diagnostic = self.cli('index', 'build', '--full', option, value, raw=True, code=2)
                 self.assertIn('.code-ana/config.toml', diagnostic)
                 self.assertEqual(self.cli('overview')[1]['revision'], first)
         self.assertEqual(before, self.canonical(first))
@@ -140,7 +140,7 @@ class RustLanguage(RustHarness):
             self.assertGreater(db.execute("SELECT count(*) FROM call_sites WHERE resolution_status='unresolved'").fetchone()[0],0)
             self.assertGreater(db.execute("SELECT count(*) FROM rust_analysis_dependencies WHERE kind='lookup' AND target_key='missing'").fetchone()[0],0)
         # Unchanged input preserves the current graph without publishing another revision.
-        _, unchanged=self.cli('index',timeout=90)
+        _, unchanged=self.cli('index', 'build',timeout=90)
         self.assertEqual(first, unchanged['revision'])
         self.assertEqual(unchanged['publication'], 'unchanged')
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as catalog, catalog:
@@ -164,18 +164,18 @@ class RustLanguage(RustHarness):
         self.assertTrue(all(row.get('algorithm') == 'rust-analyzer-static' for row in candidates))
         _, unsupported = self.cli('dispatch', sites[0]['id'], '--algorithm', 'cha', code=1)
         self.assertIn('RUST_CHA_UNSUPPORTED', str(unsupported))
-        _, unsupported = self.cli('runtime-implementations', 'Counter', code=1)
+        _, unsupported = self.cli('relations', 'runtime', 'Counter', code=1)
         self.assertIn('RUST_RUNTIME_IMPLEMENTATIONS_UNSUPPORTED', str(unsupported))
-        self.cli('index','--strict',code=3,timeout=90)
+        self.cli('index', 'build','--strict',code=3,timeout=90)
         self.assertEqual(self.cli('overview')[1]['revision'],first)
         source=self.project/'app/src/main.rs'
         prefix = source.read_bytes() + b'\nfn missing() {}\n'
         probe = 'fn newline_probe() {\r    let _ = "😀";\r\n    missing();\n}'
         source.write_bytes(prefix + probe.encode() + b'\n')
-        rows,terminal=self.cli('index',timeout=90);delta=terminal['revision']
+        rows,terminal=self.cli('index', 'build',timeout=90);delta=terminal['revision']
         self.assertEqual(rows[0]['mode'],'delta')
         changed=self.canonical(delta)
-        full=self.cli('index','--full',timeout=90)[1]['revision']
+        full=self.cli('index', 'build','--full',timeout=90)[1]['revision']
         self.assertEqual(changed,self.canonical(full))
         declarations, _ = self.cli('resolve', 'newline_probe', '--revision', full)
         self.assertTrue(declarations)
@@ -185,7 +185,7 @@ class RustLanguage(RustHarness):
         self.assertEqual(found['text'], probe)
         # A captured build control changed: require an explicit export, retain the head.
         manifest=self.project/'app/Cargo.toml';manifest.write_text(manifest.read_text()+'\n# changed\n')
-        self.cli('index',code=1)
+        self.cli('index', 'build',code=1)
         self.assertEqual(self.cli('overview')[1]['revision'],full)
         self.assert_index_timings()
 
@@ -227,7 +227,7 @@ class RustDependencies(RustHarness):
         self.assertTrue((self.project/old).exists())  # stale copied file is deliberately retained
         self.assertTrue(all('/ignored/' not in p and '/tests/' not in p
                             for paths in inputs['dependency_sources'].values() for p in paths))
-        rows, terminal = self.cli('index', timeout=90)
+        rows, terminal = self.cli('index', 'build', timeout=90)
         first = terminal['revision']
         with self.db(first) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE label IN ('excluded_project_marker','excluded_dependency_marker','transitive','deep')").fetchone()[0], 0)
@@ -237,7 +237,7 @@ class RustDependencies(RustHarness):
         self.assertFalse(any('ignored/' in p or 'hidden/' in p or '/tests/' in p for p in sources))
         self.assertEqual(len(sources), 2)
         config.write_text(config.read_text().replace('src/ignored/**', 'src/**'))
-        self.cli('index', code=1)
+        self.cli('index', 'build', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], first)
 
 if __name__=='__main__':

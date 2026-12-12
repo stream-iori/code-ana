@@ -16,10 +16,10 @@ class GraphStorage(JavaProductHarness):
         source = self.project / path
         source.write_text('package p; class VisibilityProbe { int first() { return 1; } '
                           'int second() { return 2; } private int secret() { return 0; } }\n')
-        revision = self.cli('index', '--full', timeout=180)[1]['revision']
+        revision = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
 
         def query(value, *args):
-            return self.cli('search-code', '--visibility', value, '--path', path, *args)
+            return self.cli('search', 'code', '--visibility', value, '--path', path, *args)
 
         package, terminal = query('package')
         alias, other = query('package-private')
@@ -31,12 +31,12 @@ class GraphStorage(JavaProductHarness):
             empty, response = query(visibility)
             self.assertEqual(empty, [])
             self.assertEqual(response['evidence'], terminal['evidence'])
-        page, response = query('package-private', '--max-records', '1')
+        page, response = query('package-private', '--limit', '1')
         self.assertTrue(response['cursor'])
         source.unlink()
-        self.cli('index', '--full', timeout=180)
+        self.cli('index', 'build', '--full', timeout=180)
         while response['cursor']:
-            extra, response = self.cli('search-code', '--cursor', response['cursor'], '--max-records', '2')
+            extra, response = self.cli('search', 'code', '--cursor', response['cursor'], '--limit', '2')
             self.assertEqual(revision, response['revision'])
             page.extend(extra)
         self.assertEqual(page, package)
@@ -52,39 +52,39 @@ class GraphStorage(JavaProductHarness):
             return hashlib.sha256(body).hexdigest()
 
         source.write_bytes(original)
-        initial = self.cli('index', '--full', timeout=180)[1]['revision']
+        initial = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
         self.assertTrue((blobs / f'{digest(original)}.zst').is_file())
 
-        saved, _ = self.cli('source', path, '--source-mode', 'archive', '--revision', initial, '--max-output-bytes', '131072')
+        saved, _ = self.cli('source', path, '--source-mode', 'archive', '--revision', initial, '--max-bytes', '131072')
         self.assertEqual(''.join(row['text'] for row in saved).encode(), original)
         user = self.home / 'config.toml'
         user.write_text(user.read_text() + '\n[storage]\nblob_compression="off"\n')
         before_restart = original.replace(b'return 1', b'return 2')
         source.write_bytes(before_restart)
-        _, old = self.cli('index', timeout=180)
+        _, old = self.cli('index', 'build', timeout=180)
         self.assertTrue((blobs / f'{digest(before_restart)}.zst').is_file())
 
-        self.cli('daemon', 'restart', '--deadline-seconds', '30', timeout=45)
-        self.addCleanup(self.cli, 'daemon', 'stop', '--deadline-seconds', '30', timeout=45)
-        _, unchanged = self.cli('index', timeout=180)
+        self.cli('daemon', 'restart', '--timeout', '30', timeout=45)
+        self.addCleanup(self.cli, 'daemon', 'stop', '--timeout', '30', timeout=45)
+        _, unchanged = self.cli('index', 'build', timeout=180)
         self.assertEqual((unchanged['publication'], unchanged['revision']), ('unchanged', old['revision']))
         overview = json.loads(self.cli('overview', raw=True))
-        self.assertNotIn('stale', overview['delivery']['context'])
+        self.assertNotIn('stale', overview['context'])
 
         current = original.replace(b'return 1', b'return 3')
         source.write_bytes(current)
-        rows, indexed = self.cli('index', timeout=180)
+        rows, indexed = self.cli('index', 'build', timeout=180)
         self.assertEqual(rows[0]['mode'], 'delta')
         self.assertEqual(indexed['publication'], 'published')
         self.assertEqual((blobs / digest(current)).read_bytes(), current)
         self.assertFalse((blobs / f'{digest(current)}.zst').exists())
 
-        saved, _ = self.cli('source', path, '--source-mode', 'archive', '--revision', indexed['revision'], '--max-output-bytes', '131072')
+        saved, _ = self.cli('source', path, '--source-mode', 'archive', '--revision', indexed['revision'], '--max-bytes', '131072')
         self.assertEqual(''.join(row['text'] for row in saved).encode(), current)
-        matches, _ = self.cli('search-text', 'return 3', '--source-mode', 'archive', '--revision', indexed['revision'], '--path', path)
+        matches, _ = self.cli('search', 'text', 'return 3', '--source-mode', 'archive', '--revision', indexed['revision'], '--path', path)
         self.assertEqual([(row['path'], row['hash']) for row in matches], [(path, digest(current))])
         self.assertEqual(self.cli('source', path, '--source-mode', 'archive', '--revision', initial, code=1)[1]['code'], 'REVISION_CHANGED')
-        self.cli('gc', '--execute')
+        self.cli('storage', 'gc', '--apply')
         self.assertFalse((blobs / f'{digest(original)}.zst').exists())
         self.assertFalse((blobs / f'{digest(before_restart)}.zst').exists())
         self.assertFalse((blobs / digest(original)).exists())
@@ -149,7 +149,7 @@ enabled=false
         def targets(revision):
             with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db:
                 return {r[0] for r in db.execute('SELECT coalesce(n.symbol_id,t.external_target_symbol) FROM call_site_targets t LEFT JOIN nodes n ON n.id=t.target_id')}
-        manifest=export();records,first=self.cli('index','--full',timeout=180)
+        manifest=export();records,first=self.cli('index', 'build','--full',timeout=180)
         self.assertIn('dep.External#work()',targets(first['revision']))
         digest=hashlib.sha256(original).hexdigest()
         coordinate=next(a['coordinate'] for module in manifest['modules']
@@ -169,18 +169,18 @@ enabled=false
         self.assertEqual(records[0]['source_archive']['omitted_instances'],1)
         self.assertEqual(records[0]['source_archive']['omitted_input_bytes'],len(original))
         self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
-        _,frozen=self.cli('search-text','dep','--path','.code-ana/inputs/*.jar','--source-mode', 'archive', '--revision',first['revision'])
+        _,frozen=self.cli('search', 'text','dep','--path','.code-ana/inputs/*.jar','--source-mode', 'archive', '--revision',first['revision'])
         self.assertFalse(frozen['evidence']['enumeration'])
         self.assertIn('body_not_archived',frozen['evidence']['reasons'])
         jar.rename(jar.with_suffix('.unavailable'))
         manifest=export()
         self.assertEqual(manifest['dependency_mode'],'source_only_fallback')
-        records,degraded=self.cli('index',timeout=180)
+        records,degraded=self.cli('index', 'build',timeout=180)
         self.assertEqual(records[0]['mode'],'full')
         self.assertEqual(records[0]['analysis_mode'],'source_only')
         self.assertFalse(degraded['evidence']['semantic'])
         self.assertIn('CLASSPATH_UNAVAILABLE',degraded['evidence']['reasons'])
-        report=self.cli('report',degraded['report'])[0][0]
+        report=self.cli('report', 'show',degraded['report'])[0][0]
         self.assertEqual(report['summary']['analysis_mode'],'source_only')
         self.assertEqual(report['summary']['classpath_status'],'unavailable')
         self.assertIn('lib.Library#work()',targets(degraded['revision']))
@@ -190,42 +190,42 @@ enabled=false
         methods,_=self.cli('resolve','app.App#run()')
         self.assertTrue(methods)
         self.assertTrue(self.cli('source',methods[0]['id'])[0])
-        self.assertTrue(self.cli('search-code','Library')[0])
-        _,strict=self.cli('index','--strict',code=3,timeout=180)
+        self.assertTrue(self.cli('search', 'code','Library')[0])
+        _,strict=self.cli('index', 'build','--strict',code=3,timeout=180)
         self.assertEqual(strict['publication'],'retained')
         self.assertEqual(self.cli('overview')[1]['revision'],degraded['revision'])
         # Delta and no-change paths retain exactly the same global warning counts.
         caller.write_text(caller.read_text().replace('"ok"','"changed"'))
-        _,delta=self.cli('index',timeout=180)
+        _,delta=self.cli('index', 'build',timeout=180)
         delta_graph=self.canonical(delta['revision'])
-        _,fresh=self.cli('index','--full',timeout=180)
+        _,fresh=self.cli('index', 'build','--full',timeout=180)
         before = self.canonical(fresh['revision'])
         self.assertEqual(delta_graph, before)
-        records, unchanged = self.cli('index', timeout=180)
+        records, unchanged = self.cli('index', 'build', timeout=180)
         self.assertEqual(before, self.canonical(unchanged['revision']))
         self.assertEqual(unchanged['revision'],fresh['revision'])
         self.assertEqual(unchanged['publication'],'unchanged')
         self.assertEqual(unchanged['manifest'], fresh['manifest'])
         self.assertFalse(unchanged['evidence']['semantic'])
         jar.write_bytes(original);export()
-        records,recovered=self.cli('index',timeout=180)
+        records,recovered=self.cli('index', 'build',timeout=180)
         self.assertEqual(records[0]['mode'],'full')
         self.assertIn('dep.External#work()',targets(recovered['revision']))
-        old_report=self.cli('report',degraded['report'])[0][0]
+        old_report=self.cli('report', 'show',degraded['report'])[0][0]
         self.assertEqual(old_report['summary']['analysis_mode'],'source_only')
         self.assertFalse(old_report['summary']['evidence']['semantic'])
         recovered_graph=self.canonical(recovered['revision'])
-        _,fresh=self.cli('index','--full',timeout=180)
+        _,fresh=self.cli('index', 'build','--full',timeout=180)
         self.assertEqual(recovered_graph,self.canonical(fresh['revision']))
         # Selected=false prerequisites remain semantic inputs in source-only mode.
         jar.rename(jar.with_suffix('.missing'));export(selected=True)
-        _,selected=self.cli('index',timeout=180)
+        _,selected=self.cli('index', 'build',timeout=180)
         self.assertIn('lib.Library#work()',targets(selected['revision']))
         with contextlib.closing(sqlite3.connect(active_graph(self.home, selected['revision']))) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE source_file LIKE 'lib/%'").fetchone()[0],0)
         # Missing unused dependencies still fail the strict quality gate.
         caller.write_text('package app; class App {void run(){lib.Library.work();}}')
-        self.cli('index','--strict',code=3,timeout=180)
+        self.cli('index', 'build','--strict',code=3,timeout=180)
 
     # Shared fixture helpers never contain legacy acceptance cases.
     def test_mixed_java_rust_delta_full_and_strict_preserve_both_languages(self):
@@ -237,7 +237,7 @@ enabled=false
         config.write_text(config.read_text().replace('[[modules]]', '[languages.rust]\nenabled=true\n[resources.index]\njava_native_heap_bytes=134217728\njava_compiler_heap_bytes=67108864\njava_parallelism=1\n[[modules]]', 1))
         subprocess.run(['cargo','generate-lockfile','--offline'],cwd=self.project,check=True,capture_output=True)
         subprocess.run([sys.executable,str(ROOT/'scripts/export-rust-inputs.py'),'--project',str(self.project),'--worker',str(BIN/'codeana-rust-worker')],check=True,capture_output=True,text=True)
-        first=self.cli('index','--full',timeout=180)[1]['revision']
+        first=self.cli('index', 'build','--full',timeout=180)[1]['revision']
         def languages(revision):
             with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
                 return dict(db.execute('SELECT language,count(*) FROM nodes GROUP BY language'))
@@ -253,23 +253,23 @@ enabled=false
         previous_children=worker_children()
         original_config=config.read_text()
         config.write_text(original_config.replace('toolchain = "java8"','toolchain = "missing-toolchain-fixture"'))
-        _,failed=self.cli('index',code=1,timeout=180)
+        _,failed=self.cli('index', 'build',code=1,timeout=180)
         self.assertEqual(failed['code'],'TARGET_JDK_REQUIRED')
         self.assertEqual(self.cli('overview')[1]['revision'],first)
         self.assertEqual(worker_children(),previous_children)
         config.write_text(original_config)
         first_languages=languages(first)
         source.write_text('pub fn rust_answer() -> i32 { 2 }\npub fn added() -> i32 { rust_answer() }\n')
-        delta=self.cli('index',timeout=180)[1]['revision']
+        delta=self.cli('index', 'build',timeout=180)[1]['revision']
         delta_graph=self.canonical(delta)
         with contextlib.closing(sqlite3.connect(active_graph(self.home, delta))) as db:
             self.assertGreater(db.execute('SELECT count(*) FROM rust_source_states').fetchone()[0],0)
-        full=self.cli('index','--full',timeout=180)[1]['revision']
+        full=self.cli('index', 'build','--full',timeout=180)[1]['revision']
         self.assertEqual(delta_graph,self.canonical(full))
         self.assertEqual(first_languages.get('java'),languages(full).get('java'))
         with contextlib.closing(sqlite3.connect(active_graph(self.home, full))) as db:
             self.assertGreater(db.execute('SELECT count(*) FROM rust_source_states').fetchone()[0],0)
-        self.cli('index','--strict',code=3,timeout=180)
+        self.cli('index', 'build','--strict',code=3,timeout=180)
         self.assertEqual(self.cli('overview')[1]['revision'],full)
 
     def canonical(self, revision):
@@ -281,7 +281,7 @@ enabled=false
         config=self.project/'.code-ana/config.toml'
         config.write_text(config.read_text()+'\n[languages.java.lombok]\nmode="model"\n')
         (self.project/'src/p/Extra.java').write_text('package p; @Deprecated class Extra { String read(Service s){return s.greet("汉字🧪");} }')
-        _,first=self.cli('index','--full',timeout=180)
+        _,first=self.cli('index', 'build','--full',timeout=180)
         live = active_graph(self.home, first['revision'])
         identity = (live.stat().st_dev, live.stat().st_ino)
         frozen=self.cli_record('source','lombok.config','--source-mode', 'archive', '--revision',first['revision'])
@@ -292,25 +292,25 @@ enabled=false
         rows,_=self.cli('resolve','p.Service');self.assertTrue(rows)
         path=self.project/'src/p/Extra.java'
         path.write_text(path.read_text().replace('s.greet("汉字🧪")','s.identity("汉字🧪")'))
-        rows,delta=self.cli('index',timeout=180)
+        rows,delta=self.cli('index', 'build',timeout=180)
         self.assertEqual(rows[0]['mode'],'delta')
         changed=self.canonical(delta['revision'])
         self.assertEqual(self.java_worker_pid(),worker)
-        _,full=self.cli('index','--full',timeout=180)
+        _,full=self.cli('index', 'build','--full',timeout=180)
         self.assertEqual(changed,self.canonical(full['revision']))
         self.assertEqual(self.java_worker_pid(),worker)
         self.assert_reclaimed(first['revision'])
         path.unlink()
-        _,delta=self.cli('index',timeout=180)
+        _,delta=self.cli('index', 'build',timeout=180)
         removed=self.canonical(delta['revision'])
-        _,full=self.cli('index','--full',timeout=180)
+        _,full=self.cli('index', 'build','--full',timeout=180)
         self.assertEqual(removed,self.canonical(full['revision']))
         self.assertFalse(any(r[12]=='src/p/Extra.java' for r in removed['nodes']))
         self.assertEqual(active_graph(self.home, full['revision']), live)
         self.assertEqual((live.stat().st_dev, live.stat().st_ino), identity)
 
     def test_search_calls_source_and_external_resolution(self):
-        _,publication=self.cli('index','--full',timeout=180)
+        _,publication=self.cli('index', 'build','--full',timeout=180)
         rows,_=self.cli('resolve','p.Service#greet(java.lang.String)')
         self.assertEqual(len(rows),1);method=rows[0]['id']
         calls,_=self.cli('calls',method);self.assertTrue(calls)
@@ -320,27 +320,27 @@ enabled=false
             candidates = self.cli('dispatch', site['id'])[0]
             self.assertTrue(candidates)
             self.assertTrue(all(row.get('algorithm') in (None, 'exact', 'CHA') for row in candidates))
-        self.cli('runtime-implementations', 'p.Service')
+        self.cli('relations', 'runtime', 'p.Service')
         source,_=self.cli('source',method);self.assertTrue(source)
         external,_=self.cli('resolve','java.lang.String#trim()');self.assertTrue(external)
         self.assertEqual(external[0]['kind'],'external_symbol')
         found,_=self.cli('resolve','p.Service');self.assertTrue(found)
-        searched,_=self.cli('search-code','Service');self.assertTrue(searched)
+        searched,_=self.cli('search', 'code','Service');self.assertTrue(searched)
         revision = publication['revision']
         (main,) = self.cli('resolve', 'main', '--unique', '--revision', revision)[0]
         args = ('calls', main['id'], '--revision', revision)
-        expected = self.cli(*args, '--format', 'json')[0]
+        expected = self.cli(*args, '--json')[0]
         self.assertGreater(len(expected), 1)
-        rendered = self.cli(*args, '--format', 'text', raw=True)
+        rendered = self.cli(*args, text=True, raw=True)
         self.assertEqual(rendered.count('src/p/App.java'), 1)
         self.assertIn('  file: src/p/App.java\n', rendered)
         spec = self.root / 'calls.txt'
         spec.write_text('resolve main --unique\ncalls --from entity\n')
-        pipeline = ('pipeline', spec, '--revision', revision)
-        self.assertEqual(self.cli(*pipeline, '--format', 'json')[0], expected)
-        self.assertEqual(self.cli(*pipeline, '--format', 'text', raw=True), rendered)
-        page = self.cli(*args, '--format', 'text', '--max-records', '1',
-                        '--max-output-bytes', '2048', raw=True)
+        pipeline = ('query', 'pipeline', spec, '--revision', revision)
+        self.assertEqual(self.cli(*pipeline, '--json')[0], expected)
+        self.assertEqual(self.cli(*pipeline, text=True, raw=True), rendered)
+        page = self.cli(*args, '--limit', '1',
+                        '--max-bytes', '2048', text=True, raw=True)
         for i, relation in enumerate(expected):
             self.assertTrue(page.startswith(f'revision: {revision}\n{main["id"]}\n  file: src/p/App.java\n'))
             self.assertIn(relation['to'], page)
@@ -354,7 +354,7 @@ enabled=false
                            if line.startswith('cursor: ')), None)
             if i + 1 < len(expected):
                 self.assertIsNotNone(cursor)
-                page = self.cli('calls', '--cursor', cursor, '--format', 'text', raw=True)
+                page = self.cli('calls', '--cursor', cursor, text=True, raw=True)
             else:
                 self.assertIsNone(cursor)
         with contextlib.closing(sqlite3.connect(active_graph(self.home, publication['revision']))) as db:
@@ -366,7 +366,7 @@ enabled=false
         (self.project/'src/p/XmlChild.java').write_text('package p; class XmlBase { public void setName(String x){} public void setPeer(XmlChild x){} } class XmlChild extends XmlBase {}')
         xml=self.project/'beans.xml';xml.write_text('<beans><bean id="service" class="p.XmlChild"><property name="name" value="one"/></bean></beans>')
         (self.project/'clients.xml').write_text('<beans><bean id="client" class="p.XmlChild"><property name="peer" ref="service"/></bean></beans>')
-        _,first=self.cli('index','--full',timeout=180)
+        _,first=self.cli('index', 'build','--full',timeout=180)
         original=self.canonical(first['revision'])
         with contextlib.closing(sqlite3.connect(active_graph(self.home, first['revision']))) as db:
             resources=db.execute("SELECT module,scope FROM nodes WHERE source_file='beans.xml'").fetchall()
@@ -377,14 +377,14 @@ enabled=false
                   AND n.source_file='src/p/XmlChild.java'
             """).fetchone(), 'the client XML wiring must be retained in the public graph')
         xml.write_text('<beans><bean id="other" class="p.XmlChild"><property name="name" value="two"/></bean></beans>')
-        _,delta=self.cli('index',timeout=180);changed=self.canonical(delta['revision'])
-        _,full=self.cli('index','--full',timeout=180)
+        _,delta=self.cli('index', 'build',timeout=180);changed=self.canonical(delta['revision'])
+        _,full=self.cli('index', 'build','--full',timeout=180)
         self.assertEqual(changed,self.canonical(full['revision']))
         self.assertTrue(original['nodes'])
         self.assert_reclaimed(first['revision'])
 
     def test_retained_unchanged_evidence(self):
-        first = self.cli('index', '--full', timeout=180)[1]['revision']
+        first = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
         graph = active_graph(self.home, first)
         for semantic, enumeration, strict in product((False, True), repeat=3):
             with self.subTest(semantic=semantic, enumeration=enumeration, strict=strict):
@@ -397,17 +397,17 @@ enabled=false
                     db.commit()
                 rejected = strict and not (semantic and enumeration)
                 args = ('--strict',) if strict else ()
-                _, result = self.cli('index', *args, code=3 if rejected else 0, timeout=180)
+                _, result = self.cli('index', 'build', *args, code=3 if rejected else 0, timeout=180)
                 self.assertEqual(result['publication'], 'retained' if rejected else 'unchanged')
                 self.assertEqual(result['revision'], first)
                 for field in ('semantic', 'enumeration'):
                     self.assertEqual(result['evidence'][field], evidence[field])
 
     def test_unchanged_index_preserves_graph_and_fts(self):
-        _,first=self.cli('index','--full',timeout=180);before=self.canonical(first['revision'])
+        _,first=self.cli('index', 'build','--full',timeout=180);before=self.canonical(first['revision'])
         worker=self.java_worker_pid();self.assertIsNotNone(worker)
         for _ in range(2):
-            _,next=self.cli('index',timeout=180)
+            _,next=self.cli('index', 'build',timeout=180)
             self.assertEqual(before,self.canonical(next['revision']))
             self.assertEqual(worker,self.java_worker_pid())
         rows,_=self.cli('resolve','p.Service');self.assertTrue(rows)
@@ -415,7 +415,7 @@ enabled=false
     def test_native_heap_exhaustion_preserves_head_and_restarts_worker(self):
         source=self.project/'src/p/App.java'
         original=source.read_text()
-        _,first=self.cli('index','--full',timeout=180)
+        _,first=self.cli('index', 'build','--full',timeout=180)
         graph=self.canonical(first['revision'])
         config=self.project/'.code-ana/config.toml'
         previous=config.read_text()
@@ -426,12 +426,12 @@ enabled=false
         config.write_text(previous+f'\n[resources.index]\njava_native_heap_bytes={heap_bytes}\n')
         source.write_text('package p; class App {' + ''.join(
             'int m%d(){return %d;}'%(i,i) for i in range(5000)) + '}')
-        _,failure=self.cli('index','--full',code=1,timeout=180)
+        _,failure=self.cli('index', 'build','--full',code=1,timeout=180)
         self.assertIn('NATIVE_HEAP_EXHAUSTED',failure['message'])
         self.assertEqual(self.cli('overview')[1]['revision'],first['revision'])
         config.write_text(previous)
         source.write_text(original)
-        _,recovered=self.cli('index','--full',timeout=180)
+        _,recovered=self.cli('index', 'build','--full',timeout=180)
         self.assertEqual(graph,self.canonical(recovered['revision']))
         self.assert_reclaimed(first['revision'])
 
@@ -444,12 +444,12 @@ enabled=false
         graph=self.canonical(before)
         self.assertIsNone(self.java_worker_pid())
         source.write_text(original)
-        _,recovered=self.cli('index','--full',timeout=180)
+        _,recovered=self.cli('index', 'build','--full',timeout=180)
         self.assertIsNotNone(self.java_worker_pid())
         self.assertEqual(graph,self.canonical(recovered['revision']))
         self.assert_reclaimed(before)
         worker=self.java_worker_pid()
-        _,next=self.cli('index','--full',timeout=180)
+        _,next=self.cli('index', 'build','--full',timeout=180)
         self.assertEqual(worker,self.java_worker_pid())
         self.assertEqual(graph,self.canonical(next['revision']))
 

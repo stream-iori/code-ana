@@ -16,7 +16,7 @@ fn claim_isolate(gc: &str, history: &AtomicU8) -> Result<()> {
         codeana_model::DomainError::new(codeana_model::ErrorCode::NativeGcUnsupported, "")
     );
     history
-        .fetch_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |previous| {
             if gc == "G1" {
                 (previous == 0).then_some(2)
             } else {

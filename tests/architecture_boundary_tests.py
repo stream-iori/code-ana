@@ -9,6 +9,18 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_services_cannot_regain_a_concrete_store(self):
+        for path in ('task_runner/lifecycle', 'paging', 'reports', 'query_service', 'operation_router',
+                     'compare/reference', 'maintenance', 'query_batch'):
+            source = 'crates/application/src/' + path + '.rs'
+            self.assertTrue(architecture.rust_violations(source, 'struct Service { store: codeana_storage::Store }'))
+            self.assertFalse(architecture.rust_violations(source, 'struct Service { pages: Arc<dyn PageRepository> }'))
+
+    def test_recovery_components_cannot_capture_the_orchestrator(self):
+        for path in ('ModeledInference.java', 'ModeledCandidates.java', 'ModeledSelection.java'):
+            self.assertTrue(architecture.java_violations(path, 'private final JavaModeledCallRecovery owner;'))
+            self.assertFalse(architecture.java_violations(path, 'private final RecoveryState state;'))
+
     def test_task_context_stays_narrow_after_module_split(self):
         for name in ['task_runner.rs', 'task_runner/terminal.rs']:
             self.assertTrue(architecture.rust_violations('crates/application/src/' + name,

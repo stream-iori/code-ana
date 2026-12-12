@@ -14,7 +14,7 @@ from support.java17 import Java17Harness
 
 class Java17(Java17Harness):
     def test_navigation_comments_source_and_incremental(self):
-        _, first = self.cli('index', '--full', '--strict', timeout=180)
+        _, first = self.cli('index', 'build', '--full', '--strict', timeout=180)
         revision = first['revision']
         doctor = self.cli('doctor')[0][0]
         self.assertEqual(doctor['java_toolchain']['target_java'], 17)
@@ -37,38 +37,38 @@ class Java17(Java17Harness):
         rendered = json.dumps(calls)
         for target in ('java.util.List#of', 'java.util.List#copyOf', 'java.lang.String#isBlank', 'java.lang.String#formatted', 'java.util.stream.Stream#toList'):
             self.assertIn(target, rendered)
-        comments = self.cli('search-comments', 'Java17 方法内')[0]
+        comments = self.cli('search', 'comments', 'Java17 方法内')[0]
         self.assertEqual(len(comments), 1)
         self.assertNotIn('source', comments[0])
         self.assertEqual([link['declaration'] for link in comments[0]['links']], [method[0]['id']])
-        projected = self.cli('search-code', 'Java17 方法内', '--in', 'comments')[0]
+        projected = self.cli('search', 'code', 'Java17 方法内', '--in', 'comments')[0]
         self.assertEqual([row['id'] for row in projected], [method[0]['id']])
         snippets = self.cli('source', method[0]['id'], '--source-mode', 'archive', '--revision', revision)[0]
         text = ''.join(row['text'] for row in snippets)
         self.assertIn('public String run', text)
         self.assertIn('formatted', text)
-        self.assertFalse(self.cli('search-code', 'lambda隔离', '--in', 'comments')[0])
-        records, unchanged = self.cli('index', timeout=180)
+        self.assertFalse(self.cli('search', 'code', 'lambda隔离', '--in', 'comments')[0])
+        records, unchanged = self.cli('index', 'build', timeout=180)
         self.assertEqual(unchanged['publication'], 'unchanged')
         self.assertEqual(unchanged['revision'], revision)
         self.assertEqual(self.cli('calls', method[0]['id'])[0], calls)
         self.source.write_text(self.source.read_text().replace('方法内注释', '修改后注释'))
-        _, delta = self.cli('index', timeout=180)
+        _, delta = self.cli('index', 'build', timeout=180)
         self.assertNotEqual(delta['revision'], revision)
-        self.assertFalse(self.cli('search-comments', '方法内注释')[0])
-        self.assertTrue(self.cli('search-comments', '修改后注释')[0])
+        self.assertFalse(self.cli('search', 'comments', '方法内注释')[0])
+        self.assertTrue(self.cli('search', 'comments', '修改后注释')[0])
 
     def test_cancellation_and_worker_crash_keep_the_java17_revision(self):
         (self.project/'src/p').mkdir(parents=True, exist_ok=True)
         self.assert_cancel_and_crash_preserve_head()
-        self.assertTrue(self.cli('search-comments', 'Java17 方法内')[0])
+        self.assertTrue(self.cli('search', 'comments', 'Java17 方法内')[0])
 
     def test_wrong_toolchain_and_unsupported_target_fail_before_analysis(self):
         config = self.project/'.code-ana/config.toml'
         original = config.read_text()
         for value in (original.replace('toolchain = "java17"', 'toolchain = "java8"'), original.replace('source_version = "17"', 'source_version = "21"')):
             config.write_text(value)
-            _, failure = self.cli('index', '--full', code=1, timeout=60)
+            _, failure = self.cli('index', 'build', '--full', code=1, timeout=60)
             self.assertIn(failure['code'], ('TARGET_JDK_REQUIRED', 'SOURCE_VERSION_UNSUPPORTED'))
 
 

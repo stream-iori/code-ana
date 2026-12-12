@@ -579,7 +579,7 @@ impl EntryPreparation<'_> {
             bail!(codeana_model::DomainError::new(
                 codeana_model::ErrorCode::BuildInputRequired,
                 format!(
-                    "{}: correct {} inputs and run index --prepare ({detail})",
+                    "{}: correct {} inputs and run index build --prepare ({detail})",
                     entry.id, entry.language
                 ),
             ));

@@ -15,7 +15,7 @@ class JavaEnvironment(JavaProductHarness):
         ]:
             with self.subTest(target=version):
                 config.write_text(original.replace('source_version = "8"', 'source_version = "'+version+'"'))
-                _,terminal=self.cli('index',code=1,timeout=150)
+                _,terminal=self.cli('index', 'build',code=1,timeout=150)
                 self.assertEqual(terminal['code'], expected)
 
 

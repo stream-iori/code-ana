@@ -23,7 +23,7 @@ message BuildContext {
  repeated string source_languages = 14;
 }
 message BuildAdvice { repeated string missing = 1; string cwd = 2; repeated string argv = 3; string purpose = 4; repeated string expected = 5; string impact = 6; string retry = 7; string capture = 8; string module = 9; string world = 10; }
-message Hello { uint32 protocol = 1; uint32 fact_ir = 2; string producer = 3; reserved 4; optional uint64 deadline_ms = 5; reserved 6; }
+message Hello { uint32 protocol = 1; uint32 graph_model_version = 2; string producer = 3; reserved 4; optional uint64 deadline_ms = 5; reserved 6; }
 message JavaSource { SourceUnit unit = 1; string input = 2; bool publish = 3; }
 message JavaContext {
  string id = 1; string module = 2; string world = 3; string scope = 4;

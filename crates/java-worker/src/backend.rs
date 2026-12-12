@@ -194,7 +194,7 @@ mod bundle_tests {
         java::sdk::{ADAPTER, Identity, NativeGc, Runtime},
     };
     use codeana_model::{
-        GRAPH_SCHEMA_VERSION, JAVA_ANALYSIS_VERSION, JAVA_COMPILER_BRIDGES, VERSION,
+        GRAPH_MODEL_VERSION, GRAPH_SCHEMA_VERSION, JAVA_ANALYSIS_VERSION, JAVA_COMPILER_BRIDGES,
         WORKER_PROTOCOL_VERSION, hash,
     };
     use std::collections::BTreeMap;
@@ -237,7 +237,7 @@ mod bundle_tests {
             let mut manifest = BundleManifest {
                 version: SCHEMA_VERSION,
                 worker_protocol: WORKER_PROTOCOL_VERSION,
-                fact_ir: VERSION,
+                graph_model_version: GRAPH_MODEL_VERSION,
                 adapter: ADAPTER.into(),
                 graph_schema: GRAPH_SCHEMA_VERSION,
                 graph_encoding: "GRA1-protobuf-row-v1".into(),

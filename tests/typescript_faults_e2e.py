@@ -88,7 +88,7 @@ class TypeScriptFaults(TypeScriptHarness):
             self.reaped(self.barrier(sdk))
             self.assertEqual(self.cli('overview')[1]['revision'],published['revision'])
             self.assert_reclaimed(self.old)
-            self.assertTrue(self.cli('search-code','greet')[0])
+            self.assertTrue(self.cli('search', 'code','greet')[0])
 
     def test_real_go_cancellation_keeps_the_published_head(self):
         self.a.write_text(self.a.read_text()+''.join(f'export function work_{i}() {{ return {i}; }}\n' for i in range(5000)))
@@ -104,7 +104,7 @@ class TypeScriptFaults(TypeScriptHarness):
         self.assertEqual(prepared.returncode,0,prepared.stdout+prepared.stderr)
         self.native=json.loads(output.read_text())
         with self.inject('observe') as sdk:
-            task=self.cli_record('index','--full','--background')['task']
+            task=self.cli_record('index', 'build','--full','--background')['task']
             pid=self.barrier(sdk)
             self.cli('task','cancel',task,raw=True)
             _,cancelled=self.cli('task','watch',task,code=130,timeout=15)
@@ -116,7 +116,7 @@ class TypeScriptFaults(TypeScriptHarness):
 
     def test_controller_disconnect_reaps_the_native_worker_and_recovers_old_head(self):
         with self.inject('hang') as sdk:
-            self.cli_record('index','--full','--background')
+            self.cli_record('index', 'build','--full','--background')
             worker=self.barrier(sdk)
             daemon=json.loads((self.home/'endpoint.json').read_text())['pid']
             os.kill(daemon,signal.SIGKILL)
@@ -127,7 +127,7 @@ class TypeScriptFaults(TypeScriptHarness):
 
     def test_stalled_native_cancellation_reaps_worker_before_input_release(self):
         with self.inject('hang') as sdk:
-            task=self.cli_record('index','--full','--background')['task']
+            task=self.cli_record('index', 'build','--full','--background')['task']
             pid=self.barrier(sdk)
             self.cli('task','cancel',task,raw=True)
             _,cancelled=self.cli('task','watch',task,code=130,timeout=15)
@@ -136,7 +136,7 @@ class TypeScriptFaults(TypeScriptHarness):
 
     def test_stalled_native_deadline_keeps_the_published_head(self):
         with self.inject('hang') as sdk:
-            _,failed=self.index('--full','--deadline-seconds','5',code=124)
+            _,failed=self.index('--full','--timeout','5',code=124)
             self.assertIn(failed['code'],{'DEADLINE_EXCEEDED','TIMEOUT'})
             self.reaped(self.barrier(sdk))
             self.retained()

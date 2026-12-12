@@ -196,20 +196,11 @@ async fn session(socket: UnixStream) -> Result<()> {
         let attempt = frame.attempt;
         match frame.body {
             Some(Body::Hello(h)) => {
-                ensure!(
-                    h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
-                    "UNSUPPORTED_PROTOCOL"
-                );
                 write_frame(
                     &mut writer,
                     &envelope(
                         &attempt,
-                        Body::Hello(w::Hello {
-                            protocol: WORKER_PROTOCOL_VERSION,
-                            fact_ir: VERSION,
-                            producer: python::PRODUCER.into(),
-                            ..Default::default()
-                        }),
+                        codeana_worker_runtime::session::hello_reply(&h, python::PRODUCER)?,
                     ),
                 )
                 .await?;

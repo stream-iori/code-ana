@@ -10,7 +10,7 @@ pub(super) async fn execute(
 ) -> Result<i32> {
     let bytes = codeana_config::bounded_read(path, 128 << 10).with_context(|| {
         format!(
-            "read query-batch PLAN.json at {} (use a file with a branches array)",
+            "read query batch PLAN.json at {} (use a file with a branches array)",
             path.display()
         )
     })?;
@@ -39,7 +39,7 @@ pub(super) async fn execute(
         Ok(input) => input,
         Err(error) => {
             eprintln!(
-                "query-batch {}: {error:#}. See query-batch --help for a PLAN.json example",
+                "query batch {}: {error:#}. See query batch --help for a PLAN.json example",
                 path.display()
             );
             return Ok(2);

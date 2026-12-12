@@ -21,7 +21,7 @@ pub(super) enum DaemonAction {
 pub(super) struct ShutdownArgs {
     #[command(flatten)]
     output: LocalOutputArgs,
-    #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u64).range(0..=codeana_model::MAX_TASK_DEADLINE_SECONDS), help = "Seconds to confirm the original service exited")]
+    #[arg(long="timeout", default_value_t = 10, value_parser = clap::value_parser!(u64).range(0..=codeana_model::MAX_TASK_DEADLINE_SECONDS), help = "Seconds to confirm the original service exited")]
     deadline_seconds: u64,
 }
 
@@ -86,6 +86,13 @@ async fn start(home: &Path, mut state: DaemonProbe) -> Result<Connection> {
 }
 
 pub(super) async fn daemon(home: &Path, action: DaemonAction) -> Result<i32> {
+    let operation = match &action {
+        DaemonAction::Start(_) => "daemon-start",
+        DaemonAction::Status(_) => "daemon-status",
+        DaemonAction::Stop(_) => "daemon-stop",
+        DaemonAction::Restart(_) => "daemon-restart",
+        DaemonAction::Drain(_) => "daemon-drain",
+    };
     let output = match &action {
         DaemonAction::Start(output)
         | DaemonAction::Status(output)
@@ -105,20 +112,20 @@ pub(super) async fn daemon(home: &Path, action: DaemonAction) -> Result<i32> {
             status(&mut connection, output, true).await
         }
         (DaemonAction::Status(_), DaemonProbe::Stopped) => {
-            local_response(&serde_json::json!({"state":"stopped"}), output)
+            local_response(operation, &serde_json::json!({"state":"stopped"}), output)
         }
         (DaemonAction::Status(_), DaemonProbe::Starting) => {
-            local_response(&serde_json::json!({"state":"starting"}), output)
+            local_response(operation, &serde_json::json!({"state":"starting"}), output)
         }
         (DaemonAction::Status(_), DaemonProbe::Ready(mut connection)) => {
             status(&mut connection, output, false).await
         }
         (DaemonAction::Stop(_), DaemonProbe::Stopped) => {
-            local_response(&serde_json::json!({"daemon":"stopped"}), output)
+            local_response(operation, &serde_json::json!({"daemon":"stopped"}), output)
         }
         (DaemonAction::Restart(_), DaemonProbe::Stopped) => {
             start(home, DaemonProbe::Stopped).await?;
-            local_response(&serde_json::json!({"daemon":"started"}), output)
+            local_response(operation, &serde_json::json!({"daemon":"started"}), output)
         }
         (_, DaemonProbe::Stopped) => {
             bail!(DomainError::new(ErrorCode::DaemonUnavailable, "stopped"))
@@ -128,7 +135,7 @@ pub(super) async fn daemon(home: &Path, action: DaemonAction) -> Result<i32> {
             "retry when ready"
         )),
         (DaemonAction::Drain(_), DaemonProbe::Ready(mut connection)) => {
-            local_response(&manage(&mut connection, "drain").await?, output)
+            local_response(operation, &manage(&mut connection, "drain").await?, output)
         }
         (
             DaemonAction::Stop(args) | DaemonAction::Restart(args),
@@ -152,7 +159,12 @@ pub(super) async fn daemon(home: &Path, action: DaemonAction) -> Result<i32> {
                 result.output.records = vec![codeana_model::Record::display(&serde_json::json!({
                     "daemon":response.state, "active_tasks":response.active_tasks,
                 }))?];
-                return codeana_cli::emit_local(&request, result, output.export.as_deref());
+                return codeana_cli::emit_local(
+                    operation,
+                    &request,
+                    result,
+                    output.export.as_deref(),
+                );
             }
             if restart {
                 let next = start(home, probe(home).await?).await?;
@@ -162,6 +174,7 @@ pub(super) async fn daemon(home: &Path, action: DaemonAction) -> Result<i32> {
                 );
             }
             local_response(
+                operation,
                 &serde_json::json!({"daemon":if restart { "restarted" } else { "stopped" }}),
                 output,
             )
@@ -174,13 +187,18 @@ async fn status(
     output: &LocalOutputArgs,
     require_running: bool,
 ) -> Result<i32> {
+    let operation = if require_running {
+        "daemon-start"
+    } else {
+        "daemon-status"
+    };
     let status = manage(connection, "status").await?;
     ensure!(
         !require_running || status.state == "running",
         DomainError::new(ErrorCode::DaemonDraining, "retry after exit")
     );
     if !output.detail {
-        return local_response(&status, output);
+        return local_response(operation, &status, output);
     }
     let observed = runtime_details(&connection.endpoint, &status.state)?;
     let mut details = serde_json::to_value(observed)?;
@@ -190,7 +208,7 @@ async fn status(
             details[field] = "unknown".into();
         }
     }
-    local_response(&details, output)
+    local_response(operation, &details, output)
 }
 
 fn runtime_details(endpoint: &Endpoint, state: &str) -> Result<DoctorRuntime> {
@@ -290,7 +308,7 @@ pub(super) async fn task(home: &Path, action: TaskAction) -> Result<i32> {
         )
         .await;
     }
-    let mut view = if output.format.as_deref().unwrap_or("text") == "text" && !output.detail {
+    let mut view = if !output.json && !output.detail {
         let mut view = serde_json::json!({"task":status.task_id,"state":status.state,"last-seq":status.last_seq});
         if let Some(terminal) = &status.terminal {
             let result = codeana_contracts::task_result(terminal)?;
@@ -319,5 +337,9 @@ pub(super) async fn task(home: &Path, action: TaskAction) -> Result<i32> {
     if cancel {
         view["cancel"] = "requested".into();
     }
-    local_response(&view, &output)
+    local_response(
+        if cancel { "task-cancel" } else { "task-status" },
+        &view,
+        &output,
+    )
 }

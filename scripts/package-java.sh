@@ -36,7 +36,7 @@ for name in ('native/libcodeana_java.dylib', *identity['compiler_bridges'].value
 worker=root.parent.parent/'target/release/codeana-java-worker'
 versions=json.loads(subprocess.check_output([str(worker),str(root/'native/libcodeana_java.dylib'),
                                             '--runtime-info'],text=True,timeout=15))
-assert versions==dict(worker_protocol=manifest['worker_protocol'],fact_ir=manifest['fact_ir'],adapter=manifest['adapter'],
+assert versions==dict(worker_protocol=manifest['worker_protocol'],graph_model_version=manifest['graph_model_version'],adapter=manifest['adapter'],
                       analysis_request=identity['analysis_request'],abi=identity['runtime']['abi'],backend='native'), 'PACKAGE_WORKER_PROTOCOL_MISMATCH'
 VERIFY
 if [[ "$custom_output" == true && -e "$package_dir" ]]; then
@@ -75,7 +75,7 @@ from scripts.sdk_manifest import load_manifest, java
 native=load_manifest(root/'lib/java/native/manifest.json')
 java(native, 'native')
 metadata=dict(package='codeana-java',sdk_schema=native['version'],sdk_manifest='lib/java/native/manifest.json',
-    worker_protocol=native['worker_protocol'],fact_ir=native['fact_ir'],backend=native['backend'],
+    worker_protocol=native['worker_protocol'],graph_model_version=native['graph_model_version'],backend=native['backend'],
     graph_schema=native['graph_schema'],graph_encoding=native['graph_encoding'],
     toolchain='externally registered SDKMAN Java 8/17/25')
 (root/'manifest.json').write_text(json.dumps(metadata,indent=2)+'\n')

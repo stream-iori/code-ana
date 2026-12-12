@@ -51,7 +51,7 @@ class CheckpointHarness(PreparedHarness):
         marker = self.home / 'test-fault-reached'
         marker.unlink(missing_ok=True)
         self.spawn_daemon(point)
-        task = self.cli_record('index', '--full', '--resume', '--background', timeout=90)['task']
+        task = self.cli_record('index', 'resume', '--background', timeout=90)['task']
         deadline = time.monotonic() + 90
         while not marker.is_file():
             self.assertIsNone(self.daemon.poll())
@@ -113,7 +113,7 @@ class IndexCheckpoint(CheckpointHarness):
         self.assertIn(str(JDK), config.read_text())
         config.write_text(config.read_text().replace(str(JDK), str(private)))
         PreparedMixedHarness.prepare_fixture(self)
-        first = self.cli('index', '--prepare', '--full', timeout=180)[1]['revision']
+        first = self.cli('index', 'build', '--prepare', '--full', timeout=180)[1]['revision']
         expected = read_graph_snapshot(self.home, first)
 
         def reject_drift(task, paused=False):
@@ -129,8 +129,8 @@ class IndexCheckpoint(CheckpointHarness):
             finally:
                 release.write_bytes(original)
 
-        def drift_after(event, *args):
-            task = self.cli_record('index', *args, '--background', timeout=90)['task']
+        def drift_after(event, action='build'):
+            task = self.cli_record('index', action, '--background', timeout=90)['task']
             with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
                 self.wait_until(lambda: db.execute(
                     'SELECT 1 FROM events WHERE task=? AND body LIKE ?', (task, f'%{event}%'),
@@ -138,7 +138,7 @@ class IndexCheckpoint(CheckpointHarness):
             reject_drift(task)
 
         drift_after('unit_update java reuse')
-        drift_after('unit_update java full', '--full', '--resume')
+        drift_after('unit_update java full', 'resume')
         self.assertFalse([p for p in (self.home / 'index-checkpoints').glob('*/*/complete.json')
                           if not p.parent.name.startswith(('.', 'batch-'))])
 
@@ -149,8 +149,8 @@ class IndexCheckpoint(CheckpointHarness):
         task = self.pause_at('checkpoint_unit_committed')
         reject_drift(task, paused=True)
         self.assertEqual([r['phase'] for r in java_checks(task)], ['checkpoint'])
-        drift_after('unit_checkpoint_hit java', '--full', '--resume')
-        result = self.cli('index', '--full', '--resume', timeout=180)[1]
+        drift_after('unit_checkpoint_hit java', 'resume')
+        result = self.cli('index', 'resume', timeout=180)[1]
         self.assertEqual(result['publication'], 'published')
         self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
         checks = java_checks(result['report'])
@@ -178,20 +178,20 @@ source_roots=[{path=".",scope="MAIN"}]
         self.write_config()
         solo = self.project / 'Solo.java'
         solo.write_text('public class Solo {}\n')
-        rejected = self.cli('index', '--full', '--resume', code=1, raw=True)
+        rejected = self.cli('index', 'resume', code=1, raw=True)
         self.assertIn('requires at least two ready analysis units', rejected)
         solo.unlink()
         self.prepare_fixture()
-        prepared = self.cli_record('index', '--prepare-only', timeout=180)
+        prepared = self.cli_record('index', 'prepare', timeout=180)
         self.assertEqual(len(prepared['units']), 4)
-        first = self.cli('index', '--full', '--resume', timeout=180)[1]['revision']
+        first = self.cli('index', 'resume', timeout=180)[1]['revision']
         original_home = self.home
         reference_home = self.root / 'reference-home'
         reference_home.mkdir(mode=0o700)
         (reference_home / 'config.toml').write_bytes((self.home / 'config.toml').read_bytes())
         self.home = reference_home
         try:
-            reference = self.cli('index', '--full', timeout=180)[1]['revision']
+            reference = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
             expected = read_graph_snapshot(self.home, reference)
         finally:
             self.cli('daemon', 'stop')
@@ -222,7 +222,7 @@ source_roots=[{path=".",scope="MAIN"}]
                     changed = json.loads(metadata)
                     changed['header']['profile'] = 'changed-profile'
                     units[0].write_text(json.dumps(changed))
-                    rejected = self.cli('index', '--full', '--resume', code=1, raw=True, timeout=180)
+                    rejected = self.cli('index', 'resume', code=1, raw=True, timeout=180)
                     self.assertIn('INDEX_CHECKPOINT_MISMATCH', rejected)
                     self.assertIn('stored unit header changed', rejected)
                     self.assertEqual(self.cli('overview')[1]['revision'], first)
@@ -230,11 +230,11 @@ source_roots=[{path=".",scope="MAIN"}]
                     archive = units[0].parent / 'graph.rows'
                     original = archive.read_bytes()
                     archive.write_bytes(original[:-1])
-                    self.cli('index', '--full', '--resume', code=1, timeout=180)
+                    self.cli('index', 'resume', code=1, timeout=180)
                     self.assertEqual(self.cli('overview')[1]['revision'], first)
                     archive.write_bytes(original)
                 history = set(active_revisions(self.home))
-                result = self.cli('index', '--full', '--resume', timeout=180)[1]
+                result = self.cli('index', 'resume', timeout=180)[1]
                 self.assertEqual(result['publication'], 'published')
                 self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
                 self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))
@@ -258,13 +258,13 @@ source_roots=[{path=".",scope="MAIN"}]
         self.assertNotEqual(result['revision'], first)
         self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
         self.assertTrue(directory.is_file())
-        replacement = self.cli('index', '--full', timeout=180)[1]
+        replacement = self.cli('index', 'build', '--full', timeout=180)[1]
         self.assertEqual(replacement['publication'], 'published')
         self.assertEqual(read_graph_snapshot(self.home, replacement['revision']), expected)
         self.assertTrue(directory.is_file())
         directory.unlink()
         backup.rename(directory)
-        self.assertEqual(self.cli('index', '--full', timeout=180)[1]['publication'], 'published')
+        self.assertEqual(self.cli('index', 'build', '--full', timeout=180)[1]['publication'], 'published')
         self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))
 
 
@@ -319,18 +319,18 @@ offline=true
 
     def test_resumes_one_reactor(self):
         self.make_reactor()
-        self.assertEqual(len(self.cli_record('index', '--prepare-only', timeout=120)['units']), 1)
+        self.assertEqual(len(self.cli_record('index', 'prepare', timeout=120)['units']), 1)
         self.assertFalse((self.home / 'endpoint.json').exists())
         manifest = self.project / '.code-ana/inputs.json'
         frozen = manifest.read_bytes()
         config = self.config
         self.config += '\n[scan]\n'
         self.write_config()
-        self.cli('index', '--prepare-only', code=1)
+        self.cli('index', 'prepare', code=1)
         self.assertEqual(manifest.read_bytes(), frozen)
         self.config = config
         self.write_config()
-        first = self.cli('index', '--full', timeout=180)[1]['revision']
+        first = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
         expected = read_graph_snapshot(self.home, first)
         self.assertFalse(self.cli('resolve', 'Excluded', code=1)[0])
         for point in ('checkpoint_batch_before_rename', 'checkpoint_batch_committed'):
@@ -345,10 +345,10 @@ offline=true
                 if committed:
                     original = saved[0].read_bytes()
                     saved[0].write_bytes(original[:-1])
-                    rejected = self.cli('index', '--full', '--resume', code=1, raw=True, timeout=120)
+                    rejected = self.cli('index', 'resume', code=1, raw=True, timeout=120)
                     self.assertIn('INDEX_CHECKPOINT_MISMATCH', rejected)
                     saved[0].write_bytes(original)
-                result = self.cli('index', '--full', '--resume', timeout=180)[1]
+                result = self.cli('index', 'resume', timeout=180)[1]
                 self.assertEqual(result['publication'], 'published')
                 self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
                 with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
@@ -401,12 +401,12 @@ class BackendBatchCheckpoint(CheckpointHarness):
         subprocess.run(['cargo', 'generate-lockfile', '--offline'], cwd=self.project, check=True, capture_output=True)
         extra = '[scan]\nscopes=["MAIN","TEST"]\n[inputs]\n[[inputs.entries]]\nid="repo"\nlanguage="rust"\nroot="."\n'
         self.configure('rust', extra)
-        self.cli_record('index', '--prepare-only', timeout=120)
+        self.cli_record('index', 'prepare', timeout=120)
         self.verify(check_payload=True)
         self.write('app/src/lib.rs', (self.project / 'app/src/lib.rs').read_text() + 'pub fn missing() -> i32 { 0 }\n')
-        delta = self.cli('index', timeout=120)[1]['revision']
+        delta = self.cli('index', 'build', timeout=120)[1]['revision']
         expected = read_graph_snapshot(self.home, delta)
-        full = self.cli('index', '--full', timeout=120)[1]['revision']
+        full = self.cli('index', 'build', '--full', timeout=120)[1]['revision']
         self.assertEqual(read_graph_snapshot(self.home, full), expected)
 
     @requires_backends('go')
@@ -416,7 +416,7 @@ class BackendBatchCheckpoint(CheckpointHarness):
             self.write(name+'/stock.go', f'package {name}\nfunc Stock() int {{ return 42 }}\n')
         self.configure('go', ''.join(f'[[inputs.entries]]\nid="{n}"\nlanguage="go"\nroot="{n}"\n'
                                      for n in ('stock','store')))
-        first = self.cli('index', '--prepare', timeout=90)[1]['revision']
+        first = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
         expected = read_graph_snapshot(self.home, first)
         self.pause_at('checkpoint_unit_committed')
         children = subprocess.check_output(['ps','-axo','pid=,ppid=,comm='], text=True)
@@ -430,7 +430,7 @@ class BackendBatchCheckpoint(CheckpointHarness):
         self.wait_until(exited, 'Go workers exit when the daemon closes its sockets')
         self.spawn_daemon()
         self.assertEqual(self.cli('overview')[1]['revision'], first)
-        resumed = self.cli('index', '--full', '--resume', timeout=90)[1]['revision']
+        resumed = self.cli('index', 'resume', timeout=90)[1]['revision']
         self.assertEqual(read_graph_snapshot(self.home, resumed), expected)
         self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))
 
@@ -444,11 +444,11 @@ class BackendBatchCheckpoint(CheckpointHarness):
         self.write('c.ts', 'export { read as value } from "./a"; export { convert } from "./b";')
         self.write('d.js', 'import { value, convert } from "./c"; /** 😀 result */ export const result = convert(value({v: 42}));')
         self.configure('typescript', '[languages.javascript]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="prog"\nlanguage="typescript"\nroot="."\n')
-        self.cli_record('index', '--prepare-only', timeout=120)
+        self.cli_record('index', 'prepare', timeout=120)
         self.verify(2)
 
     def verify(self, planned=None, *, check_payload=False):
-        first = self.cli('index', '--full', timeout=120)[1]['revision']
+        first = self.cli('index', 'build', '--full', timeout=120)[1]['revision']
         expected = read_graph_snapshot(self.home, first)
         for point in ('checkpoint_batch_before_rename', 'checkpoint_batch_committed'):
             with self.subTest(point=point):
@@ -462,7 +462,7 @@ class BackendBatchCheckpoint(CheckpointHarness):
                 if committed:
                     original = saved[0].read_bytes()
                     saved[0].write_bytes(original[:-1])
-                    rejected = self.cli('index', '--full', '--resume', code=1, raw=True, timeout=120)
+                    rejected = self.cli('index', 'resume', code=1, raw=True, timeout=120)
                     self.assertIn('INDEX_CHECKPOINT_MISMATCH', rejected)
                     saved[0].write_bytes(original)
                     if check_payload:
@@ -473,14 +473,14 @@ class BackendBatchCheckpoint(CheckpointHarness):
                                        sha256=hashlib.sha256(malformed).hexdigest())
                         saved[0].write_bytes(malformed)
                         receipt.write_text(json.dumps(updated))
-                        rejected = self.cli('index', '--full', '--resume', code=1, raw=True, timeout=120)
+                        rejected = self.cli('index', 'resume', code=1, raw=True, timeout=120)
                         self.assertIn('INDEX_CHECKPOINT_MISMATCH', rejected)
                         self.assertIn('invalid Rust batch', rejected)
                         self.assertEqual(self.cli('overview')[1]['revision'], first)
                         saved[0].write_bytes(original)
                         receipt.write_bytes(stored_receipt)
                 previous = set(active_revisions(self.home))
-                result = self.cli('index', '--full', '--resume', timeout=120)[1]
+                result = self.cli('index', 'resume', timeout=120)[1]
                 self.assertEqual(set(active_revisions(self.home)) - previous, {result['revision']})
                 self.assertEqual(read_graph_snapshot(self.home, result['revision']), expected)
                 self.assertFalse(list((self.home / 'index-checkpoints').iterdir()))

@@ -121,7 +121,7 @@ class ModeledPolyArgumentTest {
             for (int i = 0; i <= 4096; i++) {
                 assertFalse(candidates.binaryHasSourceParent("fixture.Parent" + i));
             }
-            while (recovery.chargeWork()) {
+            while (recovery.state.tryConsumeStep()) {
                 // Exhaust work so an uncached parent lookup returns the conservative answer.
             }
             assertFalse(candidates.binaryHasSourceParent("fixture.Parent1"));
@@ -134,24 +134,24 @@ class ModeledPolyArgumentTest {
         var context = new JavaAnalysisContext("fixture", SourceScope.MAIN, List.of(), Set.of(), List.of(), "");
         try (var model = new JavaModel(context)) {
             var recovery = new JavaModeledCallRecovery(model, null);
-            var base = recovery.resultCache();
+            var base = recovery.state.resultCache();
             var first = ModeledTypeOps.namedType("java.lang.String");
             var second = ModeledTypeOps.namedType("java.lang.Integer");
-            try (var outer = recovery.expect(1, first)) {
-                var outerCache = recovery.resultCache();
+            try (var outer = recovery.state.expect(1, first)) {
+                var outerCache = recovery.state.resultCache();
                 assertNotSame(base, outerCache);
                 assertThrows(IllegalStateException.class, () -> {
-                    try (var inner = recovery.expect(1, second)) {
-                        assertSame(second, recovery.expectedOverride(1));
-                        assertNotSame(outerCache, recovery.resultCache());
+                    try (var inner = recovery.state.expect(1, second)) {
+                        assertSame(second, recovery.state.expectedOverride(1));
+                        assertNotSame(outerCache, recovery.state.resultCache());
                         throw new IllegalStateException();
                     }
                 });
-                assertSame(first, recovery.expectedOverride(1));
-                assertSame(outerCache, recovery.resultCache());
+                assertSame(first, recovery.state.expectedOverride(1));
+                assertSame(outerCache, recovery.state.resultCache());
             }
-            assertNull(recovery.expectedOverride(1));
-            assertSame(base, recovery.resultCache());
+            assertNull(recovery.state.expectedOverride(1));
+            assertSame(base, recovery.state.resultCache());
         }
     }
 

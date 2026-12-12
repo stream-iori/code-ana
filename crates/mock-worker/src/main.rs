@@ -44,23 +44,11 @@ async fn main() -> Result<()> {
         let attempt = frame.attempt;
         match frame.body {
             Some(Body::Hello(h)) => {
-                ensure!(
-                    h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::UnsupportedProtocol,
-                        ""
-                    )
-                );
                 write_frame(
                     &mut ipc,
                     &envelope(
                         &attempt,
-                        Body::Hello(w::Hello {
-                            protocol: WORKER_PROTOCOL_VERSION,
-                            fact_ir: VERSION,
-                            producer: "mock-fixture-v1".into(),
-                            ..Default::default()
-                        }),
+                        codeana_worker_runtime::session::hello_reply(&h, "mock-fixture-v1")?,
                     ),
                 )
                 .await?;

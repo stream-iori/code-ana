@@ -38,15 +38,15 @@ tags=["internal_tag"]
         self.write_config()
         file = self.project/'client/client.go'
         file.write_bytes(file.read_text().replace('func Run', '// 索引示例😀\nfunc Run').replace('\n','\r\n').encode())
-        self.cli('index', '--prepare-only', timeout=90)
-        first = self.cli('index', timeout=90)[1]['revision']
-        self.assertEqual(self.cli('index', timeout=90)[1]['revision'], first)
+        self.cli('index', 'prepare', timeout=90)
+        first = self.cli('index', 'build', timeout=90)[1]['revision']
+        self.assertEqual(self.cli('index', 'build', timeout=90)[1]['revision'], first)
         self.assertEqual([u['backend'] for u in self.catalog()['units']], ['go'])
         for name in ('Run', 'Tagged', 'TestInner', 'TestOuter'):
             self.assertEqual(len(self.cli('resolve', name)[0]), 1, name)
         self.assertIn('os_linux.go', self.cli('resolve', 'Platform', raw=True))
         self.assertIn('client/client.go', self.cli('references', 'Run', raw=True))
-        self.assertIn('client/client.go', self.cli('search-comments', '索引示例', raw=True))
+        self.assertIn('client/client.go', self.cli('search', 'comments', '索引示例', raw=True))
         sites = [r['attributes'] for r in self.cli('call-sites', 'Run')[0]]
         self.assertEqual(len(sites), 7)
         concrete = [s for s in sites if s['syntax_target'] == 'q.Send()']
@@ -66,7 +66,7 @@ tags=["internal_tag"]
         self.assertEqual(set(active_revisions(self.home)), {first})
 
     def test_inventory_and_replacement(self):
-        first = self.cli('index', '--prepare', timeout=90)[1]['revision']
+        first = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
         extra = self.project/'lib/added.go'
         extra.write_text('package lib\nfunc Added() {}\n')
         for operation in ('add','edit','delete'):
@@ -74,34 +74,34 @@ tags=["internal_tag"]
                 extra.write_text('package lib\nfunc Renamed() {}\n')
             if operation == 'delete':
                 extra.unlink()
-            self.cli('index', code=1)
+            self.cli('index', 'build', code=1)
             self.assertEqual(self.cli('overview')[1]['revision'], first)
-            first = self.cli('index', '--prepare', timeout=90)[1]['revision']
+            first = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
             for name, present in [('Added',operation=='add'), ('Renamed',operation=='edit')]:
                 self.cli('resolve', name, code=0 if present else 1)
         with self.db(first) as db:
             self.assertEqual(db.execute("select count(*) from nodes where scope='TEST'").fetchone()[0],0)
 
     def test_strict_and_corrupt_graph_preserve_revision(self):
-        first = self.cli('index', '--prepare', timeout=90)[1]['revision']
+        first = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
         file = self.project/'lib/a.go'
         file.write_text(file.read_text()+'\nfunc Broken() { Missing() }\n')
-        self.cli('index', '--prepare', '--strict', code=3, timeout=90)
+        self.cli('index', 'build', '--prepare', '--strict', code=3, timeout=90)
         self.assertEqual(self.cli('overview')[1]['revision'], first)
-        partial = self.cli('index', '--prepare', timeout=90)[1]
+        partial = self.cli('index', 'build', '--prepare', timeout=90)[1]
         self.assertNotEqual(first, partial['revision'])
         with self.db(partial['revision']) as db:
             self.assertIn(('GO_TYPE',), list(db.execute('select code from index_diagnostics')))
         for path in (self.project/'.code-ana').rglob('raw.json'):
             path.write_text('{}')
-        self.cli('index', code=1)
+        self.cli('index', 'build', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'],partial['revision'])
 
     def test_cancel_worker_preserves_head(self):
-        original = self.cli('index', '--prepare', timeout=90)[1]['revision']
+        original = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
         (self.project/'lib/large.go').write_text('package lib\n'+''.join(
             f'func Process{i}(v int) int {{ return Identity(v) }}\n' for i in range(5000)))
-        self.cli('index', '--prepare-only', timeout=90)
+        self.cli('index', 'prepare', timeout=90)
         daemon = json.loads((self.home/'endpoint.json').read_text())['pid']
 
         def workers():
@@ -109,7 +109,7 @@ tags=["internal_tag"]
             return {int(pid) for pid,parent,cmd in (s.split(None,2) for s in rows.splitlines())
                     if int(parent)==daemon and cmd.endswith('codeana-go-worker')}
 
-        task = self.cli_record('index','--full','--background')['task']
+        task = self.cli_record('index', 'build','--full','--background')['task']
         self.wait_until(workers, 'Go worker did not start', timeout=30)
         self.cli('task','cancel',task,raw=True)
         result = self.cli('task','watch',task,code=130,timeout=30)[1]
@@ -120,18 +120,18 @@ tags=["internal_tag"]
     def test_reject_unsupported_inputs(self):
         self.config += 'cgo_enabled=true\n'
         self.write_config()
-        self.cli('index', '--prepare', code=1)
+        self.cli('index', 'build', '--prepare', code=1)
         self.config = self.config.replace('cgo_enabled=true','')
         self.write_config()
         for path, text in [('go.work','go 1.23\nuse .\n'), ('vendor/modules.txt','')]:
             entry = self.project/path
             entry.parent.mkdir(exist_ok=True)
             entry.write_text(text)
-            self.cli('index', '--prepare', code=1)
+            self.cli('index', 'build', '--prepare', code=1)
             entry.unlink()
         module = self.project/'go.mod'
         module.write_text(module.read_text()+'\nreplace example.org/pkg => ../external\n')
-        self.cli('index', '--prepare', code=1)
+        self.cli('index', 'build', '--prepare', code=1)
 
 
 if __name__ == '__main__':

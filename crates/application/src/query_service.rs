@@ -3,12 +3,18 @@ use super::*;
 use codeana_query::{CompiledQuery, SourceLocation, SourceReader};
 #[derive(Clone)]
 pub(super) struct QueryService {
-    store: Store,
+    store: Arc<dyn QueryRepository>,
     paging: paging::PagingService,
 }
 impl QueryService {
-    pub(super) fn new(store: Store, paging: paging::PagingService) -> Self {
-        Self { store, paging }
+    pub(super) fn new(
+        store: impl QueryRepository + 'static,
+        paging: paging::PagingService,
+    ) -> Self {
+        Self {
+            store: Arc::new(store),
+            paging,
+        }
     }
     pub(super) fn execute(
         &self,
@@ -27,7 +33,7 @@ impl QueryService {
             Route::GraphQuery(plan) => plan,
             _ => bail!(DomainError::new(ErrorCode::CaptureRequired, "")),
         };
-        let budget = ResourceBudget::new(codeana_config::query_limits(root, &self.store.home)?);
+        let budget = ResourceBudget::new(codeana_config::query_limits(root, self.store.home())?);
         let binding = timings::query_phase("pin_revision", || {
             self.store
                 .pin_query_revision(&project, &checkout, &req.revision, &budget)
@@ -100,7 +106,7 @@ impl QueryService {
         }
         let source = SourceReader {
             locate: &|mode, unit| locate_source(root, reader.revision(), cancel, mode, unit),
-            read: &|unit, location| read_source(&self.store, unit, location, cancel),
+            read: &|unit, location| read_source(self.store.as_ref(), unit, location, cancel),
         };
         if let Some(selection) = query.text() {
             let mode = selection.source_mode();
@@ -201,7 +207,7 @@ pub(super) struct PreparedLiveText {
 
 impl PreparedLiveText {
     pub(super) fn capture(
-        store: &Store,
+        store: &dyn QueryRepository,
         root: &Path,
         req: &Request,
         plan: Arc<CompiledQuery>,
@@ -227,7 +233,7 @@ impl PreparedLiveText {
         prepared.binding = lease
             .as_ref()
             .map(|bound| (bound.revision().id.to_string(), bound.stale()));
-        codeana_storage::test_fault(&store.home, "before_capture")?;
+        codeana_storage::test_fault(store.home(), "before_capture")?;
         match codeana_config::capture_controlled(root, req, Some(&prepared.budget), cancelled) {
             Ok(capture) => prepared.capture = Some(capture),
             Err(error) if resource_error(&error) => (),
@@ -419,7 +425,7 @@ fn source_location(
 }
 
 pub(super) fn read_source(
-    store: &Store,
+    store: &dyn QueryRepository,
     unit: &SourceUnit,
     location: &SourceLocation,
     cancel: &CancellationToken,

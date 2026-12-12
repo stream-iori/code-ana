@@ -2,7 +2,7 @@ use super::*;
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Page<T = Output> {
+pub(crate) struct Page<T = Output> {
     projection_version: u32,
     request: Request,
     order_policy: QueryOrderPolicy,
@@ -19,7 +19,12 @@ struct PageRecords {
     spool: Option<codeana_storage::PageSpool>,
 }
 impl PageRecords {
-    fn append(&mut self, store: &Store, limit: usize, batch: Vec<Record>) -> Result<()> {
+    fn append(
+        &mut self,
+        store: &dyn PageRepository,
+        limit: usize,
+        batch: Vec<Record>,
+    ) -> Result<()> {
         if batch.is_empty() {
             return Ok(());
         }
@@ -65,11 +70,13 @@ fn options(req: &Request) -> String {
 
 #[derive(Clone)]
 pub(super) struct PagingService {
-    store: Store,
+    store: Arc<dyn PageRepository>,
 }
 impl PagingService {
-    pub(super) fn new(store: Store) -> Self {
-        Self { store }
+    pub(super) fn new(store: impl PageRepository + 'static) -> Self {
+        Self {
+            store: Arc::new(store),
+        }
     }
 
     pub(crate) fn resource_page(
@@ -150,7 +157,7 @@ impl PagingService {
                 !cancel.is_cancelled(),
                 codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
             );
-            records.append(&self.store, limit, batch)
+            records.append(self.store.as_ref(), limit, batch)
         })?;
         ensure!(
             !cancel.is_cancelled(),
@@ -175,7 +182,7 @@ impl PagingService {
             None => {
                 owned_budget = ResourceBudget::new(codeana_config::query_limits(
                     Path::new(&req.project),
-                    &self.store.home,
+                    self.store.home(),
                 )?);
                 &owned_budget
             }
@@ -248,7 +255,7 @@ impl PagingService {
                     !cancel.is_cancelled(),
                     codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
                 );
-                records.append(&self.store, limit, batch)
+                records.append(self.store.as_ref(), limit, batch)
             },
         )?;
         ensure!(
@@ -304,7 +311,7 @@ impl PagingService {
         let project = self.store.page_project(id)?;
         let stored: Page<Box<serde_json::value::RawValue>> = self
             .store
-            .object("page", id, &project)
+            .load_page(id, &project)
             .context(DomainError::new(
                 ErrorCode::InvalidCursor,
                 "invalid frozen result",
@@ -413,8 +420,7 @@ impl PagingService {
                 codeana_model::ErrorCode::InvalidCursor,
                 "",
             ))?;
-        let stored: Page<Box<serde_json::value::RawValue>> =
-            self.store.object("page", id, project)?;
+        let stored: Page<Box<serde_json::value::RawValue>> = self.store.load_page(id, project)?;
         let page = Page {
             projection_version: stored.projection_version,
             request: stored.request,
@@ -756,7 +762,8 @@ mod tests {
             )
             .unwrap();
         let id = first.output.cursor.rsplit_once(':').unwrap().0.to_owned();
-        let metadata: Value = engine.store.object("page", &id, "project").unwrap();
+        let metadata: Value =
+            serde_json::to_value(engine.store.load_page(&id, "project").unwrap()).unwrap();
         assert!(metadata["output"]["records"].as_array().unwrap().is_empty());
         let mut actual = first.output.records;
         request.cursor = first.output.cursor;

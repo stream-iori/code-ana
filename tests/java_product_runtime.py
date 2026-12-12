@@ -70,7 +70,7 @@ def prepare(root, destination, backend=None, stable_paths=False):
         probe=subprocess.run([str(root/'target/debug/codeana-java-worker'),str(source/'runner.jar'),'--backend','jvm','--runtime-info'],capture_output=True,text=True,timeout=15)
         if probe.returncode:raise ValueError('JVM_RUNTIME_WORKER_NOT_CURRENT: '+probe.stderr)
         versions=json.loads(probe.stdout)
-        if versions['backend']!='jvm' or versions['worker_protocol']!=manifest['worker_protocol'] or versions['adapter']!=manifest['adapter'] or versions['analysis_request']!=manifest['backend']['analysis_request'] or versions['fact_ir']!=manifest['fact_ir']:raise ValueError('JVM_RUNTIME_PROTOCOL_MISMATCH')
+        if versions['backend']!='jvm' or versions['worker_protocol']!=manifest['worker_protocol'] or versions['adapter']!=manifest['adapter'] or versions['analysis_request']!=manifest['backend']['analysis_request'] or versions['graph_model_version']!=manifest['graph_model_version']:raise ValueError('JVM_RUNTIME_PROTOCOL_MISMATCH')
         installed_files = {}
         if stable_paths:
             install_jvm(root, source, destination.parent/'jvm-install')
@@ -115,7 +115,7 @@ def prepare(root, destination, backend=None, stable_paths=False):
     if probe.returncode:
         raise ValueError('JAVA_RUNTIME_WORKER_NOT_CURRENT: rebuild Rust binaries; ' + probe.stderr.strip())
     versions = json.loads(probe.stdout)
-    expected_versions = dict(worker_protocol=manifest['worker_protocol'], fact_ir=manifest['fact_ir'],
+    expected_versions = dict(worker_protocol=manifest['worker_protocol'], graph_model_version=manifest['graph_model_version'],
                              adapter=manifest['adapter'], analysis_request=identity['analysis_request'], abi=identity['runtime']['abi'], backend='native')
     if versions != expected_versions:
         raise ValueError('JAVA_RUNTIME_PROTOCOL_MISMATCH: ' + json.dumps(versions))

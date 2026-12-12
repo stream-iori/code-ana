@@ -24,6 +24,7 @@ MAVEN = pathlib.Path(os.environ.get('CODEANA_TEST_MAVEN',
 
 
 sys.path.insert(0, str(ROOT / 'scripts'))
+from cli_response import decode_response
 from active_graph import active_graph, active_revisions, revision_metadata
 
 
@@ -97,15 +98,15 @@ class ProductHarness(unittest.TestCase):
         return path.read_text() if path.exists() else ''
 
 
-    def cli(self, *args, code=0, raw=False, timeout=30):
+    def cli(self, *args, code=0, raw=False, timeout=30, text=False):
         args = list(map(str, args))
-        if not any(flag in args for flag in ('--help', '-h', '--version', '-V', '--format')):
+        if not text and not any(flag in args for flag in ('--help', '-h', '--version', '-V', '--json', '--markdown')):
             at = args.index('--') if '--' in args else len(args)
-            layout = ['--format', 'json']
+            layout = ['--json']
             if args[0] != 'compare':
                 layout.append('--detail')
             args[at:at] = layout
-        project_args = [] if args[0] in ('task', 'daemon', 'hello', 'recover') else ['--project', str(self.project)]
+        project_args = [] if args[:2] == ['storage', 'recover'] or args[0] in ('task', 'daemon', 'hello') else ['--project', str(self.project)]
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home), *project_args, *args]
         start = time.monotonic_ns()
         try:
@@ -122,28 +123,24 @@ class ProductHarness(unittest.TestCase):
         if raw:
             return p.stdout if code == 0 else p.stdout + p.stderr
         try:
-            response = json.loads(p.stdout)
+            return decode_response(p.stdout)
         except json.JSONDecodeError:
             if code != 0:
                 return [], {'message': p.stderr, 'code': p.returncode}
             self.fail(p.stdout + p.stderr)
-        records = response.get('records', [e['record'] for e in response.get('events', []) if 'record' in e])
-        terminal = dict(response['result'], evidence=response['evidence'], cursor=response['delivery']['cursor'])
-        return records, terminal
-
     def cli_record(self, *args, **kwargs):
         records, _ = self.cli(*args, **kwargs)
         self.assertEqual(len(records), 1)
         return records[0]
 
     def assert_reclaimed(self, revision):
-        self.cli('gc', '--execute')
+        self.cli('storage', 'gc', '--apply')
         self.assertNotIn(revision, active_revisions(self.home))
 
 
     def markdown(self, report):
         path = self.root / ('report-' + str(time.monotonic_ns()) + '.md')
-        self.cli('report', report, '--format', 'markdown', '--export', path, raw=True)
+        self.cli('report', 'show', report, '--markdown', '--export', path, raw=True)
         return path.read_text()
 
 
@@ -236,11 +233,11 @@ class MockProductHarness(ProductHarness):
 
     def assert_crash_boundary(self, point, committed, kill=False):
         self.require_debug_faults()
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')
         self.start(f'{"pause" if kill else "crash"}:{point}')
-        task_id = self.cli_record('index', '--background')['task']
+        task_id = self.cli_record('index', 'build', '--background')['task']
         if kill:
             self.wait_until((self.home/'test-fault-reached').exists, 'SQLite transaction reached kill point')
             self.assertTrue(active_graph(self.home).with_name('facts.db-journal').is_file())
@@ -321,7 +318,7 @@ class JavaProductHarness(ProductHarness):
 
     def assert_cancel_and_crash_preserve_head(self):
         import signal
-        good=self.cli('index',timeout=150)[1]['revision']
+        good=self.cli('index', 'build',timeout=150)[1]['revision']
         # Long enough to observe the real javac child, with no product fault hooks.
         source=self.project/'src/p/App.java'
         source.write_text('package p; class App {' + ''.join('int m%d(){return %d;}'%(i,i) for i in range(5000)) + '}')
@@ -330,7 +327,7 @@ class JavaProductHarness(ProductHarness):
             return [line.split(None,3) for line in rows.splitlines() if line.strip()]
         for action in ('cancel','cancel_again','crash'):
             with self.subTest(action=action):
-                task=self.cli_record('index','--full','--background')['task']
+                task=self.cli_record('index', 'build','--full','--background')['task']
                 until=time.monotonic()+90
                 owned=[]
                 while time.monotonic()<until:

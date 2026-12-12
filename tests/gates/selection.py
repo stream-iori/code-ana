@@ -25,13 +25,14 @@ FULL_MODULES = (
 
 CLI_CONTRACT_PATHS = {
     'crates/application/src/presentation.rs',
-    'crates/cli/src/command_contract.rs',
+    'crates/cli/src/command_contract.rs', 'crates/cli/src/commands.rs',
+    'tests/support/cli_commands.py',
 }
 BACKEND_PATHS = {
     'go': ('lang-go-adaptor/', 'crates/go-worker/', 'tests/go_', 'fixtures/go/', 'proto/codeana/go/',
            'scripts/build-go-native.py', 'scripts/package-go.py', 'scripts/test-go'),
-    'java': ('lang-java-adaptor/', 'crates/java-worker/', 'tests/java_', 'tests/java17_', 'tests/java25_'),
-    'rust': ('lang-rust-adaptor/', 'crates/rust-worker/', 'tests/rust_language_', 'tests/rust_comment_'),
+    'java': ('lang-java-adaptor/', 'crates/java-worker/', 'tests/java_', 'tests/java17_', 'tests/java25_', 'tests/support/java'),
+    'rust': ('lang-rust-adaptor/', 'crates/rust-worker/', 'tests/rust_language_', 'tests/rust_comment_', 'tests/support/rust.py'),
     'python': ('lang-python-adaptor/', 'scripts/export-python-inputs.py', 'tests/python_'),
     'typescript': ('lang-typescript-adaptor/', 'crates/typescript-worker/', 'tests/typescript_'),
 }
@@ -54,6 +55,12 @@ def backend_scope_for_path(path):
     return BACKENDS, 'shared or unclassified change'
 
 
+def needs_maven_export_tests(paths):
+    return any(path == 'crates/cli/src/bin/codeana-export-java-inputs.rs'
+               or path == 'crates/application/src/maven_inputs.rs'
+               or path.startswith('crates/application/src/maven_inputs/') for path in paths)
+
+
 def needs_checkpoint_tests(paths):
     checkpoint_paths = {
         'crates/storage/src/index_checkpoint.rs', 'crates/application/src/indexing.rs',
@@ -62,8 +69,12 @@ def needs_checkpoint_tests(paths):
         'lang-rust-adaptor/src/extract.rs', 'lang-python-adaptor/src/frozen.rs',
         'lang-typescript-adaptor/overlay/engine/checkpoint.go',
     }
-    return any(path in checkpoint_paths or path.startswith(('crates/application/src/indexing/', 'crates/application/src/task_runner/', 'crates/application/src/worker/'))
-               for path in paths)
+    checkpoint_modules = (
+        'crates/application/src/indexing/', 'crates/application/src/task_runner/',
+        'crates/application/src/worker/', 'lang-rust-adaptor/src/extract/batch.rs',
+        'crates/worker-runtime/src/session.rs',
+    )
+    return any(path in checkpoint_paths or path.startswith(checkpoint_modules) for path in paths)
 
 
 def backend_scope(paths):

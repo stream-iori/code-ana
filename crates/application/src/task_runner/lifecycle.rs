@@ -2,7 +2,7 @@
 use super::*;
 use tokio::sync::Notify;
 pub(crate) struct TaskService {
-    pub(super) store: Store,
+    pub(super) store: Arc<dyn RuntimeRepository>,
     pub(super) tasks: Arc<dyn TaskRepository>,
     pub(super) jobs: Mutex<BTreeMap<TaskId, Arc<Job>>>,
     pub(super) submissions: Mutex<()>,
@@ -13,9 +13,13 @@ pub(crate) struct TaskService {
     idle_seconds: u64,
 }
 impl TaskService {
-    pub(crate) fn new(store: Store, user: &codeana_config::UserConfig) -> Result<Arc<Self>> {
+    pub(crate) fn new(
+        store: impl RuntimeRepository + TaskRepository + 'static,
+        user: &codeana_config::UserConfig,
+    ) -> Result<Arc<Self>> {
+        let store = Arc::new(store);
         Ok(Arc::new(Self {
-            tasks: Arc::new(store.clone()),
+            tasks: store.clone(),
             store,
             jobs: Mutex::default(),
             submissions: Mutex::default(),
@@ -191,7 +195,10 @@ impl TaskService {
     pub(crate) fn close_query_readers(&self) {
         self.store.close_query_readers();
     }
-    pub(crate) fn query_store(&self) -> Store {
+    pub(crate) fn comparison_store(&self) -> Arc<dyn ComparisonRepository> {
+        self.store.clone()
+    }
+    pub(crate) fn query_store(&self) -> Arc<dyn QueryRepository> {
         self.store.clone()
     }
     pub fn cancel(&self, id: &str) -> Result<()> {
@@ -204,17 +211,17 @@ impl TaskService {
     pub fn maintenance(self: &Arc<Self>) {
         self.background_cleanup(
             Duration::from_secs(1),
-            Store::reclaim_ready,
+            |storage| storage.reclaim_ready(),
             "index_reclaim_failed",
         );
         self.background_cleanup(
             Duration::from_secs(60),
-            Store::maintain_retention,
+            |storage| storage.maintain_retention(),
             "retention_failed",
         );
         self.background_cleanup(
             Duration::from_secs(60),
-            Store::sweep_blobs,
+            |storage| storage.sweep_blobs(),
             "blob_sweep_failed",
         );
         let e = self.clone();
@@ -248,7 +255,7 @@ impl TaskService {
     fn background_cleanup(
         &self,
         interval: Duration,
-        run: fn(&Store) -> Result<()>,
+        run: fn(&dyn LifecycleRepository) -> Result<()>,
         event: &'static str,
     ) {
         let store = self.store.clone();
@@ -261,7 +268,7 @@ impl TaskService {
                     _ = tokio::time::sleep(interval) => {}
                 }
                 let store = store.clone();
-                let result = tokio::task::spawn_blocking(move || run(&store)).await;
+                let result = tokio::task::spawn_blocking(move || run(store.as_ref())).await;
                 if let Err(error) = result
                     .map_err(anyhow::Error::from)
                     .and_then(|result| result)

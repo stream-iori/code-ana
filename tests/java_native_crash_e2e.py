@@ -56,7 +56,7 @@ def main():
     previous_bin = product_support.BIN
     saved_bundle=None
     try:
-        good = case.cli('index', timeout=150)[1]['revision']
+        good = case.cli('index', 'build', timeout=150)[1]['revision']
         case.stop()
         require_stopped_runtime(previous_bin)
         # Keep the already authorized executable and bundle paths. Only this
@@ -101,7 +101,7 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         source.write_text(source.read_text() + '\n// force a new analysis\n')
         failed = subprocess.run(
             [str(binary_dir / 'codeana-cli'), '--home', str(case.home),
-             '--project', str(case.project), 'index', '--full', '--format', 'json', '--detail'],
+             '--project', str(case.project), 'index', 'build', '--full', '--json', '--detail'],
             capture_output=True, text=True, timeout=90)
         assert failed.returncode != 0, failed.stdout
         evidence = failed.stdout + failed.stderr + case.daemon_log()
@@ -109,7 +109,7 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         assert case.daemon.poll() is None, case.daemon_log()
         assert case.cli('overview')[1]['revision'] == good
         terminal = decode_response(failed.stdout)[1]
-        report = case.cli('report', terminal['report'])[0][0]
+        report = case.cli('report', 'show', terminal['report'])[0][0]
         assert report['result']['execution'] == 'failed', report
         assert report['result']['code'] == terminal['code'], report
         until = time.monotonic() + 5
@@ -130,7 +130,7 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
             atomic_binary_copy(saved_bundle / name, native_dir / name)
         saved_bundle=None
         start_daemon(case,binary_dir)
-        _,recovered=case.cli('index','--full',timeout=150)
+        _,recovered=case.cli('index', 'build','--full',timeout=150)
         assert recovered['publication']=='published',recovered
         assert recovered['revision']!=good,recovered
         assert case.cli('overview')[1]['revision']==recovered['revision']
@@ -139,7 +139,7 @@ int codeana_java_analyze_start(void *thread, unsigned long task) { *(volatile in
         assert changed['revision_change'] == {'expected': good, 'current': recovered['revision']}
         case.assert_reclaimed(good)
         assert case.cli('resolve','App')[0]
-        report = case.cli('report', recovered['report'])[0][0]
+        report = case.cli('report', 'show', recovered['report'])[0][0]
         assert report['result']['execution'] == 'completed', report
         print('daemon native SIGSEGV: old head preserved, worker reaped, restored SDK indexed successfully')
     except BaseException as failure:

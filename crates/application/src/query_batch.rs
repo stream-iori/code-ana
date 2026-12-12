@@ -204,14 +204,7 @@ pub(super) async fn run(
         timer.abort();
         match result {
             Ok((bytes, partial)) => {
-                let mut result = TaskResult::success(Output::default());
-                if partial {
-                    result.output.delivery.state = DeliveryState::Partial;
-                    if strict {
-                        result.reject_quality();
-                        result.output.delivery.strict_rejected = true;
-                    }
-                }
+                let result = batch_status(partial, strict);
                 Ok(batch_reply(compact_text, bytes, byte_limit, result))
             }
             Err(error) => {
@@ -265,7 +258,11 @@ struct Bound {
     bytes: u64,
 }
 
-fn bind(store: &Store, input: &BatchInput, cancel: &CancellationToken) -> Result<Bound> {
+fn bind(
+    store: &dyn QueryRepository,
+    input: &BatchInput,
+    cancel: &CancellationToken,
+) -> Result<Bound> {
     ensure!(
         !cancel.is_cancelled(),
         DomainError::new(ErrorCode::Cancelled, "")
@@ -282,7 +279,7 @@ fn bind(store: &Store, input: &BatchInput, cancel: &CancellationToken) -> Result
             DomainError::new(ErrorCode::ProjectNotRegistered, "")
         }
     })?;
-    let budget = ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
+    let budget = ResourceBudget::new(codeana_config::query_limits(&root, store.home())?);
     let lease = timings::query_phase("pin_revision", || {
         store.pin_query_revision(&project, &checkout, &input.revision, &budget)
     })?;
@@ -333,7 +330,7 @@ fn select_world(
 
 async fn execute(
     runtime: Arc<task_runner::TaskService>,
-    store: Store,
+    store: Arc<dyn QueryRepository>,
     plan: Plan,
     input: BatchInput,
     cancel: CancellationToken,
@@ -348,8 +345,8 @@ async fn execute(
     let request = input.clone();
     let bound = Arc::new(
         tokio::task::spawn_blocking(move || {
-            let bound = timing_pin.sync(|| bind(&lookup, &request, &pin_cancel))?;
-            codeana_storage::test_fault(&lookup.home, "query_batch_bound")?;
+            let bound = timing_pin.sync(|| bind(lookup.as_ref(), &request, &pin_cancel))?;
+            codeana_storage::test_fault(lookup.home(), "query_batch_bound")?;
             Ok::<_, anyhow::Error>(bound)
         })
         .await??,
@@ -416,6 +413,7 @@ async fn execute(
             results,
             join,
             RenderContext {
+                strict: input.strict,
                 revision: &id,
                 world: &world,
                 request_id: &request_id,
@@ -527,7 +525,7 @@ impl Finished {
 #[allow(clippy::too_many_arguments)]
 async fn run_branch(
     runtime: &task_runner::TaskService,
-    store: Store,
+    store: Arc<dyn QueryRepository>,
     bound: Arc<Bound>,
     branch: Branch,
     limits: ResourceLimits,
@@ -557,7 +555,7 @@ async fn run_branch(
         let _permit = permit;
         worker_trace.phase("blocking_wait", blocking);
         timings::source_scope(worker_trace, || {
-            query_branch(&store, lease, &req, &plan, budget, &token)
+            query_branch(store.as_ref(), lease, &req, &plan, budget, &token)
         })
     })
     .await;
@@ -608,7 +606,7 @@ fn observe_branch(trace: &Trace, started: Clock, finished: &Finished) {
 }
 
 fn query_branch(
-    store: &Store,
+    store: &dyn QueryRepository,
     lease: RevisionLease,
     req: &Request,
     plan: &codeana_query::CompiledQuery,
@@ -617,7 +615,7 @@ fn query_branch(
 ) -> Result<Output> {
     let revision = lease.revision();
     let token = cancel.clone();
-    codeana_storage::test_fault(&store.home, "query_batch_branch")?;
+    codeana_storage::test_fault(store.home(), "query_batch_branch")?;
     match timings::query_phase("open_reader", || {
         store.read_query_lease(
             lease.clone(),
@@ -777,25 +775,13 @@ fn binding_failure(
         );
         return Ok(batch_reply(true, bytes, limit, result));
     }
-    #[derive(Serialize)]
-    struct Receipt<'a> {
-        request_id: &'a str,
-        revision: &'static str,
-        world: &'static str,
-        partial: bool,
-        branches: [(); 0],
-        links: [(); 0],
-        result: presentation::ResultFields<'a>,
-    }
-    let receipt = Receipt {
-        request_id,
-        revision: "",
-        world: "",
+    let data = BatchData::<(), ()> {
         partial: false,
-        branches: [],
-        links: [],
-        result: (&result).into(),
+        branches: vec![],
+        links: vec![],
     };
+    let receipt =
+        presentation::JsonReceipt::new("query-batch", &result, data).batch_context(request_id, "");
     let json = bounded_json(&receipt, limit)?.context(DomainError::new(
         ErrorCode::BatchOutputBudget,
         "batch binding failure exceeds the byte budget",
@@ -803,7 +789,27 @@ fn binding_failure(
     Ok(batch_reply(false, json, limit, result))
 }
 
+#[derive(Serialize)]
+struct BatchData<B, L> {
+    partial: bool,
+    branches: Vec<B>,
+    links: Vec<L>,
+}
+
+fn batch_status(partial: bool, strict: bool) -> TaskResult {
+    let mut result = TaskResult::success(Output::default());
+    if partial {
+        result.output.delivery.state = DeliveryState::Partial;
+        if strict {
+            result.reject_quality();
+            result.output.delivery.strict_rejected = true;
+        }
+    }
+    result
+}
+
 struct RenderContext<'a> {
+    strict: bool,
     revision: &'a str,
     world: &'a str,
     request_id: &'a str,
@@ -888,24 +894,12 @@ fn render(
         #[derive(Serialize)]
         struct Named<'a> {
             name: &'a str,
-            operation: Operation,
             #[serde(skip_serializing_if = "Option::is_none")]
             delivery_limit: Option<&'static str>,
             #[serde(skip_serializing_if = "Option::is_none")]
             next: Option<QueryAction>,
             #[serde(flatten)]
-            response: presentation::JsonReceipt<'a, &'a [Box<RawValue>]>,
-        }
-        #[derive(Serialize)]
-        struct Receipt<'a> {
-            request_id: &'a str,
-            revision: &'a str,
-            world: &'a str,
-            #[serde(skip_serializing_if = "std::ops::Not::not")]
-            stale: bool,
-            partial: bool,
-            branches: Vec<Named<'a>>,
-            links: Vec<&'a Link>,
+            response: presentation::JsonReceipt<'a, presentation::Records<&'a [Box<RawValue>]>>,
         }
         let mut remaining: usize = count;
         let mut counts = Vec::new();
@@ -942,11 +936,11 @@ fn render(
             return text::render(&context, &branches, &counts, join, &visible_links, partial)
                 .map(|bytes| bytes.map(|bytes| (bytes, partial)));
         }
-        let receipt = Receipt {
-            request_id: context.request_id,
-            revision: context.revision,
-            world: context.world,
-            stale: context.stale,
+        let mut result = batch_status(partial, context.strict);
+        result.revision = context.revision.to_owned();
+        result.output.delivery.context.stale = context.stale;
+        result.output.delivery.returned = counts.iter().sum();
+        let data = BatchData {
             partial,
             branches: branches
                 .iter()
@@ -957,15 +951,20 @@ fn render(
                     };
                     Named {
                         name: &branch.branch.name,
-                        operation: branch.branch.request.operation,
                         delivery_limit: branch.delivery_limit(count),
                         next: branch.next(count),
-                        response: presentation::json_receipt(&branch.result, &rows[..count]),
+                        response: presentation::json_receipt(
+                            branch.branch.request.operation,
+                            &branch.result,
+                            &rows[..count],
+                        ),
                     }
                 })
                 .collect(),
             links: visible_links,
         };
+        let receipt = presentation::JsonReceipt::new("query-batch", &result, data)
+            .batch_context(context.request_id, context.world);
         bounded_json(&receipt, context.limit).map(|bytes| bytes.map(|bytes| (bytes, partial)))
     };
     if let Some(full) = encode(total)? {

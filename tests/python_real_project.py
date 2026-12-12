@@ -96,7 +96,7 @@ def run(args):
                 continue
 
     def cli(*command, timeout=900):
-        result = subprocess.run([str(binary/'codeana-cli'), '--home', str(home), '--project', str(project), *command, '--format', 'json', '--detail'],
+        result = subprocess.run([str(binary/'codeana-cli'), '--home', str(home), '--project', str(project), *command, '--json', '--detail'],
                                 capture_output=True, text=True, timeout=timeout)
         records = decode_response(result.stdout)[0]
         terminal = [decode_response(result.stdout)[1]]
@@ -113,7 +113,7 @@ def run(args):
             thread = threading.Thread(target=monitor, daemon=True)
             thread.start()
             started = time.monotonic()
-            command = ['index', '--full', '--deadline-seconds', '900', '--format', 'json', '--detail']
+            command = ['index', 'build', '--full', '--timeout', '900', '--json', '--detail']
             if args.prepare_inputs:
                 command.append('--prepare')
             result, records, terminal = cli(*command)
@@ -178,8 +178,8 @@ def run(args):
                 (evidence/(operation+'.stderr')).write_text(response.stderr)
                 query_results[operation] = dict(exit_code=response.returncode, records=len(rows), terminal=end)
             receipt['queries'] = query_results
-            if terminal.get('report') and terminal['report'] != 'pending':
-                response, rows, _ = cli('report', terminal['report'], '--max-output-bytes', '8388608', timeout=30)
+            if terminal.get('report', 'show') and terminal['report'] != 'pending':
+                response, rows, _ = cli('report', 'show', terminal['report'], '--max-bytes', '8388608', timeout=30)
                 if response.returncode == 0 and rows:
                     (evidence/'report.json').write_text(json.dumps(rows[0], ensure_ascii=False, indent=2)+'\n')
                     receipt['timing'] = rows[0].get('summary', {}).get('timing')
@@ -188,7 +188,7 @@ def run(args):
                 (evidence/'events.json').write_text(json.dumps(events, ensure_ascii=False, indent=2)+'\n')
             receipt['capture_timings'] = [e for e in daemon_records(home) if e.get('phase') == 'capture_work']
             receipt['worker_metrics'] = [event['Progress'] for event in events if isinstance(event.get('Progress'), str) and event['Progress'].startswith('python_worker_memory ')]
-            receipt['status'] = 'passed' if receipt['published_files'] == 615 and all(r['passed'] for r in audit) and all(q['exit_code'] == 0 and q['records'] > 0 for q in query_results.values()) else 'failed_semantic_audit'
+            receipt['status'] = 'passed' if receipt['published_files'] == 615 and all(r['passed'] for r in audit) and all(q['exit_code'] == 0 and q['data']['records'] > 0 for q in query_results.values()) else 'failed_semantic_audit'
             if receipt['dependency_partial_without_evidence'] or (args.scope == 'TEST' and not receipt['local_search_paths_resolved']):
                 receipt['status'] = 'failed_coverage_audit'
     except Exception as error:

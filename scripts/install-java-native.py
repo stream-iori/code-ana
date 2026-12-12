@@ -52,7 +52,7 @@ def install(root, archive):
     probe = subprocess.run([str(binaries / 'codeana-java-worker'), str(source / library), '--runtime-info'],
                            capture_output=True, text=True, check=True, timeout=15)
     versions = json.loads(probe.stdout)
-    expected = dict(backend='native', worker_protocol=manifest['worker_protocol'], fact_ir=manifest['fact_ir'],
+    expected = dict(backend='native', worker_protocol=manifest['worker_protocol'], graph_model_version=manifest['graph_model_version'],
                     adapter=manifest['adapter'], analysis_request=identity['analysis_request'], abi=identity['runtime']['abi'])
     if versions != expected:
         raise ValueError('NATIVE_INSTALL_WORKER_VERSION')

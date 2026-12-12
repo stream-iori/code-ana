@@ -21,7 +21,7 @@ import time
 import unittest
 
 from acceptance_support import atomic_json, identities, read_surefire, sha256, iter_tests
-from gates.selection import (CLI_CONTRACT_PATHS, backend_scope, backend_scope_for_path,
+from gates.selection import (needs_maven_export_tests, CLI_CONTRACT_PATHS, backend_scope, backend_scope_for_path,
                              docs_only, needs_checkpoint_tests, selected_suite)
 from coverage_support import (JAVA_MODULES, ROOT, changes, coverage_summary,
                               read_go, read_jacoco, read_lcov, source_scope)
@@ -583,8 +583,7 @@ class LocalGate:
             for name, (group, scope) in before.items():
                 execute(name, group, scope)
             if self.pr is not None:
-                if {'crates/cli/src/bin/codeana-export-java-inputs.rs',
-                    'crates/application/src/maven_inputs.rs'} & set(self.pr[1]):
+                if needs_maven_export_tests(self.pr[1]):
                     environment = dict(self.env)
                     if self.product_profile:
                         environment['LLVM_PROFILE_FILE'] = '{attempt}/profiles/maven-%p-%m.profraw'

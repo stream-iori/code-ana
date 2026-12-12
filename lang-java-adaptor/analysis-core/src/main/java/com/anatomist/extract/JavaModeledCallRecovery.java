@@ -12,10 +12,11 @@ import java.util.*;
  * Bounded source-use recovery for detached modeled members, without pretending javac selected them.
  */
 final class JavaModeledCallRecovery {
+    final RecoveryState state;
     final ModeledTypeOps modeledTypeOps;
-    final ModeledCandidates modeledCandidates = new ModeledCandidates(this);
-    final ModeledInference modeledInference = new ModeledInference(this);
-    final ModeledSelection modeledSelection = new ModeledSelection(this);
+    final ModeledCandidates modeledCandidates;
+    final ModeledInference modeledInference;
+    final ModeledSelection modeledSelection;
 
     sealed interface Result permits Selected, ExternalSelected, Unavailable, Blocked {}
 
@@ -166,18 +167,6 @@ final class JavaModeledCallRecovery {
     final JavaModel model;
     final JavaUnit unit;
     final JavaBinaryRepository binaries;
-    final Map<Integer, Result> results = new HashMap<>();
-    private final Deque<Map<Integer, Result>> provisionalResults = new ArrayDeque<>();
-    final Set<Integer> active = new HashSet<>();
-    private int work;
-    final Map<Use, JavaNode> polyNodes = new IdentityHashMap<>();
-    private final Map<Integer, Use> expectedOverrides = new HashMap<>();
-    final Set<Integer> probingReferences = new HashSet<>();
-
-    boolean chargeWork() {
-        return ++work <= 100_000;
-    }
-
     JavaModeledCallRecovery(JavaModel model, JavaUnit unit) {
         this(model, unit, null);
     }
@@ -186,13 +175,21 @@ final class JavaModeledCallRecovery {
         this.model = model;
         this.unit = unit;
         this.binaries = binaries;
-        this.modeledTypeOps = new ModeledTypeOps(model, binaries, this::chargeWork,
+        this.state = new RecoveryState(model, unit, binaries);
+        this.modeledTypeOps = new ModeledTypeOps(model, binaries, state::tryConsumeStep,
                 this::matchPolyArgument,
-                (declaration, receiver, depth) -> modeledCandidates.owner(declaration, receiver, depth).variables());
+                (declaration, receiver, depth) -> owner(declaration, receiver, depth).variables());
+        this.modeledCandidates = new ModeledCandidates(
+                state, modeledTypeOps, this::expression, this::methodArguments, this::applicability);
+        this.modeledInference = new ModeledInference(
+                state, modeledTypeOps, modeledCandidates, this::expression, this::resolve,
+                this::select, this::arguments);
+        this.modeledSelection = new ModeledSelection(
+                state, modeledTypeOps, modeledCandidates, modeledInference, this::expression);
     }
 
     private Optional<Match> matchPolyArgument(Use argument, Use parameter, int depth) {
-        JavaNode node = polyNodes.get(argument);
+        JavaNode node = state.polyNodes.get(argument);
         return node == null ? Optional.empty()
                 : Optional.of(modeledInference.polyArgument(node, parameter, depth));
     }
@@ -205,7 +202,7 @@ final class JavaModeledCallRecovery {
 
     /** The selected modeled call supplies a target, independently of javac attribution. */
     CallbackSignature callbackSignature(JavaNode site) {
-        work = 0;
+        state.resetBudget();
         if (!site.kind().equals("LAMBDA_EXPRESSION")) return null;
         try {
             Use target = expected(site);
@@ -217,34 +214,6 @@ final class JavaModeledCallRecovery {
         } catch (IllegalArgumentException unavailable) {
             return null;
         }
-    }
-
-    interface InferenceScope extends AutoCloseable {
-        @Override
-        void close();
-    }
-
-    Use expectedOverride(int site) {
-        return expectedOverrides.get(site);
-    }
-
-    private InferenceScope provisionalScope() {
-        provisionalResults.push(new HashMap<>());
-        return provisionalResults::pop;
-    }
-
-    InferenceScope expect(int site, Use parameter) {
-        Use previous = expectedOverrides.put(site, parameter);
-        var cache = provisionalScope();
-        return () -> {
-            cache.close();
-            if (previous == null) expectedOverrides.remove(site);
-            else expectedOverrides.put(site, previous);
-        };
-    }
-
-    Map<Integer, Result> resultCache() {
-        return provisionalResults.isEmpty() ? results : provisionalResults.peek();
     }
 
     enum InputEvidence {
@@ -263,7 +232,7 @@ final class JavaModeledCallRecovery {
 
     /** A new source call owns a fresh budget; recursive resolution shares it. */
     Result resolveSite(JavaNode site) {
-        work = 0;
+        state.resetBudget();
         try {
             return resolve(site);
         } catch (EvidenceBudgetExceeded exhausted) {
@@ -272,7 +241,7 @@ final class JavaModeledCallRecovery {
     }
 
     InputEvidence inputEvidence(JavaNode site) {
-        work = 0;
+        state.resetBudget();
         try {
             return hasModeledInput(site) ? InputEvidence.PRESENT : InputEvidence.ABSENT;
         } catch (EvidenceBudgetExceeded exhausted) {
@@ -282,16 +251,16 @@ final class JavaModeledCallRecovery {
 
     Result resolve(JavaNode site) {
         if (!model.hasModeledDeclarations()) return new Unavailable("no-modeled-declarations");
-        Result old = resultCache().get(site.id());
-        if (old != null) return old;
-        if (!chargeWork() || active.size() >= 64 || !active.add(site.id()))
+        Result cached = state.resultCache().get(site.id());
+        if (cached != null) return cached;
+        if (!state.tryConsumeStep() || state.active.size() >= 64 || !state.active.add(site.id()))
             return new Unavailable("recovery-budget");
         try {
             Result result = select(site);
-            resultCache().put(site.id(), result);
+            state.resultCache().put(site.id(), result);
             return result;
         } finally {
-            active.remove(site.id());
+            state.active.remove(site.id());
         }
     }
 
@@ -344,7 +313,7 @@ final class JavaModeledCallRecovery {
             receiver = new Receiver(constructed.type(), receiver.typeQualifier());
         }
         var lookup = model.type(receiver.type.name());
-        boolean modeledInput = hasModeledInput(site) || expectedOverrides.containsKey(site.id());
+        boolean modeledInput = hasModeledInput(site) || state.expectedOverride(site.id()) != null;
         JavaBinding binding = unit.bindings().get(site.id());
         SourceParents reentry =
                 !constructor
@@ -381,7 +350,7 @@ final class JavaModeledCallRecovery {
         Set<String> visited = new HashSet<>();
         Map<String, Nearest> nearest = new HashMap<>();
         while (!pending.isEmpty()) {
-            if (!chargeWork() || visited.size() >= 256)
+            if (!state.tryConsumeStep() || visited.size() >= 256)
                 return new Unavailable("recovery-budget");
             var current = pending.removeFirst();
             var owner = model.declaration(current.declaration);
@@ -389,7 +358,7 @@ final class JavaModeledCallRecovery {
             if (!visited.add(ownerName)) continue;
             JavaUnit declaringUnit = model.unit(current.declaration.source());
             for (var member : model.members(current.declaration)) {
-                if (!chargeWork()) return new Unavailable("recovery-budget");
+                if (!state.tryConsumeStep()) return new Unavailable("recovery-budget");
                 var declaration = model.declaration(member);
                 if (!declaration.symbol().kind().equals(constructor ? "CONSTRUCTOR" : "METHOD")
                         || !declaration.symbol().name().equals(name)) continue;
@@ -660,7 +629,7 @@ final class JavaModeledCallRecovery {
         var targets = new ArrayList<ModeledOverride>();
         var reasons = new LinkedHashSet<String>();
         while (!pending.isEmpty()) {
-            if (!chargeWork() || visited.size() >= 256) {
+            if (!state.tryConsumeStep() || visited.size() >= 256) {
                 reasons.add("modeled-override-budget");
                 break;
             }
@@ -864,14 +833,14 @@ final class JavaModeledCallRecovery {
     }
 
     boolean modeledInputs(JavaNode site, int depth) {
-        if (depth >= 64 || !chargeWork()) throw new EvidenceBudgetExceeded();
+        if (depth >= 64 || !state.tryConsumeStep()) throw new EvidenceBudgetExceeded();
         if (site.kind().equals("MEMBER_REFERENCE")) {
-            if (expectedOverrides.containsKey(site.id())
+            if (state.expectedOverride(site.id()) != null
                     || modeledReference(site)
                     || modeledExpression(site.tree("getQualifierExpression"), depth + 1))
                 return true;
             var parent = model.syntax(unit.path()).parent(site).orElse(null);
-            var result = parent == null ? null : resultCache().get(parent.id());
+            var result = parent == null ? null : state.resultCache().get(parent.id());
             if (result instanceof Selected || result instanceof ExternalSelected) return true;
         }
         var select = site.tree("getMethodSelect");
@@ -885,7 +854,7 @@ final class JavaModeledCallRecovery {
 
     boolean modeledExpression(JavaNode expression, int depth) {
         if (expression == null) return false;
-        if (!chargeWork() || depth >= 64) throw new EvidenceBudgetExceeded();
+        if (!state.tryConsumeStep() || depth >= 64) throw new EvidenceBudgetExceeded();
         return switch (expression.kind()) {
             case "METHOD_INVOCATION" ->
                     resolve(expression) instanceof Selected
@@ -894,7 +863,7 @@ final class JavaModeledCallRecovery {
             case "IDENTIFIER" -> lambdaParameter(expression) != null && modeledLambda(expression);
             case "MEMBER_REFERENCE" -> modeledInputs(expression, depth + 1);
             case "LAMBDA_EXPRESSION" -> {
-                try (var scope = provisionalScope()) {
+                try (var scope = state.provisionalScope()) {
                     JavaNode body = expression.tree("getBody");
                     if (body == null) yield false;
                     if (!body.kind().equals("BLOCK")) yield modeledExpression(body, depth + 1);
@@ -917,7 +886,7 @@ final class JavaModeledCallRecovery {
         ArrayDeque<JavaNode> pending = new ArrayDeque<>();
         pending.add(body);
         while (!pending.isEmpty()) {
-            if (!chargeWork() || pending.size() >= 4096 || depth >= 64)
+            if (!state.tryConsumeStep() || pending.size() >= 4096 || depth >= 64)
                 throw new EvidenceBudgetExceeded();
             JavaNode node = pending.removeFirst();
             if (Set.of("METHOD", "CLASS", "INTERFACE", "ENUM", "RECORD", "ANNOTATION_TYPE")
@@ -965,7 +934,7 @@ final class JavaModeledCallRecovery {
         pending.add(receiver.type());
         Set<String> visited = new HashSet<>();
         while (!pending.isEmpty()) {
-            if (!chargeWork() || visited.size() >= 256) return false;
+            if (!state.tryConsumeStep() || visited.size() >= 256) return false;
             var current = pending.removeFirst().resolved();
             if (!visited.add(current.name())) continue;
             if (!(model.type(current.name()) instanceof JavaModel.FoundType found)) continue;
@@ -1178,8 +1147,8 @@ final class JavaModeledCallRecovery {
                         value.reference(),
                         value.variables(),
                         new Capture(expression.id(), ""));
-        JavaNode poly = polyNodes.get(value);
-        if (poly != null) polyNodes.put(captured, poly);
+        JavaNode poly = state.polyNodes.get(value);
+        if (poly != null) state.polyNodes.put(captured, poly);
         return captured;
     }
 
@@ -1200,7 +1169,7 @@ final class JavaModeledCallRecovery {
                             -1,
                             List.of());
             var use = new Use(new JavaTypes(List.of(type)), 0);
-            polyNodes.put(use, expression);
+            state.polyNodes.put(use, expression);
             return use;
         }
         if (expression.kind().equals("NEW_CLASS")) {
@@ -1210,7 +1179,7 @@ final class JavaModeledCallRecovery {
                     && identifier.trees("getTypeArguments").isEmpty()) {
                 Use root = expression(identifier);
                 if (root != null) {
-                    polyNodes.put(root, expression);
+                    state.polyNodes.put(root, expression);
                     return root;
                 }
             }
@@ -1233,13 +1202,13 @@ final class JavaModeledCallRecovery {
                         formals.add(formal.symbol().declaredType());
                 if (siteArgument(expression)
                         && expression.trees("getTypeArguments").isEmpty()
-                        && mentionsFormal(returns, formals, 0)) polyNodes.put(returns, expression);
+                        && mentionsFormal(returns, formals, 0)) state.polyNodes.put(returns, expression);
                 return returns;
             }
             if (recovered instanceof ExternalSelected selected) {
                 Use returns = selected.returns();
                 if (externalPolyInvocation(expression, selected))
-                    polyNodes.put(returns, expression);
+                    state.polyNodes.put(returns, expression);
                 return returns;
             }
             if (recovered instanceof Blocked) return null;
@@ -1305,7 +1274,7 @@ final class JavaModeledCallRecovery {
         var binding = unit.bindings().get(expression.id());
         Use generic = genericInvocation(expression);
         if (generic != null) {
-            polyNodes.put(generic, expression);
+            state.polyNodes.put(generic, expression);
             return generic;
         }
         if (binding != null && binding.expressionType() >= 0) {

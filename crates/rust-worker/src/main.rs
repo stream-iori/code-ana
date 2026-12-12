@@ -63,20 +63,11 @@ async fn session(socket: UnixStream) -> Result<()> {
         let attempt = frame.attempt;
         match frame.body {
             Some(Body::Hello(h)) => {
-                ensure!(
-                    h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
-                    "UNSUPPORTED_PROTOCOL"
-                );
                 write_frame(
                     &mut ipc,
                     &envelope(
                         &attempt,
-                        Body::Hello(w::Hello {
-                            protocol: WORKER_PROTOCOL_VERSION,
-                            fact_ir: VERSION,
-                            producer: rust::PRODUCER.into(),
-                            ..Default::default()
-                        }),
+                        codeana_worker_runtime::session::hello_reply(&h, rust::PRODUCER)?,
                     ),
                 )
                 .await?;
@@ -394,7 +385,7 @@ mod tests {
                 "old",
                 Body::Hello(w::Hello {
                     protocol: WORKER_PROTOCOL_VERSION - 1,
-                    fact_ir: VERSION,
+                    graph_model_version: GRAPH_MODEL_VERSION,
                     producer: "daemon".into(),
                     ..Default::default()
                 }),
@@ -404,7 +395,10 @@ mod tests {
         let error = tokio::time::timeout(std::time::Duration::from_secs(1), task)
             .await??
             .unwrap_err();
-        assert!(error.to_string().contains("UNSUPPORTED_PROTOCOL"));
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::WorkerVersionMismatch
+        );
         Ok(())
     }
     #[tokio::test]
@@ -485,7 +479,7 @@ mod tests {
                 "hello",
                 Body::Hello(w::Hello {
                     protocol: WORKER_PROTOCOL_VERSION,
-                    fact_ir: VERSION,
+                    graph_model_version: GRAPH_MODEL_VERSION,
                     producer: "test".into(),
                     deadline_ms: Some(0),
                 }),

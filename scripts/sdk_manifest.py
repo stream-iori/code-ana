@@ -4,7 +4,7 @@ import math
 import pathlib
 import re
 
-VERSION = 4
+VERSION = 5
 MAX_BYTES = 1 << 20
 JAVA_TARGETS = (8, 17, 25)
 JAVA_COMPILER_BRIDGES = {
@@ -32,11 +32,11 @@ def _digest(value):
 
 
 def validate_manifest(manifest):
-    _keys(manifest, ('version', 'worker_protocol', 'fact_ir', 'adapter', 'graph_schema',
+    _keys(manifest, ('version', 'worker_protocol', 'graph_model_version', 'adapter', 'graph_schema',
                      'graph_encoding', 'os', 'arch', 'files', 'backend'), ('producer_metadata',))
     if type(manifest['version']) is not int or manifest['version'] != VERSION:
         raise ValueError('SDK_MANIFEST_VERSION: rebuild SDK')
-    for name in ('worker_protocol', 'fact_ir', 'graph_schema'):
+    for name in ('worker_protocol', 'graph_model_version', 'graph_schema'):
         _positive(manifest[name])
     if manifest['graph_encoding'] != 'GRA1-protobuf-row-v1':
         raise ValueError('SDK_GRAPH_ENCODING_INVALID')

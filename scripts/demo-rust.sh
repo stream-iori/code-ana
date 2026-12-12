@@ -28,14 +28,14 @@ git_fixture init -q
 git_fixture add -A -f
 git_fixture commit -qm before
 before="$(git_fixture rev-parse HEAD)"
-cli index
+cli index build
 cli calls main
 cli call-sites main
 cp tests/fixtures/java/edited/src/App.java "$run_dir/project/src/App.java"
 git_fixture add -A -f
 git_fixture commit -qm after
 after="$(git_fixture rev-parse HEAD)"
-cli index
-cli compare "$before" "$after" --format json
+cli index build
+cli compare "$before" "$after"
 cli source greet
-cli gc
+cli storage gc

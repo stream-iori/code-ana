@@ -3,12 +3,12 @@
 | 对象 | 生命周期 |
 |---|---|
 | 活动图库 | 每个应用 home 内，同一 Git 项目只有一个 `projects/<target-hash>/facts.db`。项目身份取 Git common dir 与项目在仓库内的前缀。独立非 Git 目录按规范路径识别。 |
-| 活动检出目录 | 首次成功提交索引时登记。在同一目录切换分支后运行 `index`。要将另一 worktree 设为活动目录，从那里运行 `index --activate`。 |
+| 活动检出目录 | 首次成功提交索引时登记。在同一目录切换分支后运行 `index`。要将另一 worktree 设为活动目录，从那里运行 `index activate`。 |
 | 当前 revision | 同一事务提交事实、归属目录、清单和索引回执。分析、校验、取消或提交前掉电保留上次提交。 |
-| 查询 | 普通图查询从活动目录发起。指定 `--revision` 会校验仍是当前版本。默认 `search-text` 读取请求目录。冻结页和报告各自留存。 |
+| 查询 | 普通图查询从活动目录发起。指定 `--revision` 会校验仍是当前版本。默认 `search text` 读取请求目录。冻结页和报告各自留存。 |
 | 周期刷新 | 按活动目录配置。手动与周期任务按项目串行。旧目录的定时器在转移后跳过，需更新用户配置才能定期刷新新目录。 |
 
-其他目录的普通索引或图查询返回 `INACTIVE_CHECKOUT`。在新目录用 `index --activate --expected-revision REVISION` 可确保接替指定版本。转移总是全量重建，在原 SQLite 文件提交。落盘时项目图读者暂停，`INDEX_UPDATING` 后重试。
+其他目录的普通索引或图查询返回 `INACTIVE_CHECKOUT`。在新目录用 `index activate --expected-revision REVISION` 可确保接替指定版本。转移总是全量重建，在原 SQLite 文件提交。落盘时项目图读者暂停，`INDEX_UPDATING` 后重试。
 
 ## 对比两个提交
 
@@ -63,4 +63,4 @@ CLI 通过 PATH 上的 Git 将 refs 分别解析为两个不可变 commit SHA，
 
 ## 源码读取
 
-`source` 默认从活动目录读取并校验索引记录的内容哈希。`search-text` 默认搜索请求目录冻结捕获的正文。显式使用 `--source-mode archive` 读取活动图保留的正文。`--revision` 只校验当前活动图。看到 `stale` 时先用 `rg` 或 `search-text` 找工作区现行定义，再用 `source --path FILE --lines START:END` 读当前行范围。配置、回归和分发检查见 [实施与验收](../delivery.md)。
+`source` 默认从活动目录读取并校验索引记录的内容哈希。`search text` 默认搜索请求目录冻结捕获的正文。显式使用 `--source-mode archive` 读取活动图保留的正文。`--revision` 只校验当前活动图。看到 `stale` 时先用 `rg` 或 `search text` 找工作区现行定义，再用 `source --path FILE --lines START:END` 读当前行范围。配置、回归和分发检查见 [实施与验收](../delivery.md)。

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Actual packaged JS/TS runtime with hidden development paths and empty PATH."""
-from product_support import active_graph
+from product_support import active_graph, decode_response
 import argparse
 import contextlib
 import hashlib
@@ -162,26 +162,23 @@ def main():
             (project/'.code-ana/config.toml').write_text('schema_version=1\nkind="project"\n[languages.javascript]\nenabled=true\n[languages.typescript]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="script"\nlanguage="typescript"\nroot="."\n[[modules]]\nid="app"\nlanguage="typescript"\nroot="."\n')
             def run(name,*args,code=0,binary=None,app_home=None):
                 binary=binary or package/'bin/codeana-cli';app_home=app_home or home
-                argv=[str(binary),'--home',str(app_home),'--project',str(project),*map(str,args),'--format','json','--detail']
+                argv=[str(binary),'--home',str(app_home),'--project',str(project),*map(str,args),'--json','--detail']
                 result=subprocess.run(argv,capture_output=True,text=True,env=environment,timeout=90)
                 log=output/(name+'.stdout');log.write_text(result.stdout)
                 (output/(name+'.stderr')).write_text(result.stderr)
                 entry={'id':name,'argv':argv,'exit_code':result.returncode,'stdout_sha256':sha256(log)};report['commands'].append(entry)
                 if result.returncode!=code:raise AssertionError(str(entry)+'\n'+result.stdout+'\n'+result.stderr)
-                response=json.loads(result.stdout)
-                records=response.get('records',[e['record'] for e in response.get('events',[]) if 'record' in e])
-                terminal=dict(response['result'],cursor=response['delivery']['cursor'])
-                return records,terminal
+                return decode_response(result.stdout)
             def stop(binary,app_home):
                 result=subprocess.run([str(binary),'--home',str(app_home),'daemon','stop'],env=environment,capture_output=True,timeout=20)
                 daemon_stops.append({'binary':str(binary),'exit_code':result.returncode})
             with hide_development(output,report):
                 cli=package/'bin/codeana-cli'
                 try:
-                    first=run('prepare-full','index','--prepare','--full')[1]['revision']
+                    first=run('prepare-full','index', 'build', '--prepare','--full')[1]['revision']
                     initial=read_graph_snapshot(home, first)
-                    target=next(d for d in run('search','search-code','sale')[0] if d['name']=='sale' and d['source']=='a.ts')
-                    js_target=next(d for d in run('search-js','search-code','sell')[0] if d['name']=='sell' and d['source']=='b.js')
+                    target=next(d for d in run('search','search', 'code','sale')[0] if d['name']=='sale' and d['source']=='a.ts')
+                    js_target=next(d for d in run('search-js','search', 'code','sell')[0] if d['name']=='sell' and d['source']=='b.js')
                     assert run('source','source',target['id'],'--source-mode', 'archive', '--revision',first)[0]
                     assert run('incoming-calls','calls',target['id'],'--direction','in')[0]
                     assert run('outgoing-calls','calls','sell','--direction','out')[0]
@@ -189,25 +186,25 @@ def main():
                     with contextlib.closing(sqlite3.connect(active_graph(home, first))) as db, db:
                         assert db.execute('SELECT count(*) FROM call_site_targets WHERE target_id=?',(target['id'],)).fetchone()[0]==2
                         assert {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}=={'javascript','typescript'}
-                    page=run('comment-page','search-comments','发布','--max-records','1')
+                    page=run('comment-page','search', 'comments','发布','--limit','1')
                     assert len(page[0])==1 and page[1]['cursor']
-                    repeated=run('prepare-reuse','index','--prepare')[1]['revision']
+                    repeated=run('prepare-reuse','index', 'build', '--prepare')[1]['revision']
                     assert read_graph_snapshot(home, repeated)==initial
                     retained=run('head-before-edit','overview')[1]['revision']
                     a.write_text('/** 更新发布库存 */\nexport function sale(value: number) { return value + 2; }\n')
                     stale=run('stale-input','index',code=1)[1]
                     assert 'TYPESCRIPT_INPUT_STALE' in stale['message']
                     assert run('head-after-stale','overview')[1]['revision']==retained
-                    changed=run('changed-full','index','--prepare')[1]['revision']
-                    assert run('frozen-comments','search-comments','--cursor',page[1]['cursor'],'--max-records','100')[0]
+                    changed=run('changed-full','index', 'build', '--prepare')[1]['revision']
+                    assert run('frozen-comments','search', 'comments','--cursor',page[1]['cursor'],'--limit','100')[0]
                     changed_graph=read_graph_snapshot(home, changed)
-                    full=run('forced-full','index','--full')[1]['revision']
+                    full=run('forced-full','index', 'build', '--full')[1]['revision']
                     assert read_graph_snapshot(home, full)==changed_graph
-                    run('strict-reject','index','--full','--strict',code=3)
+                    run('strict-reject','index', 'build', '--full','--strict',code=3)
                     assert run('head-after-strict','overview')[1]['revision']==full
                     assert run('archived-js-source','source',js_target['id'],'--source-mode', 'archive', '--revision',full)[0]
                     b.unlink()
-                    deleted=run('deleted-js','index','--prepare')[1]['revision']
+                    deleted=run('deleted-js','index', 'build', '--prepare')[1]['revision']
                     with contextlib.closing(sqlite3.connect(active_graph(home, deleted))) as db, db:
                         assert db.execute('SELECT count(*) FROM nodes WHERE source_file="b.js"').fetchone()[0]==0
                     assert run('doctor','doctor')[0][0]['typescript_worker']['binary_present']
@@ -236,12 +233,12 @@ def main():
                             shutil.rmtree(expected_sdk)
                         damaged=runtime/'bin/codeana-cli'
                         try:
-                            _, terminal = run('reject-'+mode,'index','--full',code=1,binary=damaged)
+                            _, terminal = run('reject-'+mode,'index', 'build', '--full',code=1,binary=damaged)
                             assert expected in terminal['message'], terminal
                             assert run('retained-'+mode,'overview',binary=damaged)[1]['revision']==deleted
                         finally:stop(damaged,home)
-                    run('recovery','index','--full')
-                    assert run('recovered-query','search-code','sale')[0]
+                    run('recovery','index', 'build', '--full')
+                    assert run('recovered-query','search', 'code','sale')[0]
                 finally:stop(cli,home)
             report['artifact_drift']=[p for p,d in before.items() if sha256(Path(p))!=d]
             assert not report['artifact_drift'] and report['development_restored']

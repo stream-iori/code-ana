@@ -153,7 +153,7 @@ def main():
         if command('format', [go_home/'bin/gofmt', '-l', overlay]).strip():
             raise ValueError('GO_FORMAT')
         model = (ROOT/'crates/model/src/lib.rs').read_text()
-        graph_model = int(re.search(r'pub const VERSION: u32 = (\d+)', model)[1])
+        graph_model = int(re.search(r'pub const GRAPH_MODEL_VERSION: u32 = (\d+)', model)[1])
         worker = int(re.search(r'pub const WORKER_PROTOCOL_VERSION: u32 = (\d+)', model)[1])
         storage = (ROOT/'crates/storage/src/graph_store.rs').read_text()
         schema = int(re.search(r'pub const GRAPH_SCHEMA_VERSION: u32 = (\d+)', model)[1])
@@ -207,7 +207,7 @@ def main():
                        go_mod_sha256=sha(module_file), go_sum_sha256=sha(evidence/'production.sum'), runtime_values=values)
         (output/'build-provenance.json').write_text(json.dumps(receipt, indent=2)+'\n')
         files = {str(p.relative_to(output)):sha(p) for p in output.rglob('*') if p.is_file()}
-        manifest = dict(version=4, worker_protocol=worker, fact_ir=graph_model, adapter=adapter, graph_schema=schema,
+        manifest = dict(version=5, worker_protocol=worker, graph_model_version=graph_model, adapter=adapter, graph_schema=schema,
                         graph_encoding='GRA1-protobuf-row-v1', os='Darwin', arch='arm64', files=files,
                         backend=dict(kind='typescript', abi=1, analysis_request=int(re.search(r'pub const ANALYSIS_VERSION: u32 = (\d+)', (ROOT/'crates/model/src/typescript.rs').read_text())[1]), upstream_commit=lock['commit'],
                             typescript_commit=lock['typescript']['commit'], compiler_version=compiler_version,

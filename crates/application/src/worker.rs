@@ -475,7 +475,7 @@ impl Worker {
             worker
                 .send(Body::Hello(w::Hello {
                     protocol: WORKER_PROTOCOL_VERSION,
-                    fact_ir: VERSION,
+                    graph_model_version: GRAPH_MODEL_VERSION,
                     producer: "daemon".into(),
 
                     deadline_ms: worker.remaining_ms(),
@@ -485,7 +485,7 @@ impl Worker {
                 Body::Hello(h) => {
                     ensure!(
                         h.protocol == WORKER_PROTOCOL_VERSION
-                            && h.fact_ir == VERSION
+                            && h.graph_model_version == GRAPH_MODEL_VERSION
                             && h.producer == expected_producer,
                         codeana_model::DomainError::new(
                             codeana_model::ErrorCode::WorkerVersionMismatch,
@@ -787,7 +787,7 @@ impl Worker {
         self.deadline = deadline;
         self.send(Body::Hello(w::Hello {
             protocol: WORKER_PROTOCOL_VERSION,
-            fact_ir: VERSION,
+            graph_model_version: GRAPH_MODEL_VERSION,
             producer: "daemon".into(),
 
             deadline_ms: self.remaining_ms(),
@@ -797,7 +797,7 @@ impl Worker {
             Body::Hello(h) => {
                 ensure!(
                     h.protocol == WORKER_PROTOCOL_VERSION
-                        && h.fact_ir == VERSION
+                        && h.graph_model_version == GRAPH_MODEL_VERSION
                         && h.producer == producer,
                     "WORKER_VERSION_MISMATCH"
                 );

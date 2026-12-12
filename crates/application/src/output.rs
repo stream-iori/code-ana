@@ -23,6 +23,14 @@ pub(crate) fn prepare(request: &Request, result: &mut TaskResult) {
 }
 
 pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
+    render_named(request, result, request.operation.as_str())
+}
+
+pub fn render_named(
+    request: &Request,
+    result: &mut TaskResult,
+    operation: &str,
+) -> Result<Vec<u8>> {
     let limit = if request.max_output_bytes == 0 {
         DEFAULT_MAX_OUTPUT_BYTES as usize
     } else {
@@ -33,7 +41,7 @@ pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
         DomainError::new(ErrorCode::OutputBudgetTooSmall, "minimum 2048")
     );
     prepare(request, result);
-    let encoded = crate::presentation::encode(request, result)?;
+    let encoded = crate::presentation::encode_named(request, result, operation)?;
     let record_limit = if request.max_records == 0 {
         DEFAULT_MAX_RECORDS as usize
     } else {
@@ -47,7 +55,7 @@ pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
     if !result.output.cursor.is_empty() {
         return Err(DomainError::new(
             ErrorCode::RecordExceedsOutputBudget,
-            "page projection exceeds --max-output-bytes",
+            "page projection exceeds --max-bytes",
         )
         .into());
     }
@@ -65,7 +73,7 @@ pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
     view.output.records.truncate(record_limit);
     loop {
         view.output.delivery.returned = view.output.records.len();
-        let encoded = crate::presentation::encode(request, &view)?;
+        let encoded = crate::presentation::encode_named(request, &view, operation)?;
         if encoded.len() <= limit {
             result.output.delivery.returned = view.output.delivery.returned;
             return Ok(encoded);
@@ -76,7 +84,7 @@ pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
     }
     Err(DomainError::new(
         ErrorCode::TerminalOutputBudget,
-        "necessary response exceeds --max-output-bytes",
+        "necessary response exceeds --max-bytes",
     )
     .into())
 }
@@ -119,10 +127,12 @@ mod tests {
         });
         let value: serde_json::Value =
             serde_json::from_slice(&render(&req, &mut result).unwrap()).unwrap();
-        assert_eq!(value["records"][0]["enabled"], false);
-        assert!(value["records"][0].get("display_name").is_none());
-        assert_eq!(value["records"][0]["metadata"], "{}");
-        assert!(value.get("result").is_some());
+        assert_eq!(value["data"]["records"][0]["enabled"], false);
+        assert!(value["data"]["records"][0].get("display_name").is_none());
+        assert_eq!(value["data"]["records"][0]["metadata"], "{}");
+        assert!(value["error"].is_null());
+        assert_eq!(value["version"], PUBLIC_PROJECTION_VERSION);
+        assert_eq!(value["status"]["exit_code"], 0);
     }
     #[test]
     fn nonquery_record_budget_limits_delivery_and_keeps_the_full_persisted_result() {

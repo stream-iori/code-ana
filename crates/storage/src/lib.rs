@@ -228,7 +228,7 @@ impl Store {
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         ensure!(
-            matches!(schema, 0 | 10),
+            matches!(schema, 0 | 11),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::UnsupportedCatalogSchema,
                 "rebuild the index in a new app home"
@@ -254,7 +254,7 @@ impl Store {
  INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
  CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
    revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
- PRAGMA user_version=10; COMMIT;")?;
+ PRAGMA user_version=11; COMMIT;")?;
         s.recover_heads(&c)?;
         Ok(s)
     }
@@ -1721,7 +1721,7 @@ mod tests {
     fn incompatible_catalogs_are_preserved() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
-        for schema in [9, 99] {
+        for schema in [10, 99] {
             store
                 .catalog()?
                 .pragma_update(None, "user_version", schema)?;

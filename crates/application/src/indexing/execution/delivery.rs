@@ -176,7 +176,7 @@ impl IndexTask {
                     && header.producer == worker.context.producer,
                 DomainError::new(
                     ErrorCode::IndexCheckpointMismatch,
-                    "stored unit header changed; run index --full to rebuild"
+                    "stored unit header changed; run index build --full to rebuild"
                 )
             );
             worker.retire_unused().await?;

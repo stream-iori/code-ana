@@ -41,7 +41,7 @@ QUESTIONS = {
 
 def run_help(trial, project, encoding):
     commands = COMMANDS
-    groups = ['daemon', 'task']
+    groups = sorted({cmd.split()[0] for cmd in commands if ' ' in cmd})
     stats = {}
     for flag in ('-h', '--help'):
         for command in ['', *groups, *commands]:
@@ -54,7 +54,7 @@ def run_help(trial, project, encoding):
 
 def verify_workflows(trial, project, encoding, worktree, endpoints):
     def records(*argv):
-        return json.loads(trial.run('checks', project, *argv, '--format', 'json'))['records']
+        return json.loads(trial.run('checks', project, *argv, '--json'))['data']['records']
 
     rows = records(*OVERVIEW)
     expected = {row['package']: row['count'] for row in rows}
@@ -65,21 +65,21 @@ def verify_workflows(trial, project, encoding, worktree, endpoints):
     assert site_result == {'path': 'src/p/CliWorkflow.java', 'text': 'answer(41)'}, span
     spec = trial.root/'flow.txt'
     spec.write_text(f'calls "{CALLER}"\nsource --from site\n')
-    assert records('pipeline', spec) == [span]
+    assert records('query', 'pipeline', spec) == [span]
     assert records('calls', 'p.CliWorkflow#answer(int)', '--direction', 'in')
     dispatch = records('dispatch', site['id'])
     assert dispatch and 'answer' in json.dumps(dispatch), dispatch
     site_result['method'] = 'answer'
-    work = json.loads(trial.run('worktree', worktree, 'search-text', 'revision', '--format', 'json'))
-    assert len(work['records']) == 1 and WORKTREE_FILE in json.dumps(work['records']), work
+    work = json.loads(trial.run('worktree', worktree, 'search', 'text', 'revision', '--json'))
+    assert len(work['data']['records']) == 1 and WORKTREE_FILE in json.dumps(work['data']['records']), work
     lines = trial.run('worktree', worktree, 'source', '--path', WORKTREE_FILE, '--lines', '2:2')
     assert WORKTREE_LINE.strip() in lines
     review = trial.root/'review.json'
     save(review, REVIEW)
-    partial = json.loads(trial.run('partial', project, 'query-batch', review, '--format', 'json'))
-    assert partial['partial'] and len(partial['branches'][0]['records']) == 1
-    assert partial['branches'][1]['delivery']['state'] == 'complete', partial
-    assert records('resolve', CALLER, '--revision', partial['revision'])
+    partial = json.loads(trial.run('partial', project, 'query', 'batch', review, '--json'))
+    assert partial['data']['partial'] and len(partial['data']['branches'][0]['data']['records']) == 1
+    assert partial['data']['branches'][1]['delivery']['state'] == 'complete', partial
+    assert records('resolve', CALLER, '--revision', partial['context']['revision'])
     diff = trial.run('checks', project, 'compare', *endpoints)
     anchor = re.search(r'^    after: (src/p/ReviewCaller\.java) @(\d+):(\d+) world (\S+)(?: module (\S+))?$', diff, re.M)
     assert anchor, diff
@@ -89,16 +89,16 @@ def verify_workflows(trial, project, encoding, worktree, endpoints):
     manual = trial.root/'verify.json'
     save(manual, dict(kind='call', after=location))
     assert 'target_changed' in trial.run('checks', project, 'compare', *endpoints, '--verify', manual)
-    for name, command in (('overview', 'overview'), ('site', 'pipeline')):
+    for name, command in (('overview', 'overview'), ('site', 'query pipeline')):
         trial.run(name, project, '-h')
-        trial.run(name, project, command, '-h')
+        trial.run(name, project, *command.split(), '-h')
         if name == 'overview':
             text = trial.run(name, project, *OVERVIEW)
             displayed = {package: int(count) for package, count in
                              re.findall(r'^package (\S+) declarations (\d+)$', text, re.M)}
             assert displayed == expected, text
         else:
-            trial.run(name, project, 'pipeline', spec)
+            trial.run(name, project, 'query', 'pipeline', spec)
     stats = {}
     for name in QUESTIONS:
         transcript, size, count = trial.collect(name, [spec] if name == 'site' else [])
@@ -111,14 +111,14 @@ def verify_workflows(trial, project, encoding, worktree, endpoints):
 def check_export(trial, project):
     output = trial.root/'exported-inputs.json'
     args = ['--project', str(project), '--maven', str(MAVEN), '--offline', '--scope', 'MAIN',
-            '--output', str(output), '--format', 'json']
+            '--output', str(output), '--json']
     argv = [str(trial.binary/'codeana-export-java-inputs')]
     result = subprocess.run(argv + args, capture_output=True, timeout=180)
     (trial.root/'maven.stdout').write_bytes(result.stdout)
     (trial.root/'maven.stderr').write_bytes(result.stderr)
     result.check_returncode()
     manifest = json.loads(output.read_bytes())
-    response = json.loads(result.stdout)['records'][0]
+    response = json.loads(result.stdout)['data']['records'][0]
     assert manifest['schema_version'] == 4 and response.pop('manifest') == str(output)
     for key in ('nonce', 'metadata_sha256', 'inputs_sha256'):
         # Both XML documents include the randomized session nonce.
@@ -141,7 +141,7 @@ def codex_session(destination, trial, project, label, case, pair, task, expected
 import json, subprocess, sys
 from pathlib import Path
 args = sys.argv[1:]
-if not args or args[0] not in ('-h', '--help', 'help', 'overview', 'calls', 'call-sites', 'source', 'pipeline', 'resolve', 'search-text', 'search-code', 'query-batch', 'dispatch'):
+if not args or args[0] not in ('-h', '--help', 'help', 'overview', 'calls', 'call-sites', 'source', 'query', 'resolve', 'search', 'dispatch'):
     sys.exit('Use a read query or help')
 if any(arg.split('=')[0] in ('--home', '--project', '--export', '--background') for arg in args):
     sys.exit('The fixture sets project and home')
@@ -163,11 +163,11 @@ sys.exit(result.returncode)
     answer = codex.parse_answer(messages[-1]) if messages else None
     usage = next((event['usage'] for event in events if event['type'] == 'turn.completed'), None)
     invocations = [json.loads(line) for line in calls.splitlines()]
-    query_kinds = {call['args'][0] for call in invocations
+    query_kinds = {' '.join(call['args'][:2]) if call['args'][0] == 'query' else call['args'][0] for call in invocations
                    if call['code'] == 0 and not {'-h', '--help'} & set(call['args'])}
     required = {'site': {'dispatch', 'source'}, 'overview': {'overview'},
-                'worktree': {'source'}, 'partial': {'query-batch'}}[case]
-    used_evidence = required <= query_kinds or (case == 'site' and 'pipeline' in query_kinds
+                'worktree': {'source'}, 'partial': {'query batch'}}[case]
+    used_evidence = required <= query_kinds or (case == 'site' and 'query pipeline' in query_kinds
                                                and 'dispatch' in query_kinds)
     queries = [c for c in invocations if c['args'][0] != 'help' and not {'-h','--help'} & set(c['args'])]
     valid = next((i for i, c in enumerate(queries, 1) if c['code'] == 0), None)
@@ -219,15 +219,15 @@ def measure(args):
             with runtime(args, root, label, directory, names=COMMAND_BINARIES) as binary:
                 trial = Trial(root/label, Path(homes).resolve()/label, binary, True)
                 try:
-                    indexed = json.loads(trial.run('setup', project, 'index', '--format', 'json'))
-                    assert indexed['result']['publication'] == 'published', indexed
-                    sites = json.loads(trial.run('checks', project, 'call-sites', 'main', '--format', 'json'))
+                    indexed = json.loads(trial.run('setup', project, 'index', 'build', '--json'))
+                    assert indexed['status']['publication'] == 'published', indexed
+                    sites = json.loads(trial.run('checks', project, 'call-sites', 'main', '--json'))
                     expected, tasks = verify_workflows(trial, project, encoding, worktree, endpoints)
                     stats[label] = dict(tasks=tasks, help=run_help(trial, project, encoding),
                                        binaries={name: sha256(binary/name) for name in COMMAND_BINARIES})
                     evidence[label] = dict(workflows=expected, maven=check_export(trial, maven))
                     stats[label]['audit'] = audit(trial, project, endpoints, plan,
-                        indexed['result']['report'], sites['records'][0]['id'], new_commands=True)
+                        indexed['status']['report'], sites['data']['records'][0]['id'], new_commands=True)
                     save(root/'stats.json', stats)
                 finally:
                     if (trial.home/'endpoint.json').exists():
@@ -277,8 +277,8 @@ def isolated_session(destination, binary, project, label, case, pair, task, expe
             if case == 'worktree':
                 trial.run('setup', project, 'daemon', 'start')
             else:
-                indexed = json.loads(trial.run('setup', project, 'index', '--format', 'json'))
-                assert indexed['result']['publication'] == 'published'
+                indexed = json.loads(trial.run('setup', project, 'index', 'build', '--json'))
+                assert indexed['status']['publication'] == 'published'
             return codex_session(destination, trial, project, label, case, pair, task, expected, model)
         finally:
             if (trial.home/'endpoint.json').exists():

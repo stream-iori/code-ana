@@ -14,4 +14,4 @@ class JavaCommentsHarness(JavaProductHarness):
             fixture = ROOT / 'lang-java-adaptor/fixtures/comment-indexing'
         shutil.copy2(fixture / 'Comments.java', target / 'Comments.java')
         self.expected = json.loads((fixture / 'expected.json').read_text())
-        return self.cli('index', '--full', timeout=180)[1]['revision']
+        return self.cli('index', 'build', '--full', timeout=180)[1]['revision']

@@ -29,7 +29,7 @@ def package(output,sdk):
         (stage/'manifest.json').write_text(json.dumps(data,indent=2)+'\n')
         (stage/'README.md').write_text('# codeana JS/TS package\n\n'
             'CLI, daemon and Java/Rust/Python/TypeScript hosts. The pinned Go compiler and standard library are bundled. Java SDK is installed separately.\n\n'
-            'Verify SHA256SUMS before use. Enable javascript/typescript explicitly and run bin/codeana-cli index --prepare. No Node, package installation, target build or global types are required.\n\n'
+            'Verify SHA256SUMS before use. Enable javascript/typescript explicitly and run bin/codeana-cli index build --prepare. No Node, package installation, target build or global types are required.\n\n'
             'See docs/typescript-package.md, docs/modules/typescript-worker.md and docs/current-state.md for installation, supported semantics and validation boundaries.\n')
         sums=[f'{sha(path)}  {path.relative_to(stage).as_posix()}\n' for path in sorted(stage.rglob('*')) if path.is_file() and path.name!='SHA256SUMS' and not path.is_symlink() and not any((stage/parent).is_symlink() for parent in path.relative_to(stage).parents)]
         # Record each file through the immutable version tree. The relative

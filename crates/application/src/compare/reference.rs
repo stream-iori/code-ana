@@ -6,13 +6,13 @@ use sha2::{Digest, Sha256};
 
 const TTL: u64 = 24 * 60 * 60;
 
-fn namespace(store: &Store) -> [u8; 4] {
-    Sha256::digest(store.home.as_os_str().as_encoded_bytes())[..4]
+fn namespace(store: &dyn ComparisonRepository) -> [u8; 4] {
+    Sha256::digest(store.home().as_os_str().as_encoded_bytes())[..4]
         .try_into()
         .expect("namespace length")
 }
 
-pub(super) fn issue(store: &Store, created: u64) -> String {
+pub(super) fn issue(store: &dyn ComparisonRepository, created: u64) -> String {
     let mut payload = [0; 28];
     payload[..4].copy_from_slice(&namespace(store));
     payload[4..12].copy_from_slice(&created.saturating_add(TTL).to_be_bytes());
@@ -20,7 +20,11 @@ pub(super) fn issue(store: &Store, created: u64) -> String {
     format!("verify_{}", URL_SAFE_NO_PAD.encode(payload))
 }
 
-pub(super) fn load(store: &Store, project: &str, token: &str) -> Result<SavedVerification> {
+pub(super) fn load(
+    store: &dyn ComparisonRepository,
+    project: &str,
+    token: &str,
+) -> Result<SavedVerification> {
     let error = || DomainError::new(ErrorCode::VerifyRefInvalid, "");
     let encoded = token
         .strip_prefix("verify_")
@@ -41,7 +45,7 @@ pub(super) fn load(store: &Store, project: &str, token: &str) -> Result<SavedVer
 }
 
 pub(super) fn retain(
-    store: &Store,
+    store: &dyn ComparisonRepository,
     comparison: &Comparison,
     result: &mut TaskResult,
     created: u64,

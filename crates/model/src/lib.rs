@@ -57,17 +57,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const VERSION: u32 = 7;
+pub const GRAPH_MODEL_VERSION: u32 = 7;
 pub const GRAPH_SCHEMA_VERSION: u32 = 38;
 pub const GRAPH_SEMANTICS_VERSION: u32 = 30;
-pub const WORKER_PROTOCOL_VERSION: u32 = 27;
+pub const WORKER_PROTOCOL_VERSION: u32 = 28;
 pub const JAVA_ANALYSIS_VERSION: u32 = 17;
 pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (8, "compiler-bridge.jar"),
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 17;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 18;
 pub mod compare;
 mod query_protocol;
 pub use query_protocol::*;

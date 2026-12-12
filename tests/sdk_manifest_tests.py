@@ -70,10 +70,10 @@ class SdkContract(unittest.TestCase):
         current = java_sdk({'runner.jar': '0' * 64}, 'jvm')
         with tempfile.TemporaryDirectory() as directory:
             path = pathlib.Path(directory) / 'manifest.json'
-            path.write_text(json.dumps(current).replace('"version": 4', '"version": 4, "version": 4'))
+            path.write_text(json.dumps(current).replace('"version": 5', '"version": 5, "version": 5'))
             with self.assertRaisesRegex(ValueError, 'DUPLICATE_FIELD'):
                 load_manifest(path)
-            path.write_text(json.dumps(current).replace('"version": 4', '"producer_metadata":{"x":1,"\\u0078":2},"version":4'))
+            path.write_text(json.dumps(current).replace('"version": 5', '"producer_metadata":{"x":1,"\\u0078":2},"version":5'))
             with self.assertRaisesRegex(ValueError, 'DUPLICATE_FIELD'):
                 load_manifest(path)
             current['producer_metadata'] = {'values': [0] * 65536}

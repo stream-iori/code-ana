@@ -47,7 +47,7 @@ def storage_version(name):
     return int(re.search(r'pub const '+name+r': i64 = (\d+)',storage)[1])
 manifest = dict(package='codeana-rust', platform=platform, architecture=architecture,
                 cli_daemon_protocol=version('DAEMON_PROTOCOL_VERSION'),
-                worker_protocol=version('WORKER_PROTOCOL_VERSION'), fact_ir=version('VERSION'),
+                worker_protocol=version('WORKER_PROTOCOL_VERSION'), graph_model_version=version('GRAPH_MODEL_VERSION'),
                 physical_schema=storage_version('SCHEMA_VERSION'), logical_schema=version('GRAPH_SCHEMA_VERSION'),
                 java_adapter='mock-fixtures-only', rust_adapter=re.search(r'ADAPTER_VERSION: &str = \"([^\"]+)\"', (pathlib.Path(root) / 'lang-rust-adaptor/src/lib.rs').read_text()).group(1))
 (pathlib.Path(package) / 'manifest.json').write_text(json.dumps(manifest) + '\n')

@@ -75,7 +75,7 @@ impl Sdk {
         let expected_adapter = format!(
             "typescript-go-{}-codeana-graph{}-tsabi1-inputs{}{}",
             &identity.upstream_commit[..12],
-            codeana_model::VERSION,
+            codeana_model::GRAPH_MODEL_VERSION,
             codeana_model::typescript::ADAPTER_REVISION,
             if fixture { "-abi-fixture" } else { "" }
         );
@@ -138,7 +138,7 @@ impl Sdk {
             abi: identity.abi,
             analysis_request: identity.analysis_request,
             worker_protocol: manifest.worker_protocol,
-            graph_model: manifest.fact_ir,
+            graph_model: manifest.graph_model_version,
             graph_schema: manifest.graph_schema,
             adapter: manifest.adapter.clone(),
             upstream_commit: identity.upstream_commit.clone(),

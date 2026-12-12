@@ -88,6 +88,11 @@ def rust_violations(path, source):
     factory = pathlib.Path(path).as_posix() == 'crates/application/src/worker_service.rs'
     owner = pathlib.Path(path).as_posix() == 'crates/application/src/analysis_unit.rs'
     application = pathlib.Path(path).as_posix().startswith('crates/application/src/')
+    service = pathlib.Path(path).relative_to('crates/application/src') if application else None
+    if service and service.parts[0].split('.')[0] in {
+            'reports', 'operation_router', 'maintenance', 'paging', 'compare', 'query_service',
+            'query_batch', 'task_runner', 'foreground_query'} and re.search(r'\bStore\b', code):
+        failures.append('application services must request a repository capability')
     if application and re.search(r'(?:::|\.)\s*stage_graph_records_with_context\b', code):
         failures.append('production index delivery must preserve host-assigned record provenance')
     if application and pathlib.Path(path).as_posix() != 'crates/application/src/worker.rs' and re.search(r'\bOrigin\s*::\s*(?:Fixture|Unit)\b', code):
@@ -137,6 +142,9 @@ def rust_violations(path, source):
 def java_violations(path, source):
     code = scrub(source)
     failures = []
+    if pathlib.Path(path).stem in {'ModeledInference', 'ModeledCandidates', 'ModeledSelection'}:
+        if re.search(r'\bJavaModeledCallRecovery\s+\w+', code):
+            failures.append('modeled-call components must receive state and narrow callbacks')
     if '/analysis-core/src/main/java/' in '/'+str(path):
         if re.search(r'\b(?:com\.sun\.(?:tools\.javac|source)|jdk\.internal|javax\.lang\.model|javax\.tools)\.', code):
             failures.append('compiler types belong only in the versioned javac worker source set')

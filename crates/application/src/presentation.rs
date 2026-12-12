@@ -354,68 +354,134 @@ fn primary_extras(kind: FactKind, attributes: &mut Value) -> String {
     extras
 }
 #[derive(Serialize)]
-pub(super) struct ResultFields<'a> {
+struct Status<'a> {
     execution: ExecutionState,
     assessment: Assessment,
     gate: GateState,
     publication: PublicationState,
     report: &'a ReportState,
+    exit_code: i32,
+}
+
+#[derive(Serialize)]
+struct ResponseContext<'a> {
     revision: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     manifest: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     revision_change: Option<&'a RevisionChange>,
     producer: &'a str,
-    code: &'a ErrorCode,
-    message: &'a str,
-    exit_code: i32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request_id: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    world: Option<&'a str>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    stale: bool,
 }
 
-impl<'a> From<&'a TaskResult> for ResultFields<'a> {
-    fn from(result: &'a TaskResult) -> Self {
-        Self {
-            execution: result.execution,
-            assessment: result.assessment,
-            gate: result.gate,
-            publication: result.publication,
-            report: &result.report,
-            revision: &result.revision,
-            manifest: result.manifest.as_deref(),
-            revision_change: result.revision_change.as_ref(),
-            producer: &result.producer,
-            code: &result.code,
-            message: &result.message,
-            exit_code: result.exit_code,
-        }
-    }
-}
 #[derive(Serialize)]
-pub(super) struct JsonReceipt<'a, R> {
-    records: R,
-    result: ResultFields<'a>,
+struct Failure<'a> {
+    code: &'a ErrorCode,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct JsonReceipt<'a, D> {
+    version: u32,
+    operation: &'a str,
+    status: Status<'a>,
+    context: ResponseContext<'a>,
+    data: D,
     evidence: &'a Evidence,
     delivery: JsonDelivery<'a>,
+    error: Option<Failure<'a>>,
 }
+
+#[derive(Serialize)]
+pub(super) struct Records<R> {
+    records: R,
+}
+
 #[derive(Serialize)]
 struct JsonDelivery<'a> {
-    #[serde(flatten)]
-    status: &'a DeliveryStatus,
+    state: DeliveryState,
+    returned: usize,
+    offset: usize,
+    range_known: bool,
+    total: Option<usize>,
+    strict_rejected: bool,
     cursor: &'a str,
 }
 
-pub(super) fn json_receipt<R>(result: &TaskResult, records: R) -> JsonReceipt<'_, R> {
-    JsonReceipt {
-        records,
-        result: result.into(),
-        evidence: &result.output.evidence,
-        delivery: JsonDelivery {
-            status: &result.output.delivery,
-            cursor: &result.output.cursor,
-        },
+impl<'a, D> JsonReceipt<'a, D> {
+    pub(super) fn new(operation: &'a str, result: &'a TaskResult, data: D) -> Self {
+        Self {
+            version: PUBLIC_PROJECTION_VERSION,
+            operation,
+            data,
+            status: Status {
+                execution: result.execution,
+                assessment: result.assessment,
+                gate: result.gate,
+                publication: result.publication,
+                report: &result.report,
+                exit_code: result.exit_code,
+            },
+            context: ResponseContext {
+                revision: &result.revision,
+                manifest: result.manifest.as_deref(),
+                revision_change: result.revision_change.as_ref(),
+                producer: &result.producer,
+                request_id: None,
+                world: None,
+                stale: result.output.delivery.context.stale,
+            },
+            error: (result.code != ErrorCode::Ok).then_some(Failure {
+                code: &result.code,
+                message: &result.message,
+            }),
+            evidence: &result.output.evidence,
+            delivery: JsonDelivery {
+                state: result.output.delivery.state,
+                returned: result.output.delivery.returned,
+                offset: result.output.delivery.offset,
+                range_known: result.output.delivery.range_known,
+                total: result.output.delivery.total,
+                strict_rejected: result.output.delivery.strict_rejected,
+
+                cursor: &result.output.cursor,
+            },
+        }
+    }
+
+    pub(super) fn batch_context(mut self, request_id: &'a str, world: &'a str) -> Self {
+        self.context.request_id = Some(request_id);
+        self.context.world = Some(world);
+        self
     }
 }
 
+pub(super) fn json_receipt<R>(
+    operation: Operation,
+    result: &TaskResult,
+    records: R,
+) -> JsonReceipt<'_, Records<R>> {
+    let name = match operation {
+        Operation::Unspecified => "local",
+        _ => operation.as_str(),
+    };
+    JsonReceipt::new(name, result, Records { records })
+}
+
 pub fn encode(request: &Request, result: &TaskResult) -> Result<Vec<u8>> {
+    encode_named(request, result, request.operation.as_str())
+}
+
+pub(crate) fn encode_named(
+    request: &Request,
+    result: &TaskResult,
+    operation: &str,
+) -> Result<Vec<u8>> {
     if request.delivery.format() == OutputFormat::Json {
         let records = result
             .output
@@ -423,7 +489,8 @@ pub fn encode(request: &Request, result: &TaskResult) -> Result<Vec<u8>> {
             .iter()
             .map(|record| public_operation_record(request, record))
             .collect::<Result<Vec<_>>>()?;
-        let mut encoded = serde_json::to_vec(&json_receipt(result, records))?;
+        let mut encoded =
+            serde_json::to_vec(&JsonReceipt::new(operation, result, Records { records }))?;
         encoded.push(b'\n');
         return Ok(encoded);
     }
@@ -603,7 +670,7 @@ fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
     if let Some(Value::Object(preparation)) = fields.get_mut("preparation") {
         let mut summary = take_fields(preparation, &["catalog_state", "manifest", "readiness"]);
         if summary.get("catalog_state").and_then(Value::as_str) == Some("missing") {
-            summary.insert("next".into(), "codeana-cli index --prepare".into());
+            summary.insert("next".into(), "codeana-cli index build --prepare".into());
             // The standard preparation action is already shown above the details.
             preparation.remove("execution");
         }
@@ -1144,7 +1211,7 @@ mod tests {
         request.delivery.format = Some(OutputFormat::Json);
         let json: Value = serde_json::from_slice(&encode(&request, &result).unwrap()).unwrap();
         assert_eq!(
-            json["records"],
+            json["data"]["records"],
             Value::Array(records.iter().map(|r| r.wire().unwrap()).collect())
         );
 
@@ -1169,7 +1236,7 @@ mod tests {
                 "manifest": ".code-ana/inputs.json",
                 "catalog_state": "missing",
                 "readiness": "requires_index_validation",
-                "execution": "index --prepare; external metadata only; no target compilation"
+                "execution": "index build --prepare; external metadata only; no target compilation"
             },
             "java_adapter": "unavailable",
             "java_sdk_state": "invalid",
@@ -1198,7 +1265,7 @@ mod tests {
         assert!(brief.starts_with("readiness\n  preparation\n    catalog_state: missing\n"));
         let summary = brief.split("\ncapabilities\n").next().unwrap();
         for detail in [
-            "next: \"codeana-cli index --prepare\"",
+            "next: \"codeana-cli index build --prepare\"",
             "daemon: running",
             "java_sdk_state: invalid",
             "java_sdk_error: SDK_PLATFORM_MISMATCH",
@@ -1209,7 +1276,7 @@ mod tests {
         ] {
             assert!(summary.contains(detail), "{brief}");
         }
-        assert_eq!(brief.matches("index --prepare").count(), 1);
+        assert_eq!(brief.matches("index build --prepare").count(), 1);
         assert!(!brief.contains("generation-1"));
         assert!(!brief.contains("inspected_executable"));
 
@@ -1221,7 +1288,7 @@ mod tests {
         assert!(detail.contains("external metadata only"));
         request.delivery.format = Some(OutputFormat::Json);
         let json: Value = serde_json::from_slice(&encode(&request, &result).unwrap()).unwrap();
-        assert_eq!(json["records"][0], report);
+        assert_eq!(json["data"]["records"][0], report);
 
         request.delivery = DeliveryOptions::default();
         report["preparation"]["catalog_state"] = "present_unverified".into();

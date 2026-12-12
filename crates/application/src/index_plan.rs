@@ -33,7 +33,10 @@ impl IndexPlan {
                 }
                 _ => ensure!(
                     full || c.effective.config.index.mode == "full",
-                    DomainError::new(ErrorCode::UnitOwnershipRebuildRequired, "run index --full")
+                    DomainError::new(
+                        ErrorCode::UnitOwnershipRebuildRequired,
+                        "run index build --full"
+                    )
                 ),
             }
         }

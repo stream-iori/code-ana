@@ -46,9 +46,9 @@ offline = true
 ''')
 
     def test_prepared_native_jdk25_navigation_and_update_equal_full(self):
-        _, first = self.cli('index', '--prepare', '--full', timeout=180)
+        _, first = self.cli('index', 'build', '--prepare', '--full', timeout=180)
         self.assertEqual(first['publication'], 'published')
-        report = self.cli_record('report', first['report'])
+        report = self.cli_record('report', 'show', first['report'])
         details = report['contexts'][0]['details']
         self.assertEqual(details['backend'], 'java')
         self.assertEqual(details['source_version'], '25')
@@ -59,22 +59,22 @@ offline = true
         self.assertIn('p.Modern25#normalize', json.dumps(call_rows))
         self.assertTrue(self.cli('calls', run['id'])[0])
         self.assertIn('getFirst()', self.cli_record('source', run['id'])['text'])
-        self.assertTrue(self.cli('search-comments', '构造前调用说明')[0])
-        _, repeated = self.cli('index', timeout=180)
+        self.assertTrue(self.cli('search', 'comments', '构造前调用说明')[0])
+        _, repeated = self.cli('index', 'build', timeout=180)
         self.assertEqual((repeated['publication'], repeated['revision']),
                          ('unchanged', first['revision']))
 
         self.source.write_text(self.source.read_text().replace('调用说明', '调用证据'))
-        _, edited = self.cli('index', timeout=180)
+        _, edited = self.cli('index', 'build', timeout=180)
         self.assertEqual(edited['publication'], 'published')
         delta = read_graph_snapshot(self.home, edited['revision'])
-        _, full = self.cli('index', '--full', timeout=180)
+        _, full = self.cli('index', 'build', '--full', timeout=180)
         self.assertEqual(delta, read_graph_snapshot(self.home, full['revision']))
-        self.assertTrue(self.cli('search-comments', '构造前调用证据')[0])
+        self.assertTrue(self.cli('search', 'comments', '构造前调用证据')[0])
 
         original_config = self.config.read_text()
         self.config.write_text(original_config.replace('toolchain = "java25"', 'toolchain = "java8"'))
-        _, failed = self.cli('index', '--prepare', '--full', code=1, timeout=180)
+        _, failed = self.cli('index', 'build', '--prepare', '--full', code=1, timeout=180)
         self.assertEqual(failed['publication'], 'retained')
         self.assertEqual(failed['code'], 'TARGET_JDK_REQUIRED')
         self.assertEqual(self.cli('overview')[1]['revision'], full['revision'])

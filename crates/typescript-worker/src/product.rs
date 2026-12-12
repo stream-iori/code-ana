@@ -140,20 +140,11 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
         let result: Result<bool> = async {
             match frame.body {
                 Some(Body::Hello(h)) => {
-                    ensure!(
-                        h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
-                        "UNSUPPORTED_PROTOCOL"
-                    );
                     write_frame(
                         &mut output,
                         &envelope(
                             &attempt,
-                            Body::Hello(w::Hello {
-                                protocol: WORKER_PROTOCOL_VERSION,
-                                fact_ir: VERSION,
-                                producer: typescript::PRODUCER.into(),
-                                ..Default::default()
-                            }),
+                            codeana_worker_runtime::session::hello_reply(&h, typescript::PRODUCER)?,
                         ),
                     )
                     .await?;

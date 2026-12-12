@@ -80,7 +80,7 @@ impl TaskRunner {
         let query_budget = if query_service::live_text(&command).is_some() {
             Some(ResourceBudget::new(codeana_config::query_limits(
                 &root,
-                &runtime.store.home,
+                runtime.store.home(),
             )?))
         } else {
             None

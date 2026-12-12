@@ -53,7 +53,7 @@ impl PreparationRequired {
 
 impl std::fmt::Display for PreparationRequired {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: run index --prepare", self.code)?;
+        write!(f, "{}: run index build --prepare", self.code)?;
         if let Some(path) = &self.path {
             write!(f, " ({})", path.display())?;
         }

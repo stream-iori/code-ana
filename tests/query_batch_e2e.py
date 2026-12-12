@@ -20,7 +20,7 @@ class QueryBatch(MockProductHarness):
         path = self.root / filename
         path.write_text(json.dumps(plan))
         return [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-                'query-batch', str(path), '--format', 'json']
+                'query', 'batch', str(path), '--json']
 
     def batch(self, plan, code=0):
         process = subprocess.run(self.request(plan), capture_output=True, timeout=15)
@@ -34,19 +34,19 @@ class QueryBatch(MockProductHarness):
         ], **options)
 
     def test_default_text_binds_client_checkout_and_links_only_visible_rows(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         plan = dict(revision=revision, branches=[
             dict(name='related', operation='calls', selector='main', direction='out'),
             dict(name='places', operation='call-sites', selector='main', direction='out'),
         ], join=dict(calls='related', call_sites='places'))
         legacy = self.batch(plan)
-        self.assertEqual(len(legacy['links']), 2)
+        self.assertEqual(len(legacy['data']['links']), 2)
 
         def read(value, code=0):
             # The daemon inherited the test runner cwd. The relative project
             # belongs to this invocation, including when supplied in the plan.
             argv = self.request(value)
-            result = subprocess.run(argv[:3] + argv[5:7], cwd=self.project,
+            result = subprocess.run(argv[:3] + argv[5:-1], cwd=self.project,
                                     capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, code, result.stderr)
             self.assertEqual(result.stderr, '')
@@ -60,7 +60,7 @@ class QueryBatch(MockProductHarness):
         self.assertIn('branch places (call-sites): 2 / 2 complete', text)
         self.assertIn('[2] call_site', text)
         calls, sites = text.split('branch places (call-sites):', 1)
-        underlying = [row['id'] for row in legacy['branches'][1]['records']]
+        underlying = [row['id'] for row in legacy['data']['branches'][1]['data']['records']]
         for number, site in enumerate(underlying, 1):
             self.assertRegex(calls, rf'@[^\n]+ places\[{number}\]\n')
             self.assertIn(site, sites)
@@ -126,7 +126,7 @@ class QueryBatch(MockProductHarness):
 
     def test_short_reads_survive_batch_admission_and_execution_saturation(self):
         self.require_debug_faults()
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         for point, slots, running in [('query_batch_bound', 2, 0),
                                       ('query_batch_branch', 2, 1),
                                       ('query_batch_branch', 3, 2)]:
@@ -157,7 +157,7 @@ class QueryBatch(MockProductHarness):
                         self.wait_until(lambda: sum(e.get('phase') == 'branch_queue' for e in events()) >= running,
                                         'branches acquired their execution slots')
                     self.assertIn('QUEUE_BUDGET', self.batch(self.resolve_plan(), code=1))
-                    self.assertEqual(self.cli('resolve', 'greet', '--deadline-seconds', '2')[1]['revision'], revision)
+                    self.assertEqual(self.cli('resolve', 'greet', '--timeout', '2')[1]['revision'], revision)
                     self.assertEqual(sum(e.get('phase') == 'branch_queue' for e in events()), running)
                     self.assertFalse(any(e['event'] == 'branch_end' for e in events()))
                 finally:
@@ -165,13 +165,13 @@ class QueryBatch(MockProductHarness):
                     for child in children:
                         stdout, stderr = child.communicate(timeout=12)
                         self.assertEqual(child.returncode, 0, stderr)
-                        self.assertEqual(json.loads(stdout)['revision'], revision)
+                        self.assertEqual(json.loads(stdout)['context']['revision'], revision)
 
     def test_index_deadline_includes_reader_drain(self):
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan(revision=old))
         self.state('edited')
-        task = self.cli_record('index', '--full', '--background', '--deadline-seconds', '2')['task']
+        task = self.cli_record('index', 'build', '--full', '--background', '--timeout', '2')['task']
         try:
             _, terminal = self.cli('task', 'watch', task, code=124)
             self.assertEqual((terminal['code'], terminal['publication']), ('TIMEOUT', 'retained'))
@@ -180,49 +180,49 @@ class QueryBatch(MockProductHarness):
         _, stderr = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 0, stderr)
         self.assertEqual(self.cli('overview')[1]['revision'], old)
-        self.assertNotEqual(self.cli('index', '--full')[1]['revision'], old)
+        self.assertNotEqual(self.cli('index', 'build', '--full')[1]['revision'], old)
 
     def test_batch_orders_branches_joins_sites_and_leaves_no_tasks_or_pages(self):
-        first = self.cli('index')[1]['revision']
+        first = self.cli('index', 'build')[1]['revision']
         plan = dict(revision=first, branches=[
             dict(name='relations', operation='calls', selector='main', direction='out'),
             dict(name='occurrences', operation='call-sites', selector='main', direction='out'),
         ], join=dict(calls='relations', call_sites='occurrences'), request_id='join-fixture')
         result = self.batch(plan)
         self.assertEqual(result, self.batch(plan))
-        self.assertEqual(result['revision'], first)
-        self.assertEqual([b['name'] for b in result['branches']], ['relations', 'occurrences'])
-        for branch in result['branches']:
-            self.assertEqual(branch['result']['revision'], first)
+        self.assertEqual(result['context']['revision'], first)
+        self.assertEqual([b['name'] for b in result['data']['branches']], ['relations', 'occurrences'])
+        for branch in result['data']['branches']:
+            self.assertEqual(branch['context']['revision'], first)
             self.assertTrue(branch['evidence']['enumeration'])
-        relation, sites = [b['records'] for b in result['branches']]
+        relation, sites = [b['data']['records'] for b in result['data']['branches']]
         self.assertEqual(len(relation), 1)
-        self.assertEqual({link['site_id'] for link in result['links']}, set(relation[0]['sites']))
-        self.assertEqual(len(result['links']), len(sites))
+        self.assertEqual({link['site_id'] for link in result['data']['links']}, set(relation[0]['sites']))
+        self.assertEqual(len(result['data']['links']), len(sites))
         self.assertGreater(len(sites), 0)
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
             self.assertEqual(db.execute("SELECT count(*) FROM objects WHERE kind='page'").fetchone()[0], 0)
         plan['max_records'] = 1
         limited = self.batch(plan)
-        self.assertTrue(limited['partial'])
-        self.assertEqual(limited['branches'][1]['delivery']['state'], 'partial')
-        self.assertEqual(limited['branches'][1]['delivery_limit'], 'records')
-        self.assertEqual(len(limited['links']), 1)
+        self.assertTrue(limited['data']['partial'])
+        self.assertEqual(limited['data']['branches'][1]['delivery']['state'], 'partial')
+        self.assertEqual(limited['data']['branches'][1]['delivery_limit'], 'records')
+        self.assertEqual(len(limited['data']['links']), 1)
         plan.pop('max_records')
         plan['max_output_bytes'] = 2450
         limited = self.batch(plan)
-        self.assertTrue(limited['partial'])
-        self.assertIn('bytes', {branch.get('delivery_limit') for branch in limited['branches']})
-        delivered = {site['id'] for site in limited['branches'][1]['records']}
-        self.assertTrue(all(link['site_id'] in delivered for link in limited['links']))
+        self.assertTrue(limited['data']['partial'])
+        self.assertIn('bytes', {branch.get('delivery_limit') for branch in limited['data']['branches']})
+        delivered = {site['id'] for site in limited['data']['branches'][1]['data']['records']}
+        self.assertTrue(all(link['site_id'] in delivered for link in limited['data']['links']))
         plan['branches'][1]['name'] = 'relations'
         self.assertIn('BATCH_INVALID_PLAN', self.batch(plan, code=2))
 
     def test_revision_guard_rejects_a_moved_head_through_all_query_entries(self):
-        first = self.cli('index')[1]['revision']
+        first = self.cli('index', 'build')[1]['revision']
         self.state('edited')
-        current = self.cli('index', '--full')[1]['revision']
+        current = self.cli('index', 'build', '--full')[1]['revision']
         changed = {'expected': first, 'current': current}
         self.assertNotEqual(first, current)
 
@@ -233,17 +233,17 @@ class QueryBatch(MockProductHarness):
         records, watched = self.cli('task', 'watch', task, code=1)
         self.assertEqual(records, [])
         batch = self.batch(self.resolve_plan(revision=first, request_id='guarded-batch'), code=1)
-        self.assertEqual((batch['branches'], batch['links'], batch['revision']), ([], [], ''))
-        for terminal in (direct, watched, self.task(task)['terminal'], batch['result']):
+        self.assertEqual((batch['data']['branches'], batch['data']['links'], batch['context']['revision']), ([], [], ''))
+        for terminal in (direct, watched, self.task(task)['terminal'], {**batch['status'], **batch['context'], **batch['error']}):
             self.assertEqual(terminal['code'], 'REVISION_CHANGED')
             self.assertEqual(terminal['revision_change'], changed)
             self.assertEqual(terminal['exit_code'], 1)
             self.assertEqual(terminal['revision'], '')
 
-        text = self.cli(*query, '--format', 'text', raw=True, code=1)
+        text = self.cli(*query, text=True, raw=True, code=1)
         self.assertIn(f'expected-revision: {first}\n', text)
         self.assertIn(f'current-revision: {current}\n', text)
-        self.assertEqual(self.batch(self.resolve_plan(revision=current))['revision'], current)
+        self.assertEqual(self.batch(self.resolve_plan(revision=current))['context']['revision'], current)
 
         events = []
         log = self.home / 'logs/daemon.jsonl'
@@ -261,32 +261,32 @@ class QueryBatch(MockProductHarness):
     def test_first_index_exposes_no_graph_until_publication(self):
         self.require_debug_faults()
         first_query = self.batch(self.resolve_plan(), code=1)
-        self.assertEqual(first_query['result']['code'], 'NO_INDEX')
-        self.assertFalse(first_query['branches'])
+        self.assertEqual(first_query['error']['code'], 'NO_INDEX')
+        self.assertFalse(first_query['data']['branches'])
         self.stop()
         self.start('pause:before_publish')
-        task = self.cli_record('index', '--full', '--background')['task']
+        task = self.cli_record('index', 'build', '--full', '--background')['task']
         try:
             self.wait_until((self.home / 'test-fault-reached').exists, 'first index ready to publish')
             self.assertEqual(self.cli('resolve', 'greet', code=1)[1]['code'], 'NO_INDEX')
             pending = self.batch(self.resolve_plan(), code=1)
-            self.assertEqual(pending['result']['code'], 'NO_INDEX')
-            self.assertFalse(pending['branches'])
-            self.assertTrue(self.cli('search-text', 'hello')[0])
+            self.assertEqual(pending['error']['code'], 'NO_INDEX')
+            self.assertFalse(pending['data']['branches'])
+            self.assertTrue(self.cli('search', 'text', 'hello')[0])
         finally:
             (self.home / 'test-fault-release').touch()
         receipt = self.wait_task(task, 'terminal')['terminal']
         self.assertEqual(receipt['publication'], 'published')
         self.assertTrue(receipt['manifest'])
-        self.assertEqual(self.batch(self.resolve_plan())['revision'], receipt['revision'])
+        self.assertEqual(self.batch(self.resolve_plan())['context']['revision'], receipt['revision'])
 
     def test_diagnostics_records_batch_branches_and_background_windows(self):
         self.stop()
         with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root / 'timings')):
             self.start()
-            revision = self.cli('index')[1]['revision']
+            revision = self.cli('index', 'build')[1]['revision']
             self.batch(self.resolve_plan(revision=revision, request_id='batch-trace'))
-            self.cli('gc', '--execute')
+            self.cli('storage', 'gc', '--apply')
         path = self.home / 'logs/daemon.jsonl'
         until = time.monotonic() + 3
         while True:
@@ -309,42 +309,42 @@ class QueryBatch(MockProductHarness):
         self.assertNotIn('greet', json.dumps(batch))
 
     def test_writer_waits_for_pinned_batch_and_rejects_new_graph_queries(self):
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         plan = self.resolve_plan()
         plan['branches'][1]['source_mode'] = 'archive'
         process = self.batch_in_progress(plan)
         self.state('edited')
-        task = self.cli_record('index', '--full', '--background')['task']
+        task = self.cli_record('index', 'build', '--full', '--background')['task']
         try:
             def updating():
                 attempt = subprocess.run(
                     [str(BIN/'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-                     'resolve', 'greet', '--format', 'json'], capture_output=True, text=True, timeout=4)
+                     'resolve', 'greet', '--json'], capture_output=True, text=True, timeout=4)
                 result = json.loads(attempt.stdout)
-                if result['result']['code'] == 'INDEX_UPDATING':
-                    self.assertFalse(result['records'])
+                if result['error'] and result['error']['code'] == 'INDEX_UPDATING':
+                    self.assertFalse(result['data']['records'])
                     return True
-                self.assertEqual(result['result']['revision'], old, result)
+                self.assertEqual(result['context']['revision'], old, result)
                 return False
             self.wait_until(updating, 'writer waits with graph admission closed')
             pending = self.batch(self.resolve_plan(), code=1)
-            self.assertEqual(pending['result']['code'], 'INDEX_UPDATING')
-            self.assertTrue(self.cli('search-text', 'class App')[0])
+            self.assertEqual(pending['error']['code'], 'INDEX_UPDATING')
+            self.assertTrue(self.cli('search', 'text', 'class App')[0])
         finally:
             (self.home / 'test-fault-release').touch()
         stdout, stderr = process.communicate(timeout=12)
         self.assertEqual(process.returncode, 0, stderr)
         result = json.loads(stdout)
-        self.assertEqual(result['revision'], old)
-        self.assertTrue(all(branch['result']['revision'] == old for branch in result['branches']))
-        self.assertIn('hello', result['branches'][1]['records'][0]['text'])
+        self.assertEqual(result['context']['revision'], old)
+        self.assertTrue(all(branch['context']['revision'] == old for branch in result['data']['branches']))
+        self.assertIn('hello', result['data']['branches'][1]['data']['records'][0]['text'])
         terminal = self.wait_task(task, 'terminal')['terminal']
         self.assertEqual(terminal['publication'], 'published')
         self.assertNotEqual(terminal['revision'], old)
-        self.assertEqual(self.batch(self.resolve_plan())['revision'], terminal['revision'])
+        self.assertEqual(self.batch(self.resolve_plan())['context']['revision'], terminal['revision'])
 
     def test_expired_batch_records_timeout_for_each_unstarted_branch(self):
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan(revision=old, deadline_seconds=1,
                                                            request_id='batch-timeout'))
         time.sleep(1.05)
@@ -352,8 +352,8 @@ class QueryBatch(MockProductHarness):
         stdout, stderr = process.communicate(timeout=10)
         self.assertEqual(process.returncode, 0, stderr)
         result = json.loads(stdout)
-        self.assertTrue(result['partial'])
-        self.assertEqual([b['result']['code'] for b in result['branches']], ['TIMEOUT', 'TIMEOUT'])
+        self.assertTrue(result['data']['partial'])
+        self.assertEqual([b['error']['code'] for b in result['data']['branches']], ['TIMEOUT', 'TIMEOUT'])
         self.stop()
         events = [json.loads(line) for line in (self.home / 'logs/daemon.jsonl').read_text().splitlines()]
         terminal = next(e for e in events if e['event'] == 'request_end' and e.get('request_id') == 'batch-timeout')
@@ -361,7 +361,7 @@ class QueryBatch(MockProductHarness):
         self.assertEqual(terminal['data']['result']['failed_branches'], 2)
 
     def test_caller_disconnect_releases_batch_without_persisting_events(self):
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan(revision=old))
         process.terminate()
         process.communicate(timeout=10)
@@ -369,12 +369,12 @@ class QueryBatch(MockProductHarness):
         until = time.monotonic() + 5
         while self.cli_record('daemon', 'status')['active_tasks']:
             self.assertLess(time.monotonic(), until, self.daemon_log())
-        self.assertEqual(self.batch(self.resolve_plan())['revision'], old)
+        self.assertEqual(self.batch(self.resolve_plan())['context']['revision'], old)
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone()[0], 1)
 
     def test_strict_uses_final_delivery_and_keeps_branch_evidence(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         full = self.resolve_plan(revision=revision)
         limited = dict(branches=[dict(name='sites', operation='call-sites', selector='main')], max_records=1)
         failed = self.resolve_plan()
@@ -383,61 +383,62 @@ class QueryBatch(MockProductHarness):
             for fmt in ('text', 'json'):
                 with self.subTest(plan=plan, fmt=fmt):
                     args = self.request(plan)
-                    args[-1] = fmt
+                    if fmt == 'text':
+                        args.pop()
                     result = subprocess.run([*args, '--strict'], capture_output=True, timeout=15)
                     self.assertEqual(result.returncode, expected, result.stdout)
                     self.assertEqual(result.stderr, b'')
                     if fmt == 'json' and expected != 1:
                         receipt = json.loads(result.stdout)
-                        self.assertEqual(receipt['partial'], expected == 3)
-                        self.assertTrue(receipt['branches'][0]['records'])
+                        self.assertEqual(receipt['data']['partial'], expected == 3)
+                        self.assertTrue(receipt['data']['branches'][0]['data']['records'])
                     elif fmt == 'text':
                         self.assertTrue(result.stdout)
         self.assertIn('BATCH_INVALID_PLAN', self.batch(dict(full, strict=True), code=2))
         self.assertIn('MAIN', self.batch(dict(full, scope='main'), code=2))
 
     def test_limited_branch_keeps_the_other_branches_and_evidence(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         with (self.project / '.code-ana/config.toml').open('a') as config:
             config.write('\n[resources.query]\nmax_work=160\n')
         plan = self.resolve_plan(revision=revision, request_id='branch-budget')
         plan['branches'][1]['selector'] = 'src/App.java'
         result = self.batch(plan)
-        first, second = result['branches']
-        self.assertEqual(first['result']['code'], 'OK')
-        self.assertEqual(len(first['records']), 1)
-        self.assertEqual(second['result']['code'], 'COMPUTATION_LIMIT')
+        first, second = result['data']['branches']
+        self.assertIsNone(first['error'])
+        self.assertEqual(len(first['data']['records']), 1)
+        self.assertEqual(second['error']['code'], 'COMPUTATION_LIMIT')
         self.assertFalse(second['evidence']['enumeration'])
         self.assertIsNone(second['delivery']['total'])
         self.assertLessEqual(second['evidence']['resource_usage']['limits']['max_work'], 80)
-        text = subprocess.run(self.request(plan)[:-2], capture_output=True, text=True, timeout=15)
+        text = subprocess.run(self.request(plan)[:-1], capture_output=True, text=True, timeout=15)
         self.assertEqual(text.returncode, 0, text.stderr)
         self.assertIn('branch first (resolve): 1 / 1 complete', text.stdout)
         self.assertIn('enumeration: limited', text.stdout)
         self.assertIn('next: refine this branch at the returned revision', text.stdout)
         strict = subprocess.run([*self.request(plan), '--strict'], capture_output=True, timeout=15)
         self.assertEqual(strict.returncode, 3, strict.stderr)
-        self.assertEqual(json.loads(strict.stdout)['branches'][0]['records'], first['records'])
+        self.assertEqual(json.loads(strict.stdout)['data']['branches'][0]['data']['records'], first['data']['records'])
         self.assertEqual(second['next'], 'refine_branch')
         self.assertIn('resource-usage', text.stdout)
         self.assertIn('COMPUTATION_LIMIT', text.stdout)
 
     def test_default_index_slot_is_shared_by_projects_and_batch_reads_remain_available(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         second = self.root / 'another-project'
         shutil.copytree(FIX / 'java/base', second)
         self.state('hang')
-        first = self.cli_record('index', '--background')['task']
+        first = self.cli_record('index', 'build', '--background')['task']
         try:
             self.wait_task(first)
             started = subprocess.run([
                 str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(second),
-                'index', '--background', '--format', 'json',
+                'index', 'build', '--background', '--json',
             ], capture_output=True, timeout=8)
             self.assertEqual(started.returncode, 0, started.stderr)
-            queued = json.loads(started.stdout)['records'][0]['task']
+            queued = json.loads(started.stdout)['data']['records'][0]['task']
             self.assertEqual(self.task(queued)['state'], 'queued')
-            self.assertEqual(self.batch(self.resolve_plan(revision=revision))['revision'], revision)
+            self.assertEqual(self.batch(self.resolve_plan(revision=revision))['context']['revision'], revision)
         finally:
             self.cli('task', 'cancel', first)
         self.assertEqual(self.wait_task(queued, 'terminal')['terminal']['publication'], 'published')

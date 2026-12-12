@@ -13,203 +13,15 @@ use clap::{Args, Parser, Subcommand};
 use codeana_application::{Endpoint, default_home, private_home};
 use codeana_contracts::diagnostics::{self, Clock};
 use codeana_contracts::{map, v1 as p};
-use codeana_model::{Request, new_id};
+use codeana_model::{Operation, Request, new_id};
 use p::task_service_client::TaskServiceClient;
 use std::{
     path::{Path, PathBuf},
     time::Duration,
 };
 use tonic::transport::Channel;
-#[derive(Parser)]
-#[command(name = "codeana-cli", about = "Index and inspect source code")]
-struct Cli {
-    #[arg(long, global = true)]
-    home: Option<PathBuf>,
-    #[arg(long, global = true, default_value = ".")]
-    project: PathBuf,
-    #[command(subcommand)]
-    command: Command,
-    #[arg(skip)]
-    project_explicit: bool,
-}
-#[derive(Subcommand)]
-enum Command {
-    #[command(hide = true, about = "Development gRPC smoke check")]
-    Hello {
-        #[command(flatten)]
-        output: LocalOutputArgs,
-        #[arg(default_value = "world")]
-        name: String,
-    },
-    Daemon {
-        #[command(subcommand)]
-        action: operations::DaemonAction,
-    },
-    Task {
-        #[command(subcommand)]
-        action: operations::TaskAction,
-    },
-    Index(IndexArgs),
-    Compare(branch_compare::Args),
-    Doctor(QueryArgs),
-    Resolve(QueryArgs),
-    SearchCode(QueryArgs),
-    SearchComments(QueryArgs),
-    Structure(QueryArgs),
-    Calls(QueryArgs),
-    CallSites(QueryArgs),
-    References(QueryArgs),
-    Source(QueryArgs),
-    Annotations(QueryArgs),
-    TypeRelations(QueryArgs),
-    CallableRelations(QueryArgs),
-    RuntimeImplementations(QueryArgs),
-    Dispatch(QueryArgs),
-    Trace(QueryArgs),
-    Overview(QueryArgs),
-    SearchText(QueryArgs),
-    Pipeline(QueryArgs),
-    QueryBatch {
-        #[arg(
-            value_name = "PLAN.json",
-            help = "File with 1 to 8 independent branches"
-        )]
-        plan: PathBuf,
-        #[arg(long, help = "Exit 3 on partial results and keep successful branches")]
-        strict: bool,
-        #[arg(long, hide_short_help = true, value_parser = ["text", "json"], default_value = "text", help = "Text output by default. Use --format json for structured output")]
-        format: String,
-    },
-    Report(ReportArgs),
-    Gc(QueryArgs),
-    Recover(QueryArgs),
-}
-#[derive(Args)]
-struct IndexArgs {
-    #[command(flatten)]
-    query: QueryArgs,
-    #[arg(long, help = "Prepare configured inputs before indexing")]
-    prepare: bool,
-    #[arg(long, help = "Prepare configured inputs without submitting an index")]
-    prepare_only: bool,
-    #[arg(long, requires = "full", conflicts_with_all = ["prepare", "activate"], help = "Keep or resume completed units of a full index")]
-    resume: bool,
-}
-#[derive(Args)]
-struct ReportArgs {
-    #[command(flatten)]
-    query: QueryArgs,
-}
-#[derive(Args, Default)]
-struct QueryArgs {
-    #[arg(long, value_parser = ["text", "json", "markdown"])]
-    format: Option<String>,
-    #[arg(long, conflicts_with_all = ["detail", "background"], help = "Explicitly select the default compact call-site text")]
-    compact: bool,
-    #[arg(
-        long,
-        help = "Make this checkout active by rebuilding the project's graph in place"
-    )]
-    activate: bool,
-    #[arg(long)]
-    detail: bool,
-    #[arg(skip)]
-    supplied: Vec<String>,
-    #[arg(long, default_value = "", value_parser = ["", "project", "modules", "packages", "dependencies"])]
-    section: String,
-    #[arg(long, default_value_t = 0)]
-    package_depth: u32,
-    #[arg(long, default_value = "")]
-    signature: String,
-    #[arg(long, default_value = "", conflicts_with = "package_prefix")]
-    package: String,
-    #[arg(long, default_value = "", conflicts_with = "package")]
-    package_prefix: String,
-    #[arg(long = "path")]
-    paths: Vec<String>,
-    #[arg(long, value_name = "START:END", value_parser = parse_source_lines)]
-    lines: Option<(u32, u32)>,
-    #[arg(long = "kind", default_value = "")]
-    entity_kind: String,
-    #[arg(long, default_value = "")]
-    annotation: String,
-    #[arg(long)]
-    meta: bool,
-    #[arg(long, default_value = "", value_parser = ["", "yes", "unknown", "all"])]
-    instantiability: String,
-    #[arg(long)]
-    transitive: bool,
-    #[arg(long, default_value = "", value_parser = ["", "auto", "exact", "cha"])]
-    algorithm: String,
-    #[arg(long, default_value = "", value_parser = ["", "workspace-open", "workspace-closed", "classpath-open"])]
-    analysis_world: String,
-    #[arg(long, default_value = "")]
-    visibility: String,
-    #[arg(long)]
-    synthetic: Option<bool>,
-    #[arg(long, value_parser = ["worktree", "archive"], help = "Select the source of checked text")]
-    source_mode: Option<String>,
-    #[arg(long)]
-    regex: bool,
-    #[arg(long)]
-    ignore_case: bool,
-    #[arg(long, default_value_t = 0)]
-    context: u32,
-    #[arg(long = "in", default_value = "names", value_parser = ["names", "comments", "names,comments"])]
-    search_in: String,
-    #[arg(default_value = "")]
-    selector: String,
-    #[arg(long, default_value = "")]
-    revision: String,
-    #[arg(long, default_value = "ALL")]
-    scope: String,
-    #[arg(long, default_value = "")]
-    world: String,
-    #[arg(long, default_value = "")]
-    module: String,
-    #[arg(long,value_parser=["in","out","both"])]
-    direction: Option<String>,
-    #[arg(long, default_value = "")]
-    relation: String,
-    #[arg(long)]
-    unique: bool,
-    #[arg(long)]
-    full: bool,
-    #[arg(long)]
-    strict: bool,
-    #[arg(long)]
-    execute: bool,
-    #[arg(long)]
-    background: bool,
-    #[arg(long, default_value = "")]
-    base: String,
-    #[arg(long, default_value = "")]
-    target: String,
-    #[arg(long, default_value = "")]
-    cursor: String,
-    #[arg(long, default_value = "")]
-    name: String,
-    #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_RECORDS, help = "Maximum records in the response page")]
-    max_records: u32,
-    #[arg(long, default_value_t = codeana_model::DEFAULT_MAX_OUTPUT_BYTES, value_parser = clap::value_parser!(u64).range(2048..=8388608), help = "Maximum encoded response bytes per page")]
-    max_output_bytes: u64,
-    #[arg(long, default_value_t = 1)]
-    depth: u32,
-    #[arg(long, default_value_t = 120, value_parser = clap::value_parser!(u64).range(0..=codeana_model::MAX_TASK_DEADLINE_SECONDS))]
-    deadline_seconds: u64,
-    #[arg(long)]
-    source_version: Option<String>,
-    #[arg(long)]
-    toolchain: Option<String>,
-    #[arg(long)]
-    suggestions: Option<bool>,
-    #[arg(long, default_value = "")]
-    expected_revision: String,
-    #[arg(long)]
-    request_id: Option<String>,
-    #[arg(long)]
-    export: Option<PathBuf>,
-}
+mod commands;
+use commands::*;
 fn parse_source_lines(value: &str) -> Result<(u32, u32), &'static str> {
     let range = value
         .split_once(':')
@@ -420,23 +232,22 @@ async fn run() -> Result<i32> {
         return branch_compare::execute(&cli, args).await;
     }
     if let Some(query) = command_contract::query_mut(&mut cli.command) {
-        output_io::preflight(query.export.as_deref())?;
+        output_io::preflight(query.delivery.export.as_deref())?;
     }
-    if let Command::QueryBatch {
-        plan,
-        format,
-        strict,
-    } = &cli.command
-    {
-        return query_batch::execute(&cli, plan, format == "text", *strict).await;
+    if let Command::Query(QueryAction::Batch { plan, json, strict }) = &cli.command {
+        return query_batch::execute(&cli, plan, !*json, *strict).await;
     }
-    let markdown = matches!(&cli.command, Command::Report(args) if args.query.format.as_deref() == Some("markdown"));
-    let prepare_only = matches!(&cli.command, Command::Index(args) if args.prepare_only);
-    let prepare = prepare_only || matches!(&cli.command, Command::Index(args) if args.prepare);
-    let resume = matches!(&cli.command, Command::Index(args) if args.resume);
+    let markdown =
+        matches!(&cli.command, Command::Report(ReportAction::Show(args)) if args.markdown);
+    let prepare_only = matches!(&cli.command, Command::Index(IndexAction::Prepare(_)));
+    let prepare = prepare_only
+        || matches!(&cli.command, Command::Index(IndexAction::Build(args) | IndexAction::Activate(args)) if args.prepare);
+    let resume = matches!(&cli.command, Command::Index(IndexAction::Resume(_)));
+    let activate = matches!(&cli.command, Command::Index(IndexAction::Activate(_)));
+    let mut base = String::new();
     let home = cli.home.map_or_else(default_home, Ok)?;
-    let (operation, a) = match cli.command {
-        Command::QueryBatch { .. } => unreachable!("batch has its own input syntax"),
+    let (operation, args) = match cli.command {
+        Command::Query(QueryAction::Batch { .. }) => unreachable!("batch has its own input syntax"),
         Command::Hello { name, output } => {
             output_io::preflight(output.export.as_deref())?;
             let port: u16 = std::env::var("CODEANA_PORT")
@@ -450,36 +261,47 @@ async fn run() -> Result<i32> {
                 .say_hello(p::HelloRequest { name })
                 .await?
                 .into_inner();
-            return local_response(&serde_json::json!({"hello":response.message}), &output);
+            return local_response(
+                "hello",
+                &serde_json::json!({"hello":response.message}),
+                &output,
+            );
         }
         Command::Daemon { action } => return operations::daemon(&home, action).await,
         Command::Task { action } => return operations::task(&home, action).await,
-        Command::Index(a) => ("index", a.query),
+        Command::Index(IndexAction::Build(a) | IndexAction::Activate(a)) => {
+            (Operation::Index, a.query)
+        }
+        Command::Index(IndexAction::Prepare(a) | IndexAction::Resume(a)) => (Operation::Index, a),
         Command::Compare(_) => unreachable!("comparison handled before daemon discovery"),
-        Command::Doctor(a) => ("doctor", a),
-        Command::Resolve(a) => ("resolve", a),
-        Command::SearchCode(a) => ("search-code", a),
-        Command::SearchComments(a) => ("search-comments", a),
-        Command::Structure(a) => ("structure", a),
-        Command::Calls(a) => ("calls", a),
-        Command::CallSites(a) => ("call-sites", a),
-        Command::References(a) => ("references", a),
-        Command::Source(a) => ("source", a),
-        Command::Annotations(a) => ("annotations", a),
-        Command::TypeRelations(a) => ("type-relations", a),
-        Command::CallableRelations(a) => ("callable-relations", a),
-        Command::RuntimeImplementations(a) => ("runtime-implementations", a),
-        Command::Dispatch(a) => ("dispatch", a),
-        Command::Trace(a) => ("trace", a),
-        Command::Overview(a) => ("overview", a),
-        Command::SearchText(a) => ("search-text", a),
-        Command::Pipeline(a) => ("pipeline", a),
-        Command::Report(a) => ("report", a.query),
-        Command::Gc(a) => ("gc", a),
-        Command::Recover(a) => ("recover", a),
+        Command::Doctor(a) => (Operation::Doctor, a),
+        Command::Resolve(a) => (Operation::Resolve, a),
+        Command::Search(SearchAction::Code(a)) => (Operation::SearchCode, a),
+        Command::Search(SearchAction::Comments(a)) => (Operation::SearchComments, a),
+        Command::Structure(a) => (Operation::Structure, a),
+        Command::Calls(a) => (Operation::Calls, a),
+        Command::CallSites(a) => (Operation::CallSites, a),
+        Command::References(a) => (Operation::References, a),
+        Command::Source(a) => (Operation::Source, a),
+        Command::Annotations(a) => (Operation::Annotations, a),
+        Command::Relations(RelationsAction::Type(a)) => (Operation::TypeRelations, a),
+        Command::Relations(RelationsAction::Callable(a)) => (Operation::CallableRelations, a),
+        Command::Relations(RelationsAction::Runtime(a)) => (Operation::RuntimeImplementations, a),
+        Command::Dispatch(a) => (Operation::Dispatch, a),
+        Command::Trace(a) => (Operation::Trace, a),
+        Command::Overview(a) => (Operation::Overview, a),
+        Command::Search(SearchAction::Text(a)) => (Operation::SearchText, a),
+        Command::Query(QueryAction::Pipeline(a)) => (Operation::Pipeline, *a),
+        Command::Report(ReportAction::Show(a)) => (Operation::Report, a.query),
+        Command::Report(ReportAction::Compare(a)) => {
+            base = a.base;
+            (Operation::Report, a.query)
+        }
+        Command::Storage(StorageAction::Gc(a)) => (Operation::Gc, a),
+        Command::Storage(StorageAction::Recover(a)) => (Operation::Recover, a),
     };
-    let (stages, stage_lines) = if operation == "pipeline" && a.cursor.is_empty() {
-        match pipeline::read(Path::new(&a.selector)) {
+    let (stages, stage_lines) = if operation == "pipeline" && args.delivery.cursor.is_empty() {
+        match pipeline::read(Path::new(&args.selector)) {
             Ok(specification) => specification,
             Err(error) if error.downcast_ref::<std::io::Error>().is_some() => return Err(error),
             Err(error) => {
@@ -491,62 +313,69 @@ async fn run() -> Result<i32> {
         (vec![], vec![])
     };
     let reference_options = (operation == "references"
-        && (a.direction.is_some() || !a.relation.is_empty()))
+        && (args.traversal.direction.is_some() || !args.traversal.relation.is_empty()))
         || stages.iter().any(|stage| stage.operation == "references");
-    let mut paths = a.paths;
-    let worktree_source = a
-        .lines
-        .map(|(start_line, end_line)| codeana_model::WorktreeSource {
-            path: paths.pop().expect("source --path validated with --lines"),
-            start_line,
-            end_line,
-        });
+    let mut paths = args.filters.paths;
+    let worktree_source =
+        args.source
+            .lines
+            .map(|(start_line, end_line)| codeana_model::WorktreeSource {
+                path: paths.pop().expect("source --path validated with --lines"),
+                start_line,
+                end_line,
+            });
     let compact_sites = operation == "call-sites"
-        && a.cursor.is_empty()
-        && !a.detail
-        && !a.background
-        && a.format.as_deref() != Some("json");
+        && args.delivery.cursor.is_empty()
+        && !args.delivery.detail
+        && !args.execution.background
+        && !args.delivery.json;
     let mut req = Request {
-        source_mode: a.source_mode.as_deref().map(str::parse).transpose()?,
+        source_mode: args
+            .source
+            .source_mode
+            .as_deref()
+            .map(str::parse)
+            .transpose()?,
         worktree_source,
         delivery: codeana_model::DeliveryOptions {
-            format: if a.compact || compact_sites {
+            format: if compact_sites {
                 Some(codeana_model::OutputFormat::CompactText)
             } else {
-                a.format
-                    .as_deref()
-                    .filter(|s| *s != "markdown")
-                    .map(str::parse)
-                    .transpose()?
+                args.delivery
+                    .json
+                    .then_some(codeana_model::OutputFormat::Json)
             },
-            detail: a.supplied.iter().any(|s| s == "detail").then_some(a.detail),
-            supplied: a
+            detail: args
                 .supplied
                 .iter()
-                .filter(|field| *field != "prepare_only")
-                .cloned()
-                .collect(),
+                .any(|s| s == "detail")
+                .then_some(args.delivery.detail),
+            supplied: args.supplied.clone(),
             project_explicit: cli.project_explicit,
         },
         overview_section: if operation == "overview" {
-            a.section.clone()
+            args.overview.section.clone()
         } else {
             String::new()
         },
-        overview_depth: a.package_depth,
-        signature: a.signature,
-        package: a.package,
-        package_prefix: a.package_prefix,
+        overview_depth: args.overview.package_depth,
+        signature: args.filters.signature,
+        package: args.filters.package,
+        package_prefix: args.filters.package_prefix,
         paths,
-        entity_kind: a.entity_kind,
-        annotation: a.annotation,
-        visibility: a.visibility,
-        synthetic: a.synthetic,
-        text_regex: a.regex,
-        text_ignore_case: a.ignore_case,
-        text_context: a.context,
-        search_in: a.search_in.parse()?,
-        request_id: a.request_id.unwrap_or_else(|| new_id("request")).into(),
+        entity_kind: args.filters.entity_kind,
+        annotation: args.filters.annotation,
+        visibility: args.filters.visibility,
+        synthetic: args.filters.synthetic,
+        text_regex: args.source.regex,
+        text_ignore_case: args.source.ignore_case,
+        text_context: args.source.context,
+        search_in: args.source.search_in.parse()?,
+        request_id: args
+            .execution
+            .request_id
+            .unwrap_or_else(|| new_id("request"))
+            .into(),
         project: codeana_application::project_path(&cli.project)?
             .to_str()
             .context(codeana_model::DomainError::new(
@@ -554,17 +383,18 @@ async fn run() -> Result<i32> {
                 "",
             ))?
             .into(),
-        operation: operation.parse()?,
+        operation,
         selector: if operation == "pipeline" {
             String::new()
         } else {
-            a.selector
+            args.selector
         },
-        revision: a.revision,
-        scope: a.scope,
-        world: a.world,
-        module: a.module,
-        direction: a
+        revision: args.scope.revision,
+        scope: args.scope.scope,
+        world: args.scope.world,
+        module: args.scope.module,
+        direction: args
+            .traversal
             .direction
             .unwrap_or_else(|| {
                 if operation == "references" {
@@ -575,33 +405,33 @@ async fn run() -> Result<i32> {
                 .into()
             })
             .parse()?,
-        relation: a.relation,
-        unique: a.unique,
-        meta: a.meta,
-        instantiability: a.instantiability.parse()?,
-        transitive: a.transitive,
-        algorithm: a.algorithm.parse()?,
-        analysis_world: a.analysis_world.parse()?,
-        full: a.full,
+        relation: args.traversal.relation,
+        unique: args.traversal.unique,
+        meta: args.traversal.meta,
+        instantiability: args.traversal.instantiability.parse()?,
+        transitive: args.traversal.transitive,
+        algorithm: args.traversal.algorithm.parse()?,
+        analysis_world: args.traversal.analysis_world.parse()?,
+        full: args.build.full || activate || resume,
         resume,
-        activate: a.activate,
+        activate,
         comparison: None,
-        strict: a.strict,
-        execute: a.execute,
-        background: a.background,
-        base: a.base,
-        target: a.target,
-        cursor: a.cursor,
+        strict: args.execution.strict,
+        execute: args.execute,
+        background: args.execution.background,
+        base,
+        target: args.traversal.target,
+        cursor: args.delivery.cursor,
         name: String::new(),
         stages,
-        max_records: a.max_records,
-        max_output_bytes: a.max_output_bytes,
-        depth: a.depth,
-        deadline_seconds: a.deadline_seconds,
-        source_version: a.source_version,
-        toolchain: a.toolchain,
-        suggestions: a.suggestions,
-        expected_revision: a.expected_revision,
+        max_records: args.delivery.max_records,
+        max_output_bytes: args.delivery.max_output_bytes,
+        depth: args.traversal.depth,
+        deadline_seconds: args.execution.deadline_seconds,
+        source_version: args.build.source_version,
+        toolchain: args.build.toolchain,
+        suggestions: args.build.suggestions,
+        expected_revision: args.build.expected_revision,
     };
     if !req.cursor.is_empty() {
         req = Request {
@@ -609,12 +439,12 @@ async fn run() -> Result<i32> {
             request_id: req.request_id,
             project: req.project,
             cursor: req.cursor,
-            max_records: if a.supplied.iter().any(|s| s == "max_records") {
+            max_records: if args.supplied.iter().any(|s| s == "max_records") {
                 req.max_records
             } else {
                 0
             },
-            max_output_bytes: if a.supplied.iter().any(|s| s == "max_output_bytes") {
+            max_output_bytes: if args.supplied.iter().any(|s| s == "max_output_bytes") {
                 req.max_output_bytes
             } else {
                 0
@@ -635,13 +465,14 @@ async fn run() -> Result<i32> {
         let runtime = operations::doctor_runtime(&home).await;
         let output = codeana_application::doctor(&home, Path::new(&req.project), &req, &runtime)?;
         return codeana_cli::emit_local(
+            "doctor",
             &req,
             codeana_model::TaskResult::success(output),
-            a.export.as_deref(),
+            args.delivery.export.as_deref(),
         );
     }
     if prepare {
-        let show_details = a.detail;
+        let show_details = args.delivery.detail;
         use std::sync::{
             Arc,
             atomic::{AtomicBool, Ordering},
@@ -667,12 +498,13 @@ async fn run() -> Result<i32> {
         let prepared = prepared?;
         if prepare_only {
             return local_response(
+                "index-prepare",
                 &prepared,
                 &codeana_cli::LocalOutputArgs {
-                    format: a.format,
-                    detail: a.detail,
-                    export: a.export,
-                    max_output_bytes: a.max_output_bytes,
+                    json: args.delivery.json,
+                    detail: args.delivery.detail,
+                    export: args.delivery.export,
+                    max_output_bytes: args.delivery.max_output_bytes,
                 },
             );
         }
@@ -702,7 +534,7 @@ async fn run() -> Result<i32> {
                 plan: Some(p::query_input::Plan::Query(request)),
             },
             &req,
-            a.export.as_deref(),
+            args.delivery.export.as_deref(),
         )
         .await;
     }
@@ -714,12 +546,13 @@ async fn run() -> Result<i32> {
     .into_inner();
     if req.background {
         let output = LocalOutputArgs {
-            format: a.format.clone(),
-            detail: a.detail,
+            json: args.delivery.json,
+            detail: args.delivery.detail,
             export: None,
-            max_output_bytes: a.max_output_bytes,
+            max_output_bytes: args.delivery.max_output_bytes,
         };
         return local_response(
+            operation.as_str(),
             &serde_json::json!({"task":accepted.task_id,"state":"accepted"}),
             &output,
         );
@@ -732,7 +565,7 @@ async fn run() -> Result<i32> {
             &accepted.task_id,
             WatchOptions {
                 after_seq: 0,
-                export: a.export.as_deref(),
+                export: args.delivery.export.as_deref(),
                 markdown,
                 requested: &req,
                 observing: false,

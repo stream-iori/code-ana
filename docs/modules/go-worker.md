@@ -32,20 +32,20 @@ scopes = ["MAIN", "TEST"]
 
 ```sh
 codeana-cli doctor
-codeana-cli index --prepare
+codeana-cli index build --prepare
 codeana-cli resolve Run
 codeana-cli call-sites Run
 codeana-cli references Run
 codeana-cli index
 ```
 
-`index --prepare-only` 可单独生成清单。修改源码、增删文件、修改模块控制文件、选包配置或更换 SDK 后重新准备。普通索引和查询不会补跑 Go 工具。升级到 worker 27 和物理 schema 21 时从空应用 home 建库，保留原 home 以便回退。
+`index prepare` 可单独生成清单。修改源码、增删文件、修改模块控制文件、选包配置或更换 SDK 后重新准备。普通索引和查询不会补跑 Go 工具。升级到 worker 27 和物理 schema 21 时从空应用 home 建库，保留原 home 以便回退。
 
 ## 输入和发布
 
 ```text
 compare A B       Git 两端源码 → tree-sitter-go → 声明差异
-index --prepare   离线 go list → 包变体、导入映射、清单和依赖源码
+index build --prepare   离线 go list → 包变体、导入映射、清单和依赖源码
 index             复核清单 → 冻结包图和源码 → 独立 Rust worker
                     └─ C ABI → go/parser + go/types → GOF1
                        → Rust 校验、转换坐标、生成 GRA1 → 公共事务发布

@@ -102,7 +102,7 @@ def run(args):
         '[toolchains.java8]\nlanguage="java"\nhome='+json.dumps(fixture['jdk'])+'\n')
     base=[str(binaries/'codeana-cli'),'--home',str(home),'--project',str(project)]
     def cli(name,argv):
-        completed=subprocess.run(base+argv+['--format','json','--detail'],capture_output=True,text=True,timeout=600)
+        completed=subprocess.run(base+argv+['--json','--detail'],capture_output=True,text=True,timeout=600)
         (output/(name+'.stdout')).write_text(completed.stdout)
         (output/(name+'.stderr')).write_text(completed.stderr)
         records = decode_response(completed.stdout)[0]
@@ -123,7 +123,7 @@ def run(args):
                     raise ValueError('ACCEPTANCE_DAEMON_START_FAILED')
                 time.sleep(.05)
             started=time.monotonic()
-            _,terminal=cli('index',['index','--full','--strict','--deadline-seconds','600'])
+            _,terminal=cli('index', 'build',['index', 'build','--full','--strict','--timeout','600'])
             if args.mode=='measurement':receipt['index_seconds']=time.monotonic()-started
             receipt['revision']=terminal['revision']
             db_path=active_graph(home, terminal['revision'])
@@ -136,9 +136,9 @@ def run(args):
             receipt['counts']=counts
             receipt['graph_bytes']=db_path.stat().st_size
             for number,case in enumerate(fixture['spec']['queries']):
-                options=['--path',fixture['spec']['path'],'--strict','--max-output-bytes','1048576']
-                matches,_=cli(f'query-{number}-comments',['search-comments',case['text'],*options])
-                entities,_=cli(f'query-{number}-code',['search-code',case['text'],'--in','comments',*options])
+                options=['--path',fixture['spec']['path'],'--strict','--max-bytes','1048576']
+                matches,_=cli(f'query-{number}-comments',['search', 'comments',case['text'],*options])
+                entities,_=cli(f'query-{number}-code',['search', 'code',case['text'],'--in','comments',*options])
                 expected={'methods':[f'bench.Inventory000#reserve{i}(int)' for i in range(fixture['spec']['methods_per_class'])],
                           'class':['bench.Inventory000'],'none':[]}[case['declarations']]
                 if len(matches)!=case['comments'] or sorted(r['signature'] for r in entities)!=sorted(expected):

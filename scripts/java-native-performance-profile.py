@@ -71,7 +71,7 @@ def main():
                 raise ValueError('PROFILE_DAEMON_START_FAILED')
             time.sleep(.05)
         with (output/'index.stdout').open('wb') as out, (output/'index.stderr').open('wb') as err:
-            index = subprocess.Popen(command+['index', '--full', '--deadline-seconds', '3600', '--format', 'json', '--detail'], stdout=out, stderr=err)
+            index = subprocess.Popen(command+['index', 'build', '--full', '--timeout', '3600', '--json', '--detail'], stdout=out, stderr=err)
         wanted = [('rust_worker', 150), ('rust_worker', 300), ('rust_worker', 450), ('daemon', 300), ('daemon', 450)]
         next_progress = started+60
         scratch = None

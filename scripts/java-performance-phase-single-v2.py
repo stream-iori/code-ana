@@ -86,7 +86,7 @@ def main():
             time.sleep(.05)
         start = time.monotonic()
         with (args.evidence / 'index.stdout').open('wb') as out, (args.evidence / 'index.stderr').open('wb') as err:
-            execution = subprocess.run(command + ['index', '--full', '--deadline-seconds', str(args.deadline_seconds), '--format', 'json', '--detail'], stdout=out, stderr=err, timeout=args.deadline_seconds+30)
+            execution = subprocess.run(command + ['index', 'build', '--full', '--timeout', str(args.deadline_seconds), '--json', '--detail'], stdout=out, stderr=err, timeout=args.deadline_seconds+30)
         row['index_seconds'] = time.monotonic() - start
         lines = (args.evidence / 'index.stdout').read_text().splitlines()
         terminal = [decode_response('\n'.join(lines))[1]]
@@ -127,14 +127,14 @@ def main():
         queries = [('resolve', ['resolve', chosen['symbol_id'], '--unique']),
                    ('structure', ['structure', chosen['symbol_id']]),
                    ('source', ['source', chosen['source_file']]),
-                   ('search-code', ['search-code', chosen['symbol_id']]),
-                   ('search-text', ['search-text', chosen['symbol_id'].split('.')[-1], '--path', chosen['source_file']]),
+                   ('search', 'code', ['search', 'code', chosen['symbol_id']]),
+                   ('search', 'text', ['search', 'text', chosen['symbol_id'].split('.')[-1], '--path', chosen['source_file']]),
                    ('overview', ['overview'])]
         for name, argv in queries:
             if name != 'overview':
                 argv += ['--module', chosen['module'], '--scope', chosen['scope']]
             start = time.monotonic()
-            result = subprocess.run(command + argv + ['--revision', row['revision'], '--max-records', '10000', '--max-output-bytes', '8388608', '--format', 'json', '--detail'], capture_output=True, text=True, timeout=120)
+            result = subprocess.run(command + argv + ['--revision', row['revision'], '--limit', '10000', '--max-bytes', '8388608', '--json', '--detail'], capture_output=True, text=True, timeout=120)
             elapsed = time.monotonic() - start
             (args.evidence / (name + '.stdout')).write_text(result.stdout)
             (args.evidence / (name + '.stderr')).write_text(result.stderr)

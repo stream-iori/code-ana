@@ -23,8 +23,8 @@ from backend_test_support import required_backends, requires_backends, select_ca
 class MultilangAnalysis(PreparedHarness):
     def canonical(self, revision):
         graph = read_graph_snapshot(self.home, revision)
-        comments, _ = self.cli('search-comments', '准备库存文档', '--revision', revision,
-                               '--max-output-bytes', '1048576')
+        comments, _ = self.cli('search', 'comments', '准备库存文档', '--revision', revision,
+                               '--max-bytes', '1048576')
         graph['public_comments'] = sorted(json.dumps(row['comment'], sort_keys=True, ensure_ascii=False)
                                    for row in comments)
         return graph
@@ -32,14 +32,14 @@ class MultilangAnalysis(PreparedHarness):
     def test_native_view_ordinary_and_prepared_have_the_same_semantics(self):
         self.config = 'schema_version=1\nkind="project"\n[languages.python]\nenabled=true\n[inputs]\n[[inputs.entries]]\nid="python"\nlanguage="python"\nroot="common"\n'
         self.write_config()
-        first = self.cli('index', '--prepare', '--full', timeout=180)[1]['revision']
+        first = self.cli('index', 'build', '--prepare', '--full', timeout=180)[1]['revision']
         expected = read_graph_snapshot(self.home, first)
         unit = self.catalog()['units'][0]
         native = (self.project/unit['config']['path']).read_text()
         self.config = 'schema_version=1\nkind="project"\n'+native
         self.write_config()
         (self.project/'.code-ana/inputs.json').unlink()
-        result = self.cli('index', timeout=180)[1]
+        result = self.cli('index', 'build', timeout=180)[1]
         ordinary = result['revision']
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
             events = [row[0] for row in db.execute('SELECT body FROM events WHERE task=? ORDER BY seq',(result['report'],))]
@@ -60,7 +60,7 @@ class MultilangAnalysis(PreparedHarness):
                            check=True, capture_output=True)
             self.config += f'\n[[inputs.entries]]\nid="{name}"\nlanguage="rust"\nroot="{name}"\n'
         self.write_config()
-        first = self.cli('index', '--prepare', timeout=180)[1]['revision']
+        first = self.cli('index', 'build', '--prepare', timeout=180)[1]['revision']
         historical = self.canonical(first)
 
         source = self.project/'app-a/main_a.py'
@@ -75,7 +75,7 @@ class MultilangAnalysis(PreparedHarness):
         self.config += '\n[[inputs.entries]]\nid="unavailable"\nlanguage="python"\nroot="unavailable"\n'
         self.write_config()
         before = set(active_revisions(self.home))
-        result = self.cli('index', '--prepare', timeout=180)[1]
+        result = self.cli('index', 'build', '--prepare', timeout=180)[1]
         mixed = result['revision']
         self.assertFalse(result['evidence']['semantic'])
         after = set(active_revisions(self.home))
@@ -98,7 +98,7 @@ class MultilangAnalysis(PreparedHarness):
                 if any(row[2] == 'unit_catalog' and row[3] == 'unit_pk' for row in db.execute(f'PRAGMA foreign_key_list("{table}")')):
                     self.assertEqual(db.execute(f'SELECT count(*) FROM "{table}" WHERE unit_pk=?', (removed,)).fetchone()[0], 0, table)
         expected = self.canonical(mixed)
-        full = self.cli('index', '--full', timeout=180)[1]['revision']
+        full = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
         self.assertEqual(self.canonical(full), expected)
         self.assert_reclaimed(first)
         self.assertFalse(list(self.project.rglob('target')), 'analysis must not build target crates')
@@ -121,14 +121,14 @@ class OrdinaryMatrix(PythonHarness):
             config.write_text(config.read_text().replace('[languages.python]\nenabled=true', '[languages.python]\nenabled=false'))
         if self.include_python:
             self.export()
-        first_result = self.publish_once('index', '--full', timeout=180)[1]
+        first_result = self.publish_once('index', 'build', '--full', timeout=180)[1]
         first = first_result['revision']
         historical = read_graph_snapshot(self.home, first)
         with self.db(first) as db:
             self.assertEqual({r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}, set(backends))
         ownership = revision_metadata(self.home, first)['unit_ownership']
         self.assertEqual({u['unit'] for u in ownership['units']}, set(backends))
-        reused = self.cli('index', timeout=180)[1]
+        reused = self.cli('index', 'build', timeout=180)[1]
         self.assertEqual(reused['revision'], first)
         self.assertEqual(reused['publication'], 'unchanged')
         self.assertEqual(read_graph_snapshot(self.home, reused['revision']), historical)
@@ -152,26 +152,26 @@ class OrdinaryMatrix(PythonHarness):
             self.prepare_typescript()
         if self.include_python:
             self.export()
-        changed = self.publish_once('index', timeout=180)[1]
+        changed = self.publish_once('index', 'build', timeout=180)[1]
         self.assert_modes(changed, {backend:('full' if backend in ('python','typescript') else 'delta') for backend in backends})
         expected = read_graph_snapshot(self.home, changed['revision'])
-        before_ts = self.cli('search-code', 'matrixTypescript')[0] if 'typescript' in backends else None
-        full = self.publish_once('index', '--full', timeout=180)[1]['revision']
+        before_ts = self.cli('search', 'code', 'matrixTypescript')[0] if 'typescript' in backends else None
+        full = self.publish_once('index', 'build', '--full', timeout=180)[1]['revision']
         self.assertEqual(read_graph_snapshot(self.home, full), expected)
         if 'typescript' in backends:
-            results = [before_ts, self.cli('search-code', 'matrixTypescript')[0]]
+            results = [before_ts, self.cli('search', 'code', 'matrixTypescript')[0]]
             self.assertTrue(results[0])
             self.assertEqual(results[0], results[1])
         self.assert_reclaimed(first)
         if 'python' in backends:
             (self.project/'main.py').rename(self.project/'matrix_renamed.py')
             self.export()
-            renamed = self.publish_once('index', timeout=180)[1]['revision']
+            renamed = self.publish_once('index', 'build', timeout=180)[1]['revision']
             with self.db(renamed) as db:
                 self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE language='python' AND source_file='main.py'").fetchone()[0],0)
                 self.assertGreater(db.execute("SELECT count(*) FROM nodes WHERE language='python' AND source_file='matrix_renamed.py'").fetchone()[0],0)
             expected = read_graph_snapshot(self.home, renamed)
-            full = self.publish_once('index', '--full', timeout=180)[1]['revision']
+            full = self.publish_once('index', 'build', '--full', timeout=180)[1]['revision']
             self.assertEqual(read_graph_snapshot(self.home, full), expected)
         self.assertFalse(list(self.project.rglob('target')), 'index cannot build the target crate')
         self.assertFalse(list(self.project.rglob('*.class')), 'index cannot emit target Java bytecode')
@@ -242,7 +242,7 @@ class PreparedTypeScriptMatrix(PreparedMixedHarness):
         def publish(*flags):
             with self.db_catalog() as db:
                 before = set(active_revisions(self.home))
-            response = self.cli('index',*flags,timeout=180)
+            response = self.cli('index', 'build',*flags,timeout=180)
             with self.db_catalog() as db:
                 self.assertEqual(set(active_revisions(self.home))-before,{response[1]['revision']})
             return response[1]
@@ -254,9 +254,9 @@ class PreparedTypeScriptMatrix(PreparedMixedHarness):
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())
         self.assert_delivery(first, self.required_backends, 'publication')
         expected = read_graph_snapshot(self.home, first['revision'])
-        repeated = self.cli('index', '--prepare', timeout=180)[1]
+        repeated = self.cli('index', 'build', '--prepare', timeout=180)[1]
         self.assertEqual(read_graph_snapshot(self.home, repeated['revision']),expected)
-        ordinary = self.cli('index', timeout=180)[1]
+        ordinary = self.cli('index', 'build', timeout=180)[1]
         self.assertEqual(read_graph_snapshot(self.home, ordinary['revision']),expected)
         self.assert_delivery(ordinary, set(), 'unchanged')
         with self.db_catalog() as db:
@@ -264,7 +264,7 @@ class PreparedTypeScriptMatrix(PreparedMixedHarness):
         for unit in self.catalog()['units']:
             self.assertIn('unit_result '+unit['id']+' reuse',events)
         js.write_text('import {stock} from "./a"; stock(2); stock(3);\n')
-        self.cli('index',code=1,timeout=180)
+        self.cli('index', 'build',code=1,timeout=180)
         self.assertEqual(self.cli('overview')[1]['revision'],ordinary['revision'])
         edits = [
             ('typescript', None, None),

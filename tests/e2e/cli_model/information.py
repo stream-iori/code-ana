@@ -26,10 +26,10 @@ QUESTIONS = {
 
 
 def trial_run(trial, candidate, java, endpoints, flow, plan, encoding):
-    indexed = json.loads(trial.run('setup', java, 'index', '--format', 'json'))
-    trial.run('setup', flow, 'index', '--format', 'json')
+    indexed = json.loads(trial.run('setup', java, 'index', 'build', '--json'))
+    trial.run('setup', flow, 'index', 'build', '--json')
     compare_args = ('compare', *endpoints)
-    diff = trial.run('verify', java, *compare_args, *([] if candidate else ['--compact']))
+    diff = trial.run('verify', java, *compare_args, )
     anchors = re.search(r'^    after: (\S+) @(\d+):(\d+) world (\S+)(?: module (\S+))?$', diff, re.M)
     assert anchors, diff
     anchor = dict(path=anchors[1], line=int(anchors[2]), column=int(anchors[3]), world=anchors[4])
@@ -54,24 +54,24 @@ def trial_run(trial, candidate, java, endpoints, flow, plan, encoding):
     for symbol in ('java.lang.Object', 'java.lang.String'):
         assert symbol in verified
     facts = json.loads(trial.run(
-        'check', java, *[arg for arg in verified_args if arg != '--compact'], '--format', 'json'))['records'][1]
+        'check', java, *[arg for arg in verified_args if arg != '--compact'], '--json'))['data']['records'][1]
     handoff = handoff_addition + trial.calls['verify'][-1]['visible']
 
     pipeline = trial.root/'trace.txt'
     pipeline.write_text(
         'trace start --depth 4' + (' --target leaf' if candidate else '')
         + '\nsource --from callee\n')
-    args = ('pipeline', pipeline, *([] if candidate else ['--target', 'leaf']))
+    args = ('query', 'pipeline', pipeline, *([] if candidate else ['--target', 'leaf']))
     text = trial.run('flow', flow, *args)
     assert 'int leaf(){return 7;}' in text, text
     if candidate:
         assert 'source: worktree' in text
         limited = trial.root/'limited.txt'
         limited.write_text('trace start --depth 1 --target leaf\nsource --from callee\n')
-        receipt = trial.run('check', flow, 'pipeline', limited)
+        receipt = trial.run('check', flow, 'query','pipeline',limited)
         assert 'stage 1 trace: limited depth' in receipt and 'stage 2 source: skipped' in receipt, receipt
-    flow_records = json.loads(trial.run('check', flow, *args, '--format', 'json'))['records']
-    places = json.loads(trial.run('check', java, 'call-sites', *MAIN, '--format', 'json'))['records']
+    flow_records = json.loads(trial.run('check', flow, *args, '--json'))['data']['records']
+    places = json.loads(trial.run('check', java, 'call-sites', *MAIN, '--json'))['data']['records']
     stats = {name: sha256(trial.binary/name) for name in BINARIES}
     stats['handoff_tokens'] = len(encoding.encode_ordinary(handoff))
     stats['tasks'] = {}
@@ -82,12 +82,12 @@ def trial_run(trial, candidate, java, endpoints, flow, plan, encoding):
         stats['tasks'][task] = dict(tokens=len(encoding.encode_ordinary(transcript)),
                                    stdout_tokens=len(encoding.encode_ordinary(stdout)),
                                    bytes=size, calls=calls)
-    stats['audit'] = audit(trial, java, endpoints, plan, indexed['result']['report'], places[0]['id'])
+    stats['audit'] = audit(trial, java, endpoints, plan, indexed['status']['report'], places[0]['id'])
     # Both editions independently allocate a revision for the same Java inputs.
     for endpoint in ('before', 'after'):
         basis = facts.get(endpoint, {}).get('basis')
         if basis and basis.get('revision'):
-            assert basis['revision'] == indexed['result']['revision'], basis
+            assert basis['revision'] == indexed['context']['revision'], basis
             basis['revision'] = '<active-fixture-revision>'
     return stats, (facts, flow_records)
 

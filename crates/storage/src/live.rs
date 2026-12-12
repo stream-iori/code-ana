@@ -130,7 +130,7 @@ impl Store {
             head.checkout == checkout,
             DomainError::new(
                 ErrorCode::InactiveCheckout,
-                "use the active checkout or run index --activate"
+                "use the active checkout or run index activate"
             )
         );
         Ok(())

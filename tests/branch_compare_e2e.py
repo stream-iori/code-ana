@@ -53,7 +53,7 @@ class GitCompare(unittest.TestCase):
             git(project, 'branch', 'compare-after', after)
             expected = git(project, 'diff', '--name-status', '-M', before, after)
             command = [str(BIN/'codeana-cli'), '--home', str(home), '--project', str(project),
-                       'compare', '--format', 'json', '--max-records', '13']
+                       'compare', '--json', '--limit', '13']
 
             def run(*args):
                 p = subprocess.run([*command, *args], capture_output=True, timeout=20, text=True)
@@ -64,7 +64,7 @@ class GitCompare(unittest.TestCase):
             git(project, 'branch', '-f', 'compare-after', before)
             files = []
             while True:
-                summary, *batch = page['records']
+                summary, *batch = page['data']['records']
                 self.assertEqual(summary['commits'], {'before': before, 'after': after})
                 self.assertEqual(summary['file_count'], 109)
                 self.assertEqual(summary['graph']['state'], 'unknown')
@@ -103,10 +103,10 @@ class GitCompare(unittest.TestCase):
             (root/'other.rs').unlink()
             after = commit(root, 'after')
             command = [str(BIN/'codeana-cli'), '--home', str(root/'home'), '--project', str(project),
-                       'compare', '--format', 'json']
+                       'compare', '--json']
             p = subprocess.run([*command, before, after], capture_output=True, timeout=15)
             self.assertEqual(p.returncode, 0, p.stderr)
-            summary, file = json.loads(p.stdout)['records']
+            summary, file = json.loads(p.stdout)['data']['records']
             self.assertEqual(summary['file_count'], 1)
             self.assertEqual(file['after_path'], 'src.ts')
             self.assertEqual(file['git_diff'][-1], 'nested project/src.ts')
@@ -136,14 +136,14 @@ class GitCompare(unittest.TestCase):
                 self.assertEqual(result.returncode, code, (result.stdout, result.stderr))
                 return result.stdout if code == 0 else result.stdout + result.stderr
 
-            legacy = json.loads(read(before, after, '--format', 'json'))
-            first = read(before, after, '--max-records', '2')
+            legacy = json.loads(read(before, after, '--json'))
+            first = read(before, after, '--limit', '2')
             cursor = re.search(r'^cursor: (compare3:\S+)', first, re.M).group(1)
             second = read('--cursor', cursor)
             self.assertNotIn('cursor:', second)
-            self.assertIn('CURSOR_OPTIONS_MISMATCH', read('--cursor', cursor, '--format', 'json', code=2))
+            self.assertIn('CURSOR_OPTIONS_MISMATCH', read('--cursor', cursor, '--json', code=2))
             self.assertEqual((first + second).count('patch-argv:'), 2)
-            changed = [row for row in legacy['records'] if row['kind'] == 'file']
+            changed = [row for row in legacy['data']['records'] if row['kind'] == 'file']
             renamed = next(row for row in changed if row['status'] == 'R')
             text = first + second
             self.assertIn('R 100% "Old [file].java" -> "New [file].java"', text)
@@ -161,7 +161,7 @@ class GitCompare(unittest.TestCase):
             self.assertIn('matches 0 changed files',
                           read(before, after, '--path', 'Other.java', code=1))
             bounded = read(before, after, '--path', 'Large.java',
-                           '--patch', '--max-output-bytes', '2048')
+                           '--patch', '--max-bytes', '2048')
             self.assertLessEqual(len(bounded.encode()), 2048)
             self.assertIn('file-evidence-omitted: 1', bounded)
             self.assertIn('evidence-omitted: patch (response_byte_limit)', bounded)
@@ -169,9 +169,9 @@ class GitCompare(unittest.TestCase):
             self.assertIn('patch: use patch-argv', bounded)
             self.assertNotIn('cursor:', bounded)
             self.assertTrue(bounded.endswith('end\n'))
-            legacy_bounded = json.loads(read(before, after, '--format', 'json', '--path', 'Large.java',
-                                             '--patch', '--max-output-bytes', '2048'))
-            file = legacy_bounded['records'][1]
+            legacy_bounded = json.loads(read(before, after, '--json', '--path', 'Large.java',
+                                             '--patch', '--max-bytes', '2048'))
+            file = legacy_bounded['data']['records'][1]
             self.assertEqual(file['evidence_limit'], 'response_byte_limit')
             self.assertEqual(file['patch_state'], 'use_git_diff')
             self.assertNotIn('declarations', file)
@@ -188,7 +188,7 @@ class GitCompare(unittest.TestCase):
             sha = commit(project, 'starting point')
             home = root/'home'
             command = [str(BIN/'codeana-cli'), '--home', str(home), '--project', str(project),
-                       'compare', sha, sha, '--format', 'json']
+                       'compare', sha, sha, '--json']
             simulated = root/'bin'
             simulated.mkdir()
             git_path = simulated/'git'
@@ -208,7 +208,7 @@ class GitCompare(unittest.TestCase):
                        COMPARE_GIT_STARTED=str(started), COMPARE_REAL_GIT=shutil.which('git'))
             for interruption in (None, signal.SIGINT, signal.SIGTERM):
                 started.unlink(missing_ok=True)
-                args = [*command, '--deadline-seconds', '3' if interruption is None else '10']
+                args = [*command, '--timeout', '3' if interruption is None else '10']
                 with subprocess.Popen(args, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
                     try:
                         limit = time.monotonic()+5
@@ -236,7 +236,7 @@ class GitCompare(unittest.TestCase):
             verification.write_text('{"after":{"path":"src.py","line":1,"column":20}}')
             proc = subprocess.run([*command, '--verify', str(verification)], capture_output=True, timeout=15)
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            result = json.loads(proc.stdout)['records'][1]
+            result = json.loads(proc.stdout)['data']['records'][1]
             self.assertEqual(result['before']['reason'], 'daemon_unavailable')
             self.assertEqual(result['correspondence'], 'identical_git_blob')
             self.assertEqual(result['outcome'], 'unknown')
@@ -268,7 +268,7 @@ class JavaCompare(JavaProductHarness):
         source.write_text(source.read_text().replace('"two"', '"updated"'))
         (self.project/'note.txt').write_text('second changed file\n')
         after = commit(self.project, 'after')
-        revision = self.cli('index', timeout=90)[1]['revision']
+        revision = self.cli('index', 'build', timeout=90)[1]['revision']
 
         user_config = self.home/'config.toml'
         user_config.write_text(user_config.read_text() + budget_settings)
@@ -278,7 +278,7 @@ class JavaCompare(JavaProductHarness):
         self.assertEqual(rows[0]['graph']['revision'], revision)
         current = next(row['current'] for row in rows[1:] if row['after_path'] == 'src/p/App.java')
         self.assertTrue(current['relations'])
-        _, pinned = self.cli('compare', before, after, '--max-records', '2')
+        _, pinned = self.cli('compare', before, after, '--limit', '2')
 
         self.stop()
         self.log = open(self.root/'daemon.log', 'a')
@@ -287,7 +287,7 @@ class JavaCompare(JavaProductHarness):
             stdout=self.log, stderr=self.log,
         )
         self.wait_until((self.home/'endpoint.json').exists, 'daemon restarts with new budget')
-        first, receipt = self.cli('compare', before, after, '--max-records', '2')
+        first, receipt = self.cli('compare', before, after, '--limit', '2')
         self.assertEqual(first[0]['graph']['state'], 'unknown')
         self.assertEqual(first[0]['graph']['reason'], 'computation_limit')
         self.assertEqual(first[0]['file_count'], 2)
@@ -316,7 +316,7 @@ class JavaCompare(JavaProductHarness):
 
         source.write_text(source.read_text().replace('"updated"', '"later"'))
         commit(self.project, 'move active graph')
-        newer = self.cli('index', timeout=90)[1]['revision']
+        newer = self.cli('index', 'build', timeout=90)[1]['revision']
         self.assertNotEqual(newer, revision)
         rows, _ = self.cli('compare', '--cursor', pinned['cursor'])
         self.assertEqual(rows[0]['graph']['reason'], 'revision_changed')
@@ -334,7 +334,7 @@ class JavaCompare(JavaProductHarness):
         target.write_text('package p; class ReviewTarget {static int pick(Object x){return 1;}'
                           ' static int pick(String x){return 2;}}\n')
         after = commit(self.project, 'add overload')
-        rev = self.cli('index', timeout=90)[1]['revision']
+        rev = self.cli('index', 'build', timeout=90)[1]['revision']
         graph = active_graph(self.home, rev)
         inode = graph.stat().st_ino
 
@@ -422,7 +422,7 @@ class JavaCompare(JavaProductHarness):
         # Independently publish both commits, in the same graph, as the binding oracle.
         for sha, side in [(before, 'before'), (after, 'after')]:
             git(self.project, 'checkout', '--detach', sha)
-            revision = self.cli('index', '--full', timeout=90)[1]['revision']
+            revision = self.cli('index', 'build', '--full', timeout=90)[1]['revision']
             oracle = active_graph(self.home, revision)
             self.assertEqual(oracle.stat().st_ino, inode)
             with closing(sqlite3.connect(oracle)) as db:
@@ -433,7 +433,7 @@ class JavaCompare(JavaProductHarness):
                 ).fetchall()
             self.assertEqual(actual, [(status[side]['targets'][0]['id'],)])
         target.write_text(target.read_text().replace('String x', 'CharSequence x'))
-        dirty = self.cli('index', timeout=90)[1]['revision']
+        dirty = self.cli('index', 'build', timeout=90)[1]['revision']
         self.assertNotEqual(dirty, rev)
         moved_revision = self.cli('compare', '--verify-ref', kept, code=1)[1]
         self.assertEqual(moved_revision['code'], 'REVISION_CHANGED')
@@ -456,7 +456,7 @@ class JavaCompare(JavaProductHarness):
         before = commit(self.project, 'old field')
         source.write_text(prefix+after_line+'\n')
         after = commit(self.project, 'new field')
-        self.cli('index', timeout=90)
+        self.cli('index', 'build', timeout=90)
         path = str(source.relative_to(self.project))
         column = before_line.index('OldBox.')+1
         anchor = {'path': path, 'line': 2, 'column': column}

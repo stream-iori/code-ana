@@ -1,9 +1,16 @@
-"""Explicit JSON CLI contract for test/export consumers; no legacy text parsing."""
+"""Decode the current CLI contract for automated tests and explicit exports."""
 import json
 
 
 def decode_response(stdout):
-    value = json.loads(stdout)
-    records = value.get('records', [event['record'] for event in value.get('events', []) if 'record' in event])
-    terminal = dict(value['result'], evidence=value['evidence'], cursor=value['delivery']['cursor'])
+    receipt = json.loads(stdout)
+    if receipt['version'] != 9:
+        raise ValueError('unexpected CLI projection version')
+    data = receipt['data']
+    records = data.get('records')
+    if records is None:
+        records = [event['record'] for event in data['events'] if 'record' in event]
+    terminal = {**receipt['status'], **receipt['context'],
+                **(receipt['error'] or {'code': 'OK', 'message': ''}),
+                'evidence': receipt['evidence'], 'cursor': receipt['delivery']['cursor']}
     return records, terminal

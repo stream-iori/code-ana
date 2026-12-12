@@ -118,7 +118,7 @@ impl ReadContext {
             identity.as_deref() == Some(codeana_comment_search::identity().as_str()),
             DomainError::new(
                 ErrorCode::GraphSchemaRebuildRequired,
-                "comment tokenizer; run index --full"
+                "comment tokenizer; run index build --full"
             )
         );
         Ok(())
@@ -232,7 +232,7 @@ impl CommentReader for ReadContext {
                 self.admit_comment_payload(row.get(1)?)?;
                 let key: String = row.get(0)?;
                 let value: String = detail.query_row([key], |r| r.get(0))?;
-                let unit: StoredInputUnit = serde_json::from_str(&value).context("FROZEN_INPUT_METADATA_UNSUPPORTED: index --full")?;
+                let unit: StoredInputUnit = serde_json::from_str(&value).context("FROZEN_INPUT_METADATA_UNSUPPORTED: index build --full")?;
                 match unit.mode.as_str() {
                     "semantic" | "source_only" => continue,
                     "files_only" => (),

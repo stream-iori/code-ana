@@ -31,7 +31,7 @@ BuildContext 的 adapter 字段封入完整 CompilerIdentity 摘要。主机独�
 | 输入 / 发布 | 行为 |
 |---|---|
 | 显式语言 | javascript、typescript 分别 enabled；同一配置上下文只建一个 Program；未启用来源保留辅助角色 |
-| 准备 | index --prepare 的 CLI provider 启动独立 worker，读取真实配置/解析观察；不安装依赖、不运行目标构建、处理器、业务代码或插件 |
+| 准备 | index build --prepare 的 CLI provider 启动独立 worker，读取真实配置/解析观察；不安装依赖、不运行目标构建、处理器、业务代码或插件 |
 | 上下文 | 多 tsconfig、references、空根 solution、paths/extends、NodeNext、exports/imports、typesVersions、pnpm 文件型链接；根外依赖须显式声明 |
 | 封存 | 目录/缺失查找、大小写、链接、文件 SHA 先验证；分析只读捕获 spool，缺失内容不能回退活源码或全局缓存 |
 | 私有状态 | 所有声明根的 .code-ana 都不属于编译器视图；嵌套 Program 不观察父项目的准备 generation |

@@ -49,7 +49,7 @@ async fn frozen_source_session(spool: Option<&std::path::Path>) -> Result<String
             "hello",
             Body::Hello(w::Hello {
                 protocol: WORKER_PROTOCOL_VERSION,
-                fact_ir: VERSION,
+                graph_model_version: GRAPH_MODEL_VERSION,
                 producer: "fixture".into(),
                 deadline_ms: Some(0),
             }),

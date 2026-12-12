@@ -9,11 +9,11 @@ model=re.search(r'MODEL_VERSION = "([^"]+)"', (javac/'JavacBackend.java').read_t
 batch=int(re.search(r'VERSION = (\d+)',(javac/'JavacBatchProtocol.java').read_text())[1])
 adapter=re.search(r'IDENTITY\s*=\s*"([^"]+)"',(project/'java-bridge/src/main/java/dev/codeana/adapter/AnalysisSession.java').read_text())[1]
 worker=int(re.search(r'WORKER_PROTOCOL_VERSION: u32 = (\d+)',(project.parent/'crates/model/src/lib.rs').read_text())[1])
-graph_model=int(re.search(r'pub const VERSION: u32 = (\d+)',(project.parent/'crates/model/src/lib.rs').read_text())[1])
+graph_model=int(re.search(r'pub const GRAPH_MODEL_VERSION: u32 = (\d+)',(project.parent/'crates/model/src/lib.rs').read_text())[1])
 analysis=int(re.search(r'JAVA_ANALYSIS_VERSION: u32 = (\d+)',(project.parent/'crates/model/src/lib.rs').read_text())[1])
 suffix='dylib' if sys.platform=='darwin' else 'so'
 names = [f'native/libcodeana_java.{suffix}', *JAVA_COMPILER_BRIDGES.values(), 'maven-input-worker.jar']
-manifest=dict(version=VERSION,worker_protocol=worker,fact_ir=graph_model,
+manifest=dict(version=VERSION,worker_protocol=worker,graph_model_version=graph_model,
               adapter=adapter,graph_schema=int(re.search(r'pub const GRAPH_SCHEMA_VERSION: u32 = (\d+)', (project.parent/'crates/model/src/lib.rs').read_text())[1]),graph_encoding="GRA1-protobuf-row-v1",
               backend=dict(kind='java',analysis_request=analysis,compiler_batch_protocol=batch,java_model=model,
                   target_java=list(JAVA_TARGETS), compiler_bridges=JAVA_COMPILER_BRIDGES,

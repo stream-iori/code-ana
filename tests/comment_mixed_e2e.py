@@ -19,7 +19,7 @@ def java_comments(project):
 
 
 def assert_languages(test,expected):
-    rows,terminal=test.cli('search-comments','库存','--max-records','100','--max-output-bytes','1048576','--strict')
+    rows,terminal=test.cli('search', 'comments','库存','--limit','100','--max-bytes','1048576','--strict')
     test.assertTrue(terminal['evidence']['semantic'],terminal['evidence'])
     test.assertEqual({r['comment']['language'] for r in rows},set(expected))
     for row in rows:
@@ -34,19 +34,19 @@ class PythonMixedComments(PythonHarness):
 
     def test_python_rust_comments(self):
         self.prepare(); self.add_rust(); rust_comments(self.project); self.export()
-        self.cli('index','--full',timeout=180)
+        self.cli('index', 'build','--full',timeout=180)
         assert_languages(self,{'python','rust'})
 
     def test_python_java_then_three_languages(self):
         self.prepare(); self.add_java(); java_comments(self.project)
         config=self.project/'.code-ana/config.toml'
         config.write_text(config.read_text()+'\n[resources.index]\n')
-        self.export(); self.cli('index','--full',timeout=180)
+        self.export(); self.cli('index', 'build','--full',timeout=180)
         assert_languages(self,{'python','java'})
         self.add_rust();rust_comments(self.project);self.export()
-        first=self.cli('index','--full',timeout=180)[1]['revision']
+        first=self.cli('index', 'build','--full',timeout=180)[1]['revision']
         assert_languages(self,{'python','java','rust'})
-        before=self.cli('search-comments','库存','--max-records','100','--max-output-bytes','1048576')[0]
+        before=self.cli('search', 'comments','库存','--limit','100','--max-bytes','1048576')[0]
     def test_java_rust_comments(self):
         config=self.project/'.code-ana/config.toml'
         config.write_text('schema_version=1\nkind="project"\n[resources.index]\n')
@@ -55,7 +55,7 @@ class PythonMixedComments(PythonHarness):
         java_comments(self.project)
         rust_comments(self.project)
         rust.exporter.export(self.project,self.project/'.code-ana/rust-inputs.json')
-        self.cli('index','--full',timeout=180)
+        self.cli('index', 'build','--full',timeout=180)
         assert_languages(self,{'java','rust'})
 
 if __name__=='__main__':

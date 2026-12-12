@@ -36,7 +36,7 @@ class PythonLanguage(PythonHarness):
         subprocess.run(['python3', str(script), '--project', str(self.project), '--source-root', '.',
                         '--python-version', '3.12', '--platform', 'darwin', '--dependency-root',
                         str(dependency)], check=True, capture_output=True)
-        rows, result = self.cli('index', '--full', timeout=90)
+        rows, result = self.cli('index', 'build', '--full', timeout=90)
         digest = hashlib.sha256(stub.read_bytes()).hexdigest()
         self.assertGreaterEqual(rows[0]['source_archive']['omitted_instances'], 1)
         self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
@@ -49,12 +49,12 @@ class PythonLanguage(PythonHarness):
         _, unavailable = self.cli('source', path, '--source-mode', 'archive', '--revision', result['revision'], code=1)
         self.assertEqual(unavailable['code'], 'SOURCE_UNAVAILABLE')
         self.assertIn('body not archived', unavailable['message'])
-        _, text = self.cli('search-text', 'fetch', '--path', '**/*.pyi', '--source-mode', 'archive', '--revision', result['revision'])
+        _, text = self.cli('search', 'text', 'fetch', '--path', '**/*.pyi', '--source-mode', 'archive', '--revision', result['revision'])
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 
     def test_inference_queries_reuse_strict_and_stale_inputs(self):
-        _, terminal = self.cli('index', timeout=90)
+        _, terminal = self.cli('index', 'build', timeout=90)
         first = terminal['revision']
         with self.db(first) as db:
             self.assertGreater(db.execute("SELECT count(*) FROM nodes WHERE language='python'").fetchone()[0], 5)
@@ -63,26 +63,26 @@ class PythonLanguage(PythonHarness):
         self.assertTrue(self.cli('resolve', 'factory')[0])
         self.assertTrue(self.cli('calls', 'exercise')[0])
         before = self.canonical(first)
-        rows, reused = self.cli('index', timeout=90)
+        rows, reused = self.cli('index', 'build', timeout=90)
         self.assertEqual(reused['publication'], 'unchanged')
         self.assertEqual(reused['revision'], first)
         self.assertEqual(terminal['manifest'], reused['manifest'])
         self.assertEqual(before, self.canonical(reused['revision']))
         first = reused['revision']
-        self.cli('index', '--strict', code=3, timeout=90)
+        self.cli('index', 'build', '--strict', code=3, timeout=90)
         self.assertEqual(self.cli('overview')[1]['revision'], first)
         source = self.project/'main.py'
         source.write_text(source.read_text()+'\ndef added():\n    return factory().run()\n')
         probe = 'value = "😀"\r\ndef helper(): return value\rdef newline_probe():\n    return helper()\n'
         (self.project/'coordinates.py').write_bytes(probe.encode())
-        self.cli('index', code=1)
+        self.cli('index', 'build', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], first)
         self.export()
-        rows, changed = self.cli('index', timeout=90)
+        rows, changed = self.cli('index', 'build', timeout=90)
         self.assertEqual(rows[0]['mode'], 'full')
         delta_graph = self.canonical(changed['revision'])
         self.assertNotEqual(before['nodes'], delta_graph['nodes'])
-        full = self.cli('index', '--full', timeout=90)[1]['revision']
+        full = self.cli('index', 'build', '--full', timeout=90)[1]['revision']
         self.assertEqual(delta_graph, self.canonical(full))
         declaration = self.cli_record('resolve', 'newline_probe', '--unique', '--revision', full)
         found = self.cli_record('source', declaration['id'], '--source-mode', 'archive', '--revision', full)
@@ -91,7 +91,7 @@ class PythonLanguage(PythonHarness):
 
 
     def test_nine_frozen_probes_and_python_dispatch(self):
-        first = self.cli('index', timeout=90)[1]['revision']
+        first = self.cli('index', 'build', timeout=90)[1]['revision']
         cases = json.loads((self.project/'probe-expected.json').read_text())
         results = audit_calls(active_graph(self.home, first), cases)
         self.assertEqual(len(results), 9)
@@ -117,26 +117,26 @@ class PythonLanguage(PythonHarness):
                             '--python-version', '3.12', '--platform', 'darwin', '--pyproject', 'pyproject.toml',
                             '--extra', 'dev'], check=True, capture_output=True)
         metadata_export()
-        first = self.cli('index', timeout=90)[1]['revision']
+        first = self.cli('index', 'build', timeout=90)[1]['revision']
         doctor = self.cli('doctor')[0][0]['python_worker']
         self.assertEqual(doctor['project_metadata']['selected_extras'], ['dev'])
         pyproject.write_text(pyproject.read_text()+'\n# metadata changed\n')
-        self.cli('index', code=1)
+        self.cli('index', 'build', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], first)
         metadata_export()
-        self.assertEqual(self.cli('index', timeout=90)[0][0]['mode'], 'full')
+        self.assertEqual(self.cli('index', 'build', timeout=90)[0][0]['mode'], 'full')
         self.export()
         path = self.project/'.code-ana/python-inputs.json'
         self.assertEqual(json.loads(path.read_text())['schema_version'], 3)
-        self.cli('index', timeout=90)
-        unchanged = self.cli('index', timeout=90)[1]
+        self.cli('index', 'build', timeout=90)
+        unchanged = self.cli('index', 'build', timeout=90)[1]
         self.assertEqual(unchanged['publication'], 'unchanged')
 
     @requires_backends('rust', 'python')
     def test_rust_and_python_publish_together(self):
         self.add_rust()
         self.export()
-        first = self.cli('index', timeout=90)[1]['revision']
+        first = self.cli('index', 'build', timeout=90)[1]['revision']
         with self.db(first) as db:
             languages = {row[0] for row in db.execute('SELECT DISTINCT language FROM nodes')}
             self.assertTrue({'rust', 'python'} <= languages)
@@ -145,9 +145,9 @@ class PythonLanguage(PythonHarness):
         source = self.project/'main.py'
         source.write_text('from missing import make\ndef invoke():\n    return make().run()\n')
         self.export()
-        first = self.cli('index', timeout=90)[1]
+        first = self.cli('index', 'build', timeout=90)[1]
         self.assertFalse(first['evidence']['semantic'])
-        report = self.cli('report', first['report'])[0][0]
+        report = self.cli('report', 'show', first['report'])[0][0]
         self.assertEqual(report['schema_version'], 7)
         self.assertEqual({c['details']['backend'] for c in report['contexts']}, {'python'})
         with self.db(first['revision']) as db:
@@ -159,7 +159,7 @@ class PythonLanguage(PythonHarness):
         self.assertIn('Coverage:', markdown)
         (self.project/'missing.py').write_text('class Service:\n    def run(self):\n        return 1\ndef make():\n    return Service()\n')
         self.export()
-        recovered = self.cli('index', timeout=90)[1]['revision']
+        recovered = self.cli('index', 'build', timeout=90)[1]['revision']
         self.assertTrue(self.cli('resolve', 'Service')[0])
         with self.db(recovered) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM index_diagnostics WHERE code='missing-import'").fetchone()[0], 0)
@@ -167,28 +167,28 @@ class PythonLanguage(PythonHarness):
         source.write_text('')
         (self.project/'probe.py').unlink()
         self.export()
-        deleted = self.cli('index', timeout=90)[1]['revision']
+        deleted = self.cli('index', 'build', timeout=90)[1]['revision']
         with self.db(deleted) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM call_sites').fetchone()[0], 0)
             self.assertEqual(db.execute("SELECT count(*) FROM nodes WHERE source_file='missing.py'").fetchone()[0], 0)
         deleted_graph = self.canonical(deleted)
-        full = self.cli('index', '--full', timeout=90)[1]['revision']
+        full = self.cli('index', 'build', '--full', timeout=90)[1]['revision']
         self.assertEqual(deleted_graph, self.canonical(full))
         source.unlink()
         self.export()
-        empty = self.cli('index', timeout=90)[1]['revision']
+        empty = self.cli('index', 'build', timeout=90)[1]['revision']
         with self.db(empty) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM nodes').fetchone()[0], 0)
             self.assertEqual(db.execute('SELECT count(*) FROM call_sites').fetchone()[0], 0)
 
     def test_cancel_crash_and_recovery_preserve_head(self):
-        good = self.cli('index', timeout=90)[1]['revision']
+        good = self.cli('index', 'build', timeout=90)[1]['revision']
         source = self.project/'main.py'
         source.write_text(source.read_text()+'\n'+''.join(f'def generated_{i}():\n    return factory().run()\n' for i in range(2500)))
         self.export()
         for action in ('cancel', 'crash'):
             with self.subTest(action=action):
-                task = self.cli_record('index', '--full', '--background')['task']
+                task = self.cli_record('index', 'build', '--full', '--background')['task']
                 until = time.monotonic()+20
                 worker = None
                 while time.monotonic() < until:
@@ -221,7 +221,7 @@ class PythonLanguage(PythonHarness):
                     self.fail('Python worker leaked after '+action)
         source.write_text('def recovered():\n    return 1\n')
         self.export()
-        self.cli('index', timeout=90)
+        self.cli('index', 'build', timeout=90)
         self.assertTrue(self.cli('resolve', 'recovered')[0])
 
 
@@ -231,17 +231,17 @@ class PythonJava(PythonHarness):
     def test_java_python_and_three_language_publication(self):
         self.add_java()
         self.export()
-        first = self.cli('index', timeout=180)[1]['revision']
+        first = self.cli('index', 'build', timeout=180)[1]['revision']
         with self.db(first) as db:
             self.assertTrue({'java', 'python'} <= {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')})
         self.add_rust()
         self.export()
-        published = self.cli('index', timeout=180)[1]
+        published = self.cli('index', 'build', timeout=180)[1]
         combined = published['revision']
         with self.db(combined) as db:
             self.assertTrue({'java', 'rust', 'python'} <= {r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')})
         before = self.canonical(combined)
-        reused = self.cli('index', timeout=180)[1]
+        reused = self.cli('index', 'build', timeout=180)[1]
         self.assertEqual(reused['publication'], 'unchanged')
         self.assertEqual(reused['revision'], combined)
         self.assertEqual(reused['manifest'], published['manifest'])

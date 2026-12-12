@@ -8,13 +8,37 @@ import com.anatomist.core.java.*;
 import org.objectweb.asm.Opcodes;
 
 import java.util.*;
+import java.util.function.Function;
 
-/** Task-local ModeledInference; shared state remains owned by JavaModeledCallRecovery. */
 final class ModeledInference {
-    private final JavaModeledCallRecovery context;
+    @FunctionalInterface
+    interface ArgumentMatch {
+        Match check(List<Use> actual, List<Use> parameters, boolean strict);
+    }
 
-    ModeledInference(JavaModeledCallRecovery context) {
-        this.context = context;
+    private final RecoveryState state;
+    private final ModeledTypeOps typeOps;
+    private final ModeledCandidates candidates;
+    private final Function<JavaNode, Use> expressionType;
+    private final Function<JavaNode, Result> resolveCall;
+    private final Function<JavaNode, Result> selectCall;
+    private final ArgumentMatch argumentMatch;
+
+    ModeledInference(
+            RecoveryState state,
+            ModeledTypeOps typeOps,
+            ModeledCandidates candidates,
+            Function<JavaNode, Use> expressionType,
+            Function<JavaNode, Result> resolveCall,
+            Function<JavaNode, Result> selectCall,
+            ArgumentMatch argumentMatch) {
+        this.state = state;
+        this.typeOps = typeOps;
+        this.candidates = candidates;
+        this.expressionType = expressionType;
+        this.resolveCall = resolveCall;
+        this.selectCall = selectCall;
+        this.argumentMatch = argumentMatch;
     }
 
     Match methodArguments(
@@ -37,7 +61,7 @@ final class ModeledInference {
         if (!explicit.isEmpty()) {
             if (explicit.size() != formals.size()) return Match.NO;
             for (int i = 0; i < formals.size(); i++) {
-                Use value = context.expression(explicit.get(i));
+                Use value = expressionType.apply(explicit.get(i));
                 if (value == null) return Match.UNKNOWN;
                 variables.put(formals.get(i).name(), value);
             }
@@ -63,7 +87,7 @@ final class ModeledInference {
                     && target.resolved().type().kind() == JavaType.Kind.DECLARED
                     && !target.resolved().type().arguments().isEmpty()) {
                 TypeProjection projection =
-                        context.modeledTypeOps.projectType(result, target.name(), 0);
+                        typeOps.projectType(result, target.name(), 0);
                 Map<String, Use> hints = new LinkedHashMap<>(variables);
                 if (projection.match() == Match.YES
                         && seedTarget(
@@ -110,14 +134,14 @@ final class ModeledInference {
             if (value == null) continue;
             for (int bound : type.upperBounds()) {
                 Match match =
-                        context.modeledTypeOps.assignable(
+                        typeOps.assignable(
                                 value, new Use(types, bound, variables), 0);
                 if (match != Match.YES) return match;
             }
         }
         if (target != null && !formals.isEmpty()) {
             Match output =
-                    context.modeledTypeOps.assignable(
+                    typeOps.assignable(
                             new Use(types, returns, variables), target, 0);
             if (output != Match.YES
                     && !(output == Match.UNKNOWN
@@ -130,7 +154,7 @@ final class ModeledInference {
         Map<String, Use> hints = new LinkedHashMap<>(variables);
         hints.put(formal.type().name(), target);
         for (int bound : formal.type().upperBounds())
-            if (context.modeledTypeOps.assignable(target, new Use(formal.types(), bound, hints), 0)
+            if (typeOps.assignable(target, new Use(formal.types(), bound, hints), 0)
                     != Match.YES) return false;
         return true;
     }
@@ -142,10 +166,10 @@ final class ModeledInference {
             Map<String, Use> variables,
             int depth,
             boolean wildcardHints) {
-        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
+        if (!state.tryConsumeStep() || depth >= 64) return Match.UNKNOWN;
         target = target.resolved();
         if (wildcardHints && target.type().kind() == JavaType.Kind.WILDCARD) {
-            target = context.modeledTypeOps.ground(target);
+            target = typeOps.ground(target);
             if (target == null || unboundTarget(target, 0))
                 return Match.YES;
         }
@@ -186,7 +210,7 @@ final class ModeledInference {
     }
 
     boolean unboundTarget(Use value, int depth) {
-        if (!context.chargeWork() || depth >= 64)
+        if (!state.tryConsumeStep() || depth >= 64)
             throw new IllegalArgumentException("target type lookup exceeds budget");
         value = value.resolved();
         if (value.type().kind() == JavaType.Kind.TYPEVAR) return true;
@@ -215,7 +239,7 @@ final class ModeledInference {
             Use parameter = new Use(types, parameters.get(i), variables);
             if (!nestedFormal(parameter, formal, 0)) continue;
             if (i >= actual.size()) return false;
-            JavaNode poly = context.polyNodes.get(actual.get(i));
+            JavaNode poly = state.polyNodes.get(actual.get(i));
             // A poly factory may infer its own arguments from this target. A prebuilt
             // invariant value, or a factory returning another subtype, must infer first.
             if (poly == null
@@ -227,7 +251,7 @@ final class ModeledInference {
     }
 
     boolean sameNestedErasure(Use actual, Use parameter, Use formal, Use target, int depth) {
-        if (!context.chargeWork() || depth >= 64) return false;
+        if (!state.tryConsumeStep() || depth >= 64) return false;
         if (parameter.types() == formal.types() && parameter.reference() == formal.reference())
             return actual.resolved().type().kind() == JavaType.Kind.DECLARED
                     && actual.name().equals(target.name());
@@ -238,7 +262,7 @@ final class ModeledInference {
         actual = actual.resolved();
         if (parameter.type().kind() == JavaType.Kind.DECLARED) {
             TypeProjection projection =
-                    context.modeledTypeOps.projectType(actual, parameter.name(), depth + 1);
+                    typeOps.projectType(actual, parameter.name(), depth + 1);
             if (projection.match() != Match.YES) return false;
             actual = projection.type().resolved();
             if (actual.type().arguments().size() != parameter.type().arguments().size())
@@ -258,7 +282,7 @@ final class ModeledInference {
                     target,
                     depth + 1);
         if (parameter.type().kind() == JavaType.Kind.WILDCARD) {
-            Use value = context.modeledTypeOps.ground(actual);
+            Use value = typeOps.ground(actual);
             if (value == null) return false;
             if (parameter.type().lowerBound() >= 0)
                 return sameNestedErasure(
@@ -279,7 +303,7 @@ final class ModeledInference {
     }
 
     boolean nestedFormal(Use parameter, Use formal, int depth) {
-        if (!context.chargeWork() || depth >= 64) return true;
+        if (!state.tryConsumeStep() || depth >= 64) return true;
         if (parameter.type().kind() == JavaType.Kind.ARRAY)
             return nestedFormal(
                     parameter.child(parameter.type().component()), formal, depth + 1);
@@ -292,7 +316,7 @@ final class ModeledInference {
 
     boolean formal(Use use, List<Formal> formals) {
         for (Formal formal : formals) {
-            if (!context.chargeWork())
+            if (!state.tryConsumeStep())
                 throw new EvidenceBudgetExceeded();
             if (formal.types() == use.types() && formal.reference() == use.reference()) return true;
         }
@@ -305,7 +329,7 @@ final class ModeledInference {
 
     private boolean containsFormal(Use value, List<Formal> formals, int depth,
             Map<JavaTypes, IdentityHashMap<Map<String, Use>, Set<Integer>>> visited) {
-        if (!context.chargeWork()) throw new EvidenceBudgetExceeded();
+        if (!state.tryConsumeStep()) throw new EvidenceBudgetExceeded();
         if (value.type().kind() == JavaType.Kind.TYPEVAR
                 && formal(value, formals)) return true;
         value = value.resolved();
@@ -337,10 +361,10 @@ final class ModeledInference {
             List<Formal> formals,
             Map<String, Use> variables,
             int depth) {
-        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
+        if (!state.tryConsumeStep() || depth >= 64) return Match.UNKNOWN;
         if (!containsFormal(parameter, formals, 0))
-            return context.modeledTypeOps.assignable(actual, parameter, depth + 1);
-        var poly = context.polyNodes.get(actual);
+            return typeOps.assignable(actual, parameter, depth + 1);
+        var poly = state.polyNodes.get(actual);
         if (poly != null) {
             if (Set.of("METHOD_INVOCATION", "NEW_CLASS").contains(poly.kind())) {
                 Result result = contextualInvocation(poly, parameter);
@@ -381,7 +405,7 @@ final class ModeledInference {
             var previous = variables.putIfAbsent(target.name(), source);
             return previous == null
                     ? Match.YES
-                    : context.modeledTypeOps.same(previous, source, depth + 1);
+                    : typeOps.same(previous, source, depth + 1);
         }
         if (target.kind() == JavaType.Kind.ARRAY && source.type().kind() == JavaType.Kind.ARRAY)
             return infer(
@@ -412,7 +436,7 @@ final class ModeledInference {
                 && !target.arguments().isEmpty()) {
             if (!source.name().equals(parameter.name())) {
                 TypeProjection projection =
-                        context.modeledTypeOps.projectType(source, parameter.name(), depth + 1);
+                        typeOps.projectType(source, parameter.name(), depth + 1);
                 if (projection.match() != Match.YES) return projection.match();
                 source = projection.type();
             }
@@ -444,13 +468,13 @@ final class ModeledInference {
         if (!site.kind().equals("METHOD_INVOCATION")
                 || !site.trees("getTypeArguments").isEmpty()
                 || !siteArgument(site)) return null;
-        var binding = context.unit.bindings().get(site.id());
+        var binding = state.unit.bindings().get(site.id());
         if (binding == null || !binding.declarationResolved() || binding.declaredType() < 0)
             return null;
-        var executable = context.unit.types().get(binding.declaredType());
+        var executable = state.unit.types().get(binding.declaredType());
         if (executable.kind() != JavaType.Kind.EXECUTABLE || executable.arguments().isEmpty())
             return null;
-        Use returns = new Use(context.unit.types(), executable.returns());
+        Use returns = new Use(state.unit.types(), executable.returns());
         return mentionsFormal(
                         returns, Set.copyOf(executable.arguments()), 0)
                 ? returns
@@ -458,7 +482,7 @@ final class ModeledInference {
     }
 
     boolean mentionsFormal(Use value, Set<Integer> formals, int depth) {
-        if (!context.chargeWork() || depth >= 64)
+        if (!state.tryConsumeStep() || depth >= 64)
             throw new IllegalArgumentException("return type lookup exceeds budget");
         if (value.type().kind() == JavaType.Kind.TYPEVAR)
             return formals.contains(value.reference());
@@ -478,7 +502,7 @@ final class ModeledInference {
     }
 
     boolean siteArgument(JavaNode site) {
-        var syntax = context.model.syntax(context.unit.path());
+        var syntax = state.model.syntax(state.unit.path());
         var parent = syntax.parent(site).orElse(null);
         while (parent != null && parent.kind().equals("PARENTHESIZED")) {
             site = parent;
@@ -490,20 +514,20 @@ final class ModeledInference {
     }
 
     Use expected(JavaNode site) {
-        var override = context.expectedOverride(site.id());
+        var override = state.expectedOverride(site.id());
         if (override != null) return override;
         Use written = writtenExpected(site);
         if (written != null) return written;
-        var binding = context.unit.bindings().get(site.id());
+        var binding = state.unit.bindings().get(site.id());
         return binding == null || binding.expressionType() < 0
                 ? null
-                : new Use(context.unit.types(), binding.expressionType());
+                : new Use(state.unit.types(), binding.expressionType());
     }
 
     Use writtenExpected(JavaNode site) {
-        Use override = context.expectedOverride(site.id());
+        Use override = state.expectedOverride(site.id());
         if (override != null) return override;
-        var syntax = context.model.syntax(context.unit.path());
+        var syntax = state.model.syntax(state.unit.path());
         JavaNode child = site;
         for (JavaNode parent = syntax.parent(child).orElse(null);
                 parent != null;
@@ -514,9 +538,9 @@ final class ModeledInference {
                 return null;
             if (parent.kind().equals("METHOD_INVOCATION")) {
                 int index = parent.trees("getArguments").indexOf(child);
-                Result selected = context.resultCache().get(parent.id());
-                if (selected == null && !context.active.contains(parent.id()))
-                    selected = context.resolve(parent);
+                Result selected = state.resultCache().get(parent.id());
+                if (selected == null && !state.active.contains(parent.id()))
+                    selected = resolveCall.apply(parent);
                 List<Use> parameters =
                         selected instanceof Selected source
                                 ? source.parameters()
@@ -532,14 +556,14 @@ final class ModeledInference {
                         case "ASSIGNMENT" -> parent.tree("getVariable");
                         default -> null;
                     };
-            if (target != null) return context.expression(target);
+            if (target != null) return expressionType.apply(target);
             if (parent.kind().equals("RETURN")) {
                 for (JavaNode declaration = syntax.parent(parent).orElse(null);
                         declaration != null;
                         declaration = syntax.parent(declaration).orElse(null)) {
-                    if (!context.chargeWork()) return null;
+                    if (!state.tryConsumeStep()) return null;
                     if (declaration.kind().equals("METHOD"))
-                        return context.expression(declaration.tree("getReturnType"));
+                        return expressionType.apply(declaration.tree("getReturnType"));
                     if (declaration.kind().equals("LAMBDA_EXPRESSION")) {
                         Sam descriptor =
                                 sam(
@@ -556,30 +580,30 @@ final class ModeledInference {
     }
 
     Result contextualInvocation(JavaNode site, Use parameter) {
-        try (var scope = context.expect(site.id(), parameter)) {
-            return context.select(site);
+        try (var scope = state.expect(site.id(), parameter)) {
+            return selectCall.apply(site);
         }
     }
 
     boolean modeledLambda(JavaNode expression) {
-        var syntax = context.model.syntax(context.unit.path());
+        var syntax = state.model.syntax(state.unit.path());
         for (var parent = syntax.parent(expression).orElse(null);
                 parent != null;
                 parent = syntax.parent(parent).orElse(null)) {
             if (!parent.kind().equals("LAMBDA_EXPRESSION")) continue;
-            if (context.expectedOverride(parent.id()) != null) return true;
+            if (state.expectedOverride(parent.id()) != null) return true;
             var outer = syntax.parent(parent).orElse(null);
             if (outer == null) return false;
-            var result = context.resultCache().get(outer.id());
+            var result = state.resultCache().get(outer.id());
             return result instanceof Selected || result instanceof ExternalSelected;
         }
         return false;
     }
 
     Use lambdaParameter(JavaNode expression) {
-        var binding = context.unit.bindings().get(expression.id());
+        var binding = state.unit.bindings().get(expression.id());
         if (binding == null || !binding.kind().equals("PARAMETER")) return null;
-        var syntax = context.model.syntax(context.unit.path());
+        var syntax = state.model.syntax(state.unit.path());
         for (var parent = syntax.parent(expression).orElse(null);
                 parent != null;
                 parent = syntax.parent(parent).orElse(null)) {
@@ -614,7 +638,7 @@ final class ModeledInference {
         if (poly.kind().equals("MEMBER_REFERENCE")
                 && !poly.text("getMode").equals("NEW")
                 && !descriptor.parameters().isEmpty()) {
-            Receiver receiver = context.modeledCandidates.receiver(poly);
+            Receiver receiver = candidates.receiver(poly);
             Use input = descriptor.parameters().getFirst();
             if (receiver != null
                     && receiver.typeQualifier()
@@ -632,15 +656,15 @@ final class ModeledInference {
                 if (constraint != Match.YES) return constraint;
             }
         }
-        try (var scope = context.expect(poly.id(), parameter)) {
+        try (var scope = state.expect(poly.id(), parameter)) {
             Use returns;
             if (poly.kind().equals("MEMBER_REFERENCE")) {
-                if (!context.probingReferences.add(poly.id())) return Match.UNKNOWN;
+                if (!state.probingReferences.add(poly.id())) return Match.UNKNOWN;
                 Result result;
                 try {
-                    result = context.select(poly);
+                    result = selectCall.apply(poly);
                 } finally {
-                    context.probingReferences.remove(poly.id());
+                    state.probingReferences.remove(poly.id());
                 }
                 returns =
                         result instanceof Selected source
@@ -669,7 +693,7 @@ final class ModeledInference {
                     for (JavaNode site : sites.nodes()) {
                         JavaNode returned = site.tree("getExpression");
                         if (invalidConditional(returned)) return Match.NO;
-                        Use value = context.expression(returned);
+                        Use value = expressionType.apply(returned);
                         if (value == null) return Match.UNKNOWN;
                         Match constraint =
                                 infer(
@@ -679,7 +703,7 @@ final class ModeledInference {
                     return Match.YES;
                 }
                 if (invalidConditional(body)) return Match.NO;
-                returns = body == null ? null : context.expression(body);
+                returns = body == null ? null : expressionType.apply(body);
             }
             if (returns != null
                     && returns.resolved().type().kind() == JavaType.Kind.VOID
@@ -694,11 +718,11 @@ final class ModeledInference {
 
     boolean invalidConditional(JavaNode node) {
         for (int depth = 0; node != null && node.kind().equals("PARENTHESIZED"); depth++) {
-            if (!context.chargeWork() || depth >= 64) return false;
+            if (!state.tryConsumeStep() || depth >= 64) return false;
             node = node.tree("getExpression");
         }
         if (node == null || !node.kind().equals("CONDITIONAL_EXPRESSION")) return false;
-        Use condition = context.expression(node.tree("getCondition"));
+        Use condition = expressionType.apply(node.tree("getCondition"));
         return condition != null
                 && !ModeledTypeOps.booleanValue(condition)
                 && !Set.of(
@@ -713,12 +737,12 @@ final class ModeledInference {
     Sam sam(Use functional) {
         if (functional == null) return null;
         var root = functional.resolved();
-        var lookup = context.model.type(root.name());
+        var lookup = state.model.type(root.name());
         if (lookup instanceof JavaModel.FoundType found) {
-            if (!context.model.declaration(found.declaration()).symbol().kind().equals("INTERFACE"))
+            if (!state.model.declaration(found.declaration()).symbol().kind().equals("INTERFACE"))
                 return null;
-        } else if (lookup instanceof JavaModel.MissingType && context.binaries != null) {
-            var type = context.binaries.find(root.name());
+        } else if (lookup instanceof JavaModel.MissingType && state.binaries != null) {
+            var type = state.binaries.find(root.name());
             if (type.isEmpty() || (type.get().access() & Opcodes.ACC_INTERFACE) == 0) return null;
         } else return null;
         ArrayDeque<Use> pending = new ArrayDeque<>();
@@ -728,19 +752,19 @@ final class ModeledInference {
         Set<String> concrete = new HashSet<>();
         Map<String, Use> declaringOwners = new HashMap<>();
         while (!pending.isEmpty()) {
-            if (!context.chargeWork() || visited.size() >= 256) return null;
+            if (!state.tryConsumeStep() || visited.size() >= 256) return null;
             Use current = pending.removeFirst().resolved();
             if (!visited.add(current.name()) || current.name().equals("java.lang.Object")) continue;
-            var currentLookup = context.model.type(current.name());
+            var currentLookup = state.model.type(current.name());
             if (currentLookup instanceof JavaModel.FoundType source) {
-                var owner = context.model.declaration(source.declaration());
-                var declaring = context.model.unit(source.declaration().source());
+                var owner = state.model.declaration(source.declaration());
+                var declaring = state.model.unit(source.declaration().source());
                 var variables =
-                        context.modeledCandidates
+                        candidates
                                 .owner(source.declaration(), current, 0)
                                 .variables();
-                for (var member : context.model.members(source.declaration())) {
-                    var method = context.model.declaration(member);
+                for (var member : state.model.members(source.declaration())) {
+                    var method = state.model.declaration(member);
                     var flags = method.symbol().modifiers();
                     if (!method.symbol().kind().equals("METHOD")
                             || flags.contains("static")
@@ -765,8 +789,8 @@ final class ModeledInference {
                 }
                 for (int parent : owner.interfaces())
                     pending.add(new Use(declaring.types(), parent, variables));
-            } else if (currentLookup instanceof JavaModel.MissingType && context.binaries != null) {
-                var found = context.binaries.find(current.name());
+            } else if (currentLookup instanceof JavaModel.MissingType && state.binaries != null) {
+                var found = state.binaries.find(current.name());
                 if (found.isEmpty()) return null;
                 var type = found.get();
                 try {
@@ -822,7 +846,7 @@ final class ModeledInference {
         if (executable.kind() != JavaType.Kind.EXECUTABLE) return false;
         List<Use> parameters = new ArrayList<>();
         for (int parameter : executable.parameters()) {
-            Use type = context.modeledTypeOps.ground(new Use(types, parameter, variables));
+            Use type = typeOps.ground(new Use(types, parameter, variables));
             if (type == null) return false;
             parameters.add(type);
         }
@@ -832,10 +856,10 @@ final class ModeledInference {
                 name + "(" + String.join(",", parameters.stream().map(Use::name).toList()) + ")";
         Use previousOwner = declaringOwners.putIfAbsent(key, declaringOwner);
         if (previousOwner != null && !previousOwner.name().equals(declaringOwner.name())) {
-            if (context.modeledTypeOps.sourceHierarchy(
+            if (typeOps.sourceHierarchy(
                             previousOwner, ModeledTypeOps.namedType(declaringOwner.name()), 0)
                     == Match.YES) return true;
-            if (context.modeledTypeOps.sourceHierarchy(
+            if (typeOps.sourceHierarchy(
                             declaringOwner, ModeledTypeOps.namedType(previousOwner.name()), 0)
                     == Match.YES) {
                 declaringOwners.put(key, declaringOwner);
@@ -851,17 +875,17 @@ final class ModeledInference {
         if (concrete.contains(key)) return true;
         var previous = descriptors.putIfAbsent(key, candidate);
         if (previous == null) return true;
-        if (context.modeledSelection.arguments(previous.parameters(), candidate.parameters(), true)
+        if (argumentMatch.check(previous.parameters(), candidate.parameters(), true)
                         != Match.YES
-                || context.modeledSelection.arguments(
+                || argumentMatch.check(
                                 candidate.parameters(), previous.parameters(), true)
                         != Match.YES) return false;
-        if (context.modeledTypeOps.strictAssignable(candidate.returns(), previous.returns())
+        if (typeOps.strictAssignable(candidate.returns(), previous.returns())
                 == Match.YES) {
             descriptors.put(key, candidate);
             return true;
         }
-        return context.modeledTypeOps.strictAssignable(previous.returns(), candidate.returns())
+        return typeOps.strictAssignable(previous.returns(), candidate.returns())
                 == Match.YES;
     }
 
@@ -869,25 +893,25 @@ final class ModeledInference {
         boolean statics = false, instances = false;
         boolean instancePossible =
                 firstInput == null
-                        || context.modeledTypeOps.strictAssignable(firstInput, receiver)
+                        || typeOps.strictAssignable(firstInput, receiver)
                                 != Match.NO;
         ArrayDeque<Use> pending = new ArrayDeque<>();
         pending.add(receiver);
         Set<String> visited = new HashSet<>();
         while (!pending.isEmpty()) {
-            if (!context.chargeWork() || visited.size() >= 256) return Match.UNKNOWN;
+            if (!state.tryConsumeStep() || visited.size() >= 256) return Match.UNKNOWN;
             Use current = pending.removeFirst().resolved();
             if (!visited.add(current.name())) continue;
-            var lookup = context.model.type(current.name());
+            var lookup = state.model.type(current.name());
             if (lookup instanceof JavaModel.FoundType found) {
-                var declaring = context.model.unit(found.declaration().source());
-                var owner = context.model.declaration(found.declaration());
+                var declaring = state.model.unit(found.declaration().source());
+                var owner = state.model.declaration(found.declaration());
                 var variables =
-                        context.modeledCandidates
+                        candidates
                                 .owner(found.declaration(), current, 0)
                                 .variables();
-                for (var member : context.model.members(found.declaration())) {
-                    var method = context.model.declaration(member);
+                for (var member : state.model.members(found.declaration())) {
+                    var method = state.model.declaration(member);
                     if (!method.symbol().kind().equals("METHOD")
                             || !method.symbol().name().equals(name)) continue;
                     var executable = declaring.types().get(method.symbol().declaredType());
@@ -909,8 +933,8 @@ final class ModeledInference {
                     pending.add(new Use(declaring.types(), owner.superclass(), variables));
                 for (int parent : owner.interfaces())
                     pending.add(new Use(declaring.types(), parent, variables));
-            } else if (lookup instanceof JavaModel.MissingType && context.binaries != null) {
-                var found = context.binaries.find(current.name());
+            } else if (lookup instanceof JavaModel.MissingType && state.binaries != null) {
+                var found = state.binaries.find(current.name());
                 if (found.isEmpty()) return Match.UNKNOWN;
                 var type = found.get();
                 try {
@@ -957,21 +981,21 @@ final class ModeledInference {
                                     : null;
             return value == null
                     ? Match.UNKNOWN
-                    : context.modeledTypeOps.assignable(value, parameter, depth + 1);
+                    : typeOps.assignable(value, parameter, depth + 1);
         }
         var descriptor = sam(parameter);
         if (descriptor == null) {
-            var lookup = context.model.type(parameter.name());
+            var lookup = state.model.type(parameter.name());
             if (lookup instanceof JavaModel.FoundType found
-                    && !context.model
+                    && !state.model
                             .declaration(found.declaration())
                             .symbol()
                             .kind()
                             .equals("INTERFACE")) return Match.NO;
             var binary =
-                    context.binaries == null
+                    state.binaries == null
                             ? Optional.<JavaBinaryType>empty()
-                            : context.binaries.find(parameter.name());
+                            : state.binaries.find(parameter.name());
             return ModeledTypeOps.primitive(parameter.name())
                             || binary.isPresent()
                                     && (binary.get().access() & Opcodes.ACC_INTERFACE) == 0
@@ -986,9 +1010,9 @@ final class ModeledInference {
                 if (written == null
                         || !written.span().present()
                         || written.text("originalSourceTree").equals("false")) continue;
-                Use actualType = context.expression(written);
+                Use actualType = expressionType.apply(written);
                 if (actualType == null
-                        || context.modeledTypeOps.same(
+                        || typeOps.same(
                                         actualType, descriptor.parameters().get(i), 0)
                                 != Match.YES) return Match.UNKNOWN;
             }
@@ -998,9 +1022,9 @@ final class ModeledInference {
     }
 
     Match polyReturnCompatible(JavaNode poly, Use parameter, Sam descriptor, int depth) {
-        try (var scope = context.expect(poly.id(), parameter)) {
+        try (var scope = state.expect(poly.id(), parameter)) {
             if (poly.kind().equals("MEMBER_REFERENCE")) {
-                Result selected = context.select(poly);
+                Result selected = selectCall.apply(poly);
                 return selected instanceof Selected || selected instanceof ExternalSelected
                         ? Match.YES
                         : Match.UNKNOWN;
@@ -1034,10 +1058,10 @@ final class ModeledInference {
                             ? Match.YES
                             : Match.NO;
                 if (invalidConditional(body)) return Match.NO;
-                Use returns = context.expression(body);
+                Use returns = expressionType.apply(body);
                 return returns == null
                         ? Match.UNKNOWN
-                        : context.modeledTypeOps.assignable(
+                        : typeOps.assignable(
                                 returns, descriptor.returns(), depth + 1);
             }
             Match match =
@@ -1050,11 +1074,11 @@ final class ModeledInference {
                 if (voidReturn != (value == null)) return Match.NO;
                 if (!voidReturn) {
                     if (invalidConditional(value)) return Match.NO;
-                    Use returns = context.expression(value);
+                    Use returns = expressionType.apply(value);
                     Match compatible =
                             returns == null
                                     ? Match.UNKNOWN
-                                    : context.modeledTypeOps.assignable(
+                                    : typeOps.assignable(
                                             returns, descriptor.returns(), depth + 1);
                     if (compatible == Match.NO) return Match.NO;
                     if (compatible == Match.UNKNOWN) match = Match.UNKNOWN;
@@ -1069,7 +1093,7 @@ final class ModeledInference {
         ArrayDeque<JavaNode> pending = new ArrayDeque<>();
         pending.push(body);
         while (!pending.isEmpty()) {
-            if (!context.chargeWork() || pending.size() > 4096)
+            if (!state.tryConsumeStep() || pending.size() > 4096)
                 return new ReturnSites(List.of(), false);
             JavaNode node = pending.pop();
             if (Set.of("LAMBDA_EXPRESSION", "METHOD", "CLASS", "INTERFACE", "ENUM", "RECORD")
@@ -1090,7 +1114,7 @@ final class ModeledInference {
 
     Match abruptCompletion(JavaNode statement, int depth) {
         if (statement == null) return Match.NO;
-        if (!context.chargeWork() || depth >= 64) return Match.UNKNOWN;
+        if (!state.tryConsumeStep() || depth >= 64) return Match.UNKNOWN;
         return switch (statement.kind()) {
             case "RETURN", "THROW" -> Match.YES;
             case "BLOCK" -> {

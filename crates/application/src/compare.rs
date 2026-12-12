@@ -120,7 +120,7 @@ impl Comparison {
         cmd: &Command,
         req: &Request,
         project: String,
-        graph_read: Option<(&Store, &ResourceBudget)>,
+        graph_read: Option<(&dyn ComparisonRepository, &ResourceBudget)>,
         cancel: &CancellationToken,
     ) -> Result<(Self, Option<live::Live>)> {
         let check = || cancel.is_cancelled();
@@ -211,7 +211,7 @@ impl Comparison {
         &self,
         req: &Request,
         live: Option<live::Live>,
-        store: Option<&Store>,
+        store: Option<&dyn ComparisonRepository>,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         let max = max_records(req).saturating_sub(1);
@@ -331,10 +331,7 @@ impl Comparison {
                 }
                 ensure!(
                     admit(&mut result, &record, &omitted)?,
-                    DomainError::new(
-                        ErrorCode::RecordExceedsOutputBudget,
-                        "raise --max-output-bytes"
-                    )
+                    DomainError::new(ErrorCode::RecordExceedsOutputBudget, "raise --max-bytes")
                 );
             }
             end += 1;
@@ -516,7 +513,7 @@ pub(super) struct Execution<'a> {
     pub project: String,
     pub req: Request,
     pub command: Command,
-    pub store: Store,
+    pub store: Arc<dyn ComparisonRepository>,
     pub workers: &'a WorkerService,
     pub limits: ResourceLimits,
     pub cancel: &'a CancellationToken,
@@ -539,7 +536,7 @@ impl Execution<'_> {
         let reference = if command.options.verify_ref.is_empty() {
             None
         } else {
-            let saved = reference::load(&store, &project, &command.options.verify_ref)?;
+            let saved = reference::load(store.as_ref(), &project, &command.options.verify_ref)?;
             command.before.clone_from(&saved.commits.before);
             command.after.clone_from(&saved.commits.after);
             req.revision.clone_from(&saved.revision);
@@ -549,7 +546,7 @@ impl Execution<'_> {
         let token = cancel.clone();
         let open_request = req.clone();
         let verify = command.options.verify.clone();
-        let home = store.home.clone();
+        let home = store.home().to_path_buf();
         let budget = ResourceBudget::new(limits);
         let lookup = store.clone();
         let (comparison, live) = tokio::task::spawn_blocking(move || {
@@ -558,7 +555,7 @@ impl Execution<'_> {
                 &command,
                 &open_request,
                 project,
-                Some((&lookup, &budget)),
+                Some((lookup.as_ref(), &budget)),
                 &token,
             )
         })
@@ -572,7 +569,7 @@ impl Execution<'_> {
         let Some(verify) = verify.as_ref() else {
             let token = cancel.clone();
             return tokio::task::spawn_blocking(move || {
-                comparison.render_files(&req, live, Some(&store), &token)
+                comparison.render_files(&req, live, Some(store.as_ref()), &token)
             })
             .await?;
         };

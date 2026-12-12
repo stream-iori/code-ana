@@ -37,28 +37,102 @@ message QueryBatchBranch {
 message QueryBatchJoin { string calls = 1; string call_sites = 2; }
 message Stage { string operation = 1; string selector = 2; string direction = 3; string relation = 4; bool unique = 5; uint32 depth = 6; string endpoint = 7; bool meta = 8; string instantiability = 9; bool transitive = 10; string algorithm = 11; string analysis_world = 12; optional string source_mode = 13; string target = 14; }
 message TaskRequest {
- string request_id = 1; string project = 2; string operation = 3; string selector = 4; string revision = 5;
- string scope = 6; string world = 7; string module = 8; string direction = 9; string relation = 10;
- bool unique = 11; bool full = 12; bool strict = 13; bool execute = 14; bool background = 15;
- string base = 16; string target = 17; string cursor = 18; string name = 19; reserved 20; reserved "text";
- repeated Stage stages = 21; uint32 max_records = 22; uint64 max_output_bytes = 23; uint32 depth = 24;
- uint64 deadline_seconds = 25; optional string source_version = 26; optional string toolchain = 27;
- optional bool suggestions = 28; string expected_revision = 29;
- string signature = 30; string package = 31; string package_prefix = 32;
- repeated string paths = 33; string entity_kind = 34; string annotation = 35;
- string visibility = 36; optional bool synthetic = 37;
- bool text_regex = 38; bool text_ignore_case = 39; uint32 text_context = 40;
- string overview_section = 41; uint32 overview_depth = 42;
- bool meta = 43;
- string instantiability = 44; bool transitive = 45;
- string algorithm = 46; string analysis_world = 47;
- string search_in = 48; reserved 49, 50; reserved "context_before", "context_after";
- optional string output_format = 51; optional bool detail = 52;
- repeated string explicit_options = 53; bool project_explicit = 54;
- bool activate = 55;
- ComparisonOptions comparison = 56; optional string source_mode = 57;
- WorktreeSource worktree_source = 58;
- bool resume = 59;
+  string request_id = 1;
+  string project = 2;
+  bool strict = 3;
+  bool background = 4;
+  uint32 max_records = 5;
+  uint64 max_output_bytes = 6;
+  uint64 deadline_seconds = 7;
+  optional string output_format = 8;
+  optional bool detail = 9;
+  repeated string explicit_options = 10;
+  bool project_explicit = 11;
+  string revision = 12;
+  string cursor = 13;
+  oneof command {
+    IndexCommand index = 20;
+    CompareCommand compare = 21;
+    DoctorCommand doctor = 22;
+    ReportCommand report = 23;
+    MaintenanceCommand gc = 24;
+    MaintenanceCommand recover = 25;
+    ReadCommand resolve = 26;
+    ReadCommand search_code = 27;
+    ReadCommand search_comments = 28;
+    ReadCommand structure = 29;
+    ReadCommand calls = 30;
+    ReadCommand call_sites = 31;
+    ReadCommand references = 32;
+    ReadCommand source = 33;
+    ReadCommand annotations = 34;
+    ReadCommand type_relations = 35;
+    ReadCommand callable_relations = 36;
+    ReadCommand runtime_implementations = 37;
+    ReadCommand dispatch = 38;
+    ReadCommand trace = 39;
+    ReadCommand overview = 40;
+    ReadCommand search_text = 41;
+    ReadCommand pipeline = 42;
+  }
+}
+message IndexCommand {
+  bool full = 1;
+  bool resume = 2;
+  bool activate = 3;
+  string expected_revision = 4;
+  optional string source_version = 5;
+  optional string toolchain = 6;
+  optional bool suggestions = 7;
+}
+message CompareCommand {
+  string base = 1;
+  string target = 2;
+  repeated string paths = 3;
+  ComparisonOptions comparison = 4;
+}
+message ReportCommand {
+  string selector = 1;
+  string base = 2;
+}
+message MaintenanceCommand {
+  bool execute = 1;
+}
+message DoctorCommand {
+}
+message ReadCommand {
+  string selector = 1;
+  string scope = 2;
+  string world = 3;
+  string module = 4;
+  string direction = 5;
+  string relation = 6;
+  bool unique = 7;
+  string target = 8;
+  string name = 9;
+  repeated Stage stages = 10;
+  uint32 depth = 11;
+  string signature = 12;
+  string package = 13;
+  string package_prefix = 14;
+  repeated string paths = 15;
+  string entity_kind = 16;
+  string annotation = 17;
+  string visibility = 18;
+  optional bool synthetic = 19;
+  bool text_regex = 20;
+  bool text_ignore_case = 21;
+  uint32 text_context = 22;
+  string overview_section = 23;
+  uint32 overview_depth = 24;
+  bool meta = 25;
+  string instantiability = 26;
+  bool transitive = 27;
+  string algorithm = 28;
+  string analysis_world = 29;
+  string search_in = 30;
+  optional string source_mode = 31;
+  WorktreeSource worktree_source = 32;
 }
 message WorktreeSource { string path = 1; uint32 start_line = 2; uint32 end_line = 3; }
 message ComparisonOptions { bool patch = 1; Verification verification = 2; string verify_ref = 3; }

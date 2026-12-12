@@ -39,7 +39,7 @@ root="nested"
         self.write_config()
 
     def index(self, *args, **kwargs):
-        return self.cli('index', *args, timeout=180, **kwargs)
+        return self.cli('index', 'build', *args, timeout=180, **kwargs)
 
 
     def use_ordinary_inputs(self):

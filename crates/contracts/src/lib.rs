@@ -535,23 +535,27 @@ mod tests {
         let decoded = v1::TaskRequest::decode(wire.encode_to_vec().as_slice()).unwrap();
         let restored: m::Request = map(&decoded).unwrap();
         assert_eq!(restored.operation, m::Operation::SearchComments);
-        let legacy = v1::TaskRequest::default();
-        let absent: m::Request = map(&legacy).unwrap();
-        assert_eq!(absent.search_in, m::SearchIn::Names);
         let invalid = v1::TaskRequest {
-            search_in: "unknown".into(),
-            ..legacy
+            command: Some(v1::task_request::Command::SearchCode(v1::ReadCommand {
+                search_in: "unknown".into(),
+                ..Default::default()
+            })),
+            ..Default::default()
         };
         assert!(map::<_, m::Request>(&invalid).is_err());
     }
     #[test]
     fn request_presence_roundtrip() {
         let r = m::Request {
+            operation: m::Operation::Index,
             suggestions: Some(false),
             ..Default::default()
         };
         let w: v1::TaskRequest = map(&r).unwrap();
-        assert_eq!(w.suggestions, Some(false));
+        assert!(matches!(
+            w.command,
+            Some(v1::task_request::Command::Index(_))
+        ));
         assert_eq!(map::<_, m::Request>(&w).unwrap().suggestions, Some(false));
     }
     #[test]
@@ -685,9 +689,8 @@ mod discovery_protocol_tests {
 mod query_option_tests {
     use super::*;
     #[test]
-    fn removed_annotation_operation_is_rejected_at_rpc_boundary() {
+    fn missing_command_is_rejected_at_rpc_boundary() {
         let wire = v1::TaskRequest {
-            operation: "annotate".into(),
             ..Default::default()
         };
         assert!(map::<_, m::Request>(&wire).is_err());
@@ -722,9 +725,6 @@ mod query_option_tests {
         assert!(restored.stages[0].transitive);
         assert_eq!(restored.stages[0].algorithm, "cha");
         assert_eq!(restored.stages[0].analysis_world, "classpath-open");
-        let legacy = v1::TaskRequest::decode(&[][..]).unwrap();
-        assert!(legacy.instantiability.is_empty());
-        assert!(!legacy.transitive);
     }
     #[test]
     fn meta_annotation_options_survive_task_and_stage_protobuf_transport() {
@@ -743,8 +743,6 @@ mod query_option_tests {
         let restored: m::Request = map(&decoded).unwrap();
         assert!(restored.meta);
         assert!(restored.stages[0].meta);
-        let legacy = v1::TaskRequest::decode(&[][..]).unwrap();
-        assert!(!legacy.meta);
     }
 }
 

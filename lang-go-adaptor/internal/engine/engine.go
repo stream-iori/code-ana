@@ -6,13 +6,11 @@ import (
 	"codeana.local/go-adaptor/internal/inputs"
 	pb "codeana.local/go-adaptor/internal/wire"
 	"context"
-	"encoding/json"
 	"fmt"
 	"go/ast"
 	"go/parser"
 	"go/token"
 	"go/types"
-	"runtime"
 	"sort"
 	"strings"
 )
@@ -59,36 +57,9 @@ func (i importer) Import(path string) (*types.Package, error) {
 	return pkg, err
 }
 func Analyze(ctx context.Context, descriptor []byte) ([]*pb.Fact, error) {
-	s := &session{ctx: ctx, fs: token.NewFileSet(), packages: map[string]*inputs.Package{}, loaded: map[string]*types.Package{}, visiting: map[string]bool{}, sources: map[string][]byte{}, ids: map[token.Pos]string{}, canonical: map[string]string{}}
-	if err := json.Unmarshal(descriptor, &s.frozen); err != nil {
+	s, err := loadFrozenSession(ctx, descriptor)
+	if err != nil {
 		return nil, err
-	}
-	g, e := inputs.Read(s.frozen.Graph, inputs.MaxGraph)
-	if e != nil || inputs.Hash(g) != s.frozen.Hash || s.frozen.Version != 1 {
-		return nil, fmt.Errorf("GO_FROZEN_GRAPH")
-	}
-	if e = json.Unmarshal(g, &s.graph); e != nil {
-		return nil, e
-	}
-	if s.graph.Version != 1 || s.graph.Toolchain != runtime.Version() || types.SizesFor("gc", s.graph.GOARCH) == nil {
-		return nil, fmt.Errorf("GO_TOOLCHAIN")
-	}
-	for path, ref := range s.frozen.Files {
-		if err := ctx.Err(); err != nil {
-			return nil, err
-		}
-		b, e := inputs.Read(ref.Blob, inputs.MaxSource)
-		if e != nil || inputs.Hash(b) != ref.Hash || ref.Hash != s.graph.Inventory[path] || s.graph.Selected[path] != ref.World {
-			return nil, fmt.Errorf("GO_FROZEN_SOURCE %s", path)
-		}
-		s.sources[path] = b
-	}
-	for i := range s.graph.Packages {
-		p := &s.graph.Packages[i]
-		if p.ID == "" || s.packages[p.ID] != nil {
-			return nil, fmt.Errorf("GO_DUPLICATE_PACKAGE")
-		}
-		s.packages[p.ID] = p
 	}
 	for _, p := range s.graph.Packages {
 		if p.Project {

@@ -246,73 +246,7 @@ pub fn emit_with_context(
     mut push: impl FnMut(Row) -> Result<()>,
 ) -> Result<()> {
     for input in analyses {
-        budget.charge(1, 1, 512)?;
-        // Reserve lookup tables; each source position index accounts for its checkpoints.
-        for module in &input.modules {
-            budget.charge(1, 1, (module.path.len() as u64).saturating_add(256))?;
-        }
-        budget.charge(
-            manifest.files.len() as u64,
-            manifest.files.len() as u64,
-            (manifest.files.len() as u64).saturating_mul(128),
-        )?;
-        for d in &input.analysis.declarations {
-            budget.charge(
-                1,
-                1,
-                (d.path.len() + d.qualified_name.len() + d.name.len() + 1024) as u64,
-            )?;
-        }
-        // Each relation may project to several graph rows and metadata strings.
-        for c in &input.analysis.calls {
-            budget.charge(1, 1, (c.path.len() + c.syntax.len() + 2048) as u64)?;
-            for t in &c.targets {
-                budget.charge(
-                    1,
-                    1,
-                    ((t.name.len() + t.path.len()) as u64)
-                        .saturating_mul(4)
-                        .saturating_add(2048),
-                )?;
-            }
-        }
-        for r in &input.analysis.references {
-            budget.charge(1, 1, (r.path.len() + 2048) as u64)?;
-            for t in &r.targets {
-                budget.charge(
-                    1,
-                    1,
-                    ((t.name.len() + t.path.len()) as u64)
-                        .saturating_mul(4)
-                        .saturating_add(2048),
-                )?;
-            }
-        }
-        for d in &input.analysis.diagnostics {
-            budget.charge(
-                1,
-                1,
-                ((d.path.len() + d.message.len()) as u64)
-                    .saturating_mul(2)
-                    .saturating_add(1024),
-            )?;
-        }
-        let declarations = input.analysis.declarations.len() as u64;
-        let relations = (input.analysis.calls.len() as u64)
-            .saturating_add(input.analysis.references.len() as u64);
-        let files = input.modules.len() as u64;
-        // Owner lookup and per-source coverage scan these collections repeatedly.
-        // Reserve their worst-case work, including items excluded by filters.
-        budget.charge(
-            declarations
-                .saturating_mul(declarations)
-                .saturating_add(relations.saturating_mul(declarations))
-                .saturating_add(files.saturating_mul(
-                    relations.saturating_add(input.analysis.diagnostics.len() as u64),
-                )),
-            0,
-            0,
-        )?;
+        reserve_world(input, manifest, budget)?;
         let world = input.world.clone();
         if !input.context.gaps.is_empty() {
             push(coverage(
@@ -363,273 +297,9 @@ pub fn emit_with_context(
                 .collect::<Result<_>>()?,
         };
         emit_comments(&rows, manifest, budget, &mut push)?;
-        for (declaration, id) in rows.declarations.values() {
-            let d = declaration;
-            let (bl, bc) = rows.texts[d.path.as_str()].position(d.start)?;
-            let (el, ec) = rows.texts[d.path.as_str()].position(d.end)?;
-            let location = format!("{}:{bl}:{bc}:{el}:{ec}", d.path);
-            let kind = d.kind.to_uppercase();
-            push(
-                NodeRow {
-                    id: Some(id.clone()),
-                    symbol_id: Some(id.clone()),
-                    domain: Some("language".into()),
-                    language: Some("python".into()),
-                    provider_id: Some(PRODUCER.into()),
-                    entity_kind: Some("declaration".into()),
-                    language_kind: Some(kind.clone()),
-                    label: Some(d.name.clone()),
-                    kind: Some(kind.clone()),
-                    qualified_name: Some(d.qualified_name.clone()),
-                    source_file: Some(d.path.clone()),
-                    source_location: Some(location.clone()),
-                    begin_line: Some(i64::from(bl)),
-                    begin_column: Some(i64::from(bc)),
-                    end_line: Some(i64::from(el)),
-                    end_column: Some(i64::from(ec)),
-                    source_ordinal: Some(0),
-                    module: Some(input.module(&d.path)),
-                    scope: Some(input.context.scope.clone()),
-                    metadata: Some("{}".into()),
-                    producer_id: Some(PRODUCER.into()),
-                    ..Default::default()
-                }
-                .into_row(&world),
-            )?;
-            push(
-                DeclarationRow {
-                    symbol_id: Some(id.clone()),
-                    domain: Some("language".into()),
-                    language: Some("python".into()),
-                    provider_id: Some(PRODUCER.into()),
-                    entity_kind: Some("declaration".into()),
-                    language_kind: Some(kind.clone()),
-                    qualified_name: Some(d.qualified_name.clone()),
-                    label: Some(d.name.clone()),
-                    kind: Some(kind.clone()),
-                    declaration_kind: Some(d.kind.clone()),
-                    visibility: Some("public".into()),
-                    modifiers: Some("[]".into()),
-                    declared_modifiers: Some("[]".into()),
-                    implicit_modifiers: Some("[]".into()),
-                    source_file: Some(d.path.clone()),
-                    source_location: Some(location),
-                    begin_line: Some(i64::from(bl)),
-                    begin_column: Some(i64::from(bc)),
-                    end_line: Some(i64::from(el)),
-                    end_column: Some(i64::from(ec)),
-                    module: Some(input.module(&d.path)),
-                    scope: Some(input.context.scope.clone()),
-                    nesting_depth: Some(0),
-                    direct_member: Some(1),
-                    synthetic: Some(0),
-                    binding_resolved: Some(1),
-                    producer_id: Some(PRODUCER.into()),
-                    ..Default::default()
-                }
-                .into_row(&world),
-            )?;
-        }
-        for (declaration, child) in rows
-            .declarations
-            .values()
-            .filter(|(d, _)| d.kind != "module")
-        {
-            if let Some((_, parent)) = rows
-                .declarations
-                .range((declaration.path.as_str(), 0)..=(declaration.path.as_str(), u32::MAX))
-                .map(|(_, value)| value)
-                .filter(|(p, _)| {
-                    p.kind == "module"
-                        || (matches!(p.kind.as_str(), "class" | "function")
-                            && p.start != declaration.start
-                            && p.body_start <= declaration.start
-                            && p.body_end >= declaration.end)
-                })
-                .min_by_key(|(p, _)| p.body_end - p.body_start)
-            {
-                push(
-                    EdgeRow {
-                        source_ref: Some(parent.clone()),
-                        target_ref: Some(child.clone()),
-                        resolved_source: Some(parent.clone()),
-                        resolved_target: Some(child.clone()),
-                        source_is_key: Some(1),
-                        target_is_key: Some(1),
-                        relation: Some("CONTAINS".into()),
-                        is_external: Some(0),
-                        language: Some("python".into()),
-                        provider_id: Some(PRODUCER.into()),
-                        producer_id: Some(PRODUCER.into()),
-                        source_file: Some(declaration.path.clone()),
-                        source_module: Some(input.module(&declaration.path)),
-                        source_scope: Some(input.context.scope.clone()),
-                        resolution: Some("exact".into()),
-                        confidence: Some("EXTRACTED".into()),
-                        ..Default::default()
-                    }
-                    .into_row(&world),
-                )?;
-            }
-        }
-        let mut gaps = BTreeMap::<&str, BTreeSet<String>>::new();
-        let mut samples = BTreeMap::<&str, Vec<ExtractionSample<'_>>>::new();
-        for call in input
-            .analysis
-            .calls
-            .iter()
-            .filter(|c| published.contains(c.path.as_str()))
-        {
-            let (_, source) = rows
-                .owner(&call.path, call.start, call.end)
-                .ok_or_else(|| anyhow::anyhow!("PYTHON_CALL_OWNER_MISSING"))?;
-            for reason in &call.unknown_reasons {
-                gaps.entry(&call.path).or_default().insert(reason.clone());
-                let group = samples.entry(reason).or_default();
-                if group.len() < 3 {
-                    group.push(extraction_sample(
-                        &call.path,
-                        call.start,
-                        call.end,
-                        Some(&call.syntax),
-                        &call.targets,
-                    ));
-                }
-            }
-            if call.targets.is_empty() {
-                push(rows.edge(
-                    (source, &call.path, (call.start, call.end)),
-                    "CALLS",
-                    Endpoint::Unknown,
-                    &call.syntax,
-                    false,
-                    &call.unknown_reasons,
-                )?)?;
-            } else {
-                for target in &call.targets {
-                    push(rows.edge(
-                        (source, &call.path, (call.start, call.end)),
-                        "CALLS",
-                        rows.endpoint(target),
-                        &call.syntax,
-                        call.targets.len() > 1 || !call.unknown_reasons.is_empty(),
-                        &call.unknown_reasons,
-                    )?)?;
-                }
-            }
-        }
-        for reference in input
-            .analysis
-            .references
-            .iter()
-            .filter(|r| published.contains(r.path.as_str()))
-        {
-            let owner = rows.owner(&reference.path, reference.start, reference.end);
-            let mut gap = reference
-                .targets
-                .is_empty()
-                .then_some("reference_target_unknown");
-            for target in &reference.targets {
-                let endpoint = rows.endpoint(target);
-                if matches!(endpoint, Endpoint::MissingInternal) {
-                    gap = Some("reference_target_not_extracted");
-                    continue;
-                }
-                if let Some((_, source)) = owner {
-                    push(rows.edge(
-                        (source, &reference.path, (reference.start, reference.end)),
-                        &reference.relation,
-                        endpoint,
-                        &target.name,
-                        reference.targets.len() > 1,
-                        &[],
-                    )?)?;
-                }
-            }
-            if let Some(reason) = gap {
-                gaps.entry(&reference.path)
-                    .or_default()
-                    .insert(reason.into());
-                let group = samples.entry(reason).or_default();
-                if group.len() < 3 {
-                    group.push(extraction_sample(
-                        &reference.path,
-                        reference.start,
-                        reference.end,
-                        None,
-                        &reference.targets,
-                    ));
-                }
-            }
-        }
-        push(
-            ProjectMetaRow {
-                key: Some(format!("python.extraction_samples.{world}")),
-                value: Some(serde_json::to_string(&samples)?),
-            }
-            .into_row(&world),
-        )?;
-        let mut context_gaps = BTreeSet::new();
-        for diagnostic in &input.analysis.diagnostics {
-            if semantic_error(&diagnostic.code) {
-                if diagnostic.attribution == Attribution::Unknown {
-                    context_gaps.insert("dependency_impact_unknown".into());
-                }
-                if published.contains(diagnostic.path.as_str()) {
-                    gaps.entry(&diagnostic.path)
-                        .or_default()
-                        .insert(diagnostic.code.clone());
-                }
-                for consumer in &diagnostic.affected_sources {
-                    if consumer != &diagnostic.path && published.contains(consumer.as_str()) {
-                        gaps.entry(consumer)
-                            .or_default()
-                            .insert(format!("dependency_{}", diagnostic.code));
-                    }
-                }
-            }
-            let diagnostic_id = key(
-                "python-diagnostic",
-                &[
-                    &world,
-                    &diagnostic.path,
-                    &diagnostic.start.to_string(),
-                    &diagnostic.end.to_string(),
-                    &diagnostic.code,
-                    &diagnostic.message,
-                ],
-            );
-            let origin = if published.contains(diagnostic.path.as_str()) {
-                "source"
-            } else if manifest
-                .files
-                .iter()
-                .any(|f| f.path == diagnostic.path && f.world == world)
-            {
-                "auxiliary"
-            } else {
-                "backend"
-            };
-            push(DiagnosticRow {
-                severity: Some("warning".into()), code: Some(diagnostic.code.clone()),
-                phase: Some("analyze".into()), source_file: (origin != "backend").then(|| diagnostic.path.clone()),
-                module: Some(input.module(&diagnostic.path)), scope: Some(input.context.scope.clone()),
-                language: Some("python".into()), provider_id: Some(PRODUCER.into()),
-                reason_code: Some(diagnostic.code.clone()), occurrence_count: Some(1),
-                sample: Some(diagnostic.message.clone()),
-                sample_details: Some(json!({"diagnostic_id":diagnostic_id,"origin":origin,"source":diagnostic.path,
-                    "byte_start":diagnostic.start,"byte_end":diagnostic.end,
-                    "attribution":diagnostic.attribution,"affected_sources":diagnostic.affected_sources}).to_string()),
-                ..Default::default()
-            }.into_row(&world))?;
-        }
-        if !context_gaps.is_empty() {
-            push(coverage(input, "*", &context_gaps)?)?;
-        }
-        for file in &published {
-            let gaps = gaps.remove(*file).unwrap_or_default();
-            push(coverage(input, file, &gaps)?)?;
-        }
+        emit_declarations(&rows, &mut push)?;
+        let gaps = emit_relations(&rows, &published, &mut push)?;
+        emit_diagnostics(&rows, manifest, &published, gaps, &mut push)?;
     }
     push(
         ProviderRow {
@@ -821,6 +491,380 @@ fn emit_comments(
             }
             .into_row(&rows.world),
         )?;
+    }
+    Ok(())
+}
+
+fn reserve_world(
+    input: &WorldAnalysis,
+    manifest: &Manifest,
+    budget: &AnalysisContext,
+) -> Result<()> {
+    budget.charge(1, 1, 512)?;
+    // Reserve lookup tables; each source position index accounts for its checkpoints.
+    for module in &input.modules {
+        budget.charge(1, 1, (module.path.len() as u64).saturating_add(256))?;
+    }
+    budget.charge(
+        manifest.files.len() as u64,
+        manifest.files.len() as u64,
+        (manifest.files.len() as u64).saturating_mul(128),
+    )?;
+    for d in &input.analysis.declarations {
+        budget.charge(
+            1,
+            1,
+            (d.path.len() + d.qualified_name.len() + d.name.len() + 1024) as u64,
+        )?;
+    }
+    // Each relation may project to several graph rows and metadata strings.
+    for c in &input.analysis.calls {
+        budget.charge(1, 1, (c.path.len() + c.syntax.len() + 2048) as u64)?;
+        for t in &c.targets {
+            budget.charge(
+                1,
+                1,
+                ((t.name.len() + t.path.len()) as u64)
+                    .saturating_mul(4)
+                    .saturating_add(2048),
+            )?;
+        }
+    }
+    for r in &input.analysis.references {
+        budget.charge(1, 1, (r.path.len() + 2048) as u64)?;
+        for t in &r.targets {
+            budget.charge(
+                1,
+                1,
+                ((t.name.len() + t.path.len()) as u64)
+                    .saturating_mul(4)
+                    .saturating_add(2048),
+            )?;
+        }
+    }
+    for d in &input.analysis.diagnostics {
+        budget.charge(
+            1,
+            1,
+            ((d.path.len() + d.message.len()) as u64)
+                .saturating_mul(2)
+                .saturating_add(1024),
+        )?;
+    }
+    let declarations = input.analysis.declarations.len() as u64;
+    let relations =
+        (input.analysis.calls.len() as u64).saturating_add(input.analysis.references.len() as u64);
+    let files = input.modules.len() as u64;
+    // Owner lookup and per-source coverage scan these collections repeatedly.
+    // Reserve their worst-case work, including items excluded by filters.
+    budget.charge(
+        declarations
+            .saturating_mul(declarations)
+            .saturating_add(relations.saturating_mul(declarations))
+            .saturating_add(
+                files.saturating_mul(
+                    relations.saturating_add(input.analysis.diagnostics.len() as u64),
+                ),
+            ),
+        0,
+        0,
+    )?;
+    Ok(())
+}
+
+fn emit_declarations(rows: &Rows<'_>, push: &mut impl FnMut(Row) -> Result<()>) -> Result<()> {
+    let input = rows.input;
+    let world = rows.world.as_str();
+    for (declaration, id) in rows.declarations.values() {
+        let d = declaration;
+        let (bl, bc) = rows.texts[d.path.as_str()].position(d.start)?;
+        let (el, ec) = rows.texts[d.path.as_str()].position(d.end)?;
+        let location = format!("{}:{bl}:{bc}:{el}:{ec}", d.path);
+        let kind = d.kind.to_uppercase();
+        push(
+            NodeRow {
+                id: Some(id.clone()),
+                symbol_id: Some(id.clone()),
+                domain: Some("language".into()),
+                language: Some("python".into()),
+                provider_id: Some(PRODUCER.into()),
+                entity_kind: Some("declaration".into()),
+                language_kind: Some(kind.clone()),
+                label: Some(d.name.clone()),
+                kind: Some(kind.clone()),
+                qualified_name: Some(d.qualified_name.clone()),
+                source_file: Some(d.path.clone()),
+                source_location: Some(location.clone()),
+                begin_line: Some(i64::from(bl)),
+                begin_column: Some(i64::from(bc)),
+                end_line: Some(i64::from(el)),
+                end_column: Some(i64::from(ec)),
+                source_ordinal: Some(0),
+                module: Some(input.module(&d.path)),
+                scope: Some(input.context.scope.clone()),
+                metadata: Some("{}".into()),
+                producer_id: Some(PRODUCER.into()),
+                ..Default::default()
+            }
+            .into_row(world),
+        )?;
+        push(
+            DeclarationRow {
+                symbol_id: Some(id.clone()),
+                domain: Some("language".into()),
+                language: Some("python".into()),
+                provider_id: Some(PRODUCER.into()),
+                entity_kind: Some("declaration".into()),
+                language_kind: Some(kind.clone()),
+                qualified_name: Some(d.qualified_name.clone()),
+                label: Some(d.name.clone()),
+                kind: Some(kind.clone()),
+                declaration_kind: Some(d.kind.clone()),
+                visibility: Some("public".into()),
+                modifiers: Some("[]".into()),
+                declared_modifiers: Some("[]".into()),
+                implicit_modifiers: Some("[]".into()),
+                source_file: Some(d.path.clone()),
+                source_location: Some(location),
+                begin_line: Some(i64::from(bl)),
+                begin_column: Some(i64::from(bc)),
+                end_line: Some(i64::from(el)),
+                end_column: Some(i64::from(ec)),
+                module: Some(input.module(&d.path)),
+                scope: Some(input.context.scope.clone()),
+                nesting_depth: Some(0),
+                direct_member: Some(1),
+                synthetic: Some(0),
+                binding_resolved: Some(1),
+                producer_id: Some(PRODUCER.into()),
+                ..Default::default()
+            }
+            .into_row(world),
+        )?;
+    }
+    for (declaration, child) in rows
+        .declarations
+        .values()
+        .filter(|(d, _)| d.kind != "module")
+    {
+        if let Some((_, parent)) = rows
+            .declarations
+            .range((declaration.path.as_str(), 0)..=(declaration.path.as_str(), u32::MAX))
+            .map(|(_, value)| value)
+            .filter(|(p, _)| {
+                p.kind == "module"
+                    || (matches!(p.kind.as_str(), "class" | "function")
+                        && p.start != declaration.start
+                        && p.body_start <= declaration.start
+                        && p.body_end >= declaration.end)
+            })
+            .min_by_key(|(p, _)| p.body_end - p.body_start)
+        {
+            push(
+                EdgeRow {
+                    source_ref: Some(parent.clone()),
+                    target_ref: Some(child.clone()),
+                    resolved_source: Some(parent.clone()),
+                    resolved_target: Some(child.clone()),
+                    source_is_key: Some(1),
+                    target_is_key: Some(1),
+                    relation: Some("CONTAINS".into()),
+                    is_external: Some(0),
+                    language: Some("python".into()),
+                    provider_id: Some(PRODUCER.into()),
+                    producer_id: Some(PRODUCER.into()),
+                    source_file: Some(declaration.path.clone()),
+                    source_module: Some(input.module(&declaration.path)),
+                    source_scope: Some(input.context.scope.clone()),
+                    resolution: Some("exact".into()),
+                    confidence: Some("EXTRACTED".into()),
+                    ..Default::default()
+                }
+                .into_row(world),
+            )?;
+        }
+    }
+    Ok(())
+}
+
+type SourceGaps<'a> = BTreeMap<&'a str, BTreeSet<String>>;
+
+fn emit_relations<'a>(
+    rows: &Rows<'a>,
+    published: &BTreeSet<&str>,
+    push: &mut impl FnMut(Row) -> Result<()>,
+) -> Result<SourceGaps<'a>> {
+    let input = rows.input;
+    let world = rows.world.as_str();
+    let mut gaps = BTreeMap::<&str, BTreeSet<String>>::new();
+    let mut samples = BTreeMap::<&str, Vec<ExtractionSample<'_>>>::new();
+    for call in input
+        .analysis
+        .calls
+        .iter()
+        .filter(|c| published.contains(c.path.as_str()))
+    {
+        let (_, source) = rows
+            .owner(&call.path, call.start, call.end)
+            .ok_or_else(|| anyhow::anyhow!("PYTHON_CALL_OWNER_MISSING"))?;
+        for reason in &call.unknown_reasons {
+            gaps.entry(&call.path).or_default().insert(reason.clone());
+            let group = samples.entry(reason).or_default();
+            if group.len() < 3 {
+                group.push(extraction_sample(
+                    &call.path,
+                    call.start,
+                    call.end,
+                    Some(&call.syntax),
+                    &call.targets,
+                ));
+            }
+        }
+        if call.targets.is_empty() {
+            push(rows.edge(
+                (source, &call.path, (call.start, call.end)),
+                "CALLS",
+                Endpoint::Unknown,
+                &call.syntax,
+                false,
+                &call.unknown_reasons,
+            )?)?;
+        } else {
+            for target in &call.targets {
+                push(rows.edge(
+                    (source, &call.path, (call.start, call.end)),
+                    "CALLS",
+                    rows.endpoint(target),
+                    &call.syntax,
+                    call.targets.len() > 1 || !call.unknown_reasons.is_empty(),
+                    &call.unknown_reasons,
+                )?)?;
+            }
+        }
+    }
+    for reference in input
+        .analysis
+        .references
+        .iter()
+        .filter(|r| published.contains(r.path.as_str()))
+    {
+        let owner = rows.owner(&reference.path, reference.start, reference.end);
+        let mut gap = reference
+            .targets
+            .is_empty()
+            .then_some("reference_target_unknown");
+        for target in &reference.targets {
+            let endpoint = rows.endpoint(target);
+            if matches!(endpoint, Endpoint::MissingInternal) {
+                gap = Some("reference_target_not_extracted");
+                continue;
+            }
+            if let Some((_, source)) = owner {
+                push(rows.edge(
+                    (source, &reference.path, (reference.start, reference.end)),
+                    &reference.relation,
+                    endpoint,
+                    &target.name,
+                    reference.targets.len() > 1,
+                    &[],
+                )?)?;
+            }
+        }
+        if let Some(reason) = gap {
+            gaps.entry(&reference.path)
+                .or_default()
+                .insert(reason.into());
+            let group = samples.entry(reason).or_default();
+            if group.len() < 3 {
+                group.push(extraction_sample(
+                    &reference.path,
+                    reference.start,
+                    reference.end,
+                    None,
+                    &reference.targets,
+                ));
+            }
+        }
+    }
+    push(
+        ProjectMetaRow {
+            key: Some(format!("python.extraction_samples.{world}")),
+            value: Some(serde_json::to_string(&samples)?),
+        }
+        .into_row(world),
+    )?;
+    Ok(gaps)
+}
+
+fn emit_diagnostics<'a>(
+    rows: &Rows<'a>,
+    manifest: &Manifest,
+    published: &BTreeSet<&str>,
+    mut gaps: SourceGaps<'a>,
+    push: &mut impl FnMut(Row) -> Result<()>,
+) -> Result<()> {
+    let input = rows.input;
+    let world = rows.world.as_str();
+    let mut context_gaps = BTreeSet::new();
+    for diagnostic in &input.analysis.diagnostics {
+        if semantic_error(&diagnostic.code) {
+            if diagnostic.attribution == Attribution::Unknown {
+                context_gaps.insert("dependency_impact_unknown".into());
+            }
+            if published.contains(diagnostic.path.as_str()) {
+                gaps.entry(&diagnostic.path)
+                    .or_default()
+                    .insert(diagnostic.code.clone());
+            }
+            for consumer in &diagnostic.affected_sources {
+                if consumer != &diagnostic.path && published.contains(consumer.as_str()) {
+                    gaps.entry(consumer)
+                        .or_default()
+                        .insert(format!("dependency_{}", diagnostic.code));
+                }
+            }
+        }
+        let diagnostic_id = key(
+            "python-diagnostic",
+            &[
+                world,
+                &diagnostic.path,
+                &diagnostic.start.to_string(),
+                &diagnostic.end.to_string(),
+                &diagnostic.code,
+                &diagnostic.message,
+            ],
+        );
+        let origin = if published.contains(diagnostic.path.as_str()) {
+            "source"
+        } else if manifest
+            .files
+            .iter()
+            .any(|f| f.path == diagnostic.path && f.world == world)
+        {
+            "auxiliary"
+        } else {
+            "backend"
+        };
+        push(DiagnosticRow {
+                severity: Some("warning".into()), code: Some(diagnostic.code.clone()),
+                phase: Some("analyze".into()), source_file: (origin != "backend").then(|| diagnostic.path.clone()),
+                module: Some(input.module(&diagnostic.path)), scope: Some(input.context.scope.clone()),
+                language: Some("python".into()), provider_id: Some(PRODUCER.into()),
+                reason_code: Some(diagnostic.code.clone()), occurrence_count: Some(1),
+                sample: Some(diagnostic.message.clone()),
+                sample_details: Some(json!({"diagnostic_id":diagnostic_id,"origin":origin,"source":diagnostic.path,
+                    "byte_start":diagnostic.start,"byte_end":diagnostic.end,
+                    "attribution":diagnostic.attribution,"affected_sources":diagnostic.affected_sources}).to_string()),
+                ..Default::default()
+            }.into_row(world))?;
+    }
+    if !context_gaps.is_empty() {
+        push(coverage(input, "*", &context_gaps)?)?;
+    }
+    for file in published {
+        let gaps = gaps.remove(*file).unwrap_or_default();
+        push(coverage(input, file, &gaps)?)?;
     }
     Ok(())
 }

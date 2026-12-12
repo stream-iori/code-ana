@@ -88,7 +88,7 @@ class Trial:
         self.report = report
 
     def command(self, arguments):
-        return [*self.cli, "--project", str(self.project), *arguments, "--format", "json", "--detail"]
+        return [*self.cli, "--project", str(self.project), *arguments, "--json", "--detail"]
 
     def collect(self, process, started, name):
         try:
@@ -111,12 +111,12 @@ class Trial:
     def sample(self, label, index, revision):
         args = COMMANDS[index % len(COMMANDS)]
         value, elapsed_ms, exit_code = self.run([*args, "--revision", revision], f"{label}-{index}")
-        stable = [value["records"], value["evidence"], value["delivery"]]
+        stable = [value["data"]["records"], value["evidence"], value["delivery"]]
         return {
             "operation": args[0], "ms": elapsed_ms, "exit_code": exit_code,
-            "revision": value["result"].get("revision"), "code": value["result"]["code"],
+            "revision": value["context"]["revision"], "code": (value["error"] or {"code":"OK"})["code"],
             "enumeration": value["evidence"]["enumeration"],
-            "count": len(value["records"]),
+            "count": len(value["data"]["records"]),
             "sha256": hashlib.sha256(json.dumps(stable, sort_keys=True).encode()).hexdigest(),
         }
 
@@ -146,11 +146,11 @@ class Trial:
 
     def run_cohorts(self):
         self.report["fixture"] = provision(self.project, self.home)
-        setup, elapsed_ms, code = self.run(["index", "--prepare", "--full"], "index-setup")
+        setup, elapsed_ms, code = self.run(["index", "build", "--prepare", "--full"], "index-setup")
         self.report["setup_ms"] = elapsed_ms
-        if code or setup["result"]["publication"] != "published":
+        if code or setup["status"]["publication"] != "published":
             raise RuntimeError("could not publish baseline revision")
-        revision = self.report["revision"] = setup["result"]["revision"]
+        revision = self.report["revision"] = setup["context"]["revision"]
         graph = active_graph(self.home, revision)
         with sqlite3.connect(graph.as_uri() + "?mode=ro&immutable=1", uri=True) as db:
             if db.execute("SELECT count(*) FROM call_sites").fetchone()[0] != SIZE * 2 + 1:
@@ -169,7 +169,7 @@ class Trial:
 
     def overlap(self, revision):
         started = time.monotonic()
-        process = subprocess.Popen(self.command(["index", "--full", "--request-id", INDEX_REQUEST]),
+        process = subprocess.Popen(self.command(["index", "build", "--full", "--request-id", INDEX_REQUEST]),
                                    env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         try:
             with sqlite3.connect((self.home / "catalog.db").as_uri() + "?mode=ro",
@@ -189,7 +189,7 @@ class Trial:
         finally:
             built, elapsed_ms, code = self.collect(process, started, "index-overlap")
             self.report["overlap_index_ms"] = elapsed_ms
-        if code or built["result"]["publication"] != "published" or built["result"]["revision"] == revision:
+        if code or built["status"]["publication"] != "published" or built["context"]["revision"] == revision:
             raise RuntimeError("overlap index did not publish a new head")
         if not self.report["overlap_confirmed"]:
             raise RuntimeError("insufficient overlap; index ended before all read samples completed")

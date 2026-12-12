@@ -52,7 +52,7 @@ cli=./target/debug/codeana-cli
 
 | 命令 | 示例 / 行为 |
 |---|---|
-| index | `index --full` 强制全量，`--activate` 转移活动工作区，`--strict` 要求完整证据 |
+| index | `index build --full` 强制全量，`--activate` 转移活动工作区，`--strict` 要求完整证据 |
 | compare | `compare BEFORE AFTER` 查看文件、声明和可用的单侧图证据。用 `--verify-ref REF` 核对回执中的候选，也可用 `--verify REQUEST` 提供锚点。 |
 | doctor | 本地检查项目配置、可用文件和 daemon 状态。未启用语言的项目也可检查配置。 |
 | resolve / search-code | 精确身份优先；名称选择；`--unique` 拒绝歧义；search-code 为字面子串 |
@@ -66,7 +66,7 @@ cli=./target/debug/codeana-cli
 | overview | 固定修订的事实计数、profile、coverage 证据 |
 | pipeline | `pipeline /path/stages.txt`，最多 16 个类型校验阶段 |
 | report | `report <task-id>`；`--base <task-id>` 比较同 profile/捕获策略/级别的指标，旧版无 summary 报告明确拒绝比较；`--export` 只写新路径 |
-| gc / recover | 默认预览；显式 `--execute` 修改；recover 要求无其他活动任务 |
+| gc / recover | 默认预览；显式 `--apply` 修改；recover 要求无其他活动任务 |
 | task | `task status/cancel/watch <task-id>`；watch 可用 `--after-seq N` |
 | daemon | status / drain / stop / restart；mock 重启需显式 fixtures |
 

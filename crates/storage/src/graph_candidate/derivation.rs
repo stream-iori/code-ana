@@ -1,0 +1,161 @@
+use super::*;
+
+pub(super) fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
+    check()?;
+    db.execute_batch("
+        CREATE TEMP TABLE wanted_file_dependencies(
+            unit_pk INTEGER, host_derived INTEGER, source_provider_id TEXT, source_file INTEGER,
+            depends_on_provider_id TEXT, depends_on_file INTEGER, world TEXT, target_world TEXT,
+            PRIMARY KEY(unit_pk,source_provider_id,source_file,depends_on_provider_id,depends_on_file,world,target_world)
+        ) WITHOUT ROWID;
+        CREATE TEMP TABLE wanted_symbol_dependencies(
+            host_derived INTEGER,unit_pk INTEGER,target_key BLOB,source_file INTEGER,world TEXT,
+            PRIMARY KEY(unit_pk,target_key,source_file,world)
+        ) WITHOUT ROWID;
+    ")?;
+    db.execute_batch(&include_str!("../anatomist-dependencies.sql").replace(
+        "__VISIBLE_TARGET__",
+        &graph_store::unit_nodes::visible_persisted("tn", "g.unit_pk"),
+    ))?;
+    let mut statement = db.prepare(
+        &include_str!("../anatomist-symbol-dependencies.sql").replace(
+            "__VISIBLE_TARGET__",
+            &graph_store::unit_nodes::visible_persisted("tn", "g.unit_pk"),
+        ),
+    )?;
+    let mut rows = statement.query([])?;
+    let mut insert = db.prepare_cached(
+        "INSERT OR IGNORE INTO wanted_symbol_dependencies VALUES(1,?,?,(SELECT file_pk FROM source_files WHERE path=?),?)",
+    )?;
+    let mut count = 0usize;
+    while let Some(row) = rows.next()? {
+        if count.is_multiple_of(2048) {
+            check()?;
+        }
+        count += 1;
+        let value: String = row.get(2)?;
+        let file: String = row.get(1)?;
+        let key = sha2::Sha256::digest(value.as_bytes());
+        let world: String = row.get(4)?;
+        insert.execute(params![row.get::<_, i64>(5)?, &key[..8], file, world])?;
+    }
+    db.execute_batch("
+        DELETE FROM graph_file_dependencies AS d WHERE host_derived=1 AND NOT EXISTS(
+            SELECT 1 FROM wanted_file_dependencies w WHERE
+            (w.unit_pk,w.source_provider_id,w.source_file,w.depends_on_provider_id,w.depends_on_file,w.world,w.target_world)=
+            (d.unit_pk,d.source_provider_id,d.source_file,d.depends_on_provider_id,d.depends_on_file,d.world,d.target_world));
+        INSERT OR IGNORE INTO graph_file_dependencies(unit_pk,host_derived,source_provider_id,source_file,depends_on_provider_id,depends_on_file,world,target_world)
+            SELECT * FROM wanted_file_dependencies;
+        DELETE FROM graph_symbol_dependencies AS d WHERE host_derived=1 AND NOT EXISTS(
+            SELECT 1 FROM wanted_symbol_dependencies w
+            WHERE (w.unit_pk,w.target_key,w.source_file,w.world)=(d.unit_pk,d.target_key,d.source_file,d.world));
+        INSERT OR IGNORE INTO graph_symbol_dependencies SELECT * FROM wanted_symbol_dependencies;
+    ")?;
+    Ok(())
+}
+
+pub(super) fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
+    db.execute_batch(
+        "CREATE TEMP TABLE wanted_wires(id INTEGER PRIMARY KEY);
+         CREATE TEMP TABLE wiring_implementations(
+            target_pk INTEGER NOT NULL, source_pk INTEGER NOT NULL,
+            PRIMARY KEY(target_pk, source_pk)
+         ) WITHOUT ROWID;
+         INSERT OR IGNORE INTO wiring_implementations
+         SELECT target_id,source_id FROM graph_edges
+         WHERE relation='IMPLEMENTS' AND language='java' AND is_external=0
+           AND target_id IS NOT NULL;",
+    )?;
+    let visible = graph_store::unit_nodes::visible_persisted("n", "?2");
+    let mut implementations = db.prepare(&format!(
+        "SELECT p.id FROM wiring_implementations w
+         JOIN graph_nodes p ON p.node_pk=w.source_pk JOIN nodes n ON n.id=p.id
+         WHERE w.target_pk=?1 AND {visible} ORDER BY p.id"
+    ))?;
+    let mut statement=db.prepare("SELECT e.source_id,e.target_id,e.source_file,e.source_location,e.world,g.unit_pk,g.target_id FROM edges e JOIN graph_edges g ON g.id=e.id WHERE e.relation='INJECTS' AND e.language='java' AND e.is_external=0 AND e.source_id IS NOT NULL AND e.target_id IS NOT NULL ORDER BY e.id")?;
+    let mut rows = statement.query([])?;
+    while let Some(row) = rows.next()? {
+        check()?;
+        let source: String = row.get(0)?;
+        let target: String = row.get(1)?;
+        let unit: i64 = row.get(5)?;
+        let target_pk: i64 = row.get(6)?;
+        let mut candidates = Vec::<String>::new();
+        let mut matching = implementations.query(params![target_pk, unit])?;
+        while let Some(implementation) = matching.next()? {
+            check()?;
+            candidates.push(implementation.get(0)?);
+        }
+        if candidates.is_empty() {
+            continue;
+        }
+        let confidence = if candidates.len() == 1 {
+            "INFERRED"
+        } else {
+            "AMBIGUOUS"
+        };
+        let file: Option<String> = row.get(2)?;
+        let location: Option<String> = row.get(3)?;
+        let world: String = row.get(4)?;
+        let metadata = format!(
+            "{{\"via\":\"injection\",\"source\":{},\"candidates\":{}}}",
+            serde_json::to_string(&target)?,
+            serde_json::to_string(&candidates)?
+        );
+        for candidate in &candidates {
+            let already_delivered: bool = db.query_row(
+                "SELECT EXISTS(
+                    SELECT 1 FROM graph_edges g
+                    WHERE g.relation='WIRES'
+                      AND g.source_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                      AND g.target_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                      AND g.external_pk IS NULL AND g.call_kind IS NULL
+                      AND g.source_location IS ? AND g.unit_pk=?
+                      AND (g.host_derived=0 OR g.id IN(SELECT id FROM wanted_wires))
+                )",
+                params![source, candidate, location, unit],
+                |r| r.get(0),
+            )?;
+            if already_delivered {
+                continue;
+            }
+            let retained: Option<i64> = db
+                .query_row(
+                    "SELECT g.id FROM graph_edges g
+                 LEFT JOIN metadata_values m ON m.value_pk=g.metadata_pk
+                 WHERE g.host_derived=1 AND g.relation='WIRES'
+                   AND g.source_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                   AND g.target_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
+                   AND g.source_location IS ? AND g.unit_pk=? AND g.world=?
+                   AND g.source_file IS (SELECT file_pk FROM source_files WHERE path=?)
+                   AND g.confidence=? AND coalesce(g.metadata,m.value)=? LIMIT 1",
+                    params![
+                        source, candidate, location, unit, world, file, confidence, metadata
+                    ],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            let id = if let Some(id) = retained {
+                id
+            } else {
+                db.execute(
+                    "INSERT INTO graph_edges(source_id,target_id,relation,confidence,source_file,source_location,metadata,producer_id,world,unit_pk,host_derived)
+                     VALUES((SELECT node_pk FROM graph_nodes WHERE id=?),(SELECT node_pk FROM graph_nodes WHERE id=?),
+                            'WIRES',?,(SELECT file_pk FROM source_files WHERE path=?),?,?,'derived-wiring',?,?,1)",
+                    params![source, candidate, confidence, file, location, metadata, world, unit],
+                )?;
+                db.last_insert_rowid()
+            };
+            db.execute("INSERT INTO wanted_wires VALUES(?)", [id])?;
+        }
+    }
+    drop(rows);
+    drop(statement);
+    drop(implementations);
+    db.execute_batch(
+        "DELETE FROM graph_edges WHERE host_derived=1 AND id NOT IN(SELECT id FROM wanted_wires);
+         DROP TABLE wiring_implementations;
+         DROP TABLE wanted_wires;",
+    )?;
+    Ok(())
+}

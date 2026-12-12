@@ -686,8 +686,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
       "sha256": "f74c0be602afc6ae639fe0c1c7ffaf0035733a106f3d669eeb479820f88e8a15",
-      "migrated_sha256": "60704afa1b9d3dcfda7bdb30b8ebfa9efea6502f127240c449a8d4f173401cbb",
-      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged Centralize work accounting for modeled calls and give shared-lifetime caches to their sole consumers. Own temporary expected types and provisional result caches together. Bind type operations to the existing task budget, poly-expression identities and owner substitutions."
+      "migrated_sha256": "50af8b421c6394c06015dac7effa223a5d13fd00747ab40ebd63735d5dee8d76",
+      "adaptation": "; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged Centralize work accounting for modeled calls and give shared-lifetime caches to their sole consumers. Own temporary expected types and provisional result caches together. Bind type operations to the existing task budget, poly-expression identities and owner substitutions. Share explicit per-unit recovery state and pass only the operations needed for recursive inference."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaOverrideFacts.java",
@@ -3401,8 +3401,8 @@
     {
       "destination": "analysis-core/src/test/java/com/anatomist/extract/ModeledPolyArgumentTest.java",
       "origin": "codeana",
-      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal. Verify FIFO parent cache eviction after the shared work budget is exhausted. Verify nested inference scopes restore the outer type and cache on exceptions. Exercise the type comparison budget independently of call recovery.",
-      "migrated_sha256": "5d40ef7a1e4fc7c3ede23e9982d2cf09841fa584b17ccee386061d6ef746f1bc"
+      "reason": "Modeled lambda arity and incomplete evidence, array component assignability and wildcard bounds. Cyclic owners preserve successful lookup of a reachable formal. Verify FIFO parent cache eviction after the shared work budget is exhausted. Verify nested inference scopes restore the outer type and cache on exceptions. Exercise the type comparison budget independently of call recovery. Share explicit per-unit recovery state and pass only the operations needed for recursive inference.",
+      "migrated_sha256": "24574d76cb4277f555079bf65b921f681af43990bd173d5912dd04ba340ab9c6"
     },
     {
       "destination": "java-bridge/src/test/java/com/anatomist/extract/AnnotationMetaCacheTest.java",
@@ -3434,22 +3434,22 @@
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledCandidates.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Own candidate lookup caches and use the shared modeled-call work counter.",
-      "migrated_sha256": "09bc23b82b412c46fcfe0b22ad35b491a75dd3209f9b3e09cd54227eb407e829",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Own candidate lookup caches and use the shared modeled-call work counter. Share explicit per-unit recovery state and pass only the operations needed for recursive inference.",
+      "migrated_sha256": "9d91ff5edde4d57ee63c2c9ca4bbd8484cb2878cbcc8d197627ef368dbb18014",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledInference.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence. Use the shared modeled-call work counter and direct same-class calls. Delegate scoped expected types and result caches to the recovery context.",
-      "migrated_sha256": "f7bc6f7e90244de5a13870c5d32165a828a66d7b07c2987b80f89f74760b3c9b",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence. Use the shared modeled-call work counter and direct same-class calls. Delegate scoped expected types and result caches to the recovery context. Share explicit per-unit recovery state and pass only the operations needed for recursive inference.",
+      "migrated_sha256": "b73f4f2b4572188848536efa4fecff9df997a98ffc406441244101b39be20fb1",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledSelection.java",
       "origin": "codeana",
-      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Own the external poly-return lookup cache and use the shared modeled-call work counter.",
-      "migrated_sha256": "25ac73e3482eda9c589efce5f325eb8da4109dfc96c34d8af5ac500c8365a549",
+      "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Own the external poly-return lookup cache and use the shared modeled-call work counter. Share explicit per-unit recovery state and pass only the operations needed for recursive inference.",
+      "migrated_sha256": "943ab7d8c2831fadb4105b8cd08bfc763d5fc7c7e882f9334da98e53bc385e85",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
@@ -3701,6 +3701,12 @@
       "origin": "codeana",
       "reason": "Exchange detached javac model archives with the daemon checkpoint store.",
       "migrated_sha256": "85f5cbcc1c5adc989af8a723a5a04ba9ae598b48b761bda5f951b775ec721a05"
+    },
+    {
+      "destination": "analysis-core/src/main/java/com/anatomist/extract/RecoveryState.java",
+      "origin": "codeana",
+      "reason": "Own per-unit result caches, nested inference scopes and the shared step budget.",
+      "migrated_sha256": "88d41ee8d7705b6f3dd6e29115a93a9255058b969d7cbd812c9f792c93794a72"
     }
   ],
   "supplemental_references": [

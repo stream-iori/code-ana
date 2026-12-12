@@ -108,7 +108,6 @@ impl task_service_server::TaskService for Service {
                 "relation-transitive-v1".into(),
                 "java-dispatch-v1".into(),
                 "java-analysis-world-v1".into(),
-                "fact-ir-v1".into(),
                 "immutable-revisions".into(),
                 if self.0.is_mock() {
                     "mock-fixture-v1".into()
@@ -159,22 +158,20 @@ impl task_service_server::TaskService for Service {
         request: Request<QueryInput>,
     ) -> Result<Response<Self::QueryStream>, Status> {
         use codeana_model::QueryPlan;
-        let (operation, id) = match request.get_ref().plan.as_ref() {
+        let req = match request.get_ref().plan.as_ref() {
             Some(query_input::Plan::Query(req)) => {
-                (req.operation.as_str(), req.request_id.as_str())
+                QueryPlan::Single(Box::new(map(req).map_err(failure)?))
             }
-            Some(query_input::Plan::Batch(req)) => ("query-batch", req.request_id.as_str()),
+            Some(query_input::Plan::Batch(req)) => {
+                QueryPlan::Batch(Box::new(map(req).map_err(failure)?))
+            }
             None => return Err(Status::invalid_argument("query plan required")),
         };
-        let trace = request_trace(&request, operation, id);
-        let req = match request.into_inner().plan.expect("query plan checked") {
-            query_input::Plan::Query(req) => {
-                QueryPlan::Single(Box::new(map(&req).map_err(failure)?))
-            }
-            query_input::Plan::Batch(req) => {
-                QueryPlan::Batch(Box::new(map(&req).map_err(failure)?))
-            }
+        let (operation, id) = match &req {
+            QueryPlan::Single(req) => (req.operation.as_str(), req.request_id.as_str()),
+            QueryPlan::Batch(req) => ("query-batch", req.request_id.as_str()),
         };
+        let trace = request_trace(&request, operation, id);
         let engine = self.0.clone();
         let cancel = engine.query_token();
         let shutdown = engine.shutdown_token();

@@ -3,13 +3,13 @@ use codeana_model::{AnalysisBackend, OpaqueMetadata};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod json;
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundleManifest {
     pub version: u32,
     pub worker_protocol: u32,
-    pub fact_ir: u32,
+    pub graph_model_version: u32,
     pub adapter: String,
     pub graph_schema: u32,
     pub graph_encoding: String,
@@ -76,7 +76,7 @@ impl BundleManifest {
         }
         anyhow::ensure!(
             self.worker_protocol > 0
-                && self.fact_ir > 0
+                && self.graph_model_version > 0
                 && self.graph_schema > 0
                 && self.graph_encoding == "GRA1-protobuf-row-v1"
                 && !self.adapter.is_empty()
@@ -166,7 +166,7 @@ impl BundleManifest {
         anyhow::ensure!(
             self.version == SCHEMA_VERSION
                 && self.worker_protocol == codeana_model::WORKER_PROTOCOL_VERSION
-                && self.fact_ir == codeana_model::VERSION
+                && self.graph_model_version == codeana_model::GRAPH_MODEL_VERSION
                 && self.analysis_backend() == expected
                 && self.graph_schema > 0
                 && self.graph_encoding == "GRA1-protobuf-row-v1"
@@ -245,7 +245,7 @@ mod tests {
 
     fn manifest(backend: Value) -> Value {
         json!({"version": SCHEMA_VERSION, "worker_protocol": codeana_model::WORKER_PROTOCOL_VERSION,
-            "fact_ir": codeana_model::VERSION, "adapter": "test", "graph_schema": codeana_model::GRAPH_SCHEMA_VERSION,
+            "graph_model_version": codeana_model::GRAPH_MODEL_VERSION, "adapter": "test", "graph_schema": codeana_model::GRAPH_SCHEMA_VERSION,
             "graph_encoding": "GRA1-protobuf-row-v1", "os": "Darwin", "arch": "arm64",
             "files": {"library.dylib": "0".repeat(64)}, "backend": backend})
     }
@@ -318,7 +318,7 @@ mod tests {
             );
         }
         let bytes = serde_json::to_string(&source).unwrap();
-        let duplicate = bytes.replace("\"version\":4", "\"version\":4,\"version\":4");
+        let duplicate = bytes.replace("\"version\":5", "\"version\":5,\"version\":5");
         assert_ne!(duplicate, bytes);
         assert!(BundleManifest::parse(duplicate.as_bytes()).is_err());
         let duplicate = bytes.replace("\"kind\":\"java\"", "\"kind\":\"java\",\"kind\":\"java\"");

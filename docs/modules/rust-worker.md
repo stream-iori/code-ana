@@ -4,7 +4,7 @@
 
 > 现行协议见 [公共契约](../contracts.md#现行版本)，本机验收见 [当前实现](../current-state.md)。
 
-统一入口 `index --prepare` 支持同仓库的多个独立 Cargo workspace，默认仍 offline/locked；拿不到可信依赖图时仅提供文件/文本及明确缺口，不伪造 crate/cfg。原导出器保持，见 [统一输入准备](inputs.md)。
+统一入口 `index build --prepare` 支持同仓库的多个独立 Cargo workspace，默认仍 offline/locked；拿不到可信依赖图时仅提供文件/文本及明确缺口，不伪造 crate/cfg。原导出器保持，见 [统一输入准备](inputs.md)。
 
 Rust 使用 `lang-rust-adaptor` 中的 rust-analyzer 0.0.349，由 `crates/rust-worker` 独立进程承载。CLI、任务调度、GRA1、图库、历史版本和查询沿用公共实现。
 
@@ -79,7 +79,7 @@ codeana-cli --project /path/to/project calls main
 | 缺构建输出 | `RUST_BUILD_OUTPUT_MISSING`；已有显式 build messages 中的 cfg/env/OUT_DIR 可冻结输入 |
 | 混合项目 | 合并两种语言的已封口 archive，一次发布；Java 子任务当前全量分析，Rust 可输出 delta |
 
-coverage/diagnostics 按文件和 world 保存。任何 partial 使 `index --strict` 拒绝发布并保留旧 head。`derive` 保守标为过程宏缺口；不将缺少诊断视为完整编译检查。查询只读取已发布图，不现场重启分析器。
+coverage/diagnostics 按文件和 world 保存。任何 partial 使 `index build --strict` 拒绝发布并保留旧 head。`derive` 保守标为过程宏缺口；不将缺少诊断视为完整编译检查。查询只读取已发布图，不现场重启分析器。
 
 ## 增量与测试
 
@@ -94,7 +94,7 @@ coverage/diagnostics 按文件和 world 保存。任何 partial 使 `index --str
 | 公共产品路径 | `python3 tests/rust_language_e2e.py`：真实 worker、world、查询、delta/full、strict、过期清单；build.rs 陷阱证明未编译 |
 | 自身源码 | `scripts/rust-source-dogfood.py`；当前源码功能回执 `optimized-functional`，固定旧输入 512 MiB 单轮 `optimized-512m`；256 MiB 失败 `memory-v2` 保留 |
 
-图库与 worker 版本见 [公共契约](../contracts.md#现行版本)。旧图库需 `index --full`，旧 bundle 按当前协议重建。开发回归和 dogfood 的验收范围见 [当前实现](../current-state.md)。
+图库与 worker 版本见 [公共契约](../contracts.md#现行版本)。旧图库需 `index build --full`，旧 bundle 按当前协议重建。开发回归和 dogfood 的验收范围见 [当前实现](../current-state.md)。
 
 ## 冻结输入与执行
 

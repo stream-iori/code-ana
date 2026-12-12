@@ -16,7 +16,7 @@ pub mod presentation;
 mod supervisor;
 mod unit_ownership;
 pub use compare::source_only as compare_source;
-pub use output::render as render_response;
+pub use output::{render as render_response, render_named as render_named_response};
 pub mod ports;
 mod publication;
 mod python_inputs;
@@ -54,6 +54,7 @@ use codeana_contracts::{terminal, v1 as p};
 use codeana_model::*;
 use codeana_storage::Store;
 use indexing::IndexTask;
+use ports::repositories::*;
 use serde::{Deserialize, Serialize};
 
 fn resource_error(e: &anyhow::Error) -> bool {

@@ -194,7 +194,7 @@ impl Repo {
             ensure!(data.limit() == 0, "TRUNCATED_GIT_BLOB");
             let mut delimiter = [0];
             output.read_exact(&mut delimiter)?;
-            ensure!(delimiter == [b'\n'], "INVALID_GIT_BLOB");
+            ensure!(delimiter == *b"\n", "INVALID_GIT_BLOB");
         }
         ensure!(output.fill_buf()?.is_empty(), "INVALID_GIT_BLOB");
         output.into_inner().finish()

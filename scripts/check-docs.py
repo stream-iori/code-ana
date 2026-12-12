@@ -26,7 +26,7 @@ def check_versions():
     expected = {
         "daemon": constant(model, "DAEMON_PROTOCOL_VERSION"),
         "worker": constant(model, "WORKER_PROTOCOL_VERSION"),
-        "graph model": constant(model, "VERSION"),
+        "graph model": constant(model, "GRAPH_MODEL_VERSION"),
         "图库物理 schema": constant("crates/storage/src/graph_store.rs", "SCHEMA_VERSION"),
         "图库逻辑 schema": constant(model, "GRAPH_SCHEMA_VERSION"),
         "graph semantics": constant(model, "GRAPH_SEMANTICS_VERSION"),

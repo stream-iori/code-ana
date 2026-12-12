@@ -13,7 +13,7 @@ pub(super) struct Live {
 pub(super) use codeana_model::compare::{Graph, Observations, Relation};
 
 pub(super) fn pin(
-    graph_read: Option<(&Store, &ResourceBudget)>,
+    graph_read: Option<(&dyn ComparisonRepository, &ResourceBudget)>,
     project: &str,
     page: &Page,
     strict_revision: bool,

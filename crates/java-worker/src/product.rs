@@ -161,19 +161,14 @@ impl WorkerSession<'_> {
 
     async fn hello(&mut self, attempt: &str, h: w::Hello) -> Result<()> {
         ensure!(
-            self.config.is_none() && h.protocol == WORKER_PROTOCOL_VERSION && h.fact_ir == VERSION,
+            self.config.is_none(),
             DomainError::new(ErrorCode::WorkerVersionMismatch, "")
         );
         write_frame(
             &mut self.ipc,
             &envelope(
                 attempt,
-                Body::Hello(w::Hello {
-                    protocol: WORKER_PROTOCOL_VERSION,
-                    fact_ir: VERSION,
-                    producer: "javac-v3".into(),
-                    ..Default::default()
-                }),
+                codeana_worker_runtime::session::hello_reply(&h, "javac-v3")?,
             ),
         )
         .await?;

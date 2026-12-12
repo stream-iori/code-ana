@@ -209,7 +209,7 @@ pub(crate) fn validate_baseline(db: &Connection) -> Result<()> {
             actual.as_deref() == Some(codeana_comment_search::identity().as_str()),
             DomainError::new(
                 ErrorCode::GraphSchemaRebuildRequired,
-                "comment tokenizer; run index --full"
+                "comment tokenizer; run index build --full"
             )
         );
     }

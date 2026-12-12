@@ -1,11 +1,13 @@
 use super::*;
 #[derive(Clone)]
 pub(super) struct MaintenanceService {
-    store: Store,
+    store: Arc<dyn MaintenanceRepository>,
 }
 impl MaintenanceService {
-    pub(super) fn new(store: Store) -> Self {
-        Self { store }
+    pub(super) fn new(store: impl MaintenanceRepository + 'static) -> Self {
+        Self {
+            store: Arc::new(store),
+        }
     }
     pub(super) fn execute(
         &self,

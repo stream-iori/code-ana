@@ -11,13 +11,13 @@ from sdk_manifest import JAVA_COMPILER_BRIDGES, JAVA_TARGETS
 def versions():
     text = (ROOT / 'crates/model/src/lib.rs').read_text()
     read = lambda name: int(re.search(r'pub const '+name+r': u32 = (\d+)', text)[1])
-    return dict(worker_protocol=read('WORKER_PROTOCOL_VERSION'), fact_ir=read('VERSION'),
+    return dict(worker_protocol=read('WORKER_PROTOCOL_VERSION'), graph_model_version=read('GRAPH_MODEL_VERSION'),
                 analysis_request=read('JAVA_ANALYSIS_VERSION'),graph_schema=read('GRAPH_SCHEMA_VERSION'))
 
 
 def java_sdk(files, runtime, adapter='fixture', gc='G1'):
     current = versions()
-    return dict(version=4, worker_protocol=current['worker_protocol'], fact_ir=current['fact_ir'],
+    return dict(version=5, worker_protocol=current['worker_protocol'], graph_model_version=current['graph_model_version'],
                 graph_schema=current['graph_schema'], graph_encoding='GRA1-protobuf-row-v1', adapter=adapter,
                 os='Darwin', arch='arm64', files=files,
                 backend=dict(kind='java', analysis_request=current['analysis_request'],

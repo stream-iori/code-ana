@@ -487,7 +487,307 @@ impl TryFrom<&v1::ComparisonOptions> for m::compare::Options {
 
 impl From<&m::Request> for v1::TaskRequest {
     fn from(value: &m::Request) -> Self {
+        use v1::task_request::Command;
+        let command = match value.operation {
+            m::Operation::Unspecified => None,
+            m::Operation::Index => Some(Command::Index(value.into())),
+            m::Operation::Compare => Some(Command::Compare(value.into())),
+            m::Operation::Doctor => Some(Command::Doctor(value.into())),
+            m::Operation::Report => Some(Command::Report(value.into())),
+            m::Operation::Gc => Some(Command::Gc(value.into())),
+            m::Operation::Recover => Some(Command::Recover(value.into())),
+            m::Operation::Resolve => Some(Command::Resolve(value.into())),
+            m::Operation::SearchCode => Some(Command::SearchCode(value.into())),
+            m::Operation::SearchComments => Some(Command::SearchComments(value.into())),
+            m::Operation::Structure => Some(Command::Structure(value.into())),
+            m::Operation::Calls => Some(Command::Calls(value.into())),
+            m::Operation::CallSites => Some(Command::CallSites(value.into())),
+            m::Operation::References => Some(Command::References(value.into())),
+            m::Operation::Source => Some(Command::Source(value.into())),
+            m::Operation::Annotations => Some(Command::Annotations(value.into())),
+            m::Operation::TypeRelations => Some(Command::TypeRelations(value.into())),
+            m::Operation::CallableRelations => Some(Command::CallableRelations(value.into())),
+            m::Operation::RuntimeImplementations => {
+                Some(Command::RuntimeImplementations(value.into()))
+            }
+            m::Operation::Dispatch => Some(Command::Dispatch(value.into())),
+            m::Operation::Trace => Some(Command::Trace(value.into())),
+            m::Operation::Overview => Some(Command::Overview(value.into())),
+            m::Operation::SearchText => Some(Command::SearchText(value.into())),
+            m::Operation::Pipeline => Some(Command::Pipeline(value.into())),
+        };
         Self {
+            command,
+            request_id: value.request_id.to_string(),
+            project: value.project.clone(),
+            strict: value.strict,
+            background: value.background,
+            max_records: value.max_records,
+            max_output_bytes: value.max_output_bytes,
+            deadline_seconds: value.deadline_seconds,
+            output_format: value.delivery.format.map(|v| v.to_string()),
+            detail: value.delivery.detail,
+            explicit_options: value.delivery.supplied.clone(),
+            project_explicit: value.delivery.project_explicit,
+            revision: value.revision.clone(),
+            cursor: value.cursor.clone(),
+        }
+    }
+}
+impl TryFrom<&v1::TaskRequest> for m::Request {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::TaskRequest) -> Result<Self, Self::Error> {
+        use v1::task_request::Command;
+        let payload = match value.command.as_ref().ok_or_else(|| {
+            m::DomainError::new(m::ErrorCode::UnsupportedOperation, "missing command")
+        })? {
+            Command::Index(payload) => Self {
+                operation: m::Operation::Index,
+                ..payload.try_into()?
+            },
+            Command::Compare(payload) => Self {
+                operation: m::Operation::Compare,
+                ..payload.try_into()?
+            },
+            Command::Doctor(payload) => Self {
+                operation: m::Operation::Doctor,
+                ..payload.try_into()?
+            },
+            Command::Report(payload) => Self {
+                operation: m::Operation::Report,
+                ..payload.try_into()?
+            },
+            Command::Gc(payload) => Self {
+                operation: m::Operation::Gc,
+                ..payload.try_into()?
+            },
+            Command::Recover(payload) => Self {
+                operation: m::Operation::Recover,
+                ..payload.try_into()?
+            },
+            Command::Resolve(payload) => Self {
+                operation: m::Operation::Resolve,
+                ..payload.try_into()?
+            },
+            Command::SearchCode(payload) => Self {
+                operation: m::Operation::SearchCode,
+                ..payload.try_into()?
+            },
+            Command::SearchComments(payload) => Self {
+                operation: m::Operation::SearchComments,
+                ..payload.try_into()?
+            },
+            Command::Structure(payload) => Self {
+                operation: m::Operation::Structure,
+                ..payload.try_into()?
+            },
+            Command::Calls(payload) => Self {
+                operation: m::Operation::Calls,
+                ..payload.try_into()?
+            },
+            Command::CallSites(payload) => Self {
+                operation: m::Operation::CallSites,
+                ..payload.try_into()?
+            },
+            Command::References(payload) => Self {
+                operation: m::Operation::References,
+                ..payload.try_into()?
+            },
+            Command::Source(payload) => Self {
+                operation: m::Operation::Source,
+                ..payload.try_into()?
+            },
+            Command::Annotations(payload) => Self {
+                operation: m::Operation::Annotations,
+                ..payload.try_into()?
+            },
+            Command::TypeRelations(payload) => Self {
+                operation: m::Operation::TypeRelations,
+                ..payload.try_into()?
+            },
+            Command::CallableRelations(payload) => Self {
+                operation: m::Operation::CallableRelations,
+                ..payload.try_into()?
+            },
+            Command::RuntimeImplementations(payload) => Self {
+                operation: m::Operation::RuntimeImplementations,
+                ..payload.try_into()?
+            },
+            Command::Dispatch(payload) => Self {
+                operation: m::Operation::Dispatch,
+                ..payload.try_into()?
+            },
+            Command::Trace(payload) => Self {
+                operation: m::Operation::Trace,
+                ..payload.try_into()?
+            },
+            Command::Overview(payload) => Self {
+                operation: m::Operation::Overview,
+                ..payload.try_into()?
+            },
+            Command::SearchText(payload) => Self {
+                operation: m::Operation::SearchText,
+                ..payload.try_into()?
+            },
+            Command::Pipeline(payload) => Self {
+                operation: m::Operation::Pipeline,
+                ..payload.try_into()?
+            },
+        };
+        Ok(Self {
+            request_id: value.request_id.clone().into(),
+            project: value.project.clone(),
+            strict: value.strict,
+            background: value.background,
+            max_records: value.max_records,
+            max_output_bytes: value.max_output_bytes,
+            deadline_seconds: value.deadline_seconds,
+            delivery: m::DeliveryOptions {
+                format: value.output_format.as_deref().map(str::parse).transpose()?,
+                detail: value.detail,
+                supplied: value.explicit_options.clone(),
+                project_explicit: value.project_explicit,
+            },
+            revision: value.revision.clone(),
+            cursor: value.cursor.clone(),
+            ..payload
+        })
+    }
+}
+impl From<&m::Request> for v1::IndexCommand {
+    fn from(value: &m::Request) -> Self {
+        Self {
+            full: value.full,
+            resume: value.resume,
+            activate: value.activate,
+            expected_revision: value.expected_revision.clone(),
+            source_version: value.source_version.clone(),
+            toolchain: value.toolchain.clone(),
+            suggestions: value.suggestions,
+        }
+    }
+}
+impl TryFrom<&v1::IndexCommand> for m::Request {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::IndexCommand) -> Result<Self, Self::Error> {
+        Ok(Self {
+            full: value.full,
+            resume: value.resume,
+            activate: value.activate,
+            expected_revision: value.expected_revision.clone(),
+            source_version: value.source_version.clone(),
+            toolchain: value.toolchain.clone(),
+            suggestions: value.suggestions,
+            ..Default::default()
+        })
+    }
+}
+impl From<&m::Request> for v1::CompareCommand {
+    fn from(value: &m::Request) -> Self {
+        Self {
+            base: value.base.clone(),
+            target: value.target.clone(),
+            paths: value.paths.clone(),
+            comparison: value.comparison.as_ref().map(Into::into),
+        }
+    }
+}
+impl TryFrom<&v1::CompareCommand> for m::Request {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::CompareCommand) -> Result<Self, Self::Error> {
+        Ok(Self {
+            base: value.base.clone(),
+            target: value.target.clone(),
+            paths: value.paths.clone(),
+            comparison: value
+                .comparison
+                .as_ref()
+                .map(TryInto::try_into)
+                .transpose()?,
+            ..Default::default()
+        })
+    }
+}
+impl From<&m::Request> for v1::ReportCommand {
+    fn from(value: &m::Request) -> Self {
+        Self {
+            selector: value.selector.clone(),
+            base: value.base.clone(),
+        }
+    }
+}
+impl TryFrom<&v1::ReportCommand> for m::Request {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::ReportCommand) -> Result<Self, Self::Error> {
+        Ok(Self {
+            selector: value.selector.clone(),
+            base: value.base.clone(),
+            ..Default::default()
+        })
+    }
+}
+impl From<&m::Request> for v1::MaintenanceCommand {
+    fn from(value: &m::Request) -> Self {
+        Self {
+            execute: value.execute,
+        }
+    }
+}
+impl TryFrom<&v1::MaintenanceCommand> for m::Request {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::MaintenanceCommand) -> Result<Self, Self::Error> {
+        Ok(Self {
+            execute: value.execute,
+            ..Default::default()
+        })
+    }
+}
+impl From<&m::Request> for v1::DoctorCommand {
+    fn from(_: &m::Request) -> Self {
+        Self {}
+    }
+}
+impl TryFrom<&v1::DoctorCommand> for m::Request {
+    type Error = m::DomainError;
+    fn try_from(_: &v1::DoctorCommand) -> Result<Self, Self::Error> {
+        Ok(Self {
+            ..Default::default()
+        })
+    }
+}
+impl From<&m::Request> for v1::ReadCommand {
+    fn from(value: &m::Request) -> Self {
+        Self {
+            selector: value.selector.clone(),
+            scope: value.scope.clone(),
+            world: value.world.clone(),
+            module: value.module.clone(),
+            direction: value.direction.to_string(),
+            relation: value.relation.clone(),
+            unique: value.unique,
+            target: value.target.clone(),
+            name: value.name.clone(),
+            stages: value.stages.iter().map(Into::into).collect(),
+            depth: value.depth,
+            signature: value.signature.clone(),
+            package: value.package.clone(),
+            package_prefix: value.package_prefix.clone(),
+            paths: value.paths.clone(),
+            entity_kind: value.entity_kind.clone(),
+            annotation: value.annotation.clone(),
+            visibility: value.visibility.clone(),
+            synthetic: value.synthetic,
+            text_regex: value.text_regex,
+            text_ignore_case: value.text_ignore_case,
+            text_context: value.text_context,
+            overview_section: value.overview_section.clone(),
+            overview_depth: value.overview_depth,
+            meta: value.meta,
+            instantiability: value.instantiability.to_string(),
+            transitive: value.transitive,
+            algorithm: value.algorithm.to_string(),
+            analysis_world: value.analysis_world.to_string(),
+            search_in: value.search_in.to_string(),
             source_mode: value.source_mode.map(|mode| mode.to_string()),
             worktree_source: value
                 .worktree_source
@@ -497,46 +797,28 @@ impl From<&m::Request> for v1::TaskRequest {
                     start_line: source.start_line,
                     end_line: source.end_line,
                 }),
-            output_format: value.delivery.format.map(|v| v.to_string()),
-            detail: value.delivery.detail,
-            explicit_options: value.delivery.supplied.clone(),
-            project_explicit: value.delivery.project_explicit,
-            request_id: value.request_id.to_string(),
-            project: value.project.clone(),
-            operation: value.operation.to_string(),
+        }
+    }
+}
+impl TryFrom<&v1::ReadCommand> for m::Request {
+    type Error = m::DomainError;
+    fn try_from(value: &v1::ReadCommand) -> Result<Self, Self::Error> {
+        Ok(Self {
             selector: value.selector.clone(),
-            revision: value.revision.clone(),
             scope: value.scope.clone(),
             world: value.world.clone(),
             module: value.module.clone(),
-            direction: value.direction.to_string(),
+            direction: value.direction.parse()?,
             relation: value.relation.clone(),
             unique: value.unique,
-            meta: value.meta,
-            instantiability: value.instantiability.to_string(),
-            transitive: value.transitive,
-            algorithm: value.algorithm.to_string(),
-            analysis_world: value.analysis_world.to_string(),
-            full: value.full,
-            resume: value.resume,
-            activate: value.activate,
-            comparison: value.comparison.as_ref().map(Into::into),
-            strict: value.strict,
-            execute: value.execute,
-            background: value.background,
-            base: value.base.clone(),
             target: value.target.clone(),
-            cursor: value.cursor.clone(),
             name: value.name.clone(),
-            stages: value.stages.iter().map(Into::into).collect(),
-            max_records: value.max_records,
-            max_output_bytes: value.max_output_bytes,
+            stages: value
+                .stages
+                .iter()
+                .map(TryInto::try_into)
+                .collect::<Result<_, _>>()?,
             depth: value.depth,
-            deadline_seconds: value.deadline_seconds,
-            source_version: value.source_version.clone(),
-            toolchain: value.toolchain.clone(),
-            suggestions: value.suggestions,
-            expected_revision: value.expected_revision.clone(),
             signature: value.signature.clone(),
             package: value.package.clone(),
             package_prefix: value.package_prefix.clone(),
@@ -548,17 +830,18 @@ impl From<&m::Request> for v1::TaskRequest {
             text_regex: value.text_regex,
             text_ignore_case: value.text_ignore_case,
             text_context: value.text_context,
-            search_in: value.search_in.to_string(),
             overview_section: value.overview_section.clone(),
             overview_depth: value.overview_depth,
-        }
-    }
-}
-
-impl TryFrom<&v1::TaskRequest> for m::Request {
-    type Error = m::DomainError;
-    fn try_from(value: &v1::TaskRequest) -> Result<Self, Self::Error> {
-        Ok(Self {
+            meta: value.meta,
+            instantiability: value.instantiability.parse()?,
+            transitive: value.transitive,
+            algorithm: value.algorithm.parse()?,
+            analysis_world: value.analysis_world.parse()?,
+            search_in: if value.search_in.is_empty() {
+                m::SearchIn::Names
+            } else {
+                value.search_in.parse()?
+            },
             source_mode: value.source_mode.as_deref().map(str::parse).transpose()?,
             worktree_source: value
                 .worktree_source
@@ -568,78 +851,10 @@ impl TryFrom<&v1::TaskRequest> for m::Request {
                     start_line: source.start_line,
                     end_line: source.end_line,
                 }),
-            delivery: m::DeliveryOptions {
-                format: value.output_format.as_deref().map(str::parse).transpose()?,
-                detail: value.detail,
-                supplied: value.explicit_options.clone(),
-                project_explicit: value.project_explicit,
-            },
-            request_id: value.request_id.clone().into(),
-            project: value.project.clone(),
-            operation: value.operation.parse()?,
-            selector: value.selector.clone(),
-            revision: value.revision.clone(),
-            scope: value.scope.clone(),
-            world: value.world.clone(),
-            module: value.module.clone(),
-            direction: value.direction.parse()?,
-            relation: value.relation.clone(),
-            unique: value.unique,
-            meta: value.meta,
-            instantiability: value.instantiability.parse()?,
-            transitive: value.transitive,
-            algorithm: value.algorithm.parse()?,
-            analysis_world: value.analysis_world.parse()?,
-            full: value.full,
-            resume: value.resume,
-            activate: value.activate,
-            comparison: value
-                .comparison
-                .as_ref()
-                .map(TryInto::try_into)
-                .transpose()?,
-            strict: value.strict,
-            execute: value.execute,
-            background: value.background,
-            base: value.base.clone(),
-            target: value.target.clone(),
-            cursor: value.cursor.clone(),
-            name: value.name.clone(),
-            stages: value
-                .stages
-                .iter()
-                .map(TryInto::try_into)
-                .collect::<Result<_, _>>()?,
-            max_records: value.max_records,
-            max_output_bytes: value.max_output_bytes,
-            depth: value.depth,
-            deadline_seconds: value.deadline_seconds,
-            source_version: value.source_version.clone(),
-            toolchain: value.toolchain.clone(),
-            suggestions: value.suggestions,
-            expected_revision: value.expected_revision.clone(),
-            signature: value.signature.clone(),
-            package: value.package.clone(),
-            package_prefix: value.package_prefix.clone(),
-            paths: value.paths.clone(),
-            entity_kind: value.entity_kind.clone(),
-            annotation: value.annotation.clone(),
-            visibility: value.visibility.clone(),
-            synthetic: value.synthetic,
-            text_regex: value.text_regex,
-            text_ignore_case: value.text_ignore_case,
-            text_context: value.text_context,
-            search_in: if value.search_in.is_empty() {
-                m::SearchIn::Names
-            } else {
-                value.search_in.parse()?
-            },
-            overview_section: value.overview_section.clone(),
-            overview_depth: value.overview_depth,
+            ..Default::default()
         })
     }
 }
-
 impl From<&m::Manifest> for worker::Manifest {
     fn from(value: &m::Manifest) -> Self {
         Self {
@@ -703,7 +918,7 @@ mod tests {
     #[test]
     fn invalid_wire_choices_are_rejected_before_dispatch() {
         let wire = v1::TaskRequest {
-            operation: "unknown-operation".into(),
+            command: None,
             ..Default::default()
         };
         assert_eq!(
@@ -711,12 +926,14 @@ mod tests {
             m::ErrorCode::UnsupportedOperation
         );
         let wire = v1::TaskRequest {
-            operation: "pipeline".into(),
-            stages: vec![v1::Stage {
-                operation: "calls".into(),
-                direction: "sideways".into(),
+            command: Some(v1::task_request::Command::Pipeline(v1::ReadCommand {
+                stages: vec![v1::Stage {
+                    operation: "calls".into(),
+                    direction: "sideways".into(),
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
+            })),
             ..Default::default()
         };
         assert_eq!(
@@ -740,7 +957,7 @@ mod tests {
         let restored = m::Request::try_from(&wire).unwrap();
         assert_eq!(restored.delivery, request.delivery);
         let absent = m::Request::try_from(&v1::TaskRequest {
-            operation: "search-code".into(),
+            command: Some(v1::task_request::Command::SearchCode(Default::default())),
             ..Default::default()
         })
         .unwrap();

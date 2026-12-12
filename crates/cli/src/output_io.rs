@@ -45,7 +45,7 @@ pub fn emit(
             receipt.len() <= limit,
             DomainError::new(
                 ErrorCode::ExportBudget,
-                "export receipt exceeds --max-output-bytes; response file was not written"
+                "export receipt exceeds --max-bytes; response file was not written"
             )
         );
         if let Err(error) = codeana_application::presentation::export_file(path, bytes) {

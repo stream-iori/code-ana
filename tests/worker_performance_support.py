@@ -57,7 +57,7 @@ def measure(package, output, fixture, archive_glob, magic):
             stop.wait(.02)
     monitor=threading.Thread(target=sample,daemon=True);monitor.start()
     def run(name,arguments):
-        command=[str(cli),'--home',str(home),'--project',str(project),*arguments,'--format','json','--detail']
+        command=[str(cli),'--home',str(home),'--project',str(project),*arguments,'--json','--detail']
         started=time.monotonic();process=subprocess.Popen(command,env=environment,stdout=subprocess.PIPE,stderr=subprocess.PIPE);roots.add(process.pid)
         try:
             stdout,stderr=process.communicate(timeout=180)
@@ -72,17 +72,17 @@ def measure(package, output, fixture, archive_glob, magic):
         if process.returncode:raise AssertionError(f'{name}: {process.returncode}: '+stdout.decode()+stderr.decode())
         return json.loads(stdout),time.monotonic()-started
     try:
-        indexed,index_seconds=run('index',['index','--prepare','--full'])
-        revision=indexed['result']['revision'];assert indexed['result']['publication']=='published'
-        queried,query_seconds=run('query',['calls','exercise','--direction','out','--max-records','2000','--max-output-bytes','8388608'])
-        assert queried['records']
+        indexed,index_seconds=run('index',['index', 'build','--prepare','--full'])
+        revision=indexed['context']['revision'];assert indexed['status']['publication']=='published'
+        queried,query_seconds=run('query',['calls','exercise','--direction','out','--limit','2000','--max-bytes','8388608'])
+        assert queried['data']['records']
         database=active_graph(home, revision)
         with sqlite3.connect(database) as db:
             calls=db.execute('SELECT count(*) FROM call_sites').fetchone()[0]
             assert calls==1001,calls
         canonical=read_graph_snapshot(home, revision)
         report.update(status='passed',index_seconds=index_seconds,query_seconds=query_seconds,revision=revision,
-                      query_records=len(queried['records']),call_sites=calls,graph_database_bytes=database.stat().st_size,
+                      query_records=len(queried['data']['records']),call_sites=calls,graph_database_bytes=database.stat().st_size,
                       semantic_sha256=hashlib.sha256(graph_json(canonical,sort_keys=True,ensure_ascii=False).encode()).hexdigest())
     except Exception as error:
         report.update(failure=str(error),failure_type=type(error).__name__);raise

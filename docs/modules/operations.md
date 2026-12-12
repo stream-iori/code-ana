@@ -5,9 +5,9 @@ JSON 和 Markdown 使用同一份全局报告摘要，索引报告版本见[公�
 
 > 对齐 2026-11-24。现行版本与支持范围见 [当前实现](../current-state.md)。
 
-`doctor` 前台读取项目和应用配置，探测 CLI 附近的安装文件。已有 daemon 时通过认证握手确认其状态。`--detail` 展开 daemon 实例和 CLI 检查路径、配置及字段来源。缺清单时显示路径和 `codeana-cli index --prepare`。Java 版本取自已识别的 SDK 清单。`present_unverified` 表示发现 SDK 元数据，真正的就绪性由索引核验。
+`doctor` 前台读取项目和应用配置，探测 CLI 附近的安装文件。已有 daemon 时通过认证握手确认其状态。`--detail` 展开 daemon 实例和 CLI 检查路径、配置及字段来源。缺清单时显示路径和 `codeana-cli index build --prepare`。Java 版本取自已识别的 SDK 清单。`present_unverified` 表示发现 SDK 元数据，真正的就绪性由索引核验。
 
-报告保存全局诊断计数、分组和可比指标差值。`report REPORT_ID --base BASE_REPORT_ID` 比较兼容的报告。`report REPORT_ID --format markdown --export NEWPATH` 将单份报告写入新路径。真实 javac 诊断进入图与报告。
+报告保存全局诊断计数、分组和可比指标差值。`report compare BASE_REPORT_ID REPORT_ID` 比较兼容的报告。`report show REPORT_ID --markdown --export NEWPATH` 将单份报告写入新路径。真实 javac 诊断进入图与报告。
 
 **执行、质量、门禁、发布和报告是五个独立结果。**
 

@@ -34,7 +34,7 @@ def package(output):
             '[validation scope](docs/current-state.md).\n\n'
             'Verify `shasum -a 256 -c SHA256SUMS` before use. '
             'Run `bin/codeana-cli --help`; use `doctor` to inspect inputs, '
-            '`index --prepare` to prepare configured entries and index, '
+            '`index build --prepare` to prepare configured entries and index, '
             'or `python3 bin/codeana-export-python-inputs --help` for independent exports.\n'
         )
         shutil.copy2(ROOT/'Cargo.lock', stage/'rust-Cargo.lock')

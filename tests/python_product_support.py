@@ -64,7 +64,7 @@ class PythonHarness(ProductHarness):
             fixture = ROOT/'fixtures/python/comment-indexing/comments.py'
         source.write_bytes(fixture.read_bytes())
         self.export()
-        return source, self.cli('index', '--full', timeout=120)[1]['revision']
+        return source, self.cli('index', 'build', '--full', timeout=120)[1]['revision']
 
     def canonical(self, revision):
         return read_graph_snapshot(self.home, revision)

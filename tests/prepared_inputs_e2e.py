@@ -25,25 +25,25 @@ class PreparedInputs(PreparedHarness):
     def test_new_semantic_index_still_requires_an_explicit_language(self):
         self.config = 'schema_version=1\nkind="project"\n'
         self.write_config()
-        _, failed = self.cli('index', code=1)
+        _, failed = self.cli('index', 'build', code=1)
         self.assertEqual(failed['code'], 'NO_ENABLED_LANGUAGE')
         self.assertEqual(active_revisions(self.home), {})
 
     def test_disabling_all_units_removes_semantics_without_a_fallback_worker(self):
-        _, initial = self.cli('index', '--prepare', timeout=120)
+        _, initial = self.cli('index', 'build', '--prepare', timeout=120)
         self.config = 'schema_version=1\nkind="project"\n'
         self.write_config()
-        _, removed = self.cli('index', timeout=120)
+        _, removed = self.cli('index', 'build', timeout=120)
         self.assertNotEqual(initial['revision'], removed['revision'])
         self.assertEqual(self.ownership(removed['revision'])['units'], [])
         with self.db(removed['revision']) as db:
             self.assertEqual(db.execute('SELECT count(*) FROM nodes').fetchone()[0], 0)
-        report = self.cli('report', removed['report'])[0][0]
+        report = self.cli('report', 'show', removed['report'])[0][0]
         self.assertEqual(report['contexts'], [])
 
     def test_native_unit_views_and_old_catalog_rejection(self):
         import tomllib
-        revision = self.cli('index', '--prepare', timeout=120)[1]['revision']
+        revision = self.cli('index', 'build', '--prepare', timeout=120)[1]['revision']
         catalog = self.catalog()
         self.assertEqual(catalog['schema_version'], 3)
         for unit in catalog['units']:
@@ -52,23 +52,23 @@ class PreparedInputs(PreparedHarness):
             self.assertEqual(set(native['languages']), {unit['backend']})
         catalog['schema_version'] = 1
         (self.project / '.code-ana/inputs.json').write_text(json.dumps(catalog))
-        _, terminal = self.cli('index', code=1, timeout=120)
+        _, terminal = self.cli('index', 'build', code=1, timeout=120)
         self.assertIn('INPUT_CATALOG_STALE', json.dumps(terminal))
         self.assertEqual(self.cli('overview')[1]['revision'], revision)
 
     def test_unavailable_comment_inputs_are_scoped_and_frozen(self):
         self.add_python_comment_inputs()
-        self.cli('index','--prepare',timeout=120)
+        self.cli('index', 'build','--prepare',timeout=120)
         pyproject=self.project/'app-b/pyproject.toml'
         original=pyproject.read_text()
         pyproject.write_text('[broken')
-        revision=self.cli('index','--prepare',timeout=120)[1]['revision']
+        revision=self.cli('index', 'build','--prepare',timeout=120)[1]['revision']
         manifest=revision_metadata(self.home, revision)['manifest']['files']
         healthy_world=next(f['world'] for f in manifest if f['path']=='app-a/main_a.py' and f['language']=='python')
         files_world=next(f['world'] for f in manifest if f['path']=='app-b/main_b.py')
         results={}
         def check(name,options,hits,complete,enumeration=True):
-            rows,terminal=self.cli('search-comments','准备库存文档',*options)
+            rows,terminal=self.cli('search', 'comments','准备库存文档',*options)
             self.assertEqual(len(rows),hits,(name,terminal))
             self.assertEqual(terminal['evidence']['semantic'],complete,(name,terminal))
             self.assertEqual(terminal['evidence']['enumeration'],enumeration,(name,terminal))
@@ -81,10 +81,10 @@ class PreparedInputs(PreparedHarness):
         check('healthy-world',['--world',healthy_world],1,True)
         check('files-world',['--world',files_world,'--path','app-b/**'],0,False)
         check('missing-main',['--scope','MAIN','--path','app-b/**'],0,False)
-        _,code=self.cli('search-code','准备库存文档','--in','comments')
+        _,code=self.cli('search', 'code','准备库存文档','--in','comments')
         self.assertFalse(code['evidence']['semantic'])
         pyproject.write_text(original)
-        self.cli('index','--prepare',timeout=120)
+        self.cli('index', 'build','--prepare',timeout=120)
         check('recovered',[],2,True)
         destination=os.environ.get('CODEANA_COMMENT_GAP_EVIDENCE')
         if destination:
@@ -92,35 +92,35 @@ class PreparedInputs(PreparedHarness):
 
     def test_prepared_config_bytes_remain_strict_and_comments_have_no_window(self):
         self.add_python_comment_inputs()
-        first=self.cli('index','--prepare',timeout=120)[1]['revision']
+        first=self.cli('index', 'build','--prepare',timeout=120)[1]['revision']
         catalog_bytes=(self.project/'.code-ana/inputs.json').read_bytes()
         profile=revision_metadata(self.home, first)['profile']
-        before=self.cli('search-comments','准备库存文档','--module','app-a')[0]
+        before=self.cli('search', 'comments','准备库存文档','--module','app-a')[0]
         self.assertTrue(before)
         self.assertTrue(all('source' not in row for row in before))
         self.assertEqual((self.project/'.code-ana/inputs.json').read_bytes(),catalog_bytes)
         # Genuine input-policy changes still require explicit preparation.
         self.config=self.config.replace('dependencies=["common"]','dependencies=[]')
         self.write_config()
-        _,failure=self.cli('index',code=1,timeout=120)
+        _,failure=self.cli('index', 'build',code=1,timeout=120)
         self.assertIn('INPUT_CATALOG_STALE',str(failure))
 
     def test_repeat_preparation_keeps_semantics_and_reuses_across_generations(self):
         self.add_python_comment_inputs()
-        _, first = self.cli('index', '--prepare', timeout=120)
+        _, first = self.cli('index', 'build', '--prepare', timeout=120)
         profile = revision_metadata(self.home, first['revision'])['profile']
         catalog_before = self.catalog()
-        before = self.cli('search-comments', '准备库存文档', '--strict')[0]
-        _, second = self.cli('index', '--prepare', timeout=120)
+        before = self.cli('search', 'comments', '准备库存文档', '--strict')[0]
+        _, second = self.cli('index', 'build', '--prepare', timeout=120)
         revision = revision_metadata(self.home, second['revision'])
         self.assertEqual(profile, revision['profile'])
         self.assertNotEqual(catalog_before, self.catalog())
         self.assertNotEqual(first['revision'], second['revision'])
-        self.assertEqual(self.cli('search-comments', '准备库存文档', '--strict')[0], before)
+        self.assertEqual(self.cli('search', 'comments', '准备库存文档', '--strict')[0], before)
         (self.project/'app-a/main_a.py').write_text((self.project/'app-a/main_a.py').read_text()+'\n# changed source\n')
-        self.cli('index', code=1, timeout=120)
+        self.cli('index', 'build', code=1, timeout=120)
         self.assertEqual(self.cli('overview')[1]['revision'], second['revision'])
-        _, third = self.cli('index', '--prepare', timeout=120)
+        _, third = self.cli('index', 'build', '--prepare', timeout=120)
 
     def test_python_isolation_explicit_dependency_reuse_and_global_report(self):
         self.add_python_comment_inputs()
@@ -129,22 +129,22 @@ class PreparedInputs(PreparedHarness):
         self.assertEqual(doctor['preparation']['catalog_state'], 'missing')
         self.assertEqual(doctor['runtime']['state'], 'stopped')
         self.assertFalse((self.home/'catalog.db').exists())
-        readiness = self.cli('doctor', '--format', 'text', raw=True)
+        readiness = self.cli('doctor', text=True, raw=True)
         self.assertTrue(readiness.startswith('readiness\n  preparation\n    catalog_state: missing\n'))
-        self.assertIn('next: "codeana-cli index --prepare"', readiness)
+        self.assertIn('next: "codeana-cli index build --prepare"', readiness)
         self.assertNotIn('effective\n', readiness)
-        detail = self.cli('doctor', '--format', 'text', '--detail', raw=True)
+        detail = self.cli('doctor', '--detail', text=True, raw=True)
         self.assertIn('effective\n', detail)
         self.assertIn('external metadata only', detail)
         self.assertFalse((self.project/'.code-ana/inputs.json').exists())
-        _, result = self.cli('index', '--prepare', timeout=120)
+        _, result = self.cli('index', 'build', '--prepare', timeout=120)
         first = result['revision']
-        prepared = self.cli('doctor', '--format', 'text', raw=True)
+        prepared = self.cli('doctor', text=True, raw=True)
         self.assertIn('catalog_state: present_unverified', prepared)
         self.assertIn('daemon: running', prepared)
         self.assertNotIn('generation', prepared)
         self.assertNotIn('next:', prepared)
-        comments,_=self.cli('search-comments','准备库存文档','--strict')
+        comments,_=self.cli('search', 'comments','准备库存文档','--strict')
         self.assertEqual({r['comment']['module'] for r in comments},{'app-a','app-b'})
         self.assertTrue(all(not r['comment']['source_file'].startswith('/') for r in comments))
         with self.db(first) as db:
@@ -154,10 +154,10 @@ class PreparedInputs(PreparedHarness):
             self.assertEqual(db.execute('PRAGMA integrity_check').fetchone()[0], 'ok')
         self.assertTrue(self.cli('resolve', 'from_a')[0])
         self.assertTrue(self.cli('resolve', 'from_b')[0])
-        _, second = self.cli('index', timeout=120)
+        _, second = self.cli('index', 'build', timeout=120)
         self.assertEqual(second['publication'], 'unchanged')
         self.assertEqual(second['revision'], first)
-        report = self.cli('report', result['report'])[0][0]
+        report = self.cli('report', 'show', result['report'])[0][0]
         self.assertEqual(report['schema_version'], 7)
         self.assertEqual(report['diagnostics'], [])
         self.assertEqual({c['unit'] for c in report['contexts']}, {'app-a','app-b','common'})
@@ -169,7 +169,7 @@ class PreparedInputs(PreparedHarness):
         self.assertIn('| Execution | Quality |', markdown)
         self.assertIn('| Instance | Backend | Source languages | Worlds |', markdown)
         (self.project/'app-a/pyproject.toml').write_text('[broken')
-        self.cli('index', code=1)
+        self.cli('index', 'build', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], second['revision'])
 
     def test_single_unit_stream_with_manual_roots_and_no_pyproject(self):
@@ -190,15 +190,15 @@ root="app-b"
 source_roots=[{path=".",scope="MAIN"}]
 '''
         self.write_config()
-        _, result = self.cli('index', '--prepare', timeout=120)
-        report=self.cli('report', result['report'])[0][0]
+        _, result = self.cli('index', 'build', '--prepare', timeout=120)
+        report=self.cli('report', 'show', result['report'])[0][0]
         self.assertEqual({c['unit'] for c in report['contexts']}, {u['id'] for u in self.catalog()['units']})
         self.assertEqual({c['details']['backend'] for c in report['contexts']}, {'python'})
         self.assertEqual(len({c['unit'] for c in report['contexts']}), len(report['contexts']))
         with self.db(result['revision']) as db:
             self.assertEqual({r[0] for r in db.execute("SELECT DISTINCT module FROM nodes")}, {'custom-owner'})
         self.assertTrue(self.cli('resolve', 'from_b')[0])
-        _, unchanged = self.cli('index', timeout=120)
+        _, unchanged = self.cli('index', 'build', timeout=120)
         self.assertEqual(unchanged['publication'], 'unchanged')
         self.assertEqual(unchanged['revision'], result['revision'])
 
@@ -206,7 +206,7 @@ source_roots=[{path=".",scope="MAIN"}]
         self.config = self.config.replace('dependencies=["common"]', 'dependencies=["common"]\nenvironment="shared"')
         self.config += '\n[inputs.entries.python]\nenvironment="shared"\n'
         self.write_config()
-        _, result = self.cli('index', '--prepare', timeout=120)
+        _, result = self.cli('index', 'build', '--prepare', timeout=120)
         self.assertEqual(len(self.catalog()['units']), 2)
         with self.db(result['revision']) as db:
             self.assertEqual(db.execute("SELECT count(DISTINCT module) FROM nodes WHERE source_file LIKE 'common/%'").fetchone()[0], 1)
@@ -214,28 +214,28 @@ source_roots=[{path=".",scope="MAIN"}]
         previous = (self.project/'.code-ana/inputs.json').read_bytes()
         self.config += 'dependency_roots=["different-environment"]\n'
         self.write_config()
-        self.cli('index', '--prepare', code=1, timeout=120)
+        self.cli('index', 'build', '--prepare', code=1, timeout=120)
         self.assertEqual(previous, (self.project/'.code-ana/inputs.json').read_bytes())
 
     def test_unavailable_context_publishes_partial_strict_rejects_and_recovery_clears_old_facts(self):
-        self.cli('index', '--prepare', timeout=120)
+        self.cli('index', 'build', '--prepare', timeout=120)
         pyproject = self.project/'app-b/pyproject.toml'
         original = pyproject.read_bytes()
         pyproject.write_text('[broken')
-        _, partial = self.cli('index', '--prepare', timeout=120)
+        _, partial = self.cli('index', 'build', '--prepare', timeout=120)
         self.assertFalse(partial['evidence']['semantic'])
         self.assertEqual(next(u for u in self.catalog()['units'] if u['id']=='app-b')['mode'], 'files_only')
         missing, unavailable = self.cli('resolve', 'from_b', code=1)
         self.assertFalse(missing)
         self.assertEqual(unavailable['code'], 'SEMANTIC_INPUTS_UNAVAILABLE')
         self.assertTrue(self.cli('resolve', 'from_a')[0])
-        _, rejected = self.cli('index', '--strict', code=3, timeout=120)
+        _, rejected = self.cli('index', 'build', '--strict', code=3, timeout=120)
         self.assertEqual(self.cli('overview')[1]['revision'], partial['revision'])
-        report = self.cli('report', rejected['report'])[0][0]
+        report = self.cli('report', 'show', rejected['report'])[0][0]
         self.assertFalse(report['global']['measurements_available'])
         self.assertEqual(report['result']['gate'], 'rejected')
         pyproject.write_bytes(original)
-        self.cli('index', '--prepare', timeout=120)
+        self.cli('index', 'build', '--prepare', timeout=120)
         self.assertTrue(self.cli('resolve', 'from_b')[0])
 
     def test_multiple_cargo_workspaces_and_unavailable_dependency_graph(self):
@@ -249,12 +249,12 @@ source_roots=[{path=".",scope="MAIN"}]
         for name in ('rust-a', 'rust-b'):
             self.config += f'\n[[inputs.entries]]\nid="{name}"\nlanguage="rust"\nroot="{name}"\n'
         self.write_config()
-        _, result = self.cli('index', '--prepare', timeout=180)
+        _, result = self.cli('index', 'build', '--prepare', timeout=180)
         with self.db(result['revision']) as db:
             self.assertEqual({r[0] for r in db.execute("SELECT DISTINCT module FROM nodes WHERE language='rust'")}, {'rust-a', 'rust-b'})
         self.assertTrue(self.cli('resolve', 'rust_a')[0])
         (self.project/'rust-a/Cargo.toml').write_text((self.project/'rust-a/Cargo.toml').read_text()+'[dependencies]\nmissing_fixture_crate="=99.99.99"\n')
-        _, partial = self.cli('index', '--prepare', timeout=180)
+        _, partial = self.cli('index', 'build', '--prepare', timeout=180)
         self.assertFalse(partial['evidence']['semantic'])
         missing, unavailable = self.cli('resolve', 'rust_a', code=1)
         self.assertFalse(missing)
@@ -264,10 +264,10 @@ source_roots=[{path=".",scope="MAIN"}]
     def test_all_unavailable_keeps_text_and_reports_capture_failure(self):
         for name in ('app-a', 'app-b', 'common'):
             (self.project/name/'pyproject.toml').write_text('[broken')
-        _, result = self.cli('index', '--prepare', timeout=120)
+        _, result = self.cli('index', 'build', '--prepare', timeout=120)
         self.assertFalse(result['evidence']['semantic'])
-        self.assertTrue(self.cli('search-text', 'from_a')[0])
-        _, unavailable = self.cli('search-code', 'from_a')
+        self.assertTrue(self.cli('search', 'text', 'from_a')[0])
+        _, unavailable = self.cli('search', 'code', 'from_a')
         self.assertFalse(unavailable['evidence']['semantic'])
         unit = self.catalog()['units'][0]
         self.assertEqual(unit['mode'], 'files_only')
@@ -275,8 +275,8 @@ source_roots=[{path=".",scope="MAIN"}]
         value = self.catalog()
         value['config_sha256'] = '0'*64
         catalog.write_text(json.dumps(value))
-        _, failed = self.cli('index', code=1)
-        report = self.cli('report', failed['report'])[0][0]
+        _, failed = self.cli('index', 'build', code=1)
+        report = self.cli('report', 'show', failed['report'])[0][0]
         self.assertEqual(report['result']['execution'], 'failed')
         self.assertFalse(report['global']['measurements_available'])
 
@@ -292,10 +292,10 @@ source_roots=[{path=".",scope="MAIN"}]
         self.config += '\n[[modules]]\nid="java-last"\nlanguage="java"\nroot="java-last"\n[modules.analysis]\ntoolchain="java8"\n'
         self.write_config()
         with patch.dict(os.environ, CODEANA_PERFORMANCE_TIMINGS_DIR=str(self.root/'timings')):
-            _, initial = self.cli('index', '--prepare', timeout=180)
+            _, initial = self.cli('index', 'build', '--prepare', timeout=180)
         self.config = self.config.replace('[modules.analysis]\ntoolchain="java8"', '[modules.analysis]\ntoolchain="missing-toolchain-fixture"')
         self.write_config()
-        _, failed = self.cli('index', '--prepare', code=1, timeout=180)
+        _, failed = self.cli('index', 'build', '--prepare', code=1, timeout=180)
         self.assertEqual(failed['code'], 'TARGET_JDK_REQUIRED')
         self.assertEqual(failed['publication'], 'retained')
         self.assertEqual(self.cli('overview')[1]['revision'], initial['revision'])
@@ -321,7 +321,7 @@ source_roots=[{path=".",scope="MAIN"}]
         self.assertFalse(children)
         self.config = self.config.replace('toolchain="missing-toolchain-fixture"', 'toolchain="java8"')
         self.write_config()
-        _, recovered = self.cli('index', '--prepare', timeout=180)
+        _, recovered = self.cli('index', 'build', '--prepare', timeout=180)
         self.assertNotEqual(recovered['revision'], initial['revision'])
         self.assertTrue(self.cli('resolve', 'last')[0])
 
@@ -335,7 +335,7 @@ source_roots=[{path=".",scope="MAIN"}]
         for name, source_only in [('first', False), ('second', True)]:
             self.config += f'\n[[inputs.entries]]\nid="{name}"\nlanguage="java"\nroot="java-shared"\n[inputs.entries.java]\noffline=true\nsource_only={str(source_only).lower()}\n'
         self.write_config()
-        _, initial = self.cli('index', '--prepare', timeout=180)
+        _, initial = self.cli('index', 'build', '--prepare', timeout=180)
         units = [u for u in self.catalog()['units'] if u['backend']=='java']
         self.assertEqual({u['id'] for u in units}, {'first','second'})
         self.assertEqual({u['mode'] for u in units}, {'semantic','source_only'})
@@ -344,8 +344,8 @@ source_roots=[{path=".",scope="MAIN"}]
             self.assertEqual({r[0] for r in rows}, {'first','second'})
             self.assertEqual(len({r[1] for r in rows}), 2)
             self.assertEqual(db.execute("SELECT count(DISTINCT world) FROM comments WHERE source_file='java-shared/src/main/java/Shared.java'").fetchone()[0], 2)
-        _, repeated = self.cli('index', '--prepare', timeout=180)
-        report = self.cli('report', repeated['report'])[0][0]
+        _, repeated = self.cli('index', 'build', '--prepare', timeout=180)
+        report = self.cli('report', 'show', repeated['report'])[0][0]
         java = [c for c in report['contexts'] if c['details']['backend']=='java']
         self.assertEqual({c['unit'] for c in java}, {'first','second'})
         original = {u['unit']:u for u in self.ownership(repeated['revision'])['units']}
@@ -353,7 +353,7 @@ source_roots=[{path=".",scope="MAIN"}]
         # Removing one instance must keep the shared physical source in the other.
         self.config = self.config[:self.config.index('\n[[inputs.entries]]\nid="second"')]
         self.write_config()
-        _, removed = self.cli('index', '--prepare', timeout=180)
+        _, removed = self.cli('index', 'build', '--prepare', timeout=180)
         owners = self.ownership(removed['revision'])['units']
         self.assertNotIn('second', {u['unit'] for u in owners})
         self.assert_reclaimed(repeated['revision'])
@@ -395,18 +395,18 @@ vm_classpath=true
                 paths = sorted(row['attributes']['via'] for row in rows)
                 self.assertEqual(paths, ['fixture.Shared', 'fixture.Shared>fixture.'+marker])
                 self.assertTrue(all(not isinstance(row['attributes'].get('id'), int) for row in rows), rows)
-        first = self.cli('index', '--prepare', timeout=180)[1]['revision']
+        first = self.cli('index', 'build', '--prepare', timeout=180)[1]['revision']
         check(first, 'LeftMarker')
-        repeated = self.cli('index', '--prepare', timeout=180)[1]
+        repeated = self.cli('index', 'build', '--prepare', timeout=180)[1]
         check(repeated['revision'], 'LeftMarker')
         sources['java-left'].write_text(source('ChangedMarker'))
-        changed_result = self.cli('index', '--prepare', timeout=180)[1]
+        changed_result = self.cli('index', 'build', '--prepare', timeout=180)[1]
         changed = changed_result['revision']
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as catalog, catalog:
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_result java-left delta%'").fetchone()[0], 0)
         check(changed, 'ChangedMarker')
         self.assert_reclaimed(repeated['revision'])
-        full = self.cli('index', '--full', timeout=180)[1]['revision']
+        full = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
         check(full, 'ChangedMarker')
         self.assertFalse(list(self.project.rglob('*.class')), 'index must not compile the fixture project')
 
@@ -427,30 +427,30 @@ vm_classpath=true
         subprocess.run(['cargo', 'generate-lockfile', '--offline'], cwd=path, check=True, capture_output=True)
         self.config += '\n[languages.rust]\nenabled=true\n[[inputs.entries]]\nid="native-rust"\nlanguage="rust"\nroot="native-rust"\n'
         self.write_config()
-        _, result = self.cli('index', '--prepare', timeout=180)
-        report=self.cli('report', result['report'])[0][0]
+        _, result = self.cli('index', 'build', '--prepare', timeout=180)
+        report=self.cli('report', 'show', result['report'])[0][0]
         self.assertEqual({c['unit'] for c in report['contexts']}, {u['id'] for u in self.catalog()['units']})
         self.assertEqual({c['details']['backend'] for c in report['contexts']}, {'java','rust','python'})
         self.assertEqual(len({c['unit'] for c in report['contexts']}), len(report['contexts']))
         with self.db(result['revision']) as db:
             self.assertEqual({r[0] for r in db.execute('SELECT DISTINCT language FROM nodes')}, {'java', 'rust', 'python'})
             self.assertEqual({r[0] for r in db.execute("SELECT DISTINCT module FROM nodes WHERE language='java'")}, {'java-a', 'java-b'})
-        comments,_=self.cli('search-comments','准备库存文档','--max-output-bytes','1048576','--strict')
+        comments,_=self.cli('search', 'comments','准备库存文档','--max-bytes','1048576','--strict')
         self.assertEqual({r['comment']['language'] for r in comments},{'java','rust','python'})
         self.assertTrue(self.cli('resolve', 'alpha')[0])
         self.assertTrue(self.cli('resolve', 'beta')[0])
         profile = revision_metadata(self.home, result['revision'])['profile']
-        _, repeated = self.cli('index', '--prepare', timeout=180)
+        _, repeated = self.cli('index', 'build', '--prepare', timeout=180)
         self.assertEqual(profile, revision_metadata(self.home, repeated['revision'])['profile'])
         pom = self.project/'java-a/pom.xml'
         original = pom.read_text()
         pom.write_text(original.replace('</project>', '<dependencies><dependency><groupId>fixture.missing</groupId><artifactId>unavailable</artifactId><version>1</version></dependency></dependencies></project>'))
-        _, partial = self.cli('index', '--prepare', timeout=180)
+        _, partial = self.cli('index', 'build', '--prepare', timeout=180)
         self.assertFalse(partial['evidence']['semantic'])
         self.assertEqual(next(u for u in self.catalog()['units'] if u['id']=='java-a')['mode'], 'source_only')
         self.assertTrue(self.cli('resolve', 'alpha')[0])
         pom.write_text(original.replace('<groupId>fixture</groupId>', '<parent><groupId>fixture.missing</groupId><artifactId>parent</artifactId><version>1</version><relativePath/></parent><groupId>fixture</groupId>'))
-        _, unavailable = self.cli('index', '--prepare', timeout=180)
+        _, unavailable = self.cli('index', 'build', '--prepare', timeout=180)
         self.assertFalse(unavailable['evidence']['semantic'])
         self.assertEqual(next(u for u in self.catalog()['units'] if u['id']=='java-a')['mode'], 'files_only')
         self.assertFalse(self.cli('resolve', 'alpha', code=1)[0])

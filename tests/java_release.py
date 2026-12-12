@@ -80,8 +80,8 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
             assert data['schema_version'] == 4
             assert data['receipt']['extension_sha256'] == sha256(package/'lib/java/maven-input-worker.jar')
             steps.append(dict(name='maven-export', schema_version=4, exit_code=0))
-            for name in ('index','calls','source'):
-                result=subprocess.run(command+[name, '--format', 'json', '--detail']+([] if name=='index' else ['main']),
+            for name in ('index', 'build','calls','source'):
+                result=subprocess.run(command+(['index', 'build'] if name=='index' else [name,'main'])+['--json','--detail'],
                     capture_output=True,text=True,timeout=180)
                 (evidence/(name+'.stdout')).write_text(result.stdout)
                 (evidence/(name+'.stderr')).write_text(result.stderr)
@@ -95,7 +95,7 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
                     or terminals[0]['evidence'].get('semantic') is not True or records[0].get('facts',0)<=0):
                     raise ValueError('PACKAGED_FIXTURE_EMPTY_OR_INCOMPLETE_INDEX')
                 steps.append(dict(name=name,records=len(records),exit_code=result.returncode))
-            running = subprocess.run(command[:3]+['daemon', 'status', '--detail', '--format', 'json'],
+            running = subprocess.run(command[:3]+['daemon', 'status', '--detail', '--json'],
                                      capture_output=True, text=True, timeout=15)
             (evidence/'running-status.json').write_text(running.stdout)
             running.check_returncode()

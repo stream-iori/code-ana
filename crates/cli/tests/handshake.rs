@@ -86,18 +86,18 @@ async fn checks_all_command_capabilities_with_one_handshake() -> anyhow::Result<
     let temp = tempfile::tempdir()?;
     let spec = temp.path().join("queries.txt");
     std::fs::write(&spec, "search-comments method\nreferences --from entity\n")?;
-    let pipeline = ["pipeline", spec.to_str().unwrap()];
-    let comments = ["search-comments", "method"];
-    let extended_filter = ["search-code", "--visibility", "crate"];
-    let package_alias = ["search-code", "--visibility", "package-private"];
+    let pipeline = ["query", "pipeline", spec.to_str().unwrap()];
+    let comments = ["search", "comments", "method"];
+    let extended_filter = ["search", "code", "--visibility", "crate"];
+    let package_alias = ["search", "code", "--visibility", "package-private"];
     let worktree_source = ["source", "--path", "README.md", "--lines", "1:3"];
     let batch = temp.path().join("batch.json");
     std::fs::write(
         &batch,
         r#"{"branches":[{"name":"method","operation":"resolve","selector":"method"}]}"#,
     )?;
-    let batch = ["query-batch", batch.to_str().unwrap()];
-    let batch_json = [batch[0], batch[1], "--format", "json"];
+    let batch = ["query", "batch", batch.to_str().unwrap()];
+    let batch_json = [batch[0], batch[1], batch[2], "--json"];
     let complete = [
         "query-resources-v1",
         "call-recursion-v1",

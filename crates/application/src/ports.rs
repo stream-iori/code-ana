@@ -1,4 +1,5 @@
 //! Narrow task and index capabilities. Concrete storage is confined to the adapter module.
+pub(crate) mod repositories;
 use crate::Event;
 use anyhow::{Result, ensure};
 use codeana_config::CapturedBlob;

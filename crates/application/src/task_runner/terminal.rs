@@ -173,7 +173,10 @@ impl TerminalDelivery {
         job.control.after_receipt.persist(|_has_cleanup| {
             #[cfg(debug_assertions)]
             if _has_cleanup {
-                codeana_storage::test_fault(&runtime.store.home, "checkpoint_before_task_receipt")?;
+                codeana_storage::test_fault(
+                    runtime.store.home(),
+                    "checkpoint_before_task_receipt",
+                )?;
             }
             if self.coalesce
                 && let (Some(target), Some(manifest)) = (worktree, &self.result.manifest)

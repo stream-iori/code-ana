@@ -1,6 +1,6 @@
 //! The CLI view of domain input capabilities. Unsupported fields are hidden
 //! from help and rejected locally before daemon discovery or task submission.
-use super::{Cli, Command, QueryArgs};
+use super::commands::*;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, parser::ValueSource};
 use std::fmt::Write;
 
@@ -8,9 +8,7 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
     (
         "Find and read",
         &[
-            "search-code",
-            "search-text",
-            "search-comments",
+            "search",
             "resolve",
             "structure",
             "source",
@@ -26,29 +24,57 @@ const COMMAND_GROUPS: &[(&str, &[&str])] = &[
             "dispatch",
             "trace",
             "references",
-            "type-relations",
-            "callable-relations",
-            "runtime-implementations",
+            "relations",
         ],
     ),
-    ("Index and compare", &["index", "compare"]),
-    ("Compose queries", &["pipeline", "query-batch"]),
+    ("Index and compare", &["index", "compare", "report"]),
+    ("Compose queries", &["query"]),
     (
         "Diagnostics and maintenance",
-        &["doctor", "report", "daemon", "task", "gc", "recover"],
+        &["doctor", "daemon", "task", "storage"],
     ),
 ];
 
-const PIPELINE_EXAMPLE: &str = "Put these lines in query.txt, then run codeana-cli pipeline query.txt.\n  calls main\n  source --from site";
+fn operation<'a>(group: &'a str, leaf: &str) -> &'a str {
+    match (group, leaf) {
+        ("search", "code") => "search-code",
+        ("search", "text") => "search-text",
+        ("search", "comments") => "search-comments",
+        ("relations", "type") => "type-relations",
+        ("relations", "callable") => "callable-relations",
+        ("relations", "runtime") => "runtime-implementations",
+        ("storage", "gc") => "gc",
+        ("storage", "recover") => "recover",
+        ("query", "pipeline") => "pipeline",
+        ("query", "batch") => "query-batch",
+        ("index", "build") => "index",
+        ("index", "prepare") => "index",
+        ("index", "resume") => "index",
+        ("index", "activate") => "index",
+        ("report", "show") => "report",
+        ("report", "compare") => "report",
+        _ => group,
+    }
+}
+
+fn leaf_matches(matches: &ArgMatches) -> Option<(&str, &str, &ArgMatches)> {
+    let (group, sub) = matches.subcommand()?;
+    if let Some((leaf, args)) = sub.subcommand() {
+        return Some((operation(group, leaf), leaf, args));
+    }
+    Some((group, "", sub))
+}
+
+const PIPELINE_EXAMPLE: &str = "Put these lines in query.txt, then run codeana-cli query pipeline query.txt.\n  calls main\n  source --from site";
 const OVERVIEW_EXAMPLE: &str = "Count declarations by package\n  codeana-cli overview --section packages --package-prefix app\nA prefix includes that package and its descendants. Each row gives the declaration count for its package.";
 const REVISION_GUIDANCE: &str = "On stale evidence, check the worktree. Refresh for current graph relations and guard follow-up reads with the returned --revision.";
 const SITE_HANDOFF: &str = "Read call-site text with call-sites CALLER, then source SITE_ID.";
-const COMMAND_HELP: &str = "Use codeana-cli <command> --help for details. Add --format json after the command for structured output.";
+const COMMAND_HELP: &str = "Use codeana-cli <command> --help for details.";
 
 fn guidance(name: &str) -> String {
     let core = match name {
         "index" => {
-            "Index ranges come from .code-ana/config.toml ([scan], modules.scan) and prepared inputs. --prepare submits after preparation. --prepare-only ends locally. --resume requires --full and excludes --prepare and --activate. One checkout is active per home and project. --activate transfers it with a full rebuild."
+            "Index ranges come from .code-ana/config.toml ([scan], modules.scan) and prepared inputs. Use index prepare to prepare inputs, index build --prepare to also index, index resume for an interrupted full build and index activate to switch checkout."
         }
         "compare" => {
             "Scan two Git refs. Verify a returned candidate with --verify-ref REF. Manual checks read a JSON file with 1-based lines and UTF-16 columns. --cursor restores the pinned refs and layout."
@@ -60,10 +86,10 @@ fn guidance(name: &str) -> String {
             "Use a public ID, canonical selector or name. --unique lists candidate IDs on ambiguity.\n  codeana-cli resolve \"p.App#main()\" --unique"
         }
         "search-code" => {
-            "Supply a pattern or a declaration filter. --in comments returns linked declarations. Use search-comments for individual occurrences.\n  codeana-cli search-code --path \"src/**\""
+            "Supply a pattern or a declaration filter. --in comments returns linked declarations. Use search comments for individual occurrences.\n  codeana-cli search code --path \"src/**\""
         }
         "search-comments" => {
-            "Each word must match. Quote multiple terms as a single argument.\n  codeana-cli search-comments \"foo bar\""
+            "Each word must match. Quote multiple terms as a single argument.\n  codeana-cli search comments \"foo bar\""
         }
         "structure" => {
             "Read contained declarations from the selected entity. The default depth is 1."
@@ -102,24 +128,22 @@ fn guidance(name: &str) -> String {
             "Scope, world and module work in every section. For dependencies, --relation all excludes calls, extends and implements. Request them explicitly."
         }
         "search-text" => {
-            "Search current files without an index. Defaults to a case-sensitive literal. --source-mode archive reads captured text. --revision guards the graph version.\n  codeana-cli search-text greet --context 2"
+            "Search current files without an index. Defaults to a case-sensitive literal. --source-mode archive reads captured text. --revision guards the graph version.\n  codeana-cli search text greet --context 2"
         }
         "pipeline" => {
             "Up to 16 dependent stages at one revision. calls yields relations and needs --from site to read sites. call-sites already yields site IDs, so follow it with source alone. Set --target on the trace stage. Put scope, revision, filters and page limits on the outer command. search-text and overview run alone."
         }
         "query-batch" => {
-            r#"Run 1 to 8 independent branches with a shared scope and revision. Save this as PLAN.json and run codeana-cli query-batch PLAN.json.
+            r#"Run 1 to 8 independent branches with a shared scope and revision. Save this as PLAN.json and run codeana-cli query batch PLAN.json.
   {"branches":[{"name":"sites","operation":"call-sites","selector":"main"},{"name":"body","operation":"source","selector":"main"}]}
 Use resolve, one-hop calls, call-sites or source. Exit 0 can include failed branches. Check partial, then each result, evidence, delivery and next. --strict exits 3 for partial results. No cursor. Refine and rerun at the returned revision. On REVISION_CHANGED, rerun dependent reads."#
         }
         "report" => {
-            "Copy REPORT_ID from the index result (report). Use --base for comparable reports. Markdown needs a new path and excludes --base.\n  codeana-cli report REPORT_ID --format markdown --export NEWPATH"
+            "Copy REPORT_ID from the index result (report). Use report compare BASE REPORT_ID to compare reports.\n  codeana-cli report show REPORT_ID --markdown --export NEWPATH"
         }
-        "gc" => {
-            "Preview unreferenced assets in the selected project. Add --execute to collect them."
-        }
+        "gc" => "Preview unreferenced assets in the selected project. Add --apply to collect them.",
         "recover" => {
-            "Preview remnants in this home's storage. Add --execute to repair while tasks are idle."
+            "Preview remnants in this home's storage. Add --apply to repair while tasks are idle."
         }
         _ => "",
     };
@@ -155,11 +179,20 @@ pub fn fields(name: &str) -> Option<Vec<&'static str>> {
     if name == "compare" {
         return None;
     }
-    let mut fields = codeana_application::command_input_fields(name.parse().ok()?)?;
-    if name == "index" {
-        fields.push("prepare_only");
+    codeana_application::command_input_fields(name.parse().ok()?)
+}
+
+fn allowed_fields(name: &str, leaf: &str) -> Option<Vec<&'static str>> {
+    let mut options = fields(name)?;
+    match (name, leaf) {
+        ("index", "prepare") => {
+            options.retain(|id| matches!(*id, "format" | "detail" | "export" | "max_output_bytes"))
+        }
+        ("index", "activate" | "resume") => options.retain(|id| *id != "full"),
+        ("report", "show") => options.push("markdown"),
+        _ => {}
     }
-    Some(fields)
+    Some(options)
 }
 
 fn version() -> &'static str {
@@ -203,70 +236,117 @@ pub fn command() -> clap::Command {
         .expect("global project option")
         .clone()
         .hide(true);
-    let names: Vec<_> = root
-        .get_subcommands()
-        .map(|s| s.get_name().to_owned())
-        .collect();
-    for name in names {
-        root = root.mut_subcommand(&name, |mut sub| {
-            if matches!(name.as_str(), "daemon" | "task" | "recover" | "hello") {
-                sub = sub.arg(hidden_project.clone());
+    for sub in root.get_subcommands_mut() {
+        let group = sub.get_name().to_owned();
+        if let Some(order) = COMMAND_GROUPS
+            .iter()
+            .flat_map(|(_, names)| names.iter())
+            .position(|&entry| entry == group)
+        {
+            *sub = sub.clone().about(description(&group)).display_order(order);
+        }
+        if matches!(
+            group.as_str(),
+            "search" | "relations" | "query" | "storage" | "index" | "report"
+        ) {
+            for child in sub.get_subcommands_mut() {
+                let leaf = child.get_name().to_owned();
+                let name = operation(&group, &leaf);
+                *child = configure_command(
+                    child.clone(),
+                    name.to_owned(),
+                    &leaf,
+                    &format!("{group} {leaf}"),
+                    &hidden_project,
+                );
             }
-            if let Some(order) = COMMAND_GROUPS
-                .iter()
-                .flat_map(|(_, names)| names.iter())
-                .position(|&entry| entry == name)
-            {
-                sub = sub.display_order(order).about(description(&name));
-            }
-            let long = guidance(&name);
-            if !long.is_empty() {
-                sub = sub.before_long_help(long);
-            }
-            match name.as_str() {
-                "pipeline" => sub = sub.after_help(PIPELINE_EXAMPLE).before_long_help(format!("{PIPELINE_EXAMPLE}\n\n{}", guidance(&name))),
-                "report" => sub = sub.after_help("Export Markdown with --format markdown --export NEWPATH."),
-                "overview" => sub = sub.after_help(OVERVIEW_EXAMPLE).before_long_help(format!("{OVERVIEW_EXAMPLE}\n{}", guidance(&name))),
-                "call-sites" => sub = sub.after_help("Read exact site text with codeana-cli source SITE_ID."),
-                "query-batch" => sub = sub.after_help("Branches support resolve, one-hop calls, call-sites and source."),
-                "compare" => {
-                    sub = sub.override_usage("codeana-cli compare BEFORE AFTER [OPTIONS]\n       codeana-cli compare BEFORE AFTER --verify REQUEST.json [OPTIONS]\n       codeana-cli compare --verify-ref REF [OPTIONS]\n       codeana-cli compare --cursor CURSOR [OPTIONS]");
-                }
-                _ => {}
-            }
-            let Some(allowed) = fields(&name) else {
-                return sub;
-            };
-            let selector = selector_name(&name);
-            if allowed.contains(&"cursor") {
-                let mut input = match name.as_str() {
-                    "overview" => "",
-                    "search-code" => " [PATTERN]",
-                    "trace" => " SYMBOL --target SYMBOL",
-                    _ => selector.map_or("", |(_, usage)| usage),
-                };
-                if name == "pipeline" {
-                    input = " FILE";
-                }
-                let file_range = if name == "source" {
-                    "\n       codeana-cli source --path FILE --lines START:END [OPTIONS]"
-                } else {
-                    ""
-                };
-                sub = sub.override_usage(format!("codeana-cli {name}{input} [OPTIONS]{file_range}\n       codeana-cli {name} --cursor CURSOR [OPTIONS]"));
-            }
-            let ids: Vec<_> = sub.get_arguments().map(|a| a.get_id().to_string()).collect();
-            for id in ids {
-                if !allowed.contains(&id.as_str()) && id != "help" {
-                    sub = sub.mut_arg(id, |a| a.hide(true));
-                } else if id != "help" {
-                    sub = sub.mut_arg(&id, |a| configure_arg(a, &name, &id, selector));
-                }
-            }
-            sub
-        });
+        } else {
+            *sub = configure_command(sub.clone(), group.clone(), "", &group, &hidden_project);
+        }
     }
     root
+}
+
+fn configure_command(
+    mut sub: clap::Command,
+    name: String,
+    leaf: &str,
+    path: &str,
+    hidden_project: &clap::Arg,
+) -> clap::Command {
+    if matches!(name.as_str(), "daemon" | "task" | "recover" | "hello") {
+        sub = sub.arg(hidden_project.clone());
+    }
+    if !leaf.is_empty() {
+        sub = sub.about(match (name.as_str(), leaf) {
+            ("index", "build") => "Build or update the active index",
+            ("index", "activate") => "Rebuild and activate this checkout",
+            ("index", "resume") => "Resume a full index from checkpoints",
+            ("index", "prepare") => "Prepare inputs without indexing",
+            ("report", "compare") => "Compare two reports",
+            _ => description(&name),
+        });
+    }
+    let long = guidance(&name);
+    if !long.is_empty() {
+        sub = sub.before_long_help(long);
+    }
+    match name.as_str() {
+        "pipeline" => {
+            sub = sub
+                .after_help(PIPELINE_EXAMPLE)
+                .before_long_help(format!("{PIPELINE_EXAMPLE}\n\n{}", guidance(&name)))
+        }
+        "report" => sub = sub.after_help("Export Markdown with --markdown --export NEWPATH."),
+        "overview" => {
+            sub = sub
+                .after_help(OVERVIEW_EXAMPLE)
+                .before_long_help(format!("{OVERVIEW_EXAMPLE}\n{}", guidance(&name)))
+        }
+        "call-sites" => {
+            sub = sub.after_help("Read exact site text with codeana-cli source SITE_ID.")
+        }
+        "query-batch" => {
+            sub = sub.after_help("Branches support resolve, one-hop calls, call-sites and source.")
+        }
+        "compare" => {
+            sub = sub.override_usage("codeana-cli compare BEFORE AFTER [OPTIONS]\n       codeana-cli compare BEFORE AFTER --verify REQUEST.json [OPTIONS]\n       codeana-cli compare --verify-ref REF [OPTIONS]\n       codeana-cli compare --cursor CURSOR [OPTIONS]");
+        }
+        _ => {}
+    }
+    let Some(allowed) = allowed_fields(&name, leaf) else {
+        return sub;
+    };
+    let selector = selector_name(&name);
+    if allowed.contains(&"cursor") {
+        let mut input = match name.as_str() {
+            "overview" => "",
+            "search-code" => " [PATTERN]",
+            "trace" => " SYMBOL --target SYMBOL",
+            _ => selector.map_or("", |(_, usage)| usage),
+        };
+        if name == "pipeline" {
+            input = " FILE";
+        }
+        let file_range = if name == "source" {
+            "\n       codeana-cli source --path FILE --lines START:END [OPTIONS]"
+        } else {
+            ""
+        };
+        sub = sub.override_usage(format!("codeana-cli {path}{input} [OPTIONS]{file_range}\n       codeana-cli {path} --cursor CURSOR [OPTIONS]"));
+    }
+    let ids: Vec<_> = sub
+        .get_arguments()
+        .map(|a| a.get_id().to_string())
+        .collect();
+    for id in ids {
+        if !allowed.contains(&id.as_str()) && id != "help" {
+            sub = sub.mut_arg(id, |a| a.hide(true));
+        } else if id != "help" {
+            sub = sub.mut_arg(&id, |a| configure_arg(a, &name, &id, selector));
+        }
+    }
+    sub
 }
 
 fn selector_name(name: &str) -> Option<(&'static str, &'static str)> {
@@ -309,7 +389,6 @@ fn configure_arg(
             | "synthetic"
             | "visibility"
             | "format"
-            | "compact"
     );
     arg = arg.hide_short_help(long_only);
     if name == "overview"
@@ -421,27 +500,24 @@ fn configure_arg(
             .help("Continue the frozen result")
             .help_heading("Delivery"),
         "detail" => arg.help("Show expanded evidence").help_heading("Delivery"),
-        "compact" | "max_records" | "max_output_bytes" => arg.help_heading("Delivery"),
+        "max_records" | "max_output_bytes" => arg.help_heading("Delivery"),
         "export" => arg
             .value_name("NEWPATH")
             .help("Save the response to a new file")
             .help_heading("Delivery"),
-        "format" => {
-            let arg = arg
-                .help("Text output by default. Use --format json for structured output")
-                .help_heading("Delivery");
-            if name == "report" {
-                arg
-            } else {
-                arg.value_parser(["text", "json"])
-            }
-        }
+        "format" => arg
+            .help("Emit JSON for tests and scripts")
+            .help_heading("Delivery"),
         _ => arg,
     }
 }
 
 fn description(name: &str) -> &'static str {
     match name {
+        "search" => "Search code, text or comments",
+        "relations" => "Explore types, callables or runtime candidates",
+        "storage" => "Preview or apply storage maintenance",
+        "query" => "Run a pipeline or batch",
         "index" => "Build and publish a project index",
         "compare" => "Compare Git refs and verify changed bindings",
         "overview" => "Summarize indexed packages, modules and dependencies",
@@ -484,10 +560,13 @@ where
     let matches = command().try_get_matches_from(args)?;
     validate(&matches)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
-    if let Some((_, sub)) = matches.subcommand()
+    if let Some((_, _, sub)) = leaf_matches(&matches)
         && let Some(query) = query_mut(&mut cli.command)
     {
-        query.supplied = explicit(sub);
+        query.supplied = explicit(sub)
+            .into_iter()
+            .filter(|id| id != "markdown")
+            .collect();
     }
     cli.project_explicit = matches.value_source("project") == Some(ValueSource::CommandLine);
     Ok(cli)
@@ -512,7 +591,7 @@ pub fn explicit(matches: &ArgMatches) -> Vec<String> {
 }
 
 fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
-    let Some((name, sub)) = matches.subcommand() else {
+    let Some((name, leaf, sub)) = leaf_matches(matches) else {
         return Ok(());
     };
     if ["daemon", "task", "hello", "recover"].contains(&name)
@@ -522,7 +601,7 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
             "{name} acts on the current home; --project does not scope this command"
         )));
     }
-    let Some(allowed) = fields(name) else {
+    let Some(allowed) = allowed_fields(name, leaf) else {
         return Ok(());
     };
     if name == "index"
@@ -534,25 +613,6 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
             "index does not accept --{field}. Set [scan] or modules.scan in .code-ana/config.toml and prepare project inputs"
         )));
     }
-    if name == "index" && sub.get_flag("prepare_only") {
-        for field in explicit(sub) {
-            if !matches!(
-                field.as_str(),
-                "prepare_only"
-                    | "home"
-                    | "project"
-                    | "format"
-                    | "detail"
-                    | "export"
-                    | "max_output_bytes"
-            ) {
-                return Err(invalid(format!(
-                    "--prepare-only does not accept --{}",
-                    field.replace('_', "-")
-                )));
-            }
-        }
-    }
     for field in explicit(sub) {
         if !allowed.contains(&field.as_str()) && !matches!(field.as_str(), "home" | "project") {
             if field == "selector" {
@@ -563,14 +623,6 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
                 field.replace('_', "-")
             )));
         }
-    }
-    if name == "call-sites"
-        && sub.get_flag("compact")
-        && sub
-            .get_one::<String>("format")
-            .is_some_and(|format| format != "text")
-    {
-        return Err(invalid("--compact requires text output"));
     }
     let cursor = sub
         .try_get_one::<String>("cursor")
@@ -654,47 +706,35 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
             }
         }
     }
-    if name == "report"
-        && sub
-            .get_one::<String>("format")
-            .is_some_and(|s| s == "markdown")
-    {
-        if !export {
-            return Err(invalid("report --format markdown requires --export"));
-        }
-        if sub.get_one::<String>("base").is_some_and(|s| !s.is_empty()) {
-            return Err(invalid(
-                "report --format markdown requires a single report. Omit --base",
-            ));
-        }
-    }
     Ok(())
 }
 
 pub fn query_mut(command: &mut Command) -> Option<&mut QueryArgs> {
     match command {
-        Command::Index(a) => Some(&mut a.query),
-        Command::Report(a) => Some(&mut a.query),
+        Command::Index(IndexAction::Activate(a) | IndexAction::Build(a)) => Some(&mut a.query),
+        Command::Index(IndexAction::Prepare(a) | IndexAction::Resume(a)) => Some(a),
+        Command::Report(ReportAction::Show(a)) => Some(&mut a.query),
+        Command::Report(ReportAction::Compare(a)) => Some(&mut a.query),
+        Command::Query(QueryAction::Pipeline(a)) => Some(a.as_mut()),
         Command::Doctor(a)
         | Command::Resolve(a)
-        | Command::SearchCode(a)
-        | Command::SearchComments(a)
+        | Command::Search(SearchAction::Code(a))
+        | Command::Search(SearchAction::Comments(a))
         | Command::Structure(a)
         | Command::Calls(a)
         | Command::CallSites(a)
         | Command::References(a)
         | Command::Source(a)
         | Command::Annotations(a)
-        | Command::TypeRelations(a)
-        | Command::CallableRelations(a)
-        | Command::RuntimeImplementations(a)
+        | Command::Relations(RelationsAction::Type(a))
+        | Command::Relations(RelationsAction::Callable(a))
+        | Command::Relations(RelationsAction::Runtime(a))
         | Command::Dispatch(a)
         | Command::Trace(a)
         | Command::Overview(a)
-        | Command::SearchText(a)
-        | Command::Pipeline(a)
-        | Command::Gc(a)
-        | Command::Recover(a) => Some(a),
+        | Command::Search(SearchAction::Text(a))
+        | Command::Storage(StorageAction::Gc(a))
+        | Command::Storage(StorageAction::Recover(a)) => Some(a),
         _ => None,
     }
 }
@@ -734,8 +774,8 @@ mod tests {
             "index --full --resume --activate",
             "index --prepare-only --background",
             "index --background --export output",
-            "report one --base two --format markdown --export file",
-            "report one --format markdown",
+            "report one --base two --markdown --export file",
+            "report one --markdown",
             "source --lines 1:3",
             "source --path file",
             "source --path file --lines 3:1",
@@ -749,9 +789,9 @@ mod tests {
             );
         }
         for args in [
-            "index --full --resume",
+            "index resume",
             "resolve main --scope MAIN",
-            "query-batch plan.json --strict",
+            "query batch plan.json --strict",
             "source --path file --lines 1:3",
             "dispatch site",
         ] {
@@ -769,7 +809,7 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(help.contains("--direction"));
-        assert!(!help.contains("--execute"));
+        assert!(!help.contains("--apply"));
         assert!(!help.contains("--full"));
         assert!(parse_from(["codeana-cli", "calls", "foo", "--full"]).is_err());
         assert!(parse_from(["codeana-cli", "calls", "foo", "--direction", "both"]).is_err());
@@ -781,7 +821,7 @@ mod tests {
                 "codeana-cli",
                 "daemon",
                 "stop",
-                "--deadline-seconds",
+                "--timeout",
                 "18446744073709551615"
             ])
             .is_err()
@@ -792,7 +832,7 @@ mod tests {
                 "doctor",
                 "--export",
                 "new.txt",
-                "--max-output-bytes",
+                "--max-bytes",
                 "1"
             ])
             .is_err()
@@ -804,7 +844,9 @@ mod tests {
         for command in ["snapshot", "snapshot-list", "snapshot-remove", "diff"] {
             assert!(parse_from(["codeana-cli", command]).is_err());
         }
-        assert!(parse_from(["codeana-cli", "search-code", "--cursor", "page:1"]).is_ok());
-        assert!(parse_from(["codeana-cli", "search-code", "foo", "--cursor", "page:1"]).is_err());
+        assert!(parse_from(["codeana-cli", "search", "code", "--cursor", "page:1"]).is_ok());
+        assert!(
+            parse_from(["codeana-cli", "search", "code", "foo", "--cursor", "page:1"]).is_err()
+        );
     }
 }

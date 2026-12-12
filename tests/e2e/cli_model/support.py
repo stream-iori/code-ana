@@ -94,7 +94,7 @@ class Trial:
 def audit(trial, project, endpoints, plan, report, site, *, new_commands=False):
     spec = trial.root/'pipeline.txt'
     spec.write_text('resolve main --unique\nsource --from entity\n')
-    background = trial.run('audit-setup', project, 'index', '--background')
+    background = trial.run('audit-setup', project, 'index', 'build', '--background')
     task = re.search(r'^task: (\S+)', background, re.M)[1]
     maven = trial.root/'maven'
     maven.mkdir()
@@ -105,18 +105,18 @@ def audit(trial, project, endpoints, plan, report, site, *, new_commands=False):
     manifest = maven/'inputs.json'
     java_inputs = ('java-inputs', 'export', '--output', manifest, '--maven', MAVEN, '--offline')
     commands = [
-        ('index',), ('task', 'watch', task), ('task', 'status', task), ('task', 'cancel', task),
+        ('index', 'build',), ('task', 'watch', task), ('task', 'status', task), ('task', 'cancel', task),
         ('hello',), ('daemon', 'status'), ('compare', *endpoints), ('doctor',),
-        ('resolve', 'main'), ('search-code', 'greet'), ('search-comments', 'Fixture annotation'),
+        ('resolve', 'main'), ('search', 'code', 'greet'), ('search', 'comments', 'Fixture annotation'),
         ('structure', 'p.App'), ('calls', 'main', '--direction', 'out'), ('call-sites', *MAIN),
         ('references', 'p.Service', '--direction', 'in'), ('source', 'main'),
-        ('annotations', 'p.Extra'), ('type-relations', 'p.Service', '--direction', 'out'),
-        ('callable-relations', 'p.Service#greet(java.lang.String)', '--direction', 'out'),
-        ('runtime-implementations', 'p.Greeting', '--instantiability', 'all'),
+        ('annotations', 'p.Extra'), ('relations', 'type', 'p.Service', '--direction', 'out'),
+        ('relations', 'callable', 'p.Service#greet(java.lang.String)', '--direction', 'out'),
+        ('relations', 'runtime', 'p.Greeting', '--instantiability', 'all'),
         ('dispatch', site, '--algorithm', 'exact'),
         ('trace', 'main', '--target', 'p.Service#greet(java.lang.String)'),
-        ('overview',), ('search-text', 'greet'), ('pipeline', spec), ('query-batch', plan),
-        ('report', report), ('gc',), ('recover',), java_inputs,
+        ('overview',), ('search', 'text', 'greet'), ('query', 'pipeline', spec), ('query', 'batch', plan),
+        ('report', 'show', report), ('storage', 'gc',), ('storage', 'recover',), java_inputs,
         ('daemon', 'restart'), ('daemon', 'drain'), ('daemon', 'stop'),
     ]
     if new_commands:
@@ -124,11 +124,11 @@ def audit(trial, project, endpoints, plan, report, site, *, new_commands=False):
                     for command in commands if command != java_inputs]
     result = {}
     for command in commands:
-        name = ' '.join(command[:2]) if command[0] in {'daemon', 'task', 'java-inputs'} else command[0]
+        name = ' '.join(command[:2]) if command[0] in {'daemon', 'task', 'java-inputs', 'query', 'search', 'relations', 'report','storage','index'} else command[0]
         cwd = maven if command == java_inputs else project
-        output = trial.run('audit', cwd, *command, project=command[0] in {'query-batch', 'java-inputs'})
-        if name == 'query-batch' and not trial.compact:
-            assert json.loads(output)['branches']
+        output = trial.run('audit', cwd, *command, project=command[0] in {'query', 'java-inputs'})
+        if name == 'query batch' and not trial.compact:
+            assert json.loads(output)['data']['branches']
         else:
             assert output.endswith('end\n'), name
         result[name] = dict(bytes=len(output.encode()), file=trial.calls['audit'][-1]['file'])
@@ -138,7 +138,7 @@ def audit(trial, project, endpoints, plan, report, site, *, new_commands=False):
     return result
 
 
-def verify_audit(root, stats, changed=("query-batch",), removed=(), added=()):
+def verify_audit(root, stats, changed=("query", "batch",), removed=(), added=()):
     audits = {side: stats[side]['audit'] for side in ('base', 'head')}
     assert audits['base'].keys() - audits['head'].keys() == set(removed)
     assert audits['head'].keys() - audits['base'].keys() == set(added)

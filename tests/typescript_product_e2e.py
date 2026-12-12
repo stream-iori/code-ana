@@ -21,14 +21,14 @@ class TypeScriptProduct(TypeScriptHarness):
             source.write('\nfunction moduleOnly() { function nestedOnly() {} nestedOnly(); }\n')
         self.index('--prepare', '--full')
         for label, value in [('moduleOnly', 'module'), ('insideZone', 'namespace'), ('nestedOnly', 'local')]:
-            expected, _ = self.cli('search-code', label)
-            filtered, _ = self.cli('search-code', label, '--visibility', value)
+            expected, _ = self.cli('search', 'code', label)
+            filtered, _ = self.cli('search', 'code', label, '--visibility', value)
             # The qualified name of nestedOnly also matches the enclosing moduleOnly.
             exact = [row for row in expected if row['name'] == label]
             self.assertTrue(exact)
             self.assertEqual(filtered, exact)
             self.assertTrue(all(row['attributes']['visibility'] == value for row in filtered))
-            self.assertEqual(self.cli('search-code', label, '--visibility', 'crate')[0], [])
+            self.assertEqual(self.cli('search', 'code', label, '--visibility', 'crate')[0], [])
 
     def test_package_declaration_is_bound_without_archiving_its_body(self):
         package = self.script/'node_modules'/'sample'
@@ -42,11 +42,11 @@ class TypeScriptProduct(TypeScriptHarness):
         digest = hashlib.sha256(declaration.read_bytes()).hexdigest()
         self.assertGreater(index[0]['source_archive']['omitted_instances'], 0)
         self.assertFalse(any((self.home/'blobs').glob(digest+'*')))
-        call = self.cli_record('calls', 'exercise', '--revision', result['revision'])
+        call = self.cli_record('calls', 'exercise', '--revision', result['context']['revision'])
         self.assertTrue(call['to'].startswith('external:'))
         self.assertEqual(call['target_kind'], 'function')
         self.assertEqual(call['target_origin'], dict(kind='js_package', identity='sample', sha256=digest))
-        _, text = self.cli('search-text', 'fetch', '--path', '**/*.d.ts', '--source-mode', 'archive', '--revision', result['revision'])
+        _, text = self.cli('search', 'text', 'fetch', '--path', '**/*.d.ts', '--source-mode', 'archive', '--revision', result['context']['revision'])
         self.assertFalse(text['evidence']['enumeration'])
         self.assertIn('body_not_archived', text['evidence']['reasons'])
 
@@ -76,12 +76,12 @@ root="other"
             dict(name='symbol', operation='resolve', selector='greet'),
         ])
         plan.write_text(json.dumps(payload))
-        self.assertIn('BATCH_WORLD_REQUIRED', self.cli('query-batch', plan, '--format', 'json', code=1, raw=True))
+        self.assertIn('BATCH_WORLD_REQUIRED', self.cli('query', 'batch', plan, '--json', code=1, raw=True))
         for constraint in (dict(module='app'), dict(world=app_world)):
             plan.write_text(json.dumps(dict(payload, **constraint)))
-            result = json.loads(self.cli('query-batch', plan, '--format', 'json', raw=True))
-            self.assertEqual(result['world'], app_world)
-            records = result['branches'][0]['records']
+            result = json.loads(self.cli('query', 'batch', plan, '--json', raw=True))
+            self.assertEqual(result['context']['world'], app_world)
+            records = result['data']['branches'][0]['data']['records']
             self.assertTrue(records)
             self.assertEqual({record['owner']['world'] for record in records}, {app_world})
 
@@ -126,13 +126,13 @@ root="other"
             dict(name='archive', operation='source', selector=ids['tail'], source_mode='archive'),
             dict(name='resolve', operation='resolve', selector=ids['tail']),
         ])))
-        batch = json.loads(self.cli('query-batch', plan, '--format', 'json', raw=True))
-        self.assertTrue(batch['partial'])
-        worktree, archive, resolved = batch['branches']
-        self.assertEqual(worktree['result']['code'], 'SOURCE_HASH_MISMATCH')
-        self.assertEqual(archive['result']['code'], 'BLOB_HASH_MISMATCH')
-        self.assertEqual(resolved['result']['code'], 'OK')
-        self.assertEqual(len(resolved['records']), 1)
+        batch = json.loads(self.cli('query', 'batch', plan, '--json', raw=True))
+        self.assertTrue(batch['data']['partial'])
+        worktree, archive, resolved = batch['data']['branches']
+        self.assertEqual(worktree['error']['code'], 'SOURCE_HASH_MISMATCH')
+        self.assertEqual(archive['error']['code'], 'BLOB_HASH_MISMATCH')
+        self.assertIsNone(resolved['error'])
+        self.assertEqual(len(resolved['data']['records']), 1)
 
     def test_source_reuses_legacy_scan_and_checks_the_selected_origin(self):
         tail = 'export function tail() { return "😀"; }'
@@ -170,7 +170,7 @@ root="other"
         ownership = self.ownership(first)['units']
         self.assertEqual(len(ownership),1)
         self.assertEqual(set(ownership[0]['source_languages']),{'javascript','typescript'})
-        declarations = self.cli('search-code','greet')[0]
+        declarations = self.cli('search', 'code','greet')[0]
         target = next(d for d in declarations if d['name']=='greet' and d['source']=='nested/a.ts')
         source = self.cli('source',target['id'],'--source-mode', 'archive', '--revision',first)[0]
         self.assertTrue(source)
@@ -181,7 +181,7 @@ root="other"
         with self.db(first) as db:
             self.assertEqual(db.execute("SELECT count(*) FROM call_site_targets WHERE target_id=?",(target['id'],)).fetchone()[0],2)
             self.assertEqual({row[0] for row in db.execute("SELECT DISTINCT source_file FROM nodes WHERE source_file IS NOT NULL")},{'nested/a.ts','nested/b.js'})
-        comments = self.cli('search-comments','库存','--max-records','1')
+        comments = self.cli('search', 'comments','库存','--limit','1')
         self.assertEqual(len(comments[0]),1)
         self.assertTrue(comments[1]['cursor'])
         retained = self.cli('overview')[1]['revision']
@@ -189,8 +189,8 @@ root="other"
         self.index(code=1)
         self.assertEqual(self.cli('overview')[1]['revision'],retained)
         changed = self.index('--prepare')[1]['revision']
-        self.assertEqual(next(d for d in self.cli('search-code','greet')[0] if d['name']=='greet' and d['source']=='nested/a.ts')['id'],target['id'])
-        remaining = self.cli('search-comments','--cursor',comments[1]['cursor'],'--max-records','100')[0]
+        self.assertEqual(next(d for d in self.cli('search', 'code','greet')[0] if d['name']=='greet' and d['source']=='nested/a.ts')['id'],target['id'])
+        remaining = self.cli('search', 'comments','--cursor',comments[1]['cursor'],'--limit','100')[0]
         self.assertTrue(remaining)
         self.assert_reclaimed(first)
         self.assertNotEqual(changed,first)
@@ -214,8 +214,8 @@ root="other"
         self.config = 'schema_version=1\nkind="project"\n'
         self.write_config()
         empty = self.index()[1]['revision']
-        self.assertFalse(self.cli('search-code','greet')[0])
-        self.assertFalse(self.cli('search-comments','库存')[0])
+        self.assertFalse(self.cli('search', 'code','greet')[0])
+        self.assertFalse(self.cli('search', 'comments','库存')[0])
         self.assertTrue(all(not u['sources'] for u in self.ownership(empty)['units']))
 
     def test_strict_failure_retains_head(self):

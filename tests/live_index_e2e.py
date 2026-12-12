@@ -24,7 +24,7 @@ class WorktreeIndex(MockProductHarness):
             cwd=self.project, text=True).strip()
 
     def test_retention_windows_and_quota_keep_committed_graphs_readable(self):
-        request = ('index', '--background', '--request-id', 'retained-request')
+        request = ('index', 'build', '--background', '--request-id', 'retained-request')
         task = self.cli_record(*request)['task']
         terminal = self.wait_task(task, 'terminal')['terminal']
         now = int(time.time())
@@ -44,8 +44,8 @@ class WorktreeIndex(MockProductHarness):
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
             db.execute("UPDATE retention_usage SET bytes=? WHERE kind='task'", (512 << 20,))
             db.execute("UPDATE retention_usage SET bytes=? WHERE kind='page'", (1 << 30,))
-        self.assertIn('TASK_RETENTION_BUDGET', self.cli('index', code=1, raw=True))
-        _, rejected_page = self.cli('call-sites', 'greet', '--direction', 'in', '--max-records', '1', code=1)
+        self.assertIn('TASK_RETENTION_BUDGET', self.cli('index', 'build', code=1, raw=True))
+        _, rejected_page = self.cli('call-sites', 'greet', '--direction', 'in', '--limit', '1', code=1)
         self.assertEqual((rejected_page['code'], rejected_page['cursor']), ('PAGE_RETENTION_BUDGET', ''))
         self.assertEqual(self.cli('resolve', 'greet')[1]['revision'], updated['revision'])
 
@@ -57,8 +57,8 @@ class WorktreeIndex(MockProductHarness):
         self.stop()
         self.start('pause:before_capture')
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home),
-                   '--project', str(self.project), 'search-text', 'replaymarker', '--max-records', '1000',
-                   '--background', '--format', 'json', '--max-output-bytes', '1048576']
+                   '--project', str(self.project), 'search', 'text', 'replaymarker', '--limit', '1000',
+                   '--background', '--json', '--max-bytes', '1048576']
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
             try:
                 self.wait_until((self.home / 'test-fault-reached').exists, 'text query registered before capture')
@@ -68,7 +68,7 @@ class WorktreeIndex(MockProductHarness):
                 (self.home / 'test-fault-release').touch()
                 stdout, stderr = process.communicate(timeout=30)
             self.assertEqual(process.returncode, 0, (stdout, stderr))
-        task = json.loads(stdout)['records'][0]['task']
+        task = json.loads(stdout)['data']['records'][0]['task']
         terminal = self.wait_task(task, 'terminal')['terminal']
         self.assertEqual(terminal['code'], 'TASK_REPLAY_BUDGET')
         self.assertIn('TASK_REPLAY_BUDGET', self.cli('task', 'watch', task, code=1, raw=True))
@@ -76,7 +76,7 @@ class WorktreeIndex(MockProductHarness):
     def test_failed_refresh_reports_stale_across_restart_and_batch(self):
         self.require_debug_faults()
         stale_line = 'stale: Workspace changes confirmed. Change scope is unknown.'
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.start('error:before_publish')
         app = self.project / 'src/App.java'
@@ -85,60 +85,60 @@ class WorktreeIndex(MockProductHarness):
         self.assertNotEqual(app.read_bytes(), base_source)
         guarded = ('resolve', 'greet', '--revision', old)
         pending = json.loads(self.cli(*guarded, raw=True))
-        self.assertEqual(pending['result']['revision'], old)
-        self.assertNotIn('stale', pending['delivery']['context'])
-        self.assertNotIn('stale:', self.cli(*guarded, '--format', 'text', raw=True))
+        self.assertEqual(pending['context']['revision'], old)
+        self.assertNotIn('stale', pending['context'])
+        self.assertNotIn('stale:', self.cli(*guarded, text=True, raw=True))
 
-        self.cli('index', '--full', code=1)
+        self.cli('index', 'build', '--full', code=1)
         self.assertEqual(self.cli('overview')[1]['revision'], old)
         config = self.project / '.code-ana/config.toml'
         original = config.read_text()
         config.write_text(original + '\n[resources.query]\nmax_work=1\n')
-        guarded_text = ('search-text', 'greet', '--revision', old)
+        guarded_text = ('search', 'text', 'greet', '--revision', old)
         background = self.cli_record(*guarded_text, '--background')['task']
         for args in (guarded_text, ('task', 'watch', background)):
             page = json.loads(self.cli(*args, raw=True))
-            self.assertEqual(page['result']['code'], 'COMPUTATION_LIMIT')
-            self.assertEqual(page['result']['revision'], old)
-            self.assertTrue(page['delivery']['context']['stale'])
+            self.assertEqual(page['error']['code'], 'COMPUTATION_LIMIT')
+            self.assertEqual(page['context']['revision'], old)
+            self.assertTrue(page['context']['stale'])
         config.write_text(original)
-        empty = ('search-code', 'absolutelyMissing')
+        empty = ('search', 'code', 'absolutelyMissing')
         empty_json = self.cli(*empty, raw=True)
-        self.assertTrue(json.loads(empty_json)['delivery']['context']['stale'])
+        self.assertTrue(json.loads(empty_json)['context']['stale'])
         self.assertEqual(empty_json.count('"stale"'), 1)
-        empty_text = self.cli(*empty, '--format', 'text', raw=True)
+        empty_text = self.cli(*empty, text=True, raw=True)
         self.assertEqual(empty_text.splitlines()[:2], [f'revision: {old}', stale_line])
         self.assertEqual(empty_text.count('stale:'), 1)
         self.assertIn('No matches in the current index.', empty_text)
-        live_empty = self.cli('search-text', 'absolutelyMissing', '--revision', old,
-                              '--format', 'text', raw=True)
+        live_empty = self.cli('search', 'text', 'absolutelyMissing', '--revision', old,
+                              text=True, raw=True)
         self.assertIn(stale_line, live_empty)
         self.assertIn('No matches in the worktree capture.', live_empty)
         self.assertNotIn('No matches in the current index.', live_empty)
-        archived_empty = self.cli('search-text', 'absolutelyMissing', '--revision', old,
-                                  '--source-mode', 'archive', '--format', 'text', raw=True)
+        archived_empty = self.cli('search', 'text', 'absolutelyMissing', '--revision', old,
+                                  '--source-mode', 'archive', text=True, raw=True)
         self.assertIn('No matches in the archived source.', archived_empty)
         config = self.project / '.code-ana/config.toml'
         original = config.read_text()
         config.write_text(original + '\n[resources.query]\nmax_work=1\n')
         try:
-            limited = json.loads(self.cli('search-code', 'greet', raw=True))
-            self.assertEqual(limited['result']['code'], 'COMPUTATION_LIMIT')
-            self.assertEqual(limited['result']['revision'], old)
-            self.assertTrue(limited['delivery']['context']['stale'])
-            self.assertEqual(limited['records'], [])
-            limited_text = self.cli('search-code', 'greet', '--format', 'text', raw=True)
+            limited = json.loads(self.cli('search', 'code', 'greet', raw=True))
+            self.assertEqual(limited['error']['code'], 'COMPUTATION_LIMIT')
+            self.assertEqual(limited['context']['revision'], old)
+            self.assertTrue(limited['context']['stale'])
+            self.assertEqual(limited['data']['records'], [])
+            limited_text = self.cli('search', 'code', 'greet', text=True, raw=True)
             self.assertEqual(limited_text.splitlines()[:2], [f'revision: {old}', stale_line])
             self.assertNotIn('No matches', limited_text)
 
             config.write_text(original + '\n[resources.query]\nmax_payload_bytes=1\n')
-            unbound = json.loads(self.cli('search-code', 'greet', '--revision', old, raw=True))
-            self.assertEqual(unbound['result']['code'], 'COMPUTATION_LIMIT')
-            self.assertEqual(unbound['result']['revision'], '')
-            self.assertNotIn('stale', unbound['delivery']['context'])
-            self.assertEqual(unbound['records'], [])
-            self.assertNotIn('stale:', self.cli('search-code', 'greet', '--revision', old,
-                                               '--format', 'text', raw=True))
+            unbound = json.loads(self.cli('search', 'code', 'greet', '--revision', old, raw=True))
+            self.assertEqual(unbound['error']['code'], 'COMPUTATION_LIMIT')
+            self.assertEqual(unbound['context']['revision'], '')
+            self.assertNotIn('stale', unbound['context'])
+            self.assertEqual(unbound['data']['records'], [])
+            self.assertNotIn('stale:', self.cli('search', 'code', 'greet', '--revision', old,
+                                               text=True, raw=True))
         finally:
             config.write_text(original)
         plan = self.root / 'batch.json'
@@ -147,42 +147,42 @@ class WorktreeIndex(MockProductHarness):
         ]}))
         batch = json.loads(subprocess.check_output(
             [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-             'query-batch', str(plan), '--format', 'json']))
-        self.assertTrue(batch['stale'])
+             'query', 'batch', str(plan), '--json']))
+        self.assertTrue(batch['context']['stale'])
         self.assertEqual(json.dumps(batch).count('"stale"'), 1)
         batch_text = subprocess.check_output(
             [str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-             'query-batch', str(plan)])
+             'query', 'batch', str(plan)])
         self.assertEqual(batch_text.count(b'stale:'), 1)
         self.assertIn(b'branch lookup (resolve):', batch_text)
         page = json.loads(self.cli('call-sites', 'greet', '--direction', 'in',
-                                   '--max-records', '1', raw=True))
+                                   '--limit', '1', raw=True))
         cursor = page['delivery']['cursor']
         self.assertTrue(cursor)
         self.stop()
         self.start()
-        self.assertTrue(json.loads(self.cli('resolve', 'greet', raw=True))['delivery']['context']['stale'])
+        self.assertTrue(json.loads(self.cli('resolve', 'greet', raw=True))['context']['stale'])
 
-        published = self.cli('index', '--full')[1]
+        published = self.cli('index', 'build', '--full')[1]
         self.assertEqual(published['publication'], 'published')
         current = published['revision']
         self.assertNotEqual(current, old)
         current_result = json.loads(self.cli('resolve', 'greet', '--revision', current, raw=True))
-        self.assertEqual(current_result['result']['revision'], current)
-        self.assertNotIn('stale', current_result['delivery']['context'])
+        self.assertEqual(current_result['context']['revision'], current)
+        self.assertNotIn('stale', current_result['context'])
         moved = json.loads(self.cli(*guarded, code=1, raw=True))
-        self.assertEqual(moved['result']['code'], 'REVISION_CHANGED')
-        self.assertEqual(moved['result']['revision_change'], {'expected': old, 'current': current})
-        self.assertEqual(moved['records'], [])
-        self.assertNotIn('stale', moved['delivery']['context'])
+        self.assertEqual(moved['error']['code'], 'REVISION_CHANGED')
+        self.assertEqual(moved['context']['revision_change'], {'expected': old, 'current': current})
+        self.assertEqual(moved['data']['records'], [])
+        self.assertNotIn('stale', moved['context'])
         self.assert_reclaimed(old)
         saved_page = json.loads(self.cli('call-sites', '--cursor', cursor, raw=True))
-        self.assertTrue(saved_page['delivery']['context']['stale'])
-        self.assertEqual(saved_page['result']['revision'], old)
+        self.assertTrue(saved_page['context']['stale'])
+        self.assertEqual(saved_page['context']['revision'], old)
 
     def test_manual_index_captures_its_own_inputs_after_a_periodic_capture(self):
         self.require_debug_faults()
-        baseline = self.cli('index')[1]
+        baseline = self.cli('index', 'build')[1]
         self.stop()
         (self.home / 'config.toml').write_text(
             'schema_version=1\nkind="user"\n[[daemon.index_refresh]]\n'
@@ -194,12 +194,12 @@ class WorktreeIndex(MockProductHarness):
             with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
                 [(periodic,)] = db.execute("SELECT id FROM tasks WHERE request_id LIKE 'periodic-index_%'").fetchall()
             response = json.loads(self.cli('call-sites', 'greet', '--direction', 'in', raw=True))
-            self.assertEqual(response['result']['revision'], baseline['revision'])
-            self.assertTrue(response['delivery']['context']['stale'])
-            self.assertEqual(len(response['records']), 2)
+            self.assertEqual(response['context']['revision'], baseline['revision'])
+            self.assertTrue(response['context']['stale'])
+            self.assertEqual(len(response['data']['records']), 2)
 
             self.state('base')
-            manual = self.cli_record('index', '--background', '--request-id', 'manual-after-periodic')['task']
+            manual = self.cli_record('index', 'build', '--background', '--request-id', 'manual-after-periodic')['task']
             self.assertEqual(self.task(manual)['state'], 'queued')
         finally:
             (self.home / 'test-fault-release').touch()
@@ -224,21 +224,21 @@ class WorktreeIndex(MockProductHarness):
         root = self.project
         other = self.root/'other'
         self.git('worktree', 'add', '--detach', str(other), sha)
-        first = self.cli('index')[1]['revision']
+        first = self.cli('index', 'build')[1]['revision']
         graph, = self.home.glob('projects/*/facts.db')
         inode = graph.stat().st_ino
         self.project = other
-        self.cli('index', code=1)
-        self.assertTrue(self.cli('search-text', 'hello')[0])
+        self.cli('index', 'build', code=1)
+        self.assertTrue(self.cli('search', 'text', 'hello')[0])
         self.stop()
         self.start('error:before_graph_commit')
-        self.cli('index', '--activate', code=1)
+        self.cli('index', 'activate', code=1)
         self.project = root
         self.assertEqual(self.cli('overview')[1]['revision'], first)
         self.stop()
         self.start('pause:before_graph_commit')
         self.project = other
-        task = self.cli_record('index', '--activate', '--background')['task']
+        task = self.cli_record('index', 'activate', '--background')['task']
         try:
             self.wait_until((self.home/'test-fault-reached').exists, 'owner transfer before commit')
             rows, _ = self.cli('compare', sha, sha)
@@ -258,8 +258,8 @@ class WorktreeIndex(MockProductHarness):
         self.project = other
         _, denied = self.cli('overview', code=1)
         self.assertEqual(denied['code'], 'INACTIVE_CHECKOUT')
-        self.cli('index', '--activate', '--expected-revision', 'incorrect', code=1)
-        published = self.cli('index', '--activate', '--expected-revision', first)[1]
+        self.cli('index', 'activate', '--expected-revision', 'incorrect', code=1)
+        published = self.cli('index', 'activate', '--expected-revision', first)[1]
         self.assertEqual(published['publication'], 'published')
         self.assertEqual(self.cli('overview')[1]['revision'], published['revision'])
         self.assertEqual(list(self.home.glob('projects/*/facts.db')), [graph])
@@ -287,7 +287,7 @@ class WorktreeIndex(MockProductHarness):
         another = self.root / 'another'
         shutil.copytree(self.project, another)
         first = self.project
-        self.cli('index')
+        self.cli('index', 'build')
         self.stop()
         (self.home / 'config.toml').write_text(
             'schema_version=1\nkind="user"\n[daemon]\nidle_timeout_seconds=1\n' +
@@ -304,7 +304,7 @@ class WorktreeIndex(MockProductHarness):
 
         paused = self.home / 'test-fault-reached'
         # Hold a manual refresh while the timer checks both worktrees.
-        self.cli('index', '--full', '--background')
+        self.cli('index', 'build', '--full', '--background')
         try:
             self.wait_until(paused.exists, 'manual refresh ready to publish')
             for reason in ('refresh_in_progress', 'unindexed'):
@@ -314,7 +314,7 @@ class WorktreeIndex(MockProductHarness):
         finally:
             (self.home / 'test-fault-release').write_text('release')
         self.project = another
-        self.cli('index')
+        self.cli('index', 'build')
         def submitted_worktrees():
             return {e['data']['worktree'] for e in daemon_records(self.home)
                     if e['event'] == 'index_refresh_submitted'}
@@ -348,7 +348,7 @@ class PeriodicIndex(RustHarness):
         self.fail(self.daemon_log())
 
     def test_periodic_noop_and_uncommitted_edit(self):
-        first = self.cli('index', timeout=90)[1]
+        first = self.cli('index', 'build', timeout=90)[1]
         self.periodic()
         def summary():
             with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
@@ -366,7 +366,7 @@ class PeriodicIndex(RustHarness):
         self.assertNotEqual(changed['revision'], first['revision'])
         self.assertNotEqual(changed['manifest'], first['manifest'])
         self.assertTrue(self.cli('resolve', 'newly_indexed')[0])
-        self.cli('gc', '--execute')
+        self.cli('storage', 'gc', '--apply')
         self.assertEqual(set(active_revisions(self.home)), {changed['revision']})
 
 

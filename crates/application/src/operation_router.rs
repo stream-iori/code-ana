@@ -3,7 +3,7 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct OperationRouter {
     query: query_service::QueryService,
-    store: Store,
+    store: Arc<dyn ProjectCatalog>,
     reports: reports::ReportService,
     doctor: doctor::DoctorService,
     maintenance: maintenance::MaintenanceService,
@@ -11,14 +11,14 @@ pub(super) struct OperationRouter {
 impl OperationRouter {
     pub(super) fn new(
         query: query_service::QueryService,
-        store: Store,
+        store: impl ProjectCatalog + 'static,
         reports: reports::ReportService,
         doctor: doctor::DoctorService,
         maintenance: maintenance::MaintenanceService,
     ) -> Self {
         Self {
             query,
-            store,
+            store: Arc::new(store),
             reports,
             doctor,
             maintenance,

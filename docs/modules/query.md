@@ -29,7 +29,7 @@ C1 的共享内核位于 `crates/comment-search`，固定 jieba-rs 0.11.0、内�
 
 resolve、源码、注释检索和已记录关系的遍历继续使用公共事实与窄读端口，不要求 Java 策略。Rust 旧派发误入 Java CHA 是单独修正的既有缺陷，不能把该行为变化说成纯文件移动。公共层继续负责批量读取、预算、分页与证据传播；查询不调用编译器补结果。
 
-`stale` 确认实际读取的图与工作区输入有差异，变更范围未知。标记省略表示目前没有已确认的过期信号。过期图上的空匹配仅说明当前索引中无匹配。理解当前实现时读工作区的完整声明，用 `rg` 或 `search-text` 定位。判断变更范围时，即使省略 `stale`，也要核对 Git 状态、两类 diff、项目扫描范围和 prepared 输入。验证当前调用、引用或实现关系时，用本次索引 `published` 或 `unchanged` 回执的 revision 守卫重查。`unchanged` 后核对同一 revision 已省略标记。字段位置和续页行为见 [公共契约](../contracts.md#6-输出证据与续页)，具体取证步骤见 [code-ana skill](../skills/code-ana/SKILL.md)。
+`stale` 确认实际读取的图与工作区输入有差异，变更范围未知。标记省略表示目前没有已确认的过期信号。过期图上的空匹配仅说明当前索引中无匹配。理解当前实现时读工作区的完整声明，用 `rg` 或 `search text` 定位。判断变更范围时，即使省略 `stale`，也要核对 Git 状态、两类 diff、项目扫描范围和 prepared 输入。验证当前调用、引用或实现关系时，用本次索引 `published` 或 `unchanged` 回执的 revision 守卫重查。`unchanged` 后核对同一 revision 已省略标记。字段位置和续页行为见 [公共契约](../contracts.md#6-输出证据与续页)，具体取证步骤见 [code-ana skill](../skills/code-ana/SKILL.md)。
 
 已绑定图库的默认文本回执在头部显示一次 `revision`。跨命令组合证据时，把首条响应的版本传给后续的 `--revision`。发生 `REVISION_CHANGED` 时，响应给出期望和当前活动版本，重新执行有依赖的查询。一个批次或 pipeline 可以直接固定所有查询的版本。见 [设计原则](../principles.md#已发布证据版本与新鲜度)。
 
@@ -96,7 +96,7 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 ## Agent 批量查询
 
-将计划保存为文件，用 `codeana-cli query-batch PLAN.json` 执行。若要求完整结果，用 `codeana-cli query-batch PLAN.json --strict`。计划文件只描述查询，不接受 `strict`。
+将计划保存为文件，用 `codeana-cli query batch PLAN.json` 执行。若要求完整结果，用 `codeana-cli query batch PLAN.json --strict`。计划文件只描述查询，不接受 `strict`。
 
 ```json
 {
@@ -134,7 +134,7 @@ resolve main --unique
 source --from entity
 ```
 
-用 `codeana-cli pipeline query.txt` 执行。查询帮助的 `Stage options` 列出阶段可用选项。把 `--revision`、范围和交付限额写在外层命令。trace 的 `--target` 与正文操作的 `--source-mode` 写在对应阶段。下一页使用 `codeana-cli pipeline --cursor CURSOR`。它继承原请求和冻结记录，继续使用原版本。
+用 `codeana-cli query pipeline query.txt` 执行。查询帮助的 `Stage options` 列出阶段可用选项。把 `--revision`、范围和交付限额写在外层命令。trace 的 `--target` 与正文操作的 `--source-mode` 写在对应阶段。下一页使用 `codeana-cli query pipeline --cursor CURSOR`。它继承原请求和冻结记录，继续使用原版本。
 
 ```text
 search-code ---- entity ----> resolve ---- entity ----> source
@@ -179,21 +179,21 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 ### 当前新增查询选项
 
-`search-code` 的名称模式可只用声明筛选，例如 `search-code --path 'src/**' --kind method`。省略搜索词时至少提供一个有效筛选。`--in comments` 和 `--in names,comments` 均要求搜索词。pipeline 首阶段遵循同一规则，筛选写在外层命令。
+`search code` 的名称模式可只用声明筛选，例如 `search code --path 'src/**' --kind method`。省略搜索词时至少提供一个有效筛选。`--in comments` 和 `--in names,comments` 均要求搜索词。pipeline 首阶段遵循同一规则，筛选写在外层命令。
 
-`search-text PATTERN --regex --ignore-case --path GLOB --context N` 在捕获 UTF-8 字节上匹配，默认仍为区分大小写的字面量；正则采用 Rust regex 语法，模式最多 16 KiB、上下文最多 100 行。匹配和取消按有界批次执行，结果流入 SQLite 固定页；续页不重新捕获工作区。字面量至少 3 个字符时可使用内容校验的 FTS5 trigram 派生缓存，随后逐行复核捕获字节；短词、正则、忽略大小写及超过 16 MiB 的捕获走扫描路径。缓存最多占用现有派生缓存的 256 MiB 磁盘配额，任务内索引上限约 128 MiB；缓存不可用不会改变匹配语义，取消与源码 hash 漂移仍拒绝。无效 UTF-8 文件始终保留在候选中，避免丢失编码缺口。
+`search text PATTERN --regex --ignore-case --path GLOB --context N` 在捕获 UTF-8 字节上匹配，默认仍为区分大小写的字面量；正则采用 Rust regex 语法，模式最多 16 KiB、上下文最多 100 行。匹配和取消按有界批次执行，结果流入 SQLite 固定页；续页不重新捕获工作区。字面量至少 3 个字符时可使用内容校验的 FTS5 trigram 派生缓存，随后逐行复核捕获字节；短词、正则、忽略大小写及超过 16 MiB 的捕获走扫描路径。缓存最多占用现有派生缓存的 256 MiB 磁盘配额，任务内索引上限约 128 MiB；缓存不可用不会改变匹配语义，取消与源码 hash 漂移仍拒绝。无效 UTF-8 文件始终保留在候选中，避免丢失编码缺口。
 
-单查和 pipeline 在正文操作上使用 `--source-mode worktree|archive`，批次在正文分支中使用 `source_mode`。默认 `source` 验证工作区字节是否匹配索引哈希，默认 `search-text` 搜索请求目录的冻结捕获。`--revision` 只检查当前活动图。显式读取归档时，`source` 对未留存正文返回 `SOURCE_UNAVAILABLE`，`search-text` 对缺失正文返回 `enumeration=false` 和 `body_not_archived`。
+单查和 pipeline 在正文操作上使用 `--source-mode worktree|archive`，批次在正文分支中使用 `source_mode`。默认 `source` 验证工作区字节是否匹配索引哈希，默认 `search text` 搜索请求目录的冻结捕获。`--revision` 只检查当前活动图。显式读取归档时，`source` 对未留存正文返回 `SOURCE_UNAVAILABLE`，`search text` 对缺失正文返回 `enumeration=false` 和 `body_not_archived`。
 
-工作区 `search-text` 可在缺少项目配置时按默认范围扫描。要细读文本命中的行，单独运行 `source --path src/App.java --lines 8:16`。行从 1 起算并包含两端。原文保留换行，续页固定捕获时的字节。读取明确点名的工作区文件可绕过扫描和 Git ignore；路径须在项目内且各段不经过符号链接。
+工作区 `search text` 可在缺少项目配置时按默认范围扫描。要细读文本命中的行，单独运行 `source --path src/App.java --lines 8:16`。行从 1 起算并包含两端。原文保留换行，续页固定捕获时的字节。读取明确点名的工作区文件可绕过扫描和 Git ignore；路径须在项目内且各段不经过符号链接。
 
-`search-comments` 和按注释检索的 `search-code` 用工作区原文计算高亮。已编辑的文件与索引哈希不符时，即使 `--revision` 匹配也返回 `SOURCE_HASH_MISMATCH`。可用 `source FILE --source-mode archive --revision R` 读取该版本留存的正文。
+`search comments` 和按注释检索的 `search code` 用工作区原文计算高亮。已编辑的文件与索引哈希不符时，即使 `--revision` 匹配也返回 `SOURCE_HASH_MISMATCH`。可用 `source FILE --source-mode archive --revision R` 读取该版本留存的正文。
 
 外部符号使用稳定的 `external:` ID。`resolve`、调用关系、调用点的目标，以及普通关系在有外部目标时返回 `target_kind` 和 `target_origin`。来源包括 Java 的 JAR 和 JDK、Rust crate、Python 模块和桩、JS/TS 包和声明。Java JAR 来源带原始 SHA-256，有唯一 Maven 坐标时也返回坐标。限定 world 或 module 时，解析汇总该范围内的证据。证据缺失或互相冲突的字段返回 `unknown`。
 
 `overview` 直接查询项目摘要或用 `--section modules|packages|dependencies` 聚合索引。所有视图可用 scope、world、module。分组视图可用 `--package` 或 `--package-prefix`，其中 packages 和 dependencies 可用 `--package-depth`。packages 的默认文本将包名和声明数放在同一行，例如 `package app.storage declarations 12`。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 按冻结定义只合并 type/reads/writes/config；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
 
-`references` 默认读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 支持 `type,reads,writes,config,all` 等引用分组，不接受调用和继承关系。用 `calls` 查调用，用 `type-relations` 查继承。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
+`references` 默认读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 支持 `type,reads,writes,config,all` 等引用分组，不接受调用和继承关系。用 `calls` 查调用，用 `relations type` 查继承。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
 
 Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类型，可按名字/签名定位、search-code、structure 和 source 读取。语法、绑定、类型辅助 facet 不参与实体发现或结构树。配置节点的选择范围和属性从当前 Anatomist 逻辑投影读取；旧物理 schema 需要空 home 重建。raw type/binding/syntax 图查询不支持。
 
@@ -215,7 +215,7 @@ Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类�
 
 ## 紧凑图库与 FTS
 
-当前 `nodes` 是视图，没有可用于 FTS 联接的 rowid。`search-code` 先用 node_names 的 rowid 定位 `graph_nodes.node_pk`，再映射公开 id；读者只返回逻辑字符串列。FTS 仅为候选筛选，最终字面子串语义不变。公开 FTS 回归与同库六项查询已验证；内部整数主键不成为输出或分页身份。
+当前 `nodes` 是视图，没有可用于 FTS 联接的 rowid。`search code` 先用 node_names 的 rowid 定位 `graph_nodes.node_pk`，再映射公开 id；读者只返回逻辑字符串列。FTS 仅为候选筛选，最终字面子串语义不变。公开 FTS 回归与同库六项查询已验证；内部整数主键不成为输出或分页身份。
 
 ## Python 查询边界
 
@@ -230,9 +230,9 @@ Python 导航/结构/调用使用已发布声明、包含、引用和直接继�
 ## 源码注释查询（C1 已交付）
 
 ```sh
-codeana-cli search-comments "库存不足"
-codeana-cli search-code "库存不足" --in comments
-codeana-cli search-code "库存不足" --in names,comments
+codeana-cli search comments "库存不足"
+codeana-cli search code "库存不足" --in comments
+codeana-cli search code "库存不足" --in names,comments
 ```
 
 search-code 默认 names，沿用公开 ID 顺序和流式冻结；comments 路径目前有界计算后冻结，最多 10,000 条并披露截断。search-comments 返回类型化 CommentMatch，包含 comment、原源码命中范围、links；不附带 source 窗口；按文件、字节起止、world、comment ID 排序。公共分词模块固定词典，关键词 AND，FTS 候选必须经原正文复核。孤立注释可检索；代码投影只采用 documents/enclosing_callable 中实际存在的公开声明，保留所有注释证据。不计算前置／行尾语句关联。
@@ -259,6 +259,6 @@ JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/
 
 ## 声明可见性
 
-`search-code --visibility` 和允许声明过滤的 pipeline 按已入库字段精确匹配。`package-private` 等价于 `package`。通用值包括 `public`、`protected`、`private`。Rust 支持 `crate`、`restricted`，JS/TS 支持 `module`、`namespace`、`local`。后五个值需要 daemon 声明 `visibility-rust-js-ts-v1` 能力。
+`search code --visibility` 和允许声明过滤的 pipeline 按已入库字段精确匹配。`package-private` 等价于 `package`。通用值包括 `public`、`protected`、`private`。Rust 支持 `crate`、`restricted`，JS/TS 支持 `module`、`namespace`、`local`。后五个值需要 daemon 声明 `visibility-rust-js-ts-v1` 能力。
 
 范围内无匹配声明时返回空记录并保留覆盖证据，例如仅含 Java 的图按 `crate` 过滤。未知值返回 `INVALID_VISIBILITY`，不接受声明过滤的操作仍拒绝该参数。

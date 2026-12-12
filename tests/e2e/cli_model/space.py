@@ -164,13 +164,13 @@ def batch_rows(text):
 
 
 def pages(trial, project, args, task, structured=False):
-    opts = ('--format', 'json') if structured else ()
+    opts = ('--json') if structured else ()
     response = trial.run(task, project, *args, *opts)
     texts, records, page_bytes = [], [], 0
     while True:
         if structured:
             value = json.loads(response)
-            records.extend(value['records'])
+            records.extend(value['data']['records'])
             cursor = value['delivery']['cursor']
         else:
             match = re.search(r'^cursor: (\S+)', response, re.M)
@@ -180,7 +180,7 @@ def pages(trial, project, args, task, structured=False):
                 page_bytes = (trial.home/'pages'/f'{cursor.rsplit(":", 1)[0]}.db').stat().st_size
         if not cursor:
             break
-        response = trial.run(task, project, 'search-text', '--cursor', cursor)
+        response = trial.run(task, project, 'search', 'text', '--cursor', cursor)
     return records if structured else (texts, page_bytes)
 
 
@@ -196,28 +196,28 @@ def expand_hits(texts):
 
 
 def measure_trial(trial, java, endpoints, text, plan, encoding):
-    indexed = json.loads(trial.run('setup', java, 'index', '--format', 'json'))
+    indexed = json.loads(trial.run('setup', java, 'index', 'build', '--json'))
     query = lambda project, *argv: json.loads(trial.run(
-        'typed', project, *argv, '--format', 'json', project=argv[0] == 'query-batch'))
-    anchor = query(java, 'call-sites', 'invoke')['records'][0]['id']
+        'typed', project, *argv, '--json', project=argv[:2] == ('query','batch')))
+    anchor = query(java, 'call-sites', 'invoke')['data']['records'][0]['id']
     dispatch_args = ('dispatch', anchor, '--algorithm', 'cha', '--analysis-world', 'workspace-closed')
     trace_args = ('trace', 'start', '--target', 'leaf', '--depth', '4')
-    text_args = ('search-text', 'needle', '--path', 'repeated.txt', '--context', '3', '--max-records', '100')
-    for name, command in [('dispatch', 'dispatch'), ('trace', 'trace'), ('batch', 'query-batch'),
-                          ('sites', 'call-sites'), ('text', 'search-text')]:
-        trial.run(name, java, command, '--help')
+    text_args = ('search', 'text', 'needle', '--path', 'repeated.txt', '--context', '3', '--limit', '100')
+    for name, command in [('dispatch', 'dispatch'), ('trace', 'trace'), ('batch', 'query batch'),
+                          ('sites', 'call-sites'), ('text', 'search text')]:
+        trial.run(name, java, *command.split(), '--help')
     dispatch = trial.run('dispatch', java, *dispatch_args)
     trace = trial.run('trace', java, *trace_args)
-    batch = trial.run('batch', java, 'query-batch', plan, project=True)
-    sites = trial.run('sites', java, 'call-sites', *MAIN, '--compact')
+    batch = trial.run('batch', java, 'query', 'batch', plan, project=True)
+    sites = trial.run('sites', java, 'call-sites', *MAIN)
     searched, page_bytes = pages(trial, text, text_args, 'text')
-    proofs = query(java, *dispatch_args)['records']
+    proofs = query(java, *dispatch_args)['data']['records']
     assert Counter(record['candidate'] for record in proofs) == {'possible': 12, 'resolved': 1}
-    trace_records = query(java, *trace_args)['records']
+    trace_records = query(java, *trace_args)['data']['records']
     assert trace_records[0]['nodes'] == [SCOPE + 'Space#' + node + '()'
                                         for node in ('start', 'hop1', 'hop2', 'leaf')]
-    site_records = query(java, 'call-sites', *MAIN)['records']
-    batch_records = query(java, 'query-batch', plan)
+    site_records = query(java, 'call-sites', *MAIN)['data']['records']
+    batch_records = query(java, 'query', 'batch', plan)
     found = pages(trial, text, text_args, 'typed', structured=True)
     assert len(found) == 150 and [record['line'] for record in found] == list(range(1, 151))
     outputs = dict(dispatch=[dispatch], trace=[trace], batch=[batch], sites=[sites], text=searched)
@@ -234,9 +234,9 @@ def measure_trial(trial, java, endpoints, text, plan, encoding):
         'resolve': grpc_body(trial, java, 'resolve', 'main', {}),
     }
     stats['frozen_page_bytes'] = page_bytes
-    stats['audit'] = audit(trial, java, endpoints, plan, indexed['result']['report'], site_records[0]['id'])
+    stats['audit'] = audit(trial, java, endpoints, plan, indexed['status']['report'], site_records[0]['id'])
     typed = [proofs, trace_records, site_records, found,
-             [branch['records'] for branch in batch_records['branches']], batch_records['links']]
+             [branch['data']['records'] for branch in batch_records['data']['branches']], batch_records['data']['links']]
     observed = [dispatch_rows(dispatch), trace_lines(trace), batch_rows(batch),
                 site_rows(sites), expand_hits(searched)]
     return stats, typed, observed
@@ -301,6 +301,6 @@ def measure(args):
         assert reductions[name] >= minimum, (name, reductions[name])
         assert head['tasks'][name]['calls'] <= base['tasks'][name]['calls']
     assert 1 - totals[1]/totals[0] >= .15, totals
-    assert grpc['search-text'] >= .70 and grpc['call-sites'] >= .50, grpc
+    assert grpc['search', 'text'] >= .70 and grpc['call-sites'] >= .50, grpc
     assert frozen >= .75, frozen
     print(json.dumps(dict(stdout=reductions, totals=totals, grpc=grpc, frozen=frozen), indent=2))

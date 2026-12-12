@@ -99,19 +99,24 @@ impl WatchOutput {
             let mut bytes = if self.request.delivery.format() == OutputFormat::Json {
                 let mut metadata: serde_json::Value = serde_json::from_slice(&footer)?;
                 let fields = metadata.as_object_mut().expect("receipt");
-                fields.remove("records");
+                fields.remove("data");
+                let operation = fields
+                    .insert("operation".into(), "task-watch".into())
+                    .unwrap();
+                let fields = fields.get_mut("context").unwrap().as_object_mut().unwrap();
+                fields.insert("task_operation".into(), operation);
                 fields.insert("task".into(), self.task.clone().into());
                 fields.insert("after_seq".into(), self.after.into());
                 fields.insert("last_seq".into(), checkpoint.into());
                 fields.insert("observed_seq".into(), last.into());
-                let mut bytes = b"{\"events\":[".to_vec();
+                let mut bytes = b"{\"data\":{\"events\":[".to_vec();
                 for (i, (fragment, _, _)) in self.fragments.iter().enumerate() {
                     if i > 0 {
                         bytes.push(b',');
                     }
                     bytes.extend(fragment);
                 }
-                bytes.extend(b"],");
+                bytes.extend(b"]},");
                 let tail = serde_json::to_vec(&metadata)?;
                 bytes.extend(&tail[1..]);
                 bytes.push(b'\n');
@@ -180,8 +185,8 @@ mod tests {
             if format == OutputFormat::Json {
                 let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
                 assert!(doc.get("records").is_none());
-                assert!(doc["last_seq"].as_u64().unwrap() < 100);
-                assert_eq!(doc["observed_seq"], 100);
+                assert!(doc["context"]["last_seq"].as_u64().unwrap() < 100);
+                assert_eq!(doc["context"]["observed_seq"], 100);
             } else {
                 assert!(bytes.ends_with(b"end\n"));
             }

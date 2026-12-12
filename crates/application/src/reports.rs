@@ -54,7 +54,7 @@ impl GlobalReport {
                 id: u.prepared.id.clone(), backend: u.prepared.backend, source_languages: u.prepared.source_languages.clone(), entries: u.prepared.entries.clone(), mode: u.prepared.mode,
                 reason_code: u.prepared.reason.clone(), log: u.prepared.log.clone(),
             }).collect(),
-            next_steps: vec!["doctor: inspect configuration and input readiness".into(), "inspect task events and referenced preparation logs; after repairing inputs, run index --prepare".into()],
+            next_steps: vec!["doctor: inspect configuration and input readiness".into(), "inspect task events and referenced preparation logs; after repairing inputs, run index build --prepare".into()],
         }
     }
 }
@@ -125,11 +125,13 @@ struct ReportComparison<'a> {
 }
 #[derive(Clone)]
 pub(super) struct ReportService {
-    store: Store,
+    store: Arc<dyn ReportRepository>,
 }
 impl ReportService {
-    pub(super) fn new(store: Store) -> Self {
-        Self { store }
+    pub(super) fn new(store: impl ReportRepository + 'static) -> Self {
+        Self {
+            store: Arc::new(store),
+        }
     }
     pub(super) async fn save_published(
         &self,
@@ -138,12 +140,12 @@ impl ReportService {
     ) -> Result<Result<()>> {
         let store = self.store.clone();
         Ok(tokio::task::spawn_blocking(move || {
-            codeana_storage::test_fault(&store.home, "report_write")?;
+            codeana_storage::test_fault(store.home(), "report_write")?;
             ensure!(
                 serde_json::to_vec(&report)?.len() <= 4 * 1024 * 1024,
                 DomainError::new(ErrorCode::ReportBudget, "")
             );
-            store.put_object("report", &report.id, &project, &report)
+            store.save_report(&report.id, &project, &report)
         })
         .await?)
     }
@@ -223,12 +225,12 @@ impl ReportService {
             serde_json::to_vec(&report)?.len() <= 4 << 20,
             "REPORT_BUDGET"
         );
-        self.store.put_object("report", id, &project, &report)?;
+        self.store.save_report(id, &project, &report)?;
         result.report = id.into();
         Ok(())
     }
     pub(super) fn report(&self, req: &Request, project: &str) -> Result<Output> {
-        let value: ReportDocument = self.store.object("report", &req.selector, project)?;
+        let value: ReportDocument = self.store.load_report(&req.selector, project)?;
         ensure!(
             value.schema_version == REPORT_SCHEMA_VERSION,
             "REPORT_SCHEMA_UNSUPPORTED"
@@ -236,7 +238,7 @@ impl ReportService {
         let record = if req.base.is_empty() {
             Record::display(&value)?
         } else {
-            let base: ReportDocument = self.store.object("report", &req.base, project)?;
+            let base: ReportDocument = self.store.load_report(&req.base, project)?;
             ensure!(
                 base.schema_version == REPORT_SCHEMA_VERSION,
                 "REPORT_SCHEMA_UNSUPPORTED"

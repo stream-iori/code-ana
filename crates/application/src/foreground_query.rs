@@ -71,7 +71,7 @@ pub(super) async fn direct_query(
                 project,
                 req: request.clone(),
                 command: comparison.as_ref().clone(),
-                store: runtime.query_store(),
+                store: runtime.comparison_store(),
                 workers: &execution.workers,
                 limits: execution.user_query_limits,
                 cancel: &cancel,
@@ -132,10 +132,10 @@ pub(super) async fn direct_query(
                         };
                     }
                     let budget =
-                        ResourceBudget::new(codeana_config::query_limits(&root, &store.home)?);
+                        ResourceBudget::new(codeana_config::query_limits(&root, store.home())?);
                     let prepared = diagnostics::measure("capture_work", || {
                         query_service::PreparedLiveText::capture(
-                            &store,
+                            store.as_ref(),
                             &root,
                             &worker_request,
                             live_text.expect("live text capture"),

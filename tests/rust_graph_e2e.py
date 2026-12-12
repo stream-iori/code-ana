@@ -11,7 +11,7 @@ class GraphProduct(product_support.MockProductHarness):
     def canonical(self, revision):
         return read_graph_snapshot(self.home, revision)
     def test_typed_graph_delta_and_full_update_the_same_file(self):
-        first = self.cli('index')[1]['revision']
+        first = self.cli('index', 'build')[1]['revision']
         before = self.canonical(first)
         graph = active_graph(self.home, first)
         inode = graph.stat().st_ino
@@ -23,10 +23,10 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertTrue(self.cli('structure', 'app')[0])
         self.assertTrue(self.cli('annotations', 'app')[0])
         self.state('edited')
-        delta = self.cli('index')[1]['revision']
+        delta = self.cli('index', 'build')[1]['revision']
         changed = self.canonical(delta)
         self.assertNotEqual(changed, before)
-        full = self.cli('index', '--full')[1]['revision']
+        full = self.cli('index', 'build', '--full')[1]['revision']
         self.assertEqual(changed, self.canonical(full))
         self.assertEqual(active_graph(self.home, full), graph)
         self.assertEqual(graph.stat().st_ino, inode)
@@ -37,8 +37,8 @@ class GraphProduct(product_support.MockProductHarness):
     def test_business_annotations_are_removed(self):
         self.assertNotIn('annotate', self.cli('--help', raw=True).split())
         self.cli('annotate', code=2, raw=True)
-        self.cli('index', '--text', 'obsolete note', code=2, raw=True)
-        revision = self.cli('index')[1]['revision']
+        self.cli('index', 'build', '--text', 'obsolete note', code=2, raw=True)
+        revision = self.cli('index', 'build')[1]['revision']
         self.assertFalse((self.home / 'annotations.db').exists())
         with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
             self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 21)
@@ -46,13 +46,13 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertTrue(self.cli('annotations', 'app')[0])
 
     def test_strict_commit_accepts_only_complete_evidence(self):
-        current = self.cli('index')[1]['revision']
+        current = self.cli('index', 'build')[1]['revision']
         for semantic, strict in product((False, True), repeat=2):
             with self.subTest(semantic=semantic, strict=strict):
                 self.state('base' if semantic else 'partial')
                 rejected = strict and not semantic
                 args = ('--strict',) if strict else ()
-                _, result = self.cli('index', '--full', *args, code=3 if rejected else 0)
+                _, result = self.cli('index', 'build', '--full', *args, code=3 if rejected else 0)
                 self.assertEqual(result['publication'], 'retained' if rejected else 'published')
                 self.assertEqual(result['evidence']['semantic'], semantic)
                 self.assertTrue(result['evidence']['enumeration'])
@@ -61,49 +61,49 @@ class GraphProduct(product_support.MockProductHarness):
                 current = after
 
     def test_worker_errors_cancel_and_idempotency(self):
-        good = self.cli('index')[1]['revision']
+        good = self.cli('index', 'build')[1]['revision']
         for state in ['crash', 'wrong-sequence', 'bad-checksum', 'missing-end', 'oversize']:
             with self.subTest(state=state):
                 self.state(state)
-                self.cli('index', code=1)
+                self.cli('index', 'build', code=1)
                 self.assertEqual(self.cli('overview')[1]['revision'], good)
         self.state('hang')
-        self.cli('index', '--deadline-seconds', '1', code=124)
-        task_id = self.cli_record('index', '--background')['task']
+        self.cli('index', 'build', '--timeout', '1', code=124)
+        task_id = self.cli_record('index', 'build', '--background')['task']
         self.wait_task(task_id)
         self.cli('task', 'cancel', task_id, raw=True)
         self.cli('task', 'watch', task_id, code=130)
         self.state('partial')
-        self.cli('index', '--strict', code=3)
+        self.cli('index', 'build', '--strict', code=3)
         self.assertEqual(self.cli('overview')[1]['revision'], good)
         self.state('advice')
-        advice = self.cli('index', code=1, raw=True)
+        advice = self.cli('index', 'build', code=1, raw=True)
         self.assertIn('BUILD_INPUT_REQUIRED', advice)
         self.assertEqual(self.cli('overview')[1]['revision'], good)
         self.state('replan')
-        self.assertEqual(self.cli('index')[0][0]['mode'], 'full')
+        self.assertEqual(self.cli('index', 'build')[0][0]['mode'], 'full')
         self.state('base')
-        first = self.cli('index', '--request-id', 'repeat')[1]
-        second = self.cli('index', '--request-id', 'repeat')[1]
+        first = self.cli('index', 'build', '--request-id', 'repeat')[1]
+        second = self.cli('index', 'build', '--request-id', 'repeat')[1]
         self.assertEqual(first['revision'], second['revision'])
-        self.cli('index', '--request-id', 'repeat', '--full', code=1)
+        self.cli('index', 'build', '--request-id', 'repeat', '--full', code=1)
 
     def test_unit_scope_failure_preserves_the_published_head_and_history(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         expected = self.canonical(revision)
         for state in ['foreign-owner', 'foreign-row']:
             with self.subTest(state=state):
                 self.state(state)
-                _, failure = self.cli('index', code=1)
+                _, failure = self.cli('index', 'build', code=1)
                 self.assertEqual(failure['code'], 'ANALYSIS_UNIT_SCOPE')
                 self.assertEqual(self.cli('overview')[1]['revision'], revision)
                 self.assertEqual(self.canonical(revision), expected)
         self.state('base')
-        self.assertTrue(self.cli('index')[1]['revision'])
+        self.assertTrue(self.cli('index', 'build')[1]['revision'])
 
     def test_active_revision_text_search_reads_archived_bytes(self):
-        revision = self.cli('index')[1]['revision']
-        args = ['search-text', 'hello', '--path', 'src/App.java']
+        revision = self.cli('index', 'build')[1]['revision']
+        args = ['search', 'text', 'hello', '--path', 'src/App.java']
         archive = [*args, '--source-mode', 'archive', '--revision', revision]
         frozen, terminal = self.cli(*archive)
         self.assertTrue(frozen)
@@ -118,56 +118,56 @@ class GraphProduct(product_support.MockProductHarness):
         rows, terminal = self.cli(*archive)
         self.assertEqual(rows, frozen)
         self.assertEqual(terminal['revision'], revision)
-        rows, _ = self.cli('search-text', 'active workspace changed', '--path', 'src/App.java')
+        rows, _ = self.cli('search', 'text', 'active workspace changed', '--path', 'src/App.java')
         self.assertEqual([row['text'] for row in rows], ['active workspace changed'])
         config.write_bytes(original_config)
-        rows, _ = self.cli('search-text', 'active workspace changed', '--path', 'src/App.java')
+        rows, _ = self.cli('search', 'text', 'active workspace changed', '--path', 'src/App.java')
         self.assertEqual([row['text'] for row in rows], ['active workspace changed'])
 
     def test_text_discovery_shares_budget_and_stops_before_source_reads(self):
         config = self.project / '.code-ana/config.toml'
         config.write_text(config.read_text() + '\n[resources.query]\nmax_work=1\n')
-        rows, terminal = self.cli('search-text', 'hello')
+        rows, terminal = self.cli('search', 'text', 'hello')
         self.assertEqual(rows, [])
         self.assertEqual(terminal['code'], 'COMPUTATION_LIMIT')
         self.assertFalse(terminal['evidence']['enumeration'])
         self.assertEqual(terminal['evidence']['resource_usage']['work'], 1)
         self.assertEqual(terminal['evidence']['resource_usage']['payload_bytes'], 0)
-        self.cli('search-text', 'hello', '--strict', code=3)
+        self.cli('search', 'text', 'hello', '--strict', code=3)
 
     def test_query_budget_hot_reload_and_strict_results_do_not_reindex(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         config = self.project / '.code-ana/config.toml'
         original = config.read_text()
         config.write_text(original + '\n[resources.query]\nmax_work=1\n')
         for strict, code in [(False, 0), (True, 3)]:
-            args = ['search-code', 'Service'] + (['--strict'] if strict else [])
+            args = ['search', 'code', 'Service'] + (['--strict'] if strict else [])
             _, terminal = self.cli(*args, code=code)
             self.assertEqual(terminal['code'], 'COMPUTATION_LIMIT')
             self.assertFalse(terminal['evidence']['enumeration'])
             self.assertIn('resource_usage', terminal['evidence'])
             self.assertEqual(terminal['evidence']['resource_usage']['work'], 1)
         config.write_text(original + '\n[resources.query]\nmax_work=4294967296\n')
-        _, terminal = self.cli('search-code', 'Service')
+        _, terminal = self.cli('search', 'code', 'Service')
         self.assertEqual(terminal['revision'], revision)
         self.assertNotIn('resource_usage', terminal['evidence'])
 
     def test_worktree_revision_guard_precedes_capture_budget_in_both_transports(self):
         stage = self.root / 'text.pipeline'
         stage.write_text('search-text greet\n')
-        for entry in [('search-text', 'greet'), ('pipeline', stage)]:
+        for entry in [('search', 'text', 'greet'), ('query', 'pipeline', stage)]:
             args = (*entry, '--revision', 'missing')
             task = self.cli_record(*args, '--background')['task']
             for call in [args, ('task', 'watch', task)]:
                 self.assertEqual(self.cli(*call, code=1)[1]['code'], 'NO_INDEX')
-        first = self.cli('index')[1]['revision']
+        first = self.cli('index', 'build')[1]['revision']
         self.state('edited')
-        current = self.cli('index')[1]['revision']
+        current = self.cli('index', 'build')[1]['revision']
         config = self.project / '.code-ana/config.toml'
         for limited in (False, True):
             if limited:
                 config.write_text(config.read_text() + '\n[resources.query]\nmax_work=1\n')
-            for op in [('search-text', 'greet'), ('pipeline', stage)]:
+            for op in [('search', 'text', 'greet'), ('query', 'pipeline', stage)]:
                 args = (*op, '--revision', first)
                 task = self.cli_record(*args, '--background')['task']
                 for entry in [args, ('task', 'watch', task)]:
@@ -183,14 +183,14 @@ class GraphProduct(product_support.MockProductHarness):
                         self.assertEqual((terminal['code'], terminal['revision']), ('COMPUTATION_LIMIT', current))
 
     def test_workspace_queries_read_only_live_user_query_settings(self):
-        revision = self.cli('index')[1]['revision']
+        revision = self.cli('index', 'build')[1]['revision']
         config = self.home / 'config.toml'
         settings = 'schema_version=1\nkind="user"\n[limits]\nmax_workers=0\n'
         config.write_text(settings)
         self.assertEqual(self.cli('overview')[1]['revision'], revision)
-        self.assertTrue(self.cli('search-text', 'greet')[0])
+        self.assertTrue(self.cli('search', 'text', 'greet')[0])
         config.write_text(settings + '[resources.query]\nmax_work=1\n')
-        self.assertEqual(self.cli('search-text', 'greet')[1]['code'], 'COMPUTATION_LIMIT')
+        self.assertEqual(self.cli('search', 'text', 'greet')[1]['code'], 'COMPUTATION_LIMIT')
         config.write_text(settings + '[resources.query]\nmax_work=0\n')
         self.assertIn('INVALID_QUERY_RESOURCE_LIMIT', self.cli('overview', raw=True, code=1))
         self.stop()
@@ -202,7 +202,7 @@ class GraphProduct(product_support.MockProductHarness):
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
             db.execute("""CREATE TRIGGER fail_terminal BEFORE UPDATE OF state ON tasks
                           WHEN NEW.state='terminal' BEGIN SELECT RAISE(ABORT,'transient'); END""")
-            task = self.cli_record('index', '--background')['task']
+            task = self.cli_record('index', 'build', '--background')['task']
             self.wait_until(lambda: 'task persistence failed' in self.daemon_log(), 'terminal write attempted')
             self.assertEqual(self.task(task)['state'], 'running')
             revision = self.cli('overview')[1]['revision']
@@ -218,7 +218,7 @@ class GraphProduct(product_support.MockProductHarness):
         self.require_debug_faults()
         self.stop()
         self.start('error:terminal_committed')
-        task = self.cli_record('index', '--background')['task']
+        task = self.cli_record('index', 'build', '--background')['task']
         _, watched = self.cli('task', 'watch', task)
         self.wait_until(lambda: 'task persistence failed' in self.daemon_log(), 'lost acknowledgement')
         self.assertEqual(self.task(task)['terminal']['revision'], watched['revision'])
@@ -232,7 +232,7 @@ class GraphProduct(product_support.MockProductHarness):
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
             db.execute("""CREATE TRIGGER fail_terminal BEFORE UPDATE OF state ON tasks
                           WHEN NEW.state='terminal' BEGIN SELECT RAISE(ABORT,'persistent'); END""")
-            task = self.cli_record('index', '--background')['task']
+            task = self.cli_record('index', 'build', '--background')['task']
             self.wait_until(lambda: 'task persistence failed' in self.daemon_log(), 'terminal write attempted')
             revision = self.cli('overview')[1]['revision']
             self.daemon.terminate()
@@ -244,7 +244,7 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual((recovered['publication'], recovered['revision']), ('published', revision))
 
     def test_old_catalog_requires_new_home(self):
-        self.cli('index')
+        self.cli('index', 'build')
         self.stop()
         with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db, db:
             db.execute('PRAGMA user_version=6')
@@ -258,14 +258,14 @@ class GraphProduct(product_support.MockProductHarness):
         other = self.project / 'other/Case.java'
         other.parent.mkdir()
         other.write_text('Hello outside the selected path\n')
-        argv = ['search-text', r'hello\b', '--regex', '--ignore-case', '--context', '1',
-                '--path', 'src/Case.java', '--max-records', '1']
+        argv = ['search', 'text', r'hello\b', '--regex', '--ignore-case', '--context', '1',
+                '--path', 'src/Case.java', '--limit', '1']
         records, terminal = self.cli(*argv)
         self.assertEqual(len(records), 1)
         self.assertTrue(terminal['cursor'])
         source.write_text('active bytes changed after the first page\n')
         while terminal['cursor']:
-            page, terminal = self.cli(argv[0], '--cursor', terminal['cursor'])
+            page, terminal = self.cli(*argv[:2], '--cursor', terminal['cursor'])
             records.extend(page)
         self.assertEqual([r['line'] for r in records], [2, 4])
         self.assertEqual([r['text'] for r in records], ['Hello 中文😀', 'HELLO second'])
@@ -276,23 +276,23 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual(records[1]['context_before'], [{'line': 3, 'text': 'after'}])
         self.assertEqual(records[1]['context_after'], [{'line': 5, 'text': 'end'}])
         source.write_bytes(original)
-        literal, _ = self.cli('search-text', 'hello', '--path', 'src/Case.java')
+        literal, _ = self.cli('search', 'text', 'hello', '--path', 'src/Case.java')
         self.assertEqual(literal, [])
-        folded, _ = self.cli('search-text', 'hello', '--ignore-case', '--path', 'src/Case.java')
+        folded, _ = self.cli('search', 'text', 'hello', '--ignore-case', '--path', 'src/Case.java')
         self.assertEqual([r['line'] for r in folded], [2, 4])
-        _, invalid = self.cli('search-text', '[', '--regex', code=2)
+        _, invalid = self.cli('search', 'text', '[', '--regex', code=2)
         self.assertIn('TEXT_REGEX_INVALID', invalid['message'])
-        _, rejected = self.cli('search-text', 'hello', '--context', '101', code=2)
+        _, rejected = self.cli('search', 'text', 'hello', '--context', '101', code=2)
         self.assertIn('TEXT_CONTEXT_BUDGET', rejected['message'])
 
 
     def test_queued_refresh_captures_when_admitted_and_auth_is_checked(self):
-        self.cli('index')
+        self.cli('index', 'build')
         self.state('hang')
-        blocking = self.cli_record('index', '--background')['task']
+        blocking = self.cli_record('index', 'build', '--background')['task']
         self.wait_task(blocking)
         self.state('base')
-        queued = self.cli_record('index', '--background')['task']
+        queued = self.cli_record('index', 'build', '--background')['task']
         self.state('edited')
         self.cli('task', 'cancel', blocking, raw=True)
         published = self.cli('task', 'watch', queued)[1]
@@ -312,7 +312,7 @@ class GraphProduct(product_support.MockProductHarness):
                                 capture_output=True, text=True, timeout=5)
         self.assertIn('DAEMON_ALREADY_RUNNING', second.stderr)
         self.state('hang')
-        interrupted = self.cli_record('index', '--background')['task']
+        interrupted = self.cli_record('index', 'build', '--background')['task']
         self.wait_task(interrupted)
         self.stop(kill=True)
         self.start()
@@ -325,10 +325,10 @@ class GraphProduct(product_support.MockProductHarness):
         tasks = []
         try:
             for i in range(8):
-                tasks.append(self.cli_record('index', '--background',
+                tasks.append(self.cli_record('index', 'build', '--background',
                                                  '--request-id', f'queue-{i}')['task'])
             self.wait_task(tasks[0])
-            self.assertIn('QUEUE_BUDGET', self.cli('index', '--background',
+            self.assertIn('QUEUE_BUDGET', self.cli('index', 'build', '--background',
                                                     '--request-id', 'queue-overflow', code=1, raw=True))
         finally:
             for task_id in tasks:
@@ -337,7 +337,7 @@ class GraphProduct(product_support.MockProductHarness):
 
     def test_watch_reconnect_after_client_disconnect(self):
         self.state('hang')
-        task_id = self.cli_record('index', '--background')['task']
+        task_id = self.cli_record('index', 'build', '--background')['task']
         self.wait_task(task_id)
         watcher = subprocess.Popen([str(BIN / 'codeana-cli'), '--home', str(self.home),
                                     'task', 'watch', task_id],
@@ -358,11 +358,11 @@ class GraphProduct(product_support.MockProductHarness):
 
     def assert_cancel_publication(self, point, published, timeout=False):
         self.require_debug_faults()
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')
         self.start('pause:' + point)
-        argv = ['index', '--background'] + (['--deadline-seconds', '4'] if timeout else [])
+        argv = ['index', 'build', '--background'] + (['--timeout', '4'] if timeout else [])
         task = self.cli_record(*argv)['task']
         until = time.monotonic() + 8
         while not (self.home / 'test-fault-reached').exists():
@@ -410,23 +410,23 @@ class GraphProduct(product_support.MockProductHarness):
 
     def test_duplicate_can_cancel_a_capture_before_first_submit_returns(self):
         self.require_debug_faults()
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')
         self.start('pause:before_capture')
         process = subprocess.Popen([str(BIN / 'codeana-cli'), '--home', str(self.home), '--project', str(self.project),
-                                    'index', '--background', '--request-id', 'capturing', '--format', 'json', '--detail'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                    'index', 'build', '--background', '--request-id', 'capturing', '--json', '--detail'], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         try:
             until = time.monotonic() + 8
             while not (self.home / 'test-fault-reached').exists():
                 self.assertLess(time.monotonic(), until, self.daemon_log())
                 time.sleep(.02)
-            duplicate = self.cli_record('index', '--background', '--request-id', 'capturing')['task']
+            duplicate = self.cli_record('index', 'build', '--background', '--request-id', 'capturing')['task']
             self.cli('task', 'cancel', duplicate, raw=True)
             (self.home / 'test-fault-release').write_text('release')
             out, err = process.communicate(timeout=10)
             self.assertEqual(process.returncode, 0, err)
-            self.assertEqual(json.loads(out)['records'][0]['task'], duplicate)
+            self.assertEqual(json.loads(out)['data']['records'][0]['task'], duplicate)
             self.assertEqual(self.wait_task(duplicate, 'terminal')['terminal']['code'], 'CANCELLED')
             self.assertEqual(self.cli('overview')[1]['revision'], old)
         finally:
@@ -437,7 +437,7 @@ class GraphProduct(product_support.MockProductHarness):
         from concurrent.futures import ThreadPoolExecutor
         self.state('hang')
         def submit(_):
-            return self.cli_record('index', '--background', '--request-id', 'concurrent-repeat')['task']
+            return self.cli_record('index', 'build', '--background', '--request-id', 'concurrent-repeat')['task']
         with ThreadPoolExecutor(max_workers=6) as pool:
             tasks = list(pool.map(submit, range(6)))
         self.assertEqual(len(set(tasks)), 1)
@@ -446,10 +446,10 @@ class GraphProduct(product_support.MockProductHarness):
         self.cli('task', 'cancel', tasks[0], raw=True)
         self.wait_task(tasks[0], 'terminal')
         self.state('base')
-        self.assertEqual(self.cli('index')[1]['publication'], 'published')
+        self.assertEqual(self.cli('index', 'build')[1]['publication'], 'published')
 
     def test_analysis_saturation_preserves_query_and_idempotency(self):
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         self.stop()
         (self.home / 'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_query_tasks=1\n')
         self.start()
@@ -457,14 +457,14 @@ class GraphProduct(product_support.MockProductHarness):
         tasks = []
         try:
             for i in range(8):
-                tasks.append(self.cli_record('index', '--background', '--request-id', f'saturated-{i}')['task'])
+                tasks.append(self.cli_record('index', 'build', '--background', '--request-id', f'saturated-{i}')['task'])
             self.wait_task(tasks[0])
-            retry = self.cli_record('index', '--background', '--request-id', 'saturated-0')['task']
+            retry = self.cli_record('index', 'build', '--background', '--request-id', 'saturated-0')['task']
             self.assertEqual(retry, tasks[0])
-            conflict = self.cli('index', '--background', '--request-id', 'saturated-0', '--full', code=1, raw=True)
+            conflict = self.cli('index', 'build', '--background', '--request-id', 'saturated-0', '--full', code=1, raw=True)
             self.assertIn('REQUEST_ID_CONFLICT', conflict)
-            self.assertEqual(self.cli('overview', '--revision', old, '--deadline-seconds', '2')[1]['revision'], old)
-            self.assertIn('QUEUE_BUDGET', self.cli('index', '--background', '--request-id', 'rejected', code=1, raw=True))
+            self.assertEqual(self.cli('overview', '--revision', old, '--timeout', '2')[1]['revision'], old)
+            self.assertIn('QUEUE_BUDGET', self.cli('index', 'build', '--background', '--request-id', 'rejected', code=1, raw=True))
             with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db, db:
                 self.assertEqual(db.execute("SELECT count(*) FROM tasks WHERE request_id='rejected'").fetchone()[0], 0)
         finally:
@@ -485,11 +485,11 @@ class GraphProduct(product_support.MockProductHarness):
 
     def test_report_write_failure_after_publication(self):
         self.require_debug_faults()
-        old = self.cli('index')[1]['revision']
+        old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')
         self.start('error:report_write')
-        _, terminal = self.cli('index', code=1)
+        _, terminal = self.cli('index', 'build', code=1)
         self.assertEqual((terminal['publication'], terminal['code'], terminal['report']),
                          ('published', 'REPORT_WRITE_FAILED', 'pending'))
         self.assertNotEqual(terminal['revision'], old)
@@ -498,11 +498,11 @@ class GraphProduct(product_support.MockProductHarness):
 
     def test_post_commit_error_recovers_capture_identity(self):
         self.require_debug_faults()
-        baseline = self.cli('index')[1]
+        baseline = self.cli('index', 'build')[1]
         self.stop()
         self.state('edited')
         self.start('error:graph_committed')
-        records, terminal = self.cli('index', '--full', code=1)
+        records, terminal = self.cli('index', 'build', '--full', code=1)
         self.assertFalse(records)
         self.assertEqual(terminal['publication'], 'published')
         self.assertEqual(terminal['code'], 'POST_PUBLICATION_INTERRUPTED')

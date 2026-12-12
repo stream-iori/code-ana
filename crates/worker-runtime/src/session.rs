@@ -1,6 +1,23 @@
 //! One request/terminal state machine for every worker. Engine/context data stays outside it.
 use anyhow::{Result, bail, ensure};
 use codeana_contracts::worker::{Envelope, envelope::Body};
+use codeana_model::{DomainError, ErrorCode, GRAPH_MODEL_VERSION, WORKER_PROTOCOL_VERSION};
+
+/// All backends negotiate the same protocol before accepting any input paths.
+pub fn hello_reply(request: &codeana_contracts::worker::Hello, producer: &str) -> Result<Body> {
+    ensure!(
+        request.protocol == WORKER_PROTOCOL_VERSION
+            && request.graph_model_version == GRAPH_MODEL_VERSION,
+        DomainError::new(ErrorCode::WorkerVersionMismatch, "")
+    );
+    Ok(Body::Hello(codeana_contracts::worker::Hello {
+        protocol: WORKER_PROTOCOL_VERSION,
+        graph_model_version: GRAPH_MODEL_VERSION,
+        producer: producer.to_owned(),
+        ..Default::default()
+    }))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReusePolicy {
     FreshProcess,
@@ -136,6 +153,26 @@ impl Session {
 mod tests {
     use super::*;
     use codeana_contracts::{envelope, worker as w};
+    #[test]
+    fn handshake_checks_both_versions_and_returns_only_the_local_identity() {
+        let mut request = codeana_contracts::worker::Hello {
+            protocol: WORKER_PROTOCOL_VERSION,
+            graph_model_version: GRAPH_MODEL_VERSION,
+            producer: "caller".into(),
+            deadline_ms: Some(42),
+        };
+        let Body::Hello(reply) = hello_reply(&request, "backend").unwrap() else {
+            panic!()
+        };
+        assert_eq!(reply.producer, "backend");
+        assert_eq!(reply.deadline_ms, None);
+        request.protocol -= 1;
+        assert!(hello_reply(&request, "backend").is_err());
+        request.protocol += 1;
+        request.graph_model_version -= 1;
+        assert!(hello_reply(&request, "backend").is_err());
+    }
+
     fn hello(id: &str) -> Envelope {
         envelope(id, Body::Hello(w::Hello::default()))
     }

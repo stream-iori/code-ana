@@ -15,23 +15,23 @@ class PythonComments(PythonHarness):
 
     def test_docstrings_scopes_projection_and_escape_highlights(self):
         source,revision=self.prepare()
-        matches,terminal=self.cli('search-comments','扣减库存','--strict')
+        matches,terminal=self.cli('search', 'comments','扣减库存','--strict')
         self.assertTrue(terminal['evidence']['semantic'])
         self.assertEqual(len(matches),3)
-        declarations,_=self.cli('search-code','扣减库存','--in','comments')
+        declarations,_=self.cli('search', 'code','扣减库存','--in','comments')
         self.assertEqual(len(declarations),1)
         self.assertEqual(declarations[0]['name'],'reserve')
         self.assertEqual(len(declarations[0]['comment_hits']),3)
         for word in ('字符串伪注释','普通晚字符串'):
-            self.assertFalse(self.cli('search-comments',word)[0])
-        self.assertFalse(self.cli('search-code','闭包隔离','--in','comments')[0])
-        self.assertFalse(self.cli('search-code','类内隔离','--in','comments')[0])
-        inner,_=self.cli('search-code','内层方法隔离','--in','comments')
+            self.assertFalse(self.cli('search', 'comments',word)[0])
+        self.assertFalse(self.cli('search', 'code','闭包隔离','--in','comments')[0])
+        self.assertFalse(self.cli('search', 'code','类内隔离','--in','comments')[0])
+        inner,_=self.cli('search', 'code','内层方法隔离','--in','comments')
         self.assertEqual([r['name'] for r in inner],['nested'])
-        trailing,_=self.cli('search-code','方法尾注释','--in','comments')
+        trailing,_=self.cli('search', 'code','方法尾注释','--in','comments')
         self.assertEqual([r['name'] for r in trailing],['reserve'])
-        self.assertFalse(self.cli('search-code','文件末尾库存','--in','comments')[0])
-        escaped,_=self.cli('search-comments','转义库存')
+        self.assertFalse(self.cli('search', 'code','文件末尾库存','--in','comments')[0])
+        escaped,_=self.cli('search', 'comments','转义库存')
         self.assertEqual(len(escaped),1)
         original=source.read_bytes()
         highlighted=[original[h['source']['byte_start']:h['source']['byte_end']].decode() for h in escaped[0]['hits']]
@@ -41,35 +41,35 @@ class PythonComments(PythonHarness):
 
     def test_full_recompute_cleanup_and_frozen_page(self):
         source,first=self.prepare()
-        rows,terminal=self.cli('search-comments','库存','--max-records','1')
+        rows,terminal=self.cli('search', 'comments','库存','--limit','1')
         self.assertTrue(terminal['cursor'])
         cursor=terminal['cursor']
         source.write_text(source.read_text().replace('扣减库存','冻结余额'))
         self.export()
-        second=self.cli('index',timeout=120)[1]['revision']
-        self.assertTrue(self.cli('search-comments','冻结余额')[0])
-        frozen,_=self.cli('search-comments','--cursor',cursor,'--max-records','100')
+        second=self.cli('index', 'build',timeout=120)[1]['revision']
+        self.assertTrue(self.cli('search', 'comments','冻结余额')[0])
+        frozen,_=self.cli('search', 'comments','--cursor',cursor,'--limit','100')
         self.assertTrue(any('扣减库存' in r['comment']['body'] for r in frozen))
         delta_comments=self.canonical_comments(second)
-        full=self.cli('index','--full',timeout=120)[1]['revision']
+        full=self.cli('index', 'build','--full',timeout=120)[1]['revision']
         self.assertEqual(delta_comments,self.canonical_comments(full))
         source.write_text('VALUE=1\n')
         self.export()
-        self.cli('index',timeout=120)
-        self.assertFalse(self.cli('search-comments','冻结余额')[0])
+        self.cli('index', 'build',timeout=120)
+        self.assertFalse(self.cli('search', 'comments','冻结余额')[0])
 
     def test_display_defaults_reuse_the_same_semantic_comments(self):
         _,first=self.prepare()
         before=self.canonical_comments(first)
         profile=revision_metadata(self.home, first)['profile']
-        shown=self.cli('search-comments','扣减库存')[0]
+        shown=self.cli('search', 'comments','扣减库存')[0]
         config=self.project/'.code-ana/config.toml'
         config.write_text(config.read_text()+'\n# harmless whitespace change\n')
-        rows,current=self.cli('index',timeout=120)
+        rows,current=self.cli('index', 'build',timeout=120)
         self.assertEqual(rows[0]['mode'],'delta')
         self.assertEqual(revision_metadata(self.home, current['revision'])['profile'],profile)
         self.assertEqual(before,self.canonical_comments(current['revision']))
-        after=self.cli('search-comments','扣减库存')[0]
+        after=self.cli('search', 'comments','扣减库存')[0]
         self.assertTrue(all('source' not in row for row in shown+after))
 
     def test_shared_source_worlds_are_isolated_and_removed_explicitly(self):
@@ -84,20 +84,20 @@ class PythonComments(PythonHarness):
         config.write_text(config.read_text()+'\n[scan]\nscopes=["MAIN","TEST"]\n')
         inputs['contexts'].append(alternate)
         manifest.write_text(json.dumps(inputs))
-        first=self.cli('index','--full',timeout=120)[1]['revision']
-        rows,_=self.cli('search-comments','扣减库存')
+        first=self.cli('index', 'build','--full',timeout=120)[1]['revision']
+        rows,_=self.cli('search', 'comments','扣减库存')
         worlds={r['comment']['world'] for r in rows}
         self.assertEqual(len(worlds),2)
         self.assertEqual(len(rows),6)
         for world in worlds:
-            selected,_=self.cli('search-comments','扣减库存','--world',world)
+            selected,_=self.cli('search', 'comments','扣减库存','--world',world)
             self.assertEqual(len(selected),3)
-            declarations,_=self.cli('search-code','扣减库存','--in','comments','--world',world)
+            declarations,_=self.cli('search', 'code','扣减库存','--in','comments','--world',world)
             self.assertEqual(len(declarations),1)
             self.assertEqual(declarations[0]['owner']['world'],world)
         manifest.write_text(json.dumps(original))
-        self.cli('index',timeout=120)
-        self.assertEqual(len(self.cli('search-comments','扣减库存')[0]),3)
+        self.cli('index', 'build',timeout=120)
+        self.assertEqual(len(self.cli('search', 'comments','扣减库存')[0]),3)
 
 if __name__=='__main__':
     unittest.main()

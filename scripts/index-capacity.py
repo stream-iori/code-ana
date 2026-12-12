@@ -174,7 +174,7 @@ def daemon(binaries, home, env, log):
 
 def index_command(binaries, project, home, *args):
     return [binaries / 'codeana-cli', '--home', home, '--project', project,
-            'index', '--full', '--format', 'json', '--detail', '--deadline-seconds', '300', *args]
+            'index', 'build', '--full', '--json', '--detail', '--timeout', '300', *args]
 
 
 def index_result(stdout, code):

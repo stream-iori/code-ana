@@ -53,7 +53,7 @@ def main():
     case.daemon = case.log = None
     try:
         case.setUp()
-        _, first = case.cli('index', '--full', timeout=180)
+        _, first = case.cli('index', 'build', '--full', timeout=180)
         graph = case.canonical(first['revision'])
         def profile(revision):
             return product_support.revision_metadata(case.home, revision)['profile']
@@ -61,13 +61,13 @@ def main():
         case.stop()
         product_support.BIN = binary
         start_daemon(case, binary)
-        records, reused = case.cli('index', timeout=180)
+        records, reused = case.cli('index', 'build', timeout=180)
         case.assertEqual(records[0]['mode'], 'delta')
         case.assertEqual(profile(reused['revision']), identity)
         case.assertEqual(case.canonical(reused['revision']), graph)
         case.assertEqual(reused['publication'], 'unchanged')
         case.assertEqual(reused['revision'], first['revision'])
-        _, rebuilt = case.cli('index', '--full', timeout=180)
+        _, rebuilt = case.cli('index', 'build', '--full', timeout=180)
         case.assertEqual(profile(rebuilt['revision']), identity)
         case.assertEqual(case.canonical(rebuilt['revision']), graph)
         receipt.update(status='passed',

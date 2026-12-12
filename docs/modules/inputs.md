@@ -1,6 +1,6 @@
 # 多语言输入准备
 
-`index --prepare-only` 在 CLI 本地准备配置中的入口，返回清单、单元和报告。范围来自 `.code-ana/config.toml` 的 `[scan]` 和 `modules.scan` 以及准备好的输入清单。索引命令拒绝 `--scope`、`--module` 和 `--world`，准备输入前即退出 2。`index --prepare` 准备成功或明确降级后再提交索引。`--background` 会在提交索引后返回任务 ID。普通手动 `index` 消费冻结清单；`doctor` 展示静态计划，不运行 Maven/Cargo。
+`index prepare` 在 CLI 本地准备配置中的入口，返回清单、单元和报告。范围来自 `.code-ana/config.toml` 的 `[scan]` 和 `modules.scan` 以及准备好的输入清单。索引命令拒绝 `--scope`、`--module` 和 `--world`，准备输入前即退出 2。`index build --prepare` 准备成功或明确降级后再提交索引。`--background` 会在提交索引后返回任务 ID。普通手动 `index` 消费冻结清单；`doctor` 展示静态计划，不运行 Maven/Cargo。
 
 
 [Go 输入](go-worker.md)只在显式准备时运行离线选包。普通索引、Git 分析快照和周期刷新复用已准备的清单，校验失败时返回准备要求。
@@ -9,11 +9,11 @@ Git 分析快照和显式配置的周期刷新可为声明式 Python、JS/TS 输
 
 ```text
 doctor                         检查配置与准备入口
-index --prepare-only           CLI 准备 → 保存输入清单和报告
-index --prepare                CLI 准备 → daemon 捕获 → 分析 → 一次发布
+index prepare           CLI 准备 → 保存输入清单和报告
+index build --prepare                CLI 准备 → daemon 捕获 → 分析 → 一次发布
 index                          校验现有输入 → 分析 → 一次发布
 report <id>                    全局 JSON 报告
-report <id> --format markdown   同一数据的 Markdown 展示
+report show <id> --markdown --export NEWPATH   同一数据的 Markdown 展示
 ```
 
 ## 配置
@@ -138,7 +138,7 @@ root = "."
 
 `manifest` 是入口根下的静态 compiler 配置；省略时 TS 取 tsconfig.json，JS 取 jsconfig.json。相同配置、module、scope 的 JS/TS 入口只准备一次，别名归入同一单元；冲突拒绝。CLI 启动相邻的 `codeana-typescript-worker`，SDK 使用 `CODEANA_TYPESCRIPT_SDK` 绝对路径，或安装目录 `lib/typescript/current`；不运行包管理器。准备使用显式依赖根、任务预算和超时，scratch 在目标项目外。
 
-当前 `index --prepare` 能生成并捕获清单；语义执行使用真实 Go Program 与公共产品交付。pnpm 与有声明产物的 references 闭包已有真实验证；空根 solution 和多配置准备已接入；缺产物的产品建议仍需补齐。
+当前 `index build --prepare` 能生成并捕获清单；语义执行使用真实 Go Program 与公共产品交付。pnpm 与有声明产物的 references 闭包已有真实验证；空根 solution 和多配置准备已接入；缺产物的产品建议仍需补齐。
 
 ## 输入与降级
 
@@ -158,7 +158,7 @@ Java plain 使用已有显式模块根，不运行 Maven，仍需正确的 Java 
 
 普通索引允许可用入口与明确降级入口一起发布，整体 partial；strict 拒绝 partial、保留旧 head。全部语义不可用时文件/文本仍可发布。入口不可用有持久 coverage；无法解析选择器时返回 SEMANTIC_INPUTS_UNAVAILABLE，不能冒充确定的 SYMBOL_NOT_FOUND。
 
-新模式保守全量或完全相同输入复用；模式切换清除旧语义事实。全部输出通过 VerifiedEnd/候选校验后一次图库提交。恢复依赖后重新 index --prepare，不静默借旧图。
+新模式保守全量或完全相同输入复用；模式切换清除旧语义事实。全部输出通过 VerifiedEnd/候选校验后一次图库提交。恢复依赖后重新 index build --prepare，不静默借旧图。
 
 ## 报告与兼容
 
@@ -172,7 +172,7 @@ Java plain 使用已有显式模块根，不运行 Maven，仍需正确的 Java 
 
 验证入口为 `tests/prepared_inputs_e2e.py --backends java,rust,python --evidence /absolute/new/evidence`，显式执行全部 19 项，包括 Native 三语言及两个独立 Maven reactor；Rust/Python 分发声明 `--backends rust,python`，明确列出四项 Java 范围排除。已选后端缺失或测试 skip 均判失败。
 
-准备清单 schema 3 只使用 config_sha256 精确校验原始配置字节；注释展示参数及 preparation_sha256 例外已删除。schema 1/2/旧例外清单、配置字节变化或输入策略变化均需重新 index --prepare；artifact、来源和任务前后配置漂移检查保持。
+准备清单 schema 3 只使用 config_sha256 精确校验原始配置字节；注释展示参数及 preparation_sha256 例外已删除。schema 1/2/旧例外清单、配置字节变化或输入策略变化均需重新 index build --prepare；artifact、来源和任务前后配置漂移检查保持。
 
 完整语义 profile 相同、其余源码/owner 完全相同时，普通 Python 与 prepared 可以复用图并更新 FILES 中的根配置捕获；源码、依赖或 world 改变仍沿原策略重算。
 

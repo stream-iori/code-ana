@@ -35,7 +35,7 @@ def main():
         if not conflict:text += "[[modules]]\nid='app'\nlanguage='"+('typescript' if ts else 'javascript')+"'\nroot='.'\n"
         (state/'config.toml').write_text(text)
     def run(name,*args):
-        argv=list(map(str,[binaries[0],'--home',home,'--project',project,*args,'--format','json','--detail']))
+        argv=list(map(str,[binaries[0],'--home',home,'--project',project,*args,'--json','--detail']))
         log=output/(name+'.log');start=time.monotonic();entry=dict(id=name,argv=argv,log=log.name);report['commands'].append(entry)
         with log.open('wb') as stream:
             process=subprocess.Popen(argv,cwd=output,env=environment,stdout=stream,stderr=subprocess.STDOUT,start_new_session=True)
@@ -50,19 +50,19 @@ def main():
         artifact=next(artifact for artifact in unit['artifacts'] if artifact['path'].endswith('/inputs.json'))
         path=project/artifact['path'];assert sha256(path)==artifact['sha256'];return json.loads(path.read_text())
     try:
-        config();run('dual','index','--prepare')
+        config();run('dual','index', 'build', '--prepare')
         first=catalog();assert first['schema_version']==3 and len(first['units'])==1
         unit=first['units'][0];assert unit['backend']=='typescript' and set(unit['source_languages'])=={'javascript','typescript'}
         original=native(unit)
-        run('repeat','index','--prepare')
+        run('repeat','index', 'build', '--prepare')
         second=catalog()['units'][0];assert second['id']==unit['id'] and native(second)==original
-        config(js=True,ts=False);run('js-only','index','--prepare')
+        config(js=True,ts=False);run('js-only','index', 'build', '--prepare')
         js=catalog()['units'][0];assert js['backend']=='typescript' and js['source_languages']==['javascript']
         assert [Path(file['path']).name for file in native(js)['contexts'][0]['files'] if file['role']=='publish']==['b.js']
-        config(aliases=True);run('aliases','index','--prepare')
+        config(aliases=True);run('aliases','index', 'build', '--prepare')
         merged=catalog();assert len(merged['units'])==1 and set(merged['units'][0]['entries'])=={'primary','alias'}
         assert merged['units'][0]['id']==unit['id']
-        config(multiple=True);run('multiple-contexts','index','--prepare')
+        config(multiple=True);run('multiple-contexts','index', 'build', '--prepare')
         separate=catalog()['units'];assert len(separate)==2 and len({u['id'] for u in separate})==2
         contexts=[native(u)['contexts'][0] for u in separate]
         assert {str(project/'a.ts'),str(project/'b.js')}.issubset(set(f['path'] for f in contexts[0]['files']) & set(f['path'] for f in contexts[1]['files']))
@@ -75,7 +75,7 @@ def main():
         config(aliases=True)
         text=(state/'config.toml').read_text()+"source_roots=[{path='nested',scope='MAIN'}]\n[[modules]]\nid='child'\nlanguage='javascript'\nroot='nested/lib'\n"
         (state/'config.toml').write_text(text)
-        run('file-module-owners','index','--prepare')
+        run('file-module-owners','index', 'build', '--prepare')
         owner_units=catalog()['units'];assert len(owner_units)==1 and set(owner_units[0]['modules'])=={'app','child'}
         owned=native(owner_units[0])['contexts'][0]['files']
         published={Path(f['path']).relative_to(project).as_posix():f for f in owned if f['role']=='publish'}
@@ -85,12 +85,12 @@ def main():
         assert all(f['role']=='auxiliary' and f.get('module') is None for f in owned if Path(f['path']).name in {'a.ts','b.js'})
         retained=sha256(state/'inputs.json')
         (state/'config.toml').write_text(text+"[[modules]]\nid='overlap'\nlanguage='javascript'\nroot='.'\nsource_roots=[{path='nested',scope='MAIN'}]\n")
-        assert 'TYPESCRIPT_MODULE_OWNER_CONFLICT' in run('overlapping-module-owners','index','--prepare')
+        assert 'TYPESCRIPT_MODULE_OWNER_CONFLICT' in run('overlapping-module-owners','index', 'build', '--prepare')
         assert sha256(state/'inputs.json')==retained
         (project/'nested/lib/child.js').unlink();(project/'nested/lib').rmdir()
         (project/'nested/main.ts').unlink();(project/'nested').rmdir()
         retained=sha256(state/'inputs.json');config(aliases=True,conflict=True)
-        assert 'TYPESCRIPT_CONTEXT_CONFLICT' in run('conflict','index','--prepare');assert sha256(state/'inputs.json')==retained
+        assert 'TYPESCRIPT_CONTEXT_CONFLICT' in run('conflict','index', 'build', '--prepare');assert sha256(state/'inputs.json')==retained
         config(aliases=True);old=catalog();old['schema_version']=2;(state/'inputs.json').write_text(json.dumps(old))
         assert 'INPUT_CATALOG_STALE' in run('old-catalog','index')
         (state/'legacy-a.json').write_text(json.dumps(original))
@@ -105,7 +105,7 @@ def main():
             (project/name/'tsconfig.json').write_text(json.dumps({'compilerOptions':{'noLib':True,'composite':True},'files':['index.ts']}))
         (project/'tsconfig.json').write_text(json.dumps({'compilerOptions':{'noLib':True},'files':[],'references':[{'path':'./left'},{'path':'./right'}]}))
         config(aliases=True)
-        run('rootless-solution','index','--prepare')
+        run('rootless-solution','index', 'build', '--prepare')
         solution=catalog()['units'];assert len(solution)==3 and len({u['id'] for u in solution})==3
         assert all(set(u['entries'])=={'alias','primary'} for u in solution)
         native_contexts=[native(u)['contexts'][0] for u in solution]
@@ -116,10 +116,10 @@ def main():
         assert {f['path'] for f in published}=={str(project/'left/index.ts'),str(project/'right/index.ts')}
         assert len({f['world'] for f in published})==2
         saved={u['id']:native(u) for u in solution}
-        run('rootless-solution-repeat','index','--prepare')
+        run('rootless-solution-repeat','index', 'build', '--prepare')
         assert {u['id']:native(u) for u in catalog()['units']}==saved
         (state/'config.toml').write_text((state/'config.toml').read_text()+"[[inputs.entries]]\nid='direct'\nlanguage='typescript'\nroot='.'\nmanifest='left/tsconfig.json'\n")
-        run('solution-overlapping-entry','index','--prepare')
+        run('solution-overlapping-entry','index', 'build', '--prepare')
         merged=catalog()['units'];assert len(merged)==3
         left=next(u for u in merged if native(u)['contexts'][0]['config_path']==str(project/'left/tsconfig.json'))
         assert set(left['entries'])=={'alias','primary','direct'}
@@ -127,7 +127,7 @@ def main():
         retained=sha256(state/'inputs.json')
         right=project/'right/tsconfig.json';right_text=right.read_text()
         cycle=json.loads(right_text);cycle['references']=[{'path':'..'}];right.write_text(json.dumps(cycle))
-        assert 'TYPESCRIPT_REFERENCE_CYCLE' in run('solution-reference-cycle','index','--prepare')
+        assert 'TYPESCRIPT_REFERENCE_CYCLE' in run('solution-reference-cycle','index', 'build', '--prepare')
         assert sha256(state/'inputs.json')==retained
         right.write_text(right_text)
         solution_config=project/'tsconfig.json';solution_text=solution_config.read_text()
@@ -136,7 +136,7 @@ def main():
         assert sha256(state/'inputs.json')==retained
         solution_config.write_text(solution_text)
         (project/'left/tsconfig.json').unlink()
-        assert 'TYPESCRIPT_REFERENCE_CONFIG_MISSING' in run('solution-missing-reference','index','--prepare')
+        assert 'TYPESCRIPT_REFERENCE_CONFIG_MISSING' in run('solution-missing-reference','index', 'build', '--prepare')
         assert sha256(state/'inputs.json')==retained
         after=identities(paths);report['artifact_drift']=[path for path in sorted(before.keys()|after.keys()) if before.get(path)!=after.get(path)]
         assert not report['artifact_drift'];report.update(status='passed',executed_count=len(report['commands']),one_shared_backend=True,source_tags=['javascript','typescript'])

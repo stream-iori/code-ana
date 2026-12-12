@@ -106,5 +106,5 @@ async fn run(args: Args) -> Result<i32> {
         "dependency_mode": result.dependency_mode,
         "dependency_failure": result.dependency_failure,
     });
-    local_response(&value, &args.response)
+    local_response("java-inputs-export", &value, &args.response)
 }

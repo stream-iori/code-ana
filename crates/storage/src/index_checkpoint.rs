@@ -404,7 +404,7 @@ impl IndexCheckpoint {
 fn mismatch(reason: &str) -> DomainError {
     DomainError::new(
         ErrorCode::IndexCheckpointMismatch,
-        format!("{reason}; run index --full to rebuild"),
+        format!("{reason}; run index build --full to rebuild"),
     )
 }
 

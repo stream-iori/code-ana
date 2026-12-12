@@ -33,7 +33,7 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
                                        └─ 显式核验 → 私有冻结输入 → worker 行证据
 ```
 
-同一应用 home 内，每个 Git 项目有一份活动图。手动索引和定时刷新按项目串行。活动目录输入变化时标记旧图 `stale`。提交时暂停本项目图读取。若从另一目录执行 `index --activate`，全量提交同时登记新的活动目录。Git 对比可从项目内任一 worktree 读取已核对端点的活动图。见 [版本与源码](modules/versioning.md)。
+同一应用 home 内，每个 Git 项目有一份活动图。手动索引和定时刷新按项目串行。活动目录输入变化时标记旧图 `stale`。提交时暂停本项目图读取。若从另一目录执行 `index activate`，全量提交同时登记新的活动目录。Git 对比可从项目内任一 worktree 读取已核对端点的活动图。见 [版本与源码](modules/versioning.md)。
 
 ## 1. 模块与真实目录
 
@@ -105,7 +105,7 @@ IndexPlan 从冻结输入规划 Ready、FilesOnly 和 Removed 单元。普通和
 
 ## 2. 输入与分析
 
-显式 `index --prepare` 在 CLI 本地准备 Java、Rust、Python、JS/TS 和 Go 输入，保留各原生工作区回执并原子更新公共清单。只有显式准备可以调用 Maven、Cargo 或离线 `go list`。周期刷新可在 daemon 的任务目录静态准备声明式 Python、JS/TS 输入。捕获阶段验证公共清单及各配置视图，分析单元各持上下文，通过校验后一次提交。允许降级的入口在上下文不可得时只保留文件、文本及不可用 coverage。见 [统一输入准备](modules/inputs.md) 和 [Go 输入](modules/go-worker.md)。
+显式 `index build --prepare` 在 CLI 本地准备 Java、Rust、Python、JS/TS 和 Go 输入，保留各原生工作区回执并原子更新公共清单。只有显式准备可以调用 Maven、Cargo 或离线 `go list`。周期刷新可在 daemon 的任务目录静态准备声明式 Python、JS/TS 输入。捕获阶段验证公共清单及各配置视图，分析单元各持上下文，通过校验后一次提交。允许降级的入口在上下文不可得时只保留文件、文本及不可用 coverage。见 [统一输入准备](modules/inputs.md) 和 [Go 输入](modules/go-worker.md)。
 
 | 阶段 | 实现 |
 |---|---|
@@ -131,7 +131,7 @@ NoCode 签名缓存已经接入：公共 derived-cache crate 管理持久目录�
 
 物理 schema 21 通过逻辑 schema 38 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
 
-批次和 pipeline 在开始时固定同一 revision。落盘期间提交方排空项目的图读者，淘汰该版本的空闲读连接。新图查询返回 `INDEX_UPDATING`。其他项目查询、默认 `search-text`、Git 对比的文件部分和独立冻结页继续服务。
+批次和 pipeline 在开始时固定同一 revision。落盘期间提交方排空项目的图读者，淘汰该版本的空闲读连接。新图查询返回 `INDEX_UPDATING`。其他项目查询、默认 `search text`、Git 对比的文件部分和独立冻结页继续服务。
 
 ## 4. 执行与故障
 

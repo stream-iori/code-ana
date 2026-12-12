@@ -1,6 +1,6 @@
 # config.toml：配置与当前执行边界
 
-统一准备入口为 `index --prepare`，配置 `[inputs]` 和 `[[inputs.entries]]` 后可接入多个独立工作区；`doctor` 只预览。旧 inputs_manifest 流程保留，两种模式互斥。完整配置、Python 环境及降级规则见 [统一输入准备](modules/inputs.md)。
+统一准备入口为 `index build --prepare`，配置 `[inputs]` 和 `[[inputs.entries]]` 后可接入多个独立工作区；`doctor` 只预览。旧 inputs_manifest 流程保留，两种模式互斥。完整配置、Python 环境及降级规则见 [统一输入准备](modules/inputs.md)。
 
 **公共配置管扫描、预算和版本；语言配置管分析语义；模块与 world 表达同仓库中的不同构建上下文。**
 
@@ -8,7 +8,7 @@
 
 配置实现按 resolution（解析/默认/校验）、discovery（语言输入与模块）、capture（冻结源码/控制文件）、execution（执行预算）拆分；现有导出函数和 TOML 形状保持。注释查询不提供上下文配置；旧 `[query.comments]` 必须删除。
 
-Go 项目需要启用 [Go 配置](modules/go-worker.md)，每个入口指向一个含 go.mod 的目录。首次和选包输入变化后执行 `index --prepare`。
+Go 项目需要启用 [Go 配置](modules/go-worker.md)，每个入口指向一个含 go.mod 的目录。首次和选包输入变化后执行 `index build --prepare`。
 
 ## 1. 配置分层
 
@@ -47,7 +47,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 
 每个任务根据明确 project root 只选择一份项目配置；首版不递归读取子目录配置、不隐式向父目录找配置、不支持任意 `include` 配置链。monorepo 的差异在 `modules` 中表达。
 
-缺少项目配置时，工作区 `search-text` 使用默认扫描范围、Git ignore 和查询预算。存在的配置仍须有效。`source --path FILE --lines START:END` 直接读取项目内指定文件，使用 daemon 启动时加载的用户查询预算。
+缺少项目配置时，工作区 `search text` 使用默认扫描范围、Git ignore 和查询预算。存在的配置仍须有效。`source --path FILE --lines START:END` 直接读取项目内指定文件，使用 daemon 启动时加载的用户查询预算。
 
 用户文件不存语言语义默认值，避免不同机器悄悄改变项目分析。项目也不能覆盖 daemon 的监听范围、安装产物位置或用户资源硬上限。配置中不提供 worker 可执行文件/共享库任意路径；这些由安装 manifest 决定。
 
@@ -69,7 +69,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 blob_compression = "off"
 ```
 
-周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新项目当前活动目录，跳过已有刷新任务的项目。用 `index --activate` 转移活动目录后，更新对应的定时配置。配置周期刷新后 daemon 保持驻留。空闲退出适用于未配置周期刷新的 daemon。Python 和 JS/TS 的声明式 `[[inputs.entries]]` 清单缺失或过期时，daemon 在任务内静态准备。独立 `discovery.inputs_manifest` 由用户重新导出。
+周期刷新按工作区配置在用户文件。缺省手动，配置经 `daemon restart` 生效。定时器只刷新项目当前活动目录，跳过已有刷新任务的项目。用 `index activate` 转移活动目录后，更新对应的定时配置。配置周期刷新后 daemon 保持驻留。空闲退出适用于未配置周期刷新的 daemon。Python 和 JS/TS 的声明式 `[[inputs.entries]]` 清单缺失或过期时，daemon 在任务内静态准备。独立 `discovery.inputs_manifest` 由用户重新导出。
 
 ```toml
 [[daemon.index_refresh]]
@@ -180,8 +180,8 @@ enabled = true
 
 ```sh
 codeana-cli --home "$CODEANA_DOGFOOD_HOME" doctor
-codeana-cli --home "$CODEANA_DOGFOOD_HOME" index --prepare --deadline-seconds 1500
-codeana-cli --home "$CODEANA_DOGFOOD_HOME" index --deadline-seconds 1500
+codeana-cli --home "$CODEANA_DOGFOOD_HOME" index build --prepare --timeout 1500
+codeana-cli --home "$CODEANA_DOGFOOD_HOME" index --timeout 1500
 ```
 
 配置发布 Rust 两个工作区、Python 脚本和 Java Maven reactor 的 MAIN 语义。Go、SQL、Shell 和文档使用工作区文本搜索。用索引回执的 revision 固定后续的声明、调用和源码查询；工作区有改动时先核查当前文件。基线包、查询和已执行范围见[当前实现](current-state.md)。
@@ -438,18 +438,18 @@ max_payload_bytes = 67108864
 
 旧配置删除 `[resources.index.analysis]`、worker 内存、准备盘与结果总量字段。索引使用任务 deadline、worker 槽位和协议单帧长度。Java 仍使用上表的 JVM/Native 堆参数。查询的 `[resources.query]` 单独配置。
 
-修改项目配置后，使用 `index --prepare` 刷新由该配置生成的清单。
+修改项目配置后，使用 `index build --prepare` 刷新由该配置生成的清单。
 
-注释检索不再读取或输出源码窗口。删除 `[query.comments]`、`--context-before` 和 `--context-after`；旧配置／参数报错，通用文本检索的 `--context` 保持。检索后以 symbol 和同一 revision 调用 source 读取完整声明。prepared 输入只接受原始 config_sha256 精确匹配，配置字节变化后需重新 index --prepare。
+注释检索不再读取或输出源码窗口。删除 `[query.comments]`、`--context-before` 和 `--context-after`；旧配置／参数报错，通用文本检索的 `--context` 保持。检索后以 symbol 和同一 revision 调用 source 读取完整声明。prepared 输入只接受原始 config_sha256 精确匹配，配置字节变化后需重新 index build --prepare。
 
 内部配置按 `JavaLanguage` / `RustLanguage` 分开；Rust 的分析视图只暴露 edition，不提供 javac/Lombok/框架字段。私有 wire 编解码保留原 TOML 形状和摘要：原有拒绝规则照常执行，原来允许但不使用的兼容字段只用于原字节语义的序列化。内部语言配置拆分仍保持字段边界；本轮删除注释展示参数及其 prepared 指纹例外，旧图库要求全量重建。
 
-已有语义基线上禁用全部语言并移除对应 inputs 入口后，`index` 可清除旧单元并保留当前 FILES；不启动兜底 worker。首次语义索引仍须显式启用语言。缺少 unit_ownership v2 的旧基线（含 v1）须先 `index --full`，新 revision 成功才切 head。
+已有语义基线上禁用全部语言并移除对应 inputs 入口后，`index` 可清除旧单元并保留当前 FILES；不启动兜底 worker。首次语义索引仍须显式启用语言。缺少 unit_ownership v2 的旧基线（含 v1）须先 `index build --full`，新 revision 成功才切 head。
 
 
 ## JavaScript / TypeScript
 
-分别显式设置 `[languages.javascript] enabled=true` 和 `[languages.typescript] enabled=true`，同一 tsconfig/jsconfig 上下文共用一个后端单元。使用 `[inputs]` 的 JS/TS entry 配合 `index --prepare`；已有原生清单可通过各自 discovery.inputs_manifest 指定。SDK 来自 CODEANA_TYPESCRIPT_SDK 或可执行文件旁的 ../lib/typescript/current，实际装载前严格验证版本和内容 SHA。
+分别显式设置 `[languages.javascript] enabled=true` 和 `[languages.typescript] enabled=true`，同一 tsconfig/jsconfig 上下文共用一个后端单元。使用 `[inputs]` 的 JS/TS entry 配合 `index build --prepare`；已有原生清单可通过各自 discovery.inputs_manifest 指定。SDK 来自 CODEANA_TYPESCRIPT_SDK 或可执行文件旁的 ../lib/typescript/current，实际装载前严格验证版本和内容 SHA。
 
 任何输入或 profile 改变保守全量，完全相同则认证复用。支持边界见 [TypeScript worker](modules/typescript-worker.md)。
 

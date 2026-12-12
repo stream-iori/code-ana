@@ -67,7 +67,7 @@ def main():
             if daemon.poll() is not None or time.monotonic()>until:raise RuntimeError('DAEMON_START_FAILED')
             time.sleep(.05)
         with (a.evidence/'index.stdout').open('w') as out,(a.evidence/'index.stderr').open('w') as err:
-            result=subprocess.run(cmd+['index','--full','--deadline-seconds','86400', '--format', 'json', '--detail'],stdout=out,stderr=err,timeout=86430)
+            result=subprocess.run(cmd+['index', 'build','--full','--timeout','86400', '--json', '--detail'],stdout=out,stderr=err,timeout=86430)
         terminals=[decode_response((a.evidence/'index.stdout').read_text())[1]]
         if result.returncode or len(terminals)!=1 or terminals[0]['publication']!='published':raise RuntimeError('GRAPH_INDEX_NOT_PUBLISHED: '+str(terminals))
         db=active_graph(home, terminals[0]['revision'])

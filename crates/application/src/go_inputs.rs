@@ -42,7 +42,7 @@ pub(super) fn prepare(
     let (sdk, adapter) = sdk()?;
     ensure!(
         adapter == inputs.adapter,
-        "GO_SDK_CHANGED: run index --prepare"
+        "GO_SDK_CHANGED: run index build --prepare"
     );
     let mut files = std::collections::BTreeMap::new();
     for s in capture.manifest.files.iter().filter(|s| s.language == "go") {

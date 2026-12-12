@@ -159,7 +159,7 @@ fn parse_stage(line: &str, first: bool) -> Result<Stage> {
         }
     }
     let from = matches.get_one::<String>("from").expect("stage endpoint");
-    let a = super::QueryArgs::from_arg_matches(&matches)?;
+    let args = super::QueryArgs::from_arg_matches(&matches)?;
     let default_direction = if operation == Operation::References {
         "in"
     } else {
@@ -167,22 +167,28 @@ fn parse_stage(line: &str, first: bool) -> Result<Stage> {
     };
     Ok(Stage {
         operation,
-        source_mode: a.source_mode.as_deref().map(str::parse).transpose()?,
-        target: a.target,
-        selector: a.selector,
-        direction: a
+        source_mode: args
+            .source
+            .source_mode
+            .as_deref()
+            .map(str::parse)
+            .transpose()?,
+        target: args.traversal.target,
+        selector: args.selector,
+        direction: args
+            .traversal
             .direction
             .as_deref()
             .unwrap_or(default_direction)
             .parse()?,
-        relation: a.relation,
-        unique: a.unique,
-        meta: a.meta,
-        instantiability: a.instantiability.parse()?,
-        transitive: a.transitive,
-        algorithm: a.algorithm.parse()?,
-        analysis_world: a.analysis_world.parse()?,
-        depth: a.depth,
+        relation: args.traversal.relation,
+        unique: args.traversal.unique,
+        meta: args.traversal.meta,
+        instantiability: args.traversal.instantiability.parse()?,
+        transitive: args.traversal.transitive,
+        algorithm: args.traversal.algorithm.parse()?,
+        analysis_world: args.traversal.analysis_world.parse()?,
+        depth: args.traversal.depth,
         endpoint: if from == "entity" {
             codeana_model::Endpoint::Entity
         } else {

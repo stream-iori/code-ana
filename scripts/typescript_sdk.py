@@ -34,7 +34,7 @@ def verify(sdk,worker):
     runtime=json.loads(probe.stdout)
     identity=manifest['backend']
     expected={'abi':identity['abi'],'analysis_request':identity['analysis_request'],
-              'worker_protocol':manifest['worker_protocol'],'graph_model':manifest['fact_ir'],
+              'worker_protocol':manifest['worker_protocol'],'graph_model':manifest['graph_model_version'],
               'adapter':manifest['adapter'],'upstream_commit':identity['upstream_commit'],
               'typescript_commit':identity['typescript_commit']}
     if any(runtime.get(k)!=v for k,v in expected.items()):raise ValueError('SDK_INSTALL_RUNTIME_IDENTITY')
