@@ -3,7 +3,7 @@ use crate::*;
 use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct QueryRequest {
+pub struct OperationArgs {
     pub source_mode: Option<SourceMode>,
     pub operation: Operation,
     pub selector: String,
@@ -39,49 +39,13 @@ pub struct QueryRequest {
     pub overview_section: String,
     pub overview_depth: u32,
 }
-impl From<&Request> for QueryRequest {
-    fn from(value: &Request) -> Self {
-        Self {
-            source_mode: value.source_mode,
-            operation: value.operation,
-            selector: value.selector.clone(),
-            scope: value.scope.clone(),
-            world: value.world.clone(),
-            module: value.module.clone(),
-            direction: value.direction,
-            relation: value.relation.clone(),
-            unique: value.unique,
-            meta: value.meta,
-            instantiability: value.instantiability,
-            transitive: value.transitive,
-            algorithm: value.algorithm,
-            analysis_world: value.analysis_world,
-            target: value.target.clone(),
-            name: value.name.clone(),
-            stages: value.stages.clone(),
-            max_records: value.max_records,
-            max_output_bytes: value.max_output_bytes,
-            depth: value.depth,
-            signature: value.signature.clone(),
-            package: value.package.clone(),
-            package_prefix: value.package_prefix.clone(),
-            paths: value.paths.clone(),
-            entity_kind: value.entity_kind.clone(),
-            annotation: value.annotation.clone(),
-            visibility: value.visibility.clone(),
-            synthetic: value.synthetic,
-            text_regex: value.text_regex,
-            text_ignore_case: value.text_ignore_case,
-            text_context: value.text_context,
-            search_in: value.search_in,
-            overview_section: value.overview_section.clone(),
-            overview_depth: value.overview_depth,
-        }
+impl From<&TaskInput> for OperationArgs {
+    fn from(value: &TaskInput) -> Self {
+        value.command.clone()
     }
 }
-
-impl From<&QueryRequest> for QueryRequest {
-    fn from(value: &QueryRequest) -> Self {
+impl From<&OperationArgs> for OperationArgs {
+    fn from(value: &OperationArgs) -> Self {
         value.clone()
     }
 }
@@ -92,8 +56,8 @@ pub struct IndexCommand {
     pub strict: bool,
     pub expected_revision: RevisionId,
 }
-impl From<&Request> for IndexCommand {
-    fn from(r: &Request) -> Self {
+impl From<&TaskInput> for IndexCommand {
+    fn from(r: &TaskInput) -> Self {
         Self {
             full: r.full || r.activate,
             resume: r.resume,
@@ -103,34 +67,59 @@ impl From<&Request> for IndexCommand {
     }
 }
 #[derive(Debug, Clone)]
-pub enum TaskCommand<Q = Box<QueryRequest>> {
+pub struct ReportCommand {
+    pub target: String,
+    pub base: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaintenanceMode {
+    Preview,
+    Apply,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MaintenanceCommand {
+    Gc(MaintenanceMode),
+    Recover(MaintenanceMode),
+}
+
+#[derive(Debug, Clone)]
+pub enum TaskCommand<Q = Box<OperationArgs>> {
     Index(IndexCommand),
     Compare(Box<compare::Command>),
     Query(Q),
-    Doctor,
-    Report,
-    Gc { execute: bool },
-    Recover,
+    Doctor(BuildOverrides),
+    Report(ReportCommand),
+    Maintenance(MaintenanceCommand),
 }
-impl TryFrom<&Request> for TaskCommand {
+impl TryFrom<&TaskInput> for TaskCommand {
     type Error = DomainError;
-    fn try_from(r: &Request) -> Result<Self, Self::Error> {
+    fn try_from(r: &TaskInput) -> Result<Self, Self::Error> {
         Self::bind(r, |request| Ok(Box::new(request.into())))
     }
 }
 impl<Q> TaskCommand<Q> {
     pub fn bind<E: From<DomainError>>(
-        r: &Request,
-        query: impl FnOnce(&Request) -> Result<Q, E>,
+        r: &TaskInput,
+        query: impl FnOnce(&TaskInput) -> Result<Q, E>,
     ) -> Result<Self, E> {
         use Operation::*;
-        Ok(match r.operation {
+        let mode = if r.execute {
+            MaintenanceMode::Apply
+        } else {
+            MaintenanceMode::Preview
+        };
+        Ok(match r.command.operation {
             Index => Self::Index(r.into()),
             Compare => Self::Compare(Box::new(r.try_into()?)),
-            Doctor => Self::Doctor,
-            Report => Self::Report,
-            Gc => Self::Gc { execute: r.execute },
-            Recover => Self::Recover,
+            Doctor => Self::Doctor(r.overrides.clone()),
+            Report => Self::Report(ReportCommand {
+                target: r.command.selector.clone(),
+                base: (!r.base.is_empty()).then(|| r.base.clone()),
+            }),
+            Gc => Self::Maintenance(MaintenanceCommand::Gc(mode)),
+            Recover => Self::Maintenance(MaintenanceCommand::Recover(mode)),
             Unspecified => return Err(DomainError::new(ErrorCode::UnsupportedOperation, "").into()),
             _ => Self::Query(query(r)?),
         })
@@ -141,7 +130,10 @@ impl<Q> TaskCommand<Q> {
     pub fn requires_writer(&self) -> bool {
         matches!(
             self,
-            Self::Index(_) | Self::Recover | Self::Gc { execute: true }
+            Self::Index(_)
+                | Self::Maintenance(
+                    MaintenanceCommand::Recover(_) | MaintenanceCommand::Gc(MaintenanceMode::Apply)
+                )
         )
     }
 }

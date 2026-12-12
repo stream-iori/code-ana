@@ -2,14 +2,14 @@
 use super::*;
 use crate::retention::{RECEIPT_TTL, REPLAY_TTL, Retained, TASK_RESERVE, TERMINAL_RESERVE};
 
-fn request_hash(request: &Request) -> String {
+fn request_hash(request: &TaskInput) -> String {
     let mut normalized = request.clone();
     normalized.request_id.clear();
     normalized.delivery.normalize_identity();
     digest(&normalized)
 }
 
-fn check_request_hash(request: &Request, hash: &str) -> Result<()> {
+fn check_request_hash(request: &TaskInput, hash: &str) -> Result<()> {
     ensure!(
         hash == request_hash(request),
         DomainError::new(ErrorCode::RequestIdConflict, "")
@@ -32,7 +32,7 @@ fn observed_state(state: String, finished: Option<i64>) -> Result<String> {
 }
 
 impl Store {
-    pub fn find_task(&self, request: &Request) -> Result<Option<String>> {
+    pub fn find_task(&self, request: &TaskInput) -> Result<Option<String>> {
         let found: Option<(String, String)> = self.catalog()?.query_row(
             "SELECT id,request_hash FROM tasks WHERE request_id=? AND (finished IS NULL OR finished>?)",
             params![request.request_id.as_str(), now().saturating_sub(RECEIPT_TTL) as i64],
@@ -46,7 +46,7 @@ impl Store {
             .transpose()
     }
 
-    pub fn register_task(&self, id: &str, request: &Request) -> Result<(String, bool)> {
+    pub fn register_task(&self, id: &str, request: &TaskInput) -> Result<(String, bool)> {
         let body = json(request)?;
         let hash = request_hash(request);
         let readers = self.replay_readers.lock().unwrap();
@@ -130,10 +130,6 @@ impl Store {
     }
 
     pub fn task_operation(&self, id: &str) -> Result<Operation> {
-        #[derive(serde::Deserialize)]
-        struct OriginalOperation {
-            operation: Operation,
-        }
         let body: String = self
             .catalog()?
             .query_row("SELECT request FROM tasks WHERE id=?", [id], |row| {
@@ -141,7 +137,7 @@ impl Store {
             })
             .optional()?
             .context(DomainError::new(ErrorCode::TaskNotFound, ""))?;
-        Ok(serde_json::from_str::<OriginalOperation>(&body)?.operation)
+        Ok(serde_json::from_str::<TaskInput>(&body)?.command.operation)
     }
 
     pub fn running<T: Serialize>(&self, id: &str, event: &T) -> Result<()> {
@@ -318,5 +314,35 @@ impl Store {
         ids.into_iter()
             .map(|id| Ok((id.clone(), self.committed(&id)?)))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registered_command_and_idempotency_survive_catalog_reopen() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let mut input = TaskInput {
+            request_id: "same-request".into(),
+            command: OperationArgs {
+                operation: Operation::Calls,
+                selector: "main".into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        Store::open(home.path())?.register_task("original", &input)?;
+        let reopened = Store::open(home.path())?;
+        assert_eq!(reopened.task_operation("original")?, Operation::Calls);
+        assert_eq!(reopened.find_task(&input)?.as_deref(), Some("original"));
+        input.command.selector = "other".into();
+        let error = reopened.find_task(&input).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::RequestIdConflict
+        );
+        Ok(())
     }
 }

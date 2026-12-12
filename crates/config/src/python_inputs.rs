@@ -289,7 +289,7 @@ mod tests {
             serde_json::to_vec(&inputs).unwrap(),
         )
         .unwrap();
-        let captured = crate::capture(&root, &Request::default()).unwrap();
+        let captured = crate::capture(&root, &CaptureOptions::default()).unwrap();
         assert!(
             captured
                 .manifest
@@ -305,7 +305,7 @@ mod tests {
         assert!(
             format!(
                 "{:#}",
-                crate::capture(&root, &Request::default()).unwrap_err()
+                crate::capture(&root, &CaptureOptions::default()).unwrap_err()
             )
             .contains("PYTHON_CONTROL_STALE")
         );
@@ -316,7 +316,7 @@ mod tests {
     #[test]
     fn captured_bytes_survive_live_changes_and_stale_inventory_is_rejected() {
         let (_temp, root, _) = project();
-        let captured = crate::capture(&root, &Request::default()).unwrap();
+        let captured = crate::capture(&root, &CaptureOptions::default()).unwrap();
         let source = captured
             .manifest
             .files
@@ -333,7 +333,7 @@ mod tests {
         assert!(
             format!(
                 "{:#}",
-                crate::capture(&root, &Request::default()).unwrap_err()
+                crate::capture(&root, &CaptureOptions::default()).unwrap_err()
             )
             .contains("PYTHON_INPUTS_STALE")
         );
@@ -350,7 +350,7 @@ mod tests {
             serde_json::to_vec(&inputs).unwrap(),
         )
         .unwrap();
-        let captured = crate::capture(&root, &Request::default()).unwrap();
+        let captured = crate::capture(&root, &CaptureOptions::default()).unwrap();
         let sources = captured
             .manifest
             .files
@@ -379,7 +379,7 @@ mod tests {
         assert!(
             format!(
                 "{:#}",
-                crate::capture(&root, &Request::default()).unwrap_err()
+                crate::capture(&root, &CaptureOptions::default()).unwrap_err()
             )
             .contains("SYMLINK")
         );

@@ -28,6 +28,24 @@ pub use capture::{
 use capture::{CaptureManifest, register_captured};
 pub use capture::{CaptureReader as InputCaptureReader, SealedCapture as SealedInputs};
 use codeana_model::*;
+
+/// The application selects a purpose after binding the command. Capture never
+/// inspects a CLI command, a query stage or a transport request.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum CapturePurpose {
+    #[default]
+    Analysis,
+    Index,
+    WorktreeText,
+}
+
+#[derive(Debug, Default, Clone)]
+pub struct CaptureOptions {
+    pub purpose: CapturePurpose,
+    pub overrides: BuildOverrides,
+    pub deadline_seconds: u64,
+}
+
 #[derive(Debug)]
 pub struct PreparationRequired {
     code: &'static str,
@@ -351,7 +369,7 @@ mod tests {
         let text =
             format!("{base}\n[languages.java.external]\nexclude_patterns=[\"java.util.*\"]\n");
         std::fs::write(&path, &text).unwrap();
-        let inherited = resolve(&root, &Request::default()).unwrap();
+        let inherited = resolve(&root, &CaptureOptions::default()).unwrap();
         assert_eq!(
             serde_json::to_value(&inherited.config.modules[0].external).unwrap()["exclude_patterns"],
             serde_json::json!(["java.util.*"])
@@ -361,7 +379,7 @@ mod tests {
             format!("{text}\n[modules.external]\nexclude_patterns=[]\n"),
         )
         .unwrap();
-        let empty = resolve(&root, &Request::default()).unwrap();
+        let empty = resolve(&root, &CaptureOptions::default()).unwrap();
         assert_eq!(
             serde_json::to_value(&empty.config.modules[0].external).unwrap()["exclude_patterns"],
             serde_json::json!([])
@@ -380,8 +398,8 @@ mod tests {
         std::fs::write(root.join(".code-ana/config.toml"),"schema_version=1\nkind=\"project\"\n[discovery]\nmode=\"explicit\"\n[languages.java]\nenabled=true\n[[modules]]\nid=\"app\"\nroot=\".\"\nlanguage=\"java\"\nsource_roots=[{path=\"src\",scope=\"MAIN\"}]\n").unwrap();
         let semantic = capture(
             root,
-            &Request {
-                operation: codeana_model::Operation::Index,
+            &CaptureOptions {
+                purpose: CapturePurpose::Index,
                 ..Default::default()
             },
         )
@@ -402,8 +420,8 @@ mod tests {
         assert_eq!(std::fs::read(root.join("src/A.java")).unwrap(), bytes);
         let files = capture(
             root,
-            &Request {
-                operation: codeana_model::Operation::SearchText,
+            &CaptureOptions {
+                purpose: CapturePurpose::WorktreeText,
                 ..Default::default()
             },
         )
@@ -439,8 +457,8 @@ mod tests {
         std::fs::write(root.join(".code-ana/config.toml"),"schema_version=1\nkind=\"project\"\n[scan]\nscopes=[\"TEST\"]\n[languages.java]\nenabled=true\n[languages.java.discovery]\nbuild_system=\"maven\"\ninputs_manifest=\".code-ana/inputs.json\"\n").unwrap();
         let captured = capture(
             root,
-            &Request {
-                operation: codeana_model::Operation::Index,
+            &CaptureOptions {
+                purpose: CapturePurpose::Index,
                 ..Default::default()
             },
         )
@@ -516,7 +534,7 @@ inputs_manifest=".code-ana/inputs.json"
 "#,
         )
         .unwrap();
-        let capture = capture(root, &Request::default()).unwrap();
+        let capture = capture(root, &CaptureOptions::default()).unwrap();
         let resource = capture
             .manifest
             .files
@@ -588,7 +606,7 @@ inputs_manifest=".code-ana/java-inputs.json"
 "#,
         )
         .unwrap();
-        let captured = capture(root, &Request::default()).unwrap();
+        let captured = capture(root, &CaptureOptions::default()).unwrap();
         let artifacts: Vec<_> = captured
             .manifest
             .files
@@ -603,7 +621,7 @@ inputs_manifest=".code-ana/java-inputs.json"
         );
 
         let assert_stale = || {
-            let error = capture(root, &Request::default()).unwrap_err();
+            let error = capture(root, &CaptureOptions::default()).unwrap_err();
             assert!(
                 error.to_string().contains("JAVA_ARTIFACT_STALE"),
                 "{error:#}"
@@ -717,7 +735,7 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
 "#;
         let config = root.join(".code-ana/config.toml");
         std::fs::write(&config, text).unwrap();
-        let captured = capture(root, &Request::default()).unwrap();
+        let captured = capture(root, &CaptureOptions::default()).unwrap();
         for (path, label, scope) in [
             ("src/A.java", "api", "MAIN"),
             ("bridge/B.java", "bridge", "MAIN"),
@@ -739,7 +757,7 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
                 .replace(",label=\"tests\"", ""),
         )
         .unwrap();
-        let defaulted = capture(root, &Request::default()).unwrap();
+        let defaulted = capture(root, &CaptureOptions::default()).unwrap();
         for unit in defaulted
             .manifest
             .files
@@ -750,7 +768,7 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
         }
         std::fs::write(&config, text.replace(r#"label="api""#, r#"label=" ""#)).unwrap();
         assert!(
-            capture(root, &Request::default())
+            capture(root, &CaptureOptions::default())
                 .unwrap_err()
                 .to_string()
                 .contains("INVALID_SOURCE_LABEL")
@@ -816,7 +834,7 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
                     format!("{text}\n[resources.index]\n{field}={value}\n"),
                 )
                 .unwrap();
-                assert!(resolve(&root, &Request::default()).is_ok());
+                assert!(resolve(&root, &CaptureOptions::default()).is_ok());
             }
             for value in bad {
                 std::fs::write(
@@ -825,7 +843,7 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
                 )
                 .unwrap();
                 assert!(
-                    resolve(&root, &Request::default())
+                    resolve(&root, &CaptureOptions::default())
                         .unwrap_err()
                         .to_string()
                         .contains(reason)
@@ -841,12 +859,15 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
         let text = include_str!("../../../tests/fixtures/java/base/.code-ana/config.toml");
         let path = root.join(".code-ana/config.toml");
         std::fs::write(&path, text).unwrap();
-        let a = resolve(&root, &Request::default()).unwrap();
+        let a = resolve(&root, &CaptureOptions::default()).unwrap();
         std::fs::write(&path, format!("# changed comment\n{text}")).unwrap();
         let b = resolve(
             &root,
-            &Request {
-                suggestions: Some(false),
+            &CaptureOptions {
+                overrides: codeana_model::BuildOverrides {
+                    suggestions: Some(false),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )
@@ -873,13 +894,15 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
         let path = root.join(".code-ana/config.toml");
         let source = include_str!("../../../tests/fixtures/java/base/.code-ana/config.toml");
         std::fs::write(&path, source).unwrap();
-        let original = resolve(&root, &Request::default()).unwrap();
+        let original = resolve(&root, &CaptureOptions::default()).unwrap();
         let overridden = resolve(
             &root,
-            &Request {
-                source_version: Some("21".into()),
-                toolchain: Some("cli-jdk".into()),
-                suggestions: Some(false),
+            &CaptureOptions {
+                overrides: codeana_model::BuildOverrides {
+                    source_version: Some("21".into()),
+                    toolchain: Some("cli-jdk".into()),
+                    suggestions: Some(false),
+                },
                 ..Default::default()
             },
         )
@@ -916,7 +939,7 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
             assert!(source.contains(old));
             std::fs::write(&path, source.replace(old, new)).unwrap();
             assert!(
-                resolve(&root, &Request::default())
+                resolve(&root, &CaptureOptions::default())
                     .unwrap_err()
                     .to_string()
                     .contains(code)

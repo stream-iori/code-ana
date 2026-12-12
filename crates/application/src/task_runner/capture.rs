@@ -40,6 +40,7 @@ impl TaskRunner {
     pub(super) async fn capture(
         runtime: &TaskService,
         submission: &Submission,
+        queries: Arc<dyn QueryRepository>,
     ) -> Option<Result<CapturedWork>> {
         let req = &submission.request;
         let control = &submission.job.control;
@@ -116,7 +117,7 @@ impl TaskRunner {
                     }
                     let budget = job.query_budget.clone().expect("live text budget");
                     query_service::PreparedLiveText::capture(
-                        store.as_ref(),
+                        queries.as_ref(),
                         &root,
                         &req,
                         text.expect("live text capture"),
@@ -145,7 +146,7 @@ impl TaskRunner {
 fn capture_worktree(
     store: &dyn WorktreeRepository,
     root: &Path,
-    request: &Request,
+    request: &TaskInput,
     token: &CancellationToken,
     deadline: Instant,
     periodic: bool,
@@ -170,7 +171,13 @@ fn capture_worktree(
         );
     }
     let head = store.head(&target)?;
-    let captured = codeana_config::capture_index(root, request, store.home(), None, cancel.clone());
+    let options = codeana_config::CaptureOptions {
+        purpose: codeana_config::CapturePurpose::Index,
+        overrides: request.overrides.clone(),
+        deadline_seconds: request.deadline_seconds,
+    };
+    let captured =
+        codeana_config::capture_index(root, &options, store.home(), None, cancel.clone());
     let error = match captured {
         Ok(capture)
             if periodic
@@ -222,7 +229,7 @@ fn capture_worktree(
     }
     if preparation_needed && periodic {
         let prepared = diagnostics::measure("index_refresh_prepare", || {
-            crate::inputs::capture_static(root, store.home(), request, token, deadline)
+            crate::inputs::capture_static(root, store.home(), &options, token, deadline)
         })?;
         if let Some(capture) = prepared {
             ensure!(

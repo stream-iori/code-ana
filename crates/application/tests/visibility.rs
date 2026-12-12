@@ -112,7 +112,7 @@ fn regression_package_visibility() -> Result<()> {
     let reader = store.read(&first.id)?;
 
     let search = |visibility: &str| {
-        let query = QueryRequest {
+        let query = OperationArgs {
             operation: Operation::SearchCode,
             visibility: visibility.into(),
             ..Default::default()
@@ -137,10 +137,13 @@ fn regression_package_visibility() -> Result<()> {
         let empty = search(value)?;
         assert!(empty.records.is_empty());
         assert_eq!(empty.evidence, package.evidence);
-        let invalid = Request {
-            operation: Operation::Calls,
-            selector: "fixture.Type".into(),
-            visibility: value.into(),
+        let invalid = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Calls,
+                selector: "fixture.Type".into(),
+                visibility: value.into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert_eq!(

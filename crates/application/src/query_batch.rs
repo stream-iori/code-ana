@@ -22,7 +22,7 @@ struct Plan {
 struct Branch {
     plan: Arc<codeana_query::CompiledQuery>,
     name: String,
-    request: Request,
+    request: TaskInput,
 }
 
 fn invalid(detail: &str) -> DomainError {
@@ -93,28 +93,31 @@ impl Plan {
                 !entry.selector.is_empty() && entry.selector.len() <= 8192,
                 invalid("selector")
             );
-            let req = Request {
-                operation,
-                selector: entry.selector.clone(),
-                scope: if input.scope.is_empty() {
-                    "ALL".into()
-                } else {
-                    input.scope.clone()
-                },
-                world: input.world.clone(),
-                module: input.module.clone(),
-                direction: entry.direction,
-                source_mode: entry.source_mode,
-                unique: entry.unique,
-                depth: u32::from(operation == Operation::Calls),
-                max_records: if input.max_records == 0 {
-                    100
-                } else {
-                    input.max_records
-                },
-                max_output_bytes: byte_limit,
+            let req = TaskInput {
                 delivery: DeliveryOptions {
                     format: Some(OutputFormat::Json),
+                    ..Default::default()
+                },
+                command: codeana_model::OperationArgs {
+                    operation,
+                    selector: entry.selector.clone(),
+                    scope: if input.scope.is_empty() {
+                        "ALL".into()
+                    } else {
+                        input.scope.clone()
+                    },
+                    world: input.world.clone(),
+                    module: input.module.clone(),
+                    direction: entry.direction,
+                    source_mode: entry.source_mode,
+                    unique: entry.unique,
+                    depth: u32::from(operation == Operation::Calls),
+                    max_records: if input.max_records == 0 {
+                        100
+                    } else {
+                        input.max_records
+                    },
+                    max_output_bytes: byte_limit,
                     ..Default::default()
                 },
                 ..Default::default()
@@ -134,7 +137,7 @@ impl Plan {
                 let select = |name: &str, operation| {
                     branches
                         .iter()
-                        .position(|b| b.name == name && b.request.operation == operation)
+                        .position(|b| b.name == name && b.request.command.operation == operation)
                         .with_context(|| {
                             invalid("join requires named calls and call-sites branches")
                         })
@@ -175,7 +178,7 @@ pub(super) async fn run(
         trace.event("request_start", None, started, serde_json::Value::Null);
     }
     let runtime = engine.runtime.clone();
-    let store = runtime.query_store();
+    let store = engine.execution.queries.clone();
     let deadline = Instant::now()
         + Duration::from_secs(if input.deadline_seconds == 0 {
             120
@@ -231,7 +234,7 @@ fn batch_reply(
     limit: usize,
     mut result: TaskResult,
 ) -> DirectQuery {
-    let request = Request {
+    let request = TaskInput {
         delivery: DeliveryOptions {
             format: Some(if compact_text {
                 OutputFormat::Text
@@ -240,7 +243,10 @@ fn batch_reply(
             }),
             ..Default::default()
         },
-        max_output_bytes: limit as u64,
+        command: codeana_model::OperationArgs {
+            max_output_bytes: limit as u64,
+            ..Default::default()
+        },
         ..Default::default()
     };
     output::prepare(&request, &mut result);
@@ -359,11 +365,11 @@ async fn execute(
     let results = run_bounded(plan.branches, &cancel, |ordinal, mut branch| {
         branch.request.project.clone_from(&input.project);
         branch.request.revision = bound.lease.revision().id.clone();
-        branch.request.world = bound.world.clone();
+        branch.request.command.world = bound.world.clone();
         let branch_trace = trace
             .clone()
             .branch(&branch.name)
-            .operation(branch.request.operation.as_str());
+            .operation(branch.request.command.operation.as_str());
         if cancel.is_cancelled() {
             let error = interrupted(deadline);
             let result = Finished::failure(branch, &bound, error.into());
@@ -608,7 +614,7 @@ fn observe_branch(trace: &Trace, started: Clock, finished: &Finished) {
 fn query_branch(
     store: &dyn QueryRepository,
     lease: RevisionLease,
-    req: &Request,
+    req: &TaskInput,
     plan: &codeana_query::CompiledQuery,
     budget: ResourceBudget,
     cancel: &CancellationToken,
@@ -638,11 +644,15 @@ fn query_branch(
                             mode,
                             source,
                         )?;
-                        if req.operation == Operation::Source && req.selector == source.path {
+                        if req.command.operation == Operation::Source
+                            && req.command.selector == source.path
+                        {
                             ensure!(
-                                (req.world.is_empty() || req.world == source.world)
-                                    && (req.module.is_empty() || req.module == source.module)
-                                    && (req.scope == "ALL" || req.scope == source.scope),
+                                (req.command.world.is_empty() || req.command.world == source.world)
+                                    && (req.command.module.is_empty()
+                                        || req.command.module == source.module)
+                                    && (req.command.scope == "ALL"
+                                        || req.command.scope == source.scope),
                                 DomainError::new(ErrorCode::SourceUnavailable, "")
                             );
                         }
@@ -670,7 +680,7 @@ fn query_branch(
             {
                 output.evidence.basis = Some(crate::query_service::read_basis(
                     req,
-                    req.source_mode.unwrap_or_default(),
+                    req.command.source_mode.unwrap_or_default(),
                     String::new(),
                 ));
             }
@@ -848,7 +858,7 @@ fn render(
             .result
             .output
             .records
-            .truncate(entry.branch.request.max_records as usize);
+            .truncate(entry.branch.request.command.max_records as usize);
         projected.push(computed);
     }
     let links = join
@@ -954,7 +964,7 @@ fn render(
                         delivery_limit: branch.delivery_limit(count),
                         next: branch.next(count),
                         response: presentation::json_receipt(
-                            branch.branch.request.operation,
+                            branch.branch.request.command.operation,
                             &branch.result,
                             &rows[..count],
                         ),
@@ -1031,9 +1041,12 @@ mod scheduling_tests {
     fn each_branch_compiles_once_and_cursors_do_not_compile() -> Result<()> {
         use crate::query_service::{REQUEST_COMPILES, Route};
         REQUEST_COMPILES.with(|n| n.set(0));
-        let mut request = Request {
-            operation: Operation::SearchCode,
-            selector: "run".into(),
+        let mut request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::SearchCode,
+                selector: "run".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         assert!(matches!(Route::compile(&request)?, Route::GraphQuery(_)));

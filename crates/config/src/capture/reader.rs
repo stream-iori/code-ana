@@ -830,7 +830,7 @@ mod tests {
             None,
         )?);
         let effective =
-            crate::resolution::resolve_using(&root, &Request::default(), true, &reader)?;
+            crate::resolution::resolve_using(&root, &CaptureOptions::default(), true, &reader)?;
         assert_eq!(reader.borrow().live_reads, 1);
         let c = &effective.config;
         let policy = CaptureSelection {
@@ -894,7 +894,7 @@ mod tests {
             None,
         )?);
         let effective =
-            crate::resolution::resolve_using(&root, &Request::default(), true, &reader)?;
+            crate::resolution::resolve_using(&root, &CaptureOptions::default(), true, &reader)?;
         assert_eq!(reader.borrow().live_reads, 3); // config, inventory, Cargo control
         let mut manifest = CaptureManifest::default();
         crate::rust_inputs::capture(&root, &effective, &mut manifest, &reader)?;

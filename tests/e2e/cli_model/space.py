@@ -9,6 +9,7 @@ import subprocess
 import tempfile
 
 from acceptance_support import sha256
+from product_support import ROOT
 
 from .support import BINARIES, MAIN, Trial, audit, fixtures, runtime, save, verify_audit
 
@@ -57,25 +58,23 @@ request.end(Buffer.concat([prefix, message]));
 '''
 
 
-def varint(value):
-    encoded = bytearray()
-    while value > 127:
-        encoded.append((value & 127) | 128)
-        value >>= 7
-    encoded.append(value)
-    return bytes(encoded)
+def query_message(project, operation, selector, options):
+    # Encode through the same schema as the product. No numeric field table.
+    read = dict(selector=selector, scope="ALL", direction="out", **options)
+    payload = ' '.join(f'{key}: {json.dumps(value)}' for key, value in read.items())
+    command = operation.replace('-', '_')
+    presentation = 'output_format: "compact_text"' if operation == 'call-sites' else ''
+    message = (
+        f'query {{ request_id: "space-acceptance" project: {json.dumps(str(project.resolve()))} '
+        f'max_records: 100 max_output_bytes: 32768 deadline_seconds: 120 {presentation} '
+        f'{command} {{ {payload} }} }}')
+    return subprocess.run(
+        ['protoc', '--encode=codeana.v1.QueryInput', 'codeana/v1/task.proto'],
+        cwd=ROOT/'proto', input=message.encode(), capture_output=True, check=True).stdout
 
 
 def grpc_body(trial, project, operation, selector, options):
-    fields = {1: 'space-acceptance', 2: str(project.resolve()), 3: operation, 4: selector,
-              6: 'ALL', 9: 'out', 22: 100, 23: 32768, 25: 120, **options}
-    request = bytearray()
-    for tag, value in fields.items():
-        if isinstance(value, int):
-            request.extend(varint(tag * 8) + varint(value))
-        else:
-            value = value.encode()
-            request.extend(varint(tag * 8 + 2) + varint(len(value)) + value)
+    request = query_message(project, operation, selector, options)
     body = subprocess.run(
         ['node', '-e', PROBE, str(trial.home/'endpoint.json')],
         input=request, capture_output=True, timeout=120, check=True).stdout
@@ -86,8 +85,8 @@ def grpc_body(trial, project, operation, selector, options):
         assert flag == 0 and 0 < length <= len(body) - position - 5
         frames.append(body[position + 5])
         position += 5 + length
-    assert frames and frames[-1] in (0x12, 0x22), frames
-    expected = 0x0a if frames[-1] == 0x12 else 0x1a
+    assert frames and frames[-1] == 0x22, frames
+    expected = 0x1a
     assert frames[:-1] and set(frames[:-1]) == {expected}, frames
     return dict(bytes=len(body), frames=len(frames))
 
@@ -229,8 +228,8 @@ def measure_trial(trial, java, endpoints, text, plan, encoding):
                                     stdout_tokens=sum(len(encoding.encode_ordinary(value)) for value in values),
                                     stdout_bytes=size, calls=calls)
     stats['grpc'] = {
-        'search-text': grpc_body(trial, text, 'search-text', 'needle', {33: 'repeated.txt', 40: 3}),
-        'call-sites': grpc_body(trial, java, 'call-sites', 'main', {51: 'compact_text', 53: 'compact'}),
+        'search-text': grpc_body(trial, text, 'search-text', 'needle', {'paths': 'repeated.txt', 'text_context': 3}),
+        'call-sites': grpc_body(trial, java, 'call-sites', 'main', {}),
         'resolve': grpc_body(trial, java, 'resolve', 'main', {}),
     }
     stats['frozen_page_bytes'] = page_bytes

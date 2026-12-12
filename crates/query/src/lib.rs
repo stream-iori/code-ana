@@ -18,7 +18,7 @@ mod pipeline;
 pub use pipeline::{PipelineStageIndex, stage_handoff};
 mod source;
 mod text;
-use codeana_model::QueryRequest as Request;
+use codeana_model::OperationArgs;
 use codeana_model::*;
 fn work_limit(r: &dyn SourceContext) -> usize {
     r.resource_budget().map_or(100_000, |b| {
@@ -161,7 +161,7 @@ struct Filters {
     paths: Option<std::sync::Arc<globset::GlobSet>>,
 }
 
-fn preflight_query(request: &Request, common: Option<&Filters>) -> Result<Filters> {
+fn preflight_query(request: &OperationArgs, common: Option<&Filters>) -> Result<Filters> {
     ensure!(
         request.scope.is_empty() || input_contract::QUERY_SCOPES.contains(&request.scope.as_str()),
         DomainError::new(
@@ -301,7 +301,7 @@ fn preflight_query(request: &Request, common: Option<&Filters>) -> Result<Filter
     Ok(filters)
 }
 
-fn validate_code_search(pattern: &str, request: &Request) -> Result<()> {
+fn validate_code_search(pattern: &str, request: &OperationArgs) -> Result<()> {
     if request.search_in != SearchIn::Names {
         return Ok(codeana_comment_search::validate_query(pattern)?);
     }
@@ -869,9 +869,9 @@ fn run_query_inner(
 /// Transport DTOs and typed domain requests share the same checked query entry.
 pub fn preflight<'a, R>(request: &'a R) -> Result<()>
 where
-    Request: From<&'a R>,
+    OperationArgs: From<&'a R>,
 {
-    let request = Request::from(request);
+    let request = OperationArgs::from(request);
     if OPERATIONS.contains(&request.operation.as_str()) {
         CompiledQuery::compile(request).map(drop)
     } else {
@@ -884,9 +884,9 @@ pub fn run<'a, R>(
     source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
 ) -> Result<Output>
 where
-    Request: From<&'a R>,
+    OperationArgs: From<&'a R>,
 {
-    CompiledQuery::compile(Request::from(request))?.execute(
+    CompiledQuery::compile(OperationArgs::from(request))?.execute(
         reader,
         source::SourceSession::new(source::Input::Raw(source)),
     )
@@ -897,9 +897,9 @@ pub fn run_verified<'a, R>(
     source: SourceReader<'_>,
 ) -> Result<Output>
 where
-    Request: From<&'a R>,
+    OperationArgs: From<&'a R>,
 {
-    CompiledQuery::compile(Request::from(request))?.run_verified(reader, source)
+    CompiledQuery::compile(OperationArgs::from(request))?.run_verified(reader, source)
 }
 pub fn stream_search<'a, R>(
     reader: &dyn GraphReader,
@@ -907,9 +907,9 @@ pub fn stream_search<'a, R>(
     sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
 ) -> Result<Output>
 where
-    Request: From<&'a R>,
+    OperationArgs: From<&'a R>,
 {
-    CompiledQuery::compile(Request::from(request))?.stream_search(reader, sink)
+    CompiledQuery::compile(OperationArgs::from(request))?.stream_search(reader, sink)
 }
 
 #[cfg(test)]

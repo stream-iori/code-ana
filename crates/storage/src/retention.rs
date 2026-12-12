@@ -309,7 +309,7 @@ mod tests {
     #[test]
     fn retention_preserves_admitted_replay_and_then_releases_receipt() {
         let (_root, store) = store();
-        store.register_task("task", &Request::default()).unwrap();
+        store.register_task("task", &TaskInput::default()).unwrap();
         store.event("task", &"progress").unwrap();
         store
             .finish("task", &TaskResult::success(Output::default()), &"terminal")
@@ -350,7 +350,7 @@ mod tests {
     #[test]
     fn repeated_terminal_acknowledgements_charge_and_coalesce_once() -> Result<()> {
         let (_root, store) = store();
-        store.register_task("manual", &Request::default())?;
+        store.register_task("manual", &TaskInput::default())?;
         let result = TaskResult::success(Output::default());
         store.finish("manual", &result, &"terminal")?;
         let bytes = usage(&store, "task");
@@ -359,7 +359,7 @@ mod tests {
         assert_eq!(usage(&store, "task"), bytes);
         store.register_task(
             "periodic",
-            &Request {
+            &TaskInput {
                 request_id: "next".into(),
                 ..Default::default()
             },
@@ -413,7 +413,7 @@ mod tests {
     #[test]
     fn reserved_bytes_allow_a_terminal_when_full_replay_will_not_fit() {
         let (_root, store) = store();
-        store.register_task("task", &Request::default()).unwrap();
+        store.register_task("task", &TaskInput::default()).unwrap();
         store.event("task", &"progress").unwrap();
         store
             .catalog()

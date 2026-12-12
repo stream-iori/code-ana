@@ -127,10 +127,10 @@ impl task_service_server::TaskService for Service {
         let result = trace
             .clone()
             .scope(async {
-                let request: codeana_model::Request = map(&r.into_inner())?;
+                let request: codeana_model::TaskInput = map(&r.into_inner())?;
                 ensure!(
                     request.background
-                        || !codeana_application::is_query_operation(request.operation),
+                        || !codeana_application::is_query_operation(request.command.operation),
                     "FOREGROUND_QUERY_REQUIRED"
                 );
                 self.0.submit(request).await
@@ -168,7 +168,7 @@ impl task_service_server::TaskService for Service {
             None => return Err(Status::invalid_argument("query plan required")),
         };
         let (operation, id) = match &req {
-            QueryPlan::Single(req) => (req.operation.as_str(), req.request_id.as_str()),
+            QueryPlan::Single(req) => (req.command.operation.as_str(), req.request_id.as_str()),
             QueryPlan::Batch(req) => ("query-batch", req.request_id.as_str()),
         };
         let trace = request_trace(&request, operation, id);

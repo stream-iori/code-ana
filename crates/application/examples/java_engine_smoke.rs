@@ -1,7 +1,7 @@
 //! Exercise the daemon's index engine, supervisor and publication without a listening socket.
 use anyhow::{Result, ensure};
 use codeana_application::Engine;
-use codeana_model::{FactFilter, FactKind, GraphAccess, Request, new_id};
+use codeana_model::{FactFilter, FactKind, GraphAccess, TaskInput, new_id};
 use std::{path::PathBuf, time::Duration};
 
 #[tokio::main]
@@ -45,12 +45,15 @@ async fn main() -> Result<()> {
             ),
         )?;
         let id = engine
-            .submit(Request {
+            .submit(TaskInput {
                 request_id: new_id("smoke").into(),
                 project: project.to_string_lossy().into(),
-                operation: codeana_model::Operation::Index,
                 full: round != 1,
                 deadline_seconds: 150,
+                command: codeana_model::OperationArgs {
+                    operation: codeana_model::Operation::Index,
+                    ..Default::default()
+                },
                 ..Default::default()
             })
             .await?;

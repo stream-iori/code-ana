@@ -255,7 +255,7 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
     ] {
         let result = codeana_query::run(
             &reader,
-            &Request {
+            &OperationArgs {
                 operation,
                 selector: selector.into(),
                 ..Default::default()

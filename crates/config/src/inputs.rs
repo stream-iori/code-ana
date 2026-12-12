@@ -191,7 +191,7 @@ pub fn unit_config_text(config: &ProjectConfig) -> Result<String> {
 /// The supplied parent must have already resolved common task policy.
 pub fn resolve_unit(
     project: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     parent: &ResolvedContext,
     text: &str,
 ) -> Result<ResolvedContext> {
@@ -199,7 +199,7 @@ pub fn resolve_unit(
 }
 fn resolve_unit_using(
     project: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     parent: &ResolvedContext,
     text: &str,
     reader: &dyn InputReader,
@@ -272,7 +272,14 @@ pub fn config_text(config: &ProjectConfig) -> Result<String> {
 }
 pub fn resolve_task_configuration(project: &Path, config: ProjectConfig) -> Result<Effective> {
     let text = config_text(&config)?;
-    super::resolution::resolve_config(project, &Request::default(), false, config, &text, None)
+    super::resolution::resolve_config(
+        project,
+        &CaptureOptions::default(),
+        false,
+        config,
+        &text,
+        None,
+    )
 }
 pub fn validate(project: &Path, config: &ProjectConfig) -> Result<()> {
     ensure!(
@@ -493,7 +500,7 @@ pub fn resolve_prepared_unit(
     let bytes = read_artifact_using(project, artifact, reader)?;
     resolve_unit_using(
         project,
-        &Request::default(),
+        &CaptureOptions::default(),
         parent,
         std::str::from_utf8(&bytes)?,
         reader,
@@ -524,7 +531,7 @@ fn read_artifact_using(
 #[cfg(test)]
 pub(super) fn resolve(
     project: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     semantic: bool,
     config: ProjectConfig,
     text: &str,
@@ -533,7 +540,7 @@ pub(super) fn resolve(
 }
 pub(super) fn resolve_using(
     project: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     semantic: bool,
     config: ProjectConfig,
     text: &str,
@@ -744,7 +751,8 @@ mod tests {
         let root = temp.path().canonicalize().unwrap();
         let text = config_text(&config).unwrap();
         std::fs::write(root.join(".code-ana/config.toml"), &text).unwrap();
-        let effective = super::resolve(&root, &Request::default(), false, config, &text).unwrap();
+        let effective =
+            super::resolve(&root, &CaptureOptions::default(), false, config, &text).unwrap();
         assert_eq!(effective.config.scan.scopes, ["MAIN"]);
         assert!(!root.join(".code-ana/inputs.json").exists());
     }

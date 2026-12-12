@@ -89,6 +89,10 @@ def rust_violations(path, source):
     owner = pathlib.Path(path).as_posix() == 'crates/application/src/analysis_unit.rs'
     application = pathlib.Path(path).as_posix().startswith('crates/application/src/')
     service = pathlib.Path(path).relative_to('crates/application/src') if application else None
+    if pathlib.Path(path).as_posix().startswith('crates/config/src/') and re.search(r'\b(?:TaskInput|OperationArgs)\b', code):
+        failures.append('configuration consumes capture options, independent of task and query arguments')
+    if service and service.parts[0] == 'task_runner' and re.search(r'\bfn\s+(?:query_store|comparison_store)\b', code):
+        failures.append('the composition root supplies read capabilities directly')
     if service and service.parts[0].split('.')[0] in {
             'reports', 'operation_router', 'maintenance', 'paging', 'compare', 'query_service',
             'query_batch', 'task_runner', 'foreground_query'} and re.search(r'\bStore\b', code):

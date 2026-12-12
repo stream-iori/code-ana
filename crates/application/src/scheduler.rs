@@ -44,16 +44,16 @@ impl QueryClass {
         }
     }
 
-    pub(super) fn of(req: &Request) -> Self {
+    pub(super) fn of(req: &TaskInput) -> Self {
         if !req.background
             && req.cursor.is_empty()
             && req.worktree_source.is_none()
-            && req.max_records <= 100
-            && req.max_output_bytes <= 128 * 1024
+            && req.command.max_records <= 100
+            && req.command.max_output_bytes <= 128 * 1024
             && (matches!(
-                req.operation,
+                req.command.operation,
                 Operation::Resolve | Operation::CallSites | Operation::Source
-            ) || req.operation == Operation::Calls && req.depth <= 1)
+            ) || req.command.operation == Operation::Calls && req.command.depth <= 1)
         {
             Self::Short
         } else {
@@ -430,9 +430,12 @@ mod tests {
 
     #[test]
     fn bulk_admission_cannot_fill_the_read_queue() -> Result<()> {
-        let request = Request {
-            operation: Operation::Trace,
-            target: "callee".into(),
+        let request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Trace,
+                target: "callee".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let command = BoundCommand::bind(&request, query_service::Route::compile)?;

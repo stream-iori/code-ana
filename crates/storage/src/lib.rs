@@ -877,7 +877,7 @@ mod tests {
         }
         let directory = tempfile::tempdir().unwrap();
         let store = Store::open(directory.path()).unwrap();
-        store.register_task("task", &Request::default()).unwrap();
+        store.register_task("task", &TaskInput::default()).unwrap();
         assert_eq!(store.event("task", &"queued").unwrap(), 1);
         assert_eq!(store.event_batch("task", ["a", "b", "c"]).unwrap(), Some(4));
         assert!(store.event_batch("task", [Row(false), Row(true)]).is_err());
@@ -902,7 +902,7 @@ mod tests {
     fn concurrent_event_batches_are_contiguous_and_never_interleave() {
         let directory = tempfile::tempdir().unwrap();
         let store = std::sync::Arc::new(Store::open(directory.path()).unwrap());
-        store.register_task("task", &Request::default()).unwrap();
+        store.register_task("task", &TaskInput::default()).unwrap();
         let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
         let jobs: Vec<_> = (0..4)
             .map(|batch| {
@@ -1553,9 +1553,12 @@ mod tests {
         first_revision.target = project_target("p");
         store.register_task(
             "first",
-            &Request {
-                operation: Operation::Index,
+            &TaskInput {
                 request_id: "first".into(),
+                command: codeana_model::OperationArgs {
+                    operation: Operation::Index,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
         )?;
@@ -1630,9 +1633,12 @@ mod tests {
         for checkout in ["before-file", "empty-file"] {
             store.register_task(
                 checkout,
-                &Request {
-                    operation: Operation::Index,
+                &TaskInput {
                     request_id: checkout.into(),
+                    command: codeana_model::OperationArgs {
+                        operation: Operation::Index,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
             )?;

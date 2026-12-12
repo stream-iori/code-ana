@@ -11,8 +11,8 @@ Git 分析快照和显式配置的周期刷新可为声明式 Python、JS/TS 输
 doctor                         检查配置与准备入口
 index prepare           CLI 准备 → 保存输入清单和报告
 index build --prepare                CLI 准备 → daemon 捕获 → 分析 → 一次发布
-index                          校验现有输入 → 分析 → 一次发布
-report <id>                    全局 JSON 报告
+index build                    校验现有输入 → 分析 → 一次发布
+report show <id>               查看报告
 report show <id> --markdown --export NEWPATH   同一数据的 Markdown 展示
 ```
 

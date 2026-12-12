@@ -2,12 +2,12 @@
 use anyhow::{Result, ensure};
 use codeana_model::*;
 
-pub(crate) fn prepare(request: &Request, result: &mut TaskResult) {
+pub(crate) fn prepare(request: &TaskInput, result: &mut TaskResult) {
     result.output.delivery.context = DeliveryContext {
         format: request.delivery.format(),
         detail: request.delivery.detail(),
-        operation: request.operation,
-        max_output_bytes: request.max_output_bytes,
+        operation: request.command.operation,
+        max_output_bytes: request.command.max_output_bytes,
         stale: result.output.delivery.context.stale,
     };
     result.output.delivery.projection_version = PUBLIC_PROJECTION_VERSION;
@@ -22,19 +22,19 @@ pub(crate) fn prepare(request: &Request, result: &mut TaskResult) {
     }
 }
 
-pub fn render(request: &Request, result: &mut TaskResult) -> Result<Vec<u8>> {
-    render_named(request, result, request.operation.as_str())
+pub fn render(request: &TaskInput, result: &mut TaskResult) -> Result<Vec<u8>> {
+    render_named(request, result, request.command.operation.as_str())
 }
 
 pub fn render_named(
-    request: &Request,
+    request: &TaskInput,
     result: &mut TaskResult,
     operation: &str,
 ) -> Result<Vec<u8>> {
-    let limit = if request.max_output_bytes == 0 {
+    let limit = if request.command.max_output_bytes == 0 {
         DEFAULT_MAX_OUTPUT_BYTES as usize
     } else {
-        request.max_output_bytes as usize
+        request.command.max_output_bytes as usize
     };
     ensure!(
         limit >= 2048,
@@ -42,10 +42,10 @@ pub fn render_named(
     );
     prepare(request, result);
     let encoded = crate::presentation::encode_named(request, result, operation)?;
-    let record_limit = if request.max_records == 0 {
+    let record_limit = if request.command.max_records == 0 {
         DEFAULT_MAX_RECORDS as usize
     } else {
-        request.max_records as usize
+        request.command.max_records as usize
     };
     if encoded.len() <= limit && result.output.records.len() <= record_limit {
         return Ok(encoded);
@@ -95,7 +95,7 @@ mod tests {
     use serde_json::json;
     #[test]
     fn ordinary_text_has_one_closure_and_no_protocol_banner() {
-        let req = Request::default();
+        let req = TaskInput::default();
         let mut result = TaskResult::success(Output {
             evidence: Evidence::complete(),
             ..Default::default()
@@ -109,7 +109,7 @@ mod tests {
     }
     #[test]
     fn explicit_json_is_one_document_and_keeps_false_values() {
-        let req = Request {
+        let req = TaskInput {
             delivery: DeliveryOptions {
                 format: Some(OutputFormat::Json),
                 ..Default::default()
@@ -136,9 +136,12 @@ mod tests {
     }
     #[test]
     fn nonquery_record_budget_limits_delivery_and_keeps_the_full_persisted_result() {
-        let request = Request {
-            operation: Operation::Gc,
-            max_records: 1,
+        let request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Gc,
+                max_records: 1,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut result = TaskResult::success(Output {
@@ -158,9 +161,12 @@ mod tests {
     }
     #[test]
     fn delivery_strict_refusal_preserves_gate_commit_and_original_records() {
-        let req = Request {
+        let req = TaskInput {
             strict: true,
-            max_output_bytes: 2048,
+            command: codeana_model::OperationArgs {
+                max_output_bytes: 2048,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut result = TaskResult::success(Output {

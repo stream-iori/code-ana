@@ -293,7 +293,7 @@ pub(super) async fn task(home: &Path, action: TaskAction) -> Result<i32> {
     let status = response.into_inner();
     if let Some(after_seq) = after_seq {
         let mut request = output.request()?;
-        request.operation = status.operation.parse()?;
+        request.command.operation = status.operation.parse()?;
         return watch(
             &mut client,
             &endpoint,

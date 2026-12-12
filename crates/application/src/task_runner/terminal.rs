@@ -70,7 +70,7 @@ impl TaskRunner {
         } = submission;
         let mut result = result.unwrap_or_else(task_failure);
         // An interrupted report cannot revoke an already durable publication.
-        if req.operation == Operation::Index
+        if req.command.operation == Operation::Index
             && result.publication != PublicationState::Published
             && let Ok(Some(receipt)) = runtime.tasks.committed(task)
         {
@@ -221,7 +221,7 @@ impl TerminalDelivery {
             .trace
             .clone()
             .revision(&result.output.revision)
-            .world(&request.world);
+            .world(&request.command.world);
         job.control.phase(&trace, None);
         let outcome = match result.exit_code {
             0 => "ok",
@@ -308,7 +308,7 @@ pub(super) fn recovered_publication(
     result
 }
 
-fn delivery_events(req: &Request, result: &mut TaskResult) -> Result<Vec<Event>> {
+fn delivery_events(req: &TaskInput, result: &mut TaskResult) -> Result<Vec<Event>> {
     // Validate the initial delivery using its codec, while retaining typed
     // records so an observer can select a format without parsing stdout.
     let _ = output::render(req, result)?;

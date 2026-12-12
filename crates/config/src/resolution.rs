@@ -57,18 +57,22 @@ pub fn load_user(home: &Path) -> Result<UserConfig> {
     }
     Ok(u)
 }
-pub fn resolve(root: &Path, request: &Request) -> Result<Effective> {
+pub fn resolve(root: &Path, request: &CaptureOptions) -> Result<Effective> {
     resolve_for(root, request, true)
 }
-pub fn resolve_files(root: &Path, request: &Request) -> Result<Effective> {
+pub fn resolve_files(root: &Path, request: &CaptureOptions) -> Result<Effective> {
     resolve_for(root, request, false)
 }
-fn resolve_for(root: &Path, request: &Request, language_required: bool) -> Result<Effective> {
+fn resolve_for(
+    root: &Path,
+    request: &CaptureOptions,
+    language_required: bool,
+) -> Result<Effective> {
     resolve_using(root, request, language_required, &LiveInputs)
 }
 pub(crate) fn resolve_using(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     language_required: bool,
     reader: &dyn InputReader,
 ) -> Result<Effective> {
@@ -90,7 +94,7 @@ pub(crate) fn resolve_using(
 #[cfg(test)]
 pub(crate) fn resolve_text(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     language_required: bool,
     text: &str,
     catalog: bool,
@@ -99,7 +103,7 @@ pub(crate) fn resolve_text(
 }
 pub(crate) fn resolve_text_using(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     language_required: bool,
     text: &str,
     catalog: bool,
@@ -117,7 +121,7 @@ pub(crate) fn resolve_text_using(
 
 pub(crate) fn resolve_config(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     language_required: bool,
     c: ProjectConfig,
     text: &str,
@@ -135,7 +139,7 @@ pub(crate) fn resolve_config(
 }
 pub(crate) fn resolve_config_using(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     language_required: bool,
     mut c: ProjectConfig,
     text: &str,
@@ -167,7 +171,7 @@ pub(crate) fn resolve_config_using(
         glob(&c.scan.exclude)?;
         glob(&c.scan.text_only)?;
         glob(&c.search.text.include)?;
-        if let Some(v) = request.suggestions {
+        if let Some(v) = request.overrides.suggestions {
             c.build.suggestions = Some(v);
             origins.insert("build.suggestions".into(), "CLI".into());
         }
@@ -323,7 +327,7 @@ pub(super) fn validate_index_resources(limits: &IndexResources) -> Result<()> {
 
 fn resolve_languages(
     c: &mut ProjectConfig,
-    request: &Request,
+    request: &CaptureOptions,
     origins: &mut BTreeMap<String, String>,
     language_required: bool,
 ) -> Result<()> {
@@ -331,7 +335,7 @@ fn resolve_languages(
         !language_required
             // The host may need to remove previously published units after all
             // languages are disabled. It must verify a baseline before executing.
-            || request.operation == codeana_model::Operation::Index
+            || request.purpose == CapturePurpose::Index
             || c.languages
                 .java
                 .as_ref()
@@ -388,14 +392,14 @@ fn resolve_languages(
                 .is_none_or(|v| matches!(v, "off" | "model")),
             codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidLombokMode, "")
         );
-        if let Some(v) = &request.source_version {
+        if let Some(v) = &request.overrides.source_version {
             l.analysis.source_version = Some(v.clone());
             origins.insert(
                 "languages.java.analysis.source_version".into(),
                 "CLI".into(),
             );
         }
-        if let Some(v) = &request.toolchain {
+        if let Some(v) = &request.overrides.toolchain {
             l.analysis.toolchain = Some(v.clone());
             origins.insert("languages.java.analysis.toolchain".into(), "CLI".into());
         }

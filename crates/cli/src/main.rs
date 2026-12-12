@@ -13,7 +13,7 @@ use clap::{Args, Parser, Subcommand};
 use codeana_application::{Endpoint, default_home, private_home};
 use codeana_contracts::diagnostics::{self, Clock};
 use codeana_contracts::{map, v1 as p};
-use codeana_model::{Operation, Request, new_id};
+use codeana_model::{Operation, TaskInput, new_id};
 use p::task_service_client::TaskServiceClient;
 use std::{
     path::{Path, PathBuf},
@@ -34,7 +34,7 @@ struct WatchOptions<'a> {
     after_seq: u64,
     export: Option<&'a Path>,
     markdown: bool,
-    requested: &'a Request,
+    requested: &'a TaskInput,
     observing: bool,
 }
 async fn watch(
@@ -147,14 +147,14 @@ async fn watch_inner(
     let context = &result.output.delivery.context;
     if !observing {
         if context.operation != codeana_model::Operation::Unspecified {
-            request.operation = context.operation;
+            request.command.operation = context.operation;
         }
         request.delivery.format = Some(context.format);
         request.delivery.detail = Some(context.detail);
-        request.max_output_bytes = context.max_output_bytes;
+        request.command.max_output_bytes = context.max_output_bytes;
     } else {
         if context.operation != codeana_model::Operation::Unspecified {
-            request.operation = context.operation;
+            request.command.operation = context.operation;
         }
     }
     if observing && after_seq > 0 {
@@ -329,13 +329,7 @@ async fn run() -> Result<i32> {
         && !args.delivery.detail
         && !args.execution.background
         && !args.delivery.json;
-    let mut req = Request {
-        source_mode: args
-            .source
-            .source_mode
-            .as_deref()
-            .map(str::parse)
-            .transpose()?,
+    let mut req = TaskInput {
         worktree_source,
         delivery: codeana_model::DeliveryOptions {
             format: if compact_sites {
@@ -353,24 +347,6 @@ async fn run() -> Result<i32> {
             supplied: args.supplied.clone(),
             project_explicit: cli.project_explicit,
         },
-        overview_section: if operation == "overview" {
-            args.overview.section.clone()
-        } else {
-            String::new()
-        },
-        overview_depth: args.overview.package_depth,
-        signature: args.filters.signature,
-        package: args.filters.package,
-        package_prefix: args.filters.package_prefix,
-        paths,
-        entity_kind: args.filters.entity_kind,
-        annotation: args.filters.annotation,
-        visibility: args.filters.visibility,
-        synthetic: args.filters.synthetic,
-        text_regex: args.source.regex,
-        text_ignore_case: args.source.ignore_case,
-        text_context: args.source.context,
-        search_in: args.source.search_in.parse()?,
         request_id: args
             .execution
             .request_id
@@ -383,35 +359,7 @@ async fn run() -> Result<i32> {
                 "",
             ))?
             .into(),
-        operation,
-        selector: if operation == "pipeline" {
-            String::new()
-        } else {
-            args.selector
-        },
         revision: args.scope.revision,
-        scope: args.scope.scope,
-        world: args.scope.world,
-        module: args.scope.module,
-        direction: args
-            .traversal
-            .direction
-            .unwrap_or_else(|| {
-                if operation == "references" {
-                    "in"
-                } else {
-                    "out"
-                }
-                .into()
-            })
-            .parse()?,
-        relation: args.traversal.relation,
-        unique: args.traversal.unique,
-        meta: args.traversal.meta,
-        instantiability: args.traversal.instantiability.parse()?,
-        transitive: args.traversal.transitive,
-        algorithm: args.traversal.algorithm.parse()?,
-        analysis_world: args.traversal.analysis_world.parse()?,
         full: args.build.full || activate || resume,
         resume,
         activate,
@@ -420,37 +368,96 @@ async fn run() -> Result<i32> {
         execute: args.execute,
         background: args.execution.background,
         base,
-        target: args.traversal.target,
         cursor: args.delivery.cursor,
-        name: String::new(),
-        stages,
-        max_records: args.delivery.max_records,
-        max_output_bytes: args.delivery.max_output_bytes,
-        depth: args.traversal.depth,
         deadline_seconds: args.execution.deadline_seconds,
-        source_version: args.build.source_version,
-        toolchain: args.build.toolchain,
-        suggestions: args.build.suggestions,
         expected_revision: args.build.expected_revision,
+        command: codeana_model::OperationArgs {
+            source_mode: args
+                .source
+                .source_mode
+                .as_deref()
+                .map(str::parse)
+                .transpose()?,
+            overview_section: if operation == "overview" {
+                args.overview.section.clone()
+            } else {
+                String::new()
+            },
+            overview_depth: args.overview.package_depth,
+            signature: args.filters.signature,
+            package: args.filters.package,
+            package_prefix: args.filters.package_prefix,
+            paths,
+            entity_kind: args.filters.entity_kind,
+            annotation: args.filters.annotation,
+            visibility: args.filters.visibility,
+            synthetic: args.filters.synthetic,
+            text_regex: args.source.regex,
+            text_ignore_case: args.source.ignore_case,
+            text_context: args.source.context,
+            search_in: args.source.search_in.parse()?,
+            operation,
+            selector: if operation == "pipeline" {
+                String::new()
+            } else {
+                args.selector
+            },
+            scope: args.scope.scope,
+            world: args.scope.world,
+            module: args.scope.module,
+            direction: args
+                .traversal
+                .direction
+                .unwrap_or_else(|| {
+                    if operation == "references" {
+                        "in"
+                    } else {
+                        "out"
+                    }
+                    .into()
+                })
+                .parse()?,
+            relation: args.traversal.relation,
+            unique: args.traversal.unique,
+            meta: args.traversal.meta,
+            instantiability: args.traversal.instantiability.parse()?,
+            transitive: args.traversal.transitive,
+            algorithm: args.traversal.algorithm.parse()?,
+            analysis_world: args.traversal.analysis_world.parse()?,
+            target: args.traversal.target,
+            name: String::new(),
+            stages,
+            max_records: args.delivery.max_records,
+            max_output_bytes: args.delivery.max_output_bytes,
+            depth: args.traversal.depth,
+        },
+        overrides: codeana_model::BuildOverrides {
+            source_version: args.build.source_version,
+            toolchain: args.build.toolchain,
+            suggestions: args.build.suggestions,
+        },
     };
     if !req.cursor.is_empty() {
-        req = Request {
-            operation: req.operation,
+        req = TaskInput {
             request_id: req.request_id,
             project: req.project,
             cursor: req.cursor,
-            max_records: if args.supplied.iter().any(|s| s == "max_records") {
-                req.max_records
-            } else {
-                0
-            },
-            max_output_bytes: if args.supplied.iter().any(|s| s == "max_output_bytes") {
-                req.max_output_bytes
-            } else {
-                0
-            },
             deadline_seconds: req.deadline_seconds,
             delivery: req.delivery,
+            command: codeana_model::OperationArgs {
+                operation: req.command.operation,
+                max_records: if args.supplied.iter().any(|s| s == "max_records") {
+                    req.command.max_records
+                } else {
+                    0
+                },
+                max_output_bytes: if args.supplied.iter().any(|s| s == "max_output_bytes") {
+                    req.command.max_output_bytes
+                } else {
+                    0
+                },
+                ..Default::default()
+            },
             ..Default::default()
         };
     }
@@ -460,10 +467,11 @@ async fn run() -> Result<i32> {
         eprintln!("{}", pipeline::diagnostic(&error, &req, &stage_lines));
         return Ok(2);
     }
-    if req.operation == codeana_model::Operation::Doctor {
+    if req.command.operation == codeana_model::Operation::Doctor {
         let home = codeana_application::inspect_home(&home)?.unwrap_or(home);
         let runtime = operations::doctor_runtime(&home).await;
-        let output = codeana_application::doctor(&home, Path::new(&req.project), &req, &runtime)?;
+        let output =
+            codeana_application::doctor(&home, Path::new(&req.project), &req.overrides, &runtime)?;
         return codeana_cli::emit_local(
             "doctor",
             &req,
@@ -526,7 +534,7 @@ async fn run() -> Result<i32> {
         ..
     } = connection;
     let request: p::TaskRequest = map(&req)?;
-    if !req.background && codeana_application::is_query_operation(req.operation) {
+    if !req.background && codeana_application::is_query_operation(req.command.operation) {
         return direct_query::execute(
             &mut client,
             &e,

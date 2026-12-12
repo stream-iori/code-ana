@@ -62,7 +62,7 @@ pub(super) async fn execute(
         &mut connection.client,
         &connection.endpoint,
         request,
-        &Request::default(),
+        &TaskInput::default(),
         None,
     )
     .await

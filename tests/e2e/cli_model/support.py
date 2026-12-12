@@ -8,7 +8,7 @@ import shutil
 import subprocess
 
 from support.git import commit, git
-from product_support import JDK, MAVEN, ROOT
+from product_support import JDK, ROOT
 
 MAIN = ('main', '--direction', 'out', '--unique')
 BINARIES = ('codeana-cli', 'codeana-daemon', 'codeana-java-worker')
@@ -91,22 +91,14 @@ class Trial:
         return transcript, bytes_out, len(self.calls[task])
 
 
-def audit(trial, project, endpoints, plan, report, site, *, new_commands=False):
+def audit(trial, project, endpoints, plan, report, site):
     spec = trial.root/'pipeline.txt'
     spec.write_text('resolve main --unique\nsource --from entity\n')
     background = trial.run('audit-setup', project, 'index', 'build', '--background')
     task = re.search(r'^task: (\S+)', background, re.M)[1]
-    maven = trial.root/'maven'
-    maven.mkdir()
-    (maven/'pom.xml').write_text(
-        '<project><modelVersion>4.0.0</modelVersion><groupId>dev.codeana.fixture</groupId>'
-        '<artifactId>audit</artifactId><version>1</version><properties>'
-        '<maven.compiler.source>1.8</maven.compiler.source></properties></project>\n')
-    manifest = maven/'inputs.json'
-    java_inputs = ('java-inputs', 'export', '--output', manifest, '--maven', MAVEN, '--offline')
     commands = [
         ('index', 'build',), ('task', 'watch', task), ('task', 'status', task), ('task', 'cancel', task),
-        ('hello',), ('daemon', 'status'), ('compare', *endpoints), ('doctor',),
+        ('daemon', 'start'), ('daemon', 'status'), ('compare', *endpoints), ('doctor',),
         ('resolve', 'main'), ('search', 'code', 'greet'), ('search', 'comments', 'Fixture annotation'),
         ('structure', 'p.App'), ('calls', 'main', '--direction', 'out'), ('call-sites', *MAIN),
         ('references', 'p.Service', '--direction', 'in'), ('source', 'main'),
@@ -116,29 +108,20 @@ def audit(trial, project, endpoints, plan, report, site, *, new_commands=False):
         ('dispatch', site, '--algorithm', 'exact'),
         ('trace', 'main', '--target', 'p.Service#greet(java.lang.String)'),
         ('overview',), ('search', 'text', 'greet'), ('query', 'pipeline', spec), ('query', 'batch', plan),
-        ('report', 'show', report), ('storage', 'gc',), ('storage', 'recover',), java_inputs,
+        ('report', 'show', report), ('storage', 'gc',), ('storage', 'recover',),
         ('daemon', 'restart'), ('daemon', 'drain'), ('daemon', 'stop'),
     ]
-    if new_commands:
-        commands = [('daemon', 'start') if command == ('hello',) else command
-                    for command in commands if command != java_inputs]
     result = {}
     for command in commands:
-        name = ' '.join(command[:2]) if command[0] in {'daemon', 'task', 'java-inputs', 'query', 'search', 'relations', 'report','storage','index'} else command[0]
-        cwd = maven if command == java_inputs else project
-        output = trial.run('audit', cwd, *command, project=command[0] in {'query', 'java-inputs'})
-        if name == 'query batch' and not trial.compact:
-            assert json.loads(output)['data']['branches']
-        else:
-            assert output.endswith('end\n'), name
+        name = ' '.join(command[:2]) if command[0] in {'daemon', 'task', 'query', 'search', 'relations', 'report','storage','index'} else command[0]
+        output = trial.run('audit', project, *command)
+        assert output.endswith('end\n'), name
         result[name] = dict(bytes=len(output.encode()), file=trial.calls['audit'][-1]['file'])
-    if not new_commands:
-        assert manifest.is_file()
-    assert len(result) == (32 if new_commands else 33)
+    assert len(result) == len(commands)
     return result
 
 
-def verify_audit(root, stats, changed=("query", "batch",), removed=(), added=()):
+def verify_audit(root, stats, changed=("query batch",), removed=(), added=()):
     audits = {side: stats[side]['audit'] for side in ('base', 'head')}
     assert audits['base'].keys() - audits['head'].keys() == set(removed)
     assert audits['head'].keys() - audits['base'].keys() == set(added)

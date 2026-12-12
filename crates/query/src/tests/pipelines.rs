@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn typed_pipeline_can_resolve_call_endpoint_then_read_source() {
     let reader = navigation_fixture();
-    let request = Request {
+    let request = OperationArgs {
         operation: Operation::Pipeline,
         stages: vec![
             Stage {
@@ -42,7 +42,7 @@ fn trace_returns_a_bounded_start_to_target_path() {
     let reader = navigation_fixture();
     let output = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Trace,
             selector: "caller".into(),
             target: "end".into(),
@@ -63,7 +63,7 @@ fn trace_returns_a_bounded_start_to_target_path() {
     );
     let unreachable = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Trace,
             selector: "end".into(),
             target: "caller".into(),
@@ -77,7 +77,7 @@ fn trace_returns_a_bounded_start_to_target_path() {
     assert!(unreachable.evidence.enumeration);
     let limited = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Trace,
             selector: "caller".into(),
             target: "end".into(),
@@ -102,7 +102,7 @@ fn pipeline_record_limit_retains_only_final_stage_records() {
             f
         })
         .collect();
-    let request = Request {
+    let request = OperationArgs {
         operation: Operation::Pipeline,
         stages: vec![Stage {
             operation: Operation::SearchCode,
@@ -177,7 +177,7 @@ fn pipeline_budget_is_shared_and_cannot_publish_intermediate_entities() {
         inner: &inner,
         budget: budget.clone(),
     };
-    let request = Request {
+    let request = OperationArgs {
         operation: Operation::Pipeline,
         stages: vec![
             Stage {
@@ -205,7 +205,7 @@ fn pipeline_budget_is_shared_and_cannot_publish_intermediate_entities() {
 }
 #[test]
 fn relation_options_are_rejected_before_resolving_any_stage() {
-    let invalid = Request {
+    let invalid = OperationArgs {
         operation: Operation::TypeRelations,
         selector: "missing".into(),
         relation: "overrides".into(),
@@ -216,7 +216,7 @@ fn relation_options_are_rejected_before_resolving_any_stage() {
         error.downcast_ref::<DomainError>().unwrap().code,
         ErrorCode::HierarchyRelationInvalid
     );
-    let pipeline = Request {
+    let pipeline = OperationArgs {
         operation: Operation::Pipeline,
         stages: vec![
             Stage {
@@ -242,7 +242,7 @@ fn relation_options_are_rejected_before_resolving_any_stage() {
 
 #[test]
 fn invalid_pipeline_fails_before_read() {
-    let r = Request {
+    let r = OperationArgs {
         operation: codeana_model::Operation::Pipeline,
         stages: vec![
             Stage {

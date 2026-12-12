@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn runtime_candidates_traverse_abstract_types_preserve_proofs_and_exclude_seed() {
     let reader = hierarchy_fixture();
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::RuntimeImplementations,
         selector: "api".into(),
         module: "a".into(),
@@ -36,7 +36,7 @@ fn runtime_candidates_traverse_abstract_types_preserve_proofs_and_exclude_seed()
     assert!(!result.evidence.semantic);
     let limited = run(
         &reader,
-        &Request {
+        &OperationArgs {
             depth: 1,
             ..request.clone()
         },
@@ -48,7 +48,7 @@ fn runtime_candidates_traverse_abstract_types_preserve_proofs_and_exclude_seed()
     assert!(limited.evidence.limits.contains(&"depth".into()));
     let pipeline = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Pipeline,
             stages: vec![
                 Stage {
@@ -72,7 +72,7 @@ fn runtime_candidates_traverse_abstract_types_preserve_proofs_and_exclude_seed()
 #[test]
 fn runtime_instantiability_filters_and_incoming_coverage_are_explicit() {
     let mut reader = hierarchy_fixture();
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::RuntimeImplementations,
         selector: "api".into(),
         depth: 4,
@@ -85,7 +85,7 @@ fn runtime_instantiability_filters_and_incoming_coverage_are_explicit() {
     assert_eq!(result.records[0].wire().unwrap()["id"], "unknown");
     let all = run(
         &reader,
-        &Request {
+        &OperationArgs {
             instantiability: codeana_model::Instantiability::All,
             ..request.clone()
         },
@@ -115,7 +115,7 @@ fn runtime_instantiability_filters_and_incoming_coverage_are_explicit() {
     );
     assert!("no".parse::<Instantiability>().is_err());
     assert!(
-        preflight(&Request {
+        preflight(&OperationArgs {
             operation: codeana_model::Operation::Resolve,
             ..request
         })
@@ -125,7 +125,7 @@ fn runtime_instantiability_filters_and_incoming_coverage_are_explicit() {
 #[test]
 fn transitive_hierarchy_preserves_direct_default_cycles_and_depth_limits() {
     let reader = hierarchy_fixture();
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::TypeRelations,
         selector: "api".into(),
         direction: codeana_model::Direction::Incoming,
@@ -143,7 +143,7 @@ fn transitive_hierarchy_preserves_direct_default_cycles_and_depth_limits() {
     );
     let all = run(
         &reader,
-        &Request {
+        &OperationArgs {
             transitive: true,
             ..request.clone()
         },
@@ -154,7 +154,7 @@ fn transitive_hierarchy_preserves_direct_default_cycles_and_depth_limits() {
     assert!(all.evidence.enumeration);
     let back_edge = run(
         &reader,
-        &Request {
+        &OperationArgs {
             transitive: true,
             depth: 3,
             ..request.clone()
@@ -165,7 +165,7 @@ fn transitive_hierarchy_preserves_direct_default_cycles_and_depth_limits() {
     assert!(back_edge.evidence.limits.contains(&"depth".into()));
     let limited = run(
         &reader,
-        &Request {
+        &OperationArgs {
             transitive: true,
             depth: 1,
             ..request
@@ -176,7 +176,7 @@ fn transitive_hierarchy_preserves_direct_default_cycles_and_depth_limits() {
     assert_eq!(limited.records.len(), 2);
     assert!(limited.evidence.limits.contains(&"depth".into()));
     assert!(
-        preflight(&Request {
+        preflight(&OperationArgs {
             operation: codeana_model::Operation::Calls,
             transitive: true,
             ..Default::default()
@@ -191,7 +191,7 @@ fn transitive_hierarchy_preserves_direct_default_cycles_and_depth_limits() {
     }
     let result = run(
         &callable,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::CallableRelations,
             selector: "final".into(),
             transitive: true,

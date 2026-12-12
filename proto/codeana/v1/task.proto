@@ -99,6 +99,9 @@ message MaintenanceCommand {
   bool execute = 1;
 }
 message DoctorCommand {
+  optional string source_version = 1;
+  optional string toolchain = 2;
+  optional bool suggestions = 3;
 }
 message ReadCommand {
   string selector = 1;

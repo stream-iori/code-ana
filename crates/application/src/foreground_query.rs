@@ -7,13 +7,13 @@ use task_runner::{TaskService, bind_request, enforce_strict, task_duration, task
 pub(super) async fn direct_query(
     runtime: &Arc<TaskService>,
     execution: &crate::task_execution::TaskExecution,
-    req: Request,
+    req: TaskInput,
     cancel: CancellationToken,
 ) -> Result<crate::DirectQuery> {
     ensure!(
         !req.background
-            && (req.operation == Operation::Compare
-                || codeana_query::OPERATIONS.contains(&req.operation.as_str())),
+            && (req.command.operation == Operation::Compare
+                || codeana_query::OPERATIONS.contains(&req.command.operation.as_str())),
         DomainError::new(ErrorCode::UnsupportedOperation, "foreground query required")
     );
     ensure!(
@@ -24,7 +24,11 @@ pub(super) async fn direct_query(
     let deadline = tokio::time::Instant::now() + task_duration(&req);
     let mut trace = diagnostics::current();
     if trace.trace_id.is_none() {
-        trace = Trace::incoming(None, &req.operation.to_string(), req.request_id.as_str());
+        trace = Trace::incoming(
+            None,
+            &req.command.operation.to_string(),
+            req.request_id.as_str(),
+        );
     }
     let _activity = runtime
         .begin_activity()
@@ -36,14 +40,15 @@ pub(super) async fn direct_query(
     let binding_trace = trace.clone();
     let (request, root, project, command) = tokio::task::spawn_blocking(move || {
         binding_trace.sync(|| {
-            let mut request = if req.operation == Operation::Compare {
+            let mut request = if req.command.operation == Operation::Compare {
                 let mut req = req;
                 codeana_model::compare::restore_format(&mut req)?;
                 req
             } else {
                 paging.restore_request(&req)?
             };
-            request.max_output_bytes = request.max_output_bytes.min(MAX_RESULT as u64);
+            request.command.max_output_bytes =
+                request.command.max_output_bytes.min(MAX_RESULT as u64);
             let (root, project, command) = bind_request(&prepare, &mut request)?;
             Ok::<_, anyhow::Error>((request, root, project, command))
         })
@@ -71,7 +76,7 @@ pub(super) async fn direct_query(
                 project,
                 req: request.clone(),
                 command: comparison.as_ref().clone(),
-                store: runtime.comparison_store(),
+                store: execution.comparisons.clone(),
                 workers: &execution.workers,
                 limits: execution.user_query_limits,
                 cancel: &cancel,
@@ -86,7 +91,7 @@ pub(super) async fn direct_query(
         let worker_request = request.clone();
         let check = cancel.clone();
         let worker_trace = trace.clone();
-        let store = runtime.query_store();
+        let store = execution.queries.clone();
         let live_text = query_service::live_text(&command).cloned();
         let live_source = matches!(
             command,
@@ -145,7 +150,7 @@ pub(super) async fn direct_query(
                     })?;
                     return prepared.execute(&paging, &worker_request, &project, &check);
                 }
-                operations.execute(&command, &worker_request, &check, active)
+                operations.execute(&command, &project, &worker_request, &check, active)
             })
         })
         .await??;
@@ -167,7 +172,7 @@ pub(super) async fn direct_query(
         }
     }
     .unwrap_or_else(task_failure);
-    let world = request.world.clone();
+    let world = request.command.world.clone();
     let output_request = request.clone();
     let encoding_trace = trace.clone();
     let (result, bytes) = tokio::task::spawn_blocking(move || {

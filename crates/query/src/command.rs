@@ -147,10 +147,10 @@ impl CompiledQuery {
             _ => None,
         }
     }
-    pub fn compile(req: Request) -> Result<Self> {
+    pub fn compile(req: OperationArgs) -> Result<Self> {
         Self::compile_with(req, None)
     }
-    pub(super) fn compile_with(mut req: Request, common: Option<&Filters>) -> Result<Self> {
+    pub(super) fn compile_with(mut req: OperationArgs, common: Option<&Filters>) -> Result<Self> {
         #[cfg(test)]
         COMPILES.with(|n| n.set(n.get() + 1));
         let filters = preflight_query(&req, common)?;

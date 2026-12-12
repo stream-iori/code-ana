@@ -3,7 +3,6 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct OperationRouter {
     query: query_service::QueryService,
-    store: Arc<dyn ProjectCatalog>,
     reports: reports::ReportService,
     doctor: doctor::DoctorService,
     maintenance: maintenance::MaintenanceService,
@@ -11,14 +10,12 @@ pub(super) struct OperationRouter {
 impl OperationRouter {
     pub(super) fn new(
         query: query_service::QueryService,
-        store: impl ProjectCatalog + 'static,
         reports: reports::ReportService,
         doctor: doctor::DoctorService,
         maintenance: maintenance::MaintenanceService,
     ) -> Self {
         Self {
             query,
-            store: Arc::new(store),
             reports,
             doctor,
             maintenance,
@@ -27,7 +24,8 @@ impl OperationRouter {
     pub(super) fn execute(
         &self,
         command: &BoundCommand,
-        req: &Request,
+        project: &str,
+        req: &TaskInput,
         cancel: &CancellationToken,
         active_tasks: usize,
     ) -> Result<TaskResult> {
@@ -38,16 +36,17 @@ impl OperationRouter {
         if let TaskCommand::Query(query) = command {
             return self.query.execute(query, req, cancel);
         }
-        let (project, _) = self.store.project_path(&req.project)?;
         let output = match command {
-            TaskCommand::Doctor => self.doctor.doctor(Path::new(&req.project), req)?,
-            TaskCommand::Gc { .. } | TaskCommand::Recover => {
-                self.maintenance.execute(req, &project, active_tasks)?
+            TaskCommand::Doctor(overrides) => {
+                self.doctor.doctor(Path::new(&req.project), overrides)?
             }
-            TaskCommand::Report => self.reports.report(req, &project)?,
+            TaskCommand::Maintenance(action) => {
+                self.maintenance.execute(*action, project, active_tasks)?
+            }
+            TaskCommand::Report(report) => self.reports.report(report, project)?,
             _ => bail!(DomainError::new(
                 ErrorCode::UnsupportedOperation,
-                req.operation.to_string()
+                req.command.operation.to_string()
             )),
         };
         Ok(TaskResult::success(output))

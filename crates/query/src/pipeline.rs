@@ -13,7 +13,7 @@ impl fmt::Display for PipelineStageIndex {
     }
 }
 
-pub(super) fn preflight(request: &Request) -> Result<()> {
+pub(super) fn preflight(request: &OperationArgs) -> Result<()> {
     ensure!(
         !request.stages.is_empty(),
         DomainError::new(ErrorCode::PipelineRequired, "at least one stage")
@@ -120,7 +120,7 @@ impl StageOutput {
 fn validate_stage(
     stage: &Stage,
     input: Option<StageOutput>,
-    request: &Request,
+    request: &OperationArgs,
 ) -> Result<StageOutput> {
     let operation = stage.operation;
     ensure!(
@@ -223,7 +223,7 @@ fn validate_stage(
     Ok(output)
 }
 
-pub(super) fn compile(req: &mut Request, common: &Filters) -> Result<Vec<CompiledStage>> {
+pub(super) fn compile(req: &mut OperationArgs, common: &Filters) -> Result<Vec<CompiledStage>> {
     std::mem::take(&mut req.stages)
         .iter()
         .enumerate()
@@ -388,7 +388,7 @@ mod tests {
 
     #[test]
     fn stage_diagnostic_keeps_typed_error_and_index_for_the_cli() {
-        let request = Request {
+        let request = OperationArgs {
             operation: Operation::Pipeline,
             stages: vec![
                 Stage {
@@ -500,7 +500,7 @@ mod tests {
                 Some(1),
             ),
         ] {
-            let request = Request {
+            let request = OperationArgs {
                 operation: Operation::Pipeline,
                 stages,
                 signature: "main()".into(),
@@ -516,7 +516,7 @@ mod tests {
             );
         }
 
-        preflight(&Request {
+        preflight(&OperationArgs {
             operation: Operation::Pipeline,
             stages: vec![Stage {
                 operation: Operation::Calls,
@@ -535,7 +535,7 @@ mod tests {
             Operation::TypeRelations,
             Operation::CallableRelations,
         ] {
-            let mut request = Request {
+            let mut request = OperationArgs {
                 operation: Operation::Pipeline,
                 stages: vec![
                     Stage {

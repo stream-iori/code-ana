@@ -94,14 +94,14 @@ def java_tasks(trial, project, endpoints, plan, verify):
         assert row['id'] in sites and position in sites
         assert all(target['target'] in sites for target in row['call_targets'])
     trial.run('batch', project, 'query', 'batch', '--help')
-    batch = trial.run('batch', project, 'query', 'batch', str(plan), project=True)
+    batch = trial.run('batch', project, 'query', 'batch', str(plan), *args, project=True)
     if trial.compact:
         assert 'branch sites (call-sites): 5 / 5 complete' in batch
         assert all(site['id'] in batch for site in legacy_sites)
         links = {(int(a), int(b)) for a, b in re.findall(r'link: calls\[(\d+)\] -> sites\[(\d+)\]', batch)}
     else:
         value = json.loads(batch)
-        assert not value['partial']
+        assert not value['data']['partial']
         relations, sites = (branch['data']['records'] for branch in value['data']['branches'])
         links = {(next(i for i, row in enumerate(relations, 1)
                        if link['site_id'] in row['sites'] and

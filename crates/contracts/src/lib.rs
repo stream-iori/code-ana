@@ -527,14 +527,17 @@ mod tests {
     use super::*;
     #[test]
     fn comment_query_wire_preserves_operation_and_rejects_unknown_search_mode() {
-        let request = m::Request {
-            operation: m::Operation::SearchComments,
+        let request = m::TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: m::Operation::SearchComments,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let wire: v1::TaskRequest = map(&request).unwrap();
         let decoded = v1::TaskRequest::decode(wire.encode_to_vec().as_slice()).unwrap();
-        let restored: m::Request = map(&decoded).unwrap();
-        assert_eq!(restored.operation, m::Operation::SearchComments);
+        let restored: m::TaskInput = map(&decoded).unwrap();
+        assert_eq!(restored.command.operation, m::Operation::SearchComments);
         let invalid = v1::TaskRequest {
             command: Some(v1::task_request::Command::SearchCode(v1::ReadCommand {
                 search_in: "unknown".into(),
@@ -542,21 +545,35 @@ mod tests {
             })),
             ..Default::default()
         };
-        assert!(map::<_, m::Request>(&invalid).is_err());
+        assert!(map::<_, m::TaskInput>(&invalid).is_err());
     }
     #[test]
-    fn request_presence_roundtrip() {
-        let r = m::Request {
-            operation: m::Operation::Index,
-            suggestions: Some(false),
-            ..Default::default()
-        };
-        let w: v1::TaskRequest = map(&r).unwrap();
-        assert!(matches!(
-            w.command,
-            Some(v1::task_request::Command::Index(_))
-        ));
-        assert_eq!(map::<_, m::Request>(&w).unwrap().suggestions, Some(false));
+    fn build_overrides_preserve_presence_across_index_and_doctor() {
+        for operation in [m::Operation::Index, m::Operation::Doctor] {
+            for suggestions in [None, Some(false), Some(true)] {
+                let input = m::TaskInput {
+                    command: m::OperationArgs {
+                        operation,
+                        ..Default::default()
+                    },
+                    overrides: m::BuildOverrides {
+                        source_version: Some("17".into()),
+                        toolchain: Some("jdk17".into()),
+                        suggestions,
+                    },
+                    ..Default::default()
+                };
+                let wire: v1::TaskRequest = map(&input).unwrap();
+                let restored: m::TaskInput = map(&wire).unwrap();
+                assert_eq!(restored.command.operation, operation);
+                assert_eq!(restored.overrides.suggestions, suggestions);
+                assert_eq!(
+                    restored.overrides.source_version,
+                    input.overrides.source_version
+                );
+                assert_eq!(restored.overrides.toolchain, input.overrides.toolchain);
+            }
+        }
     }
     #[test]
     fn repeated_fact_allocation_and_duplicate_body_rejected() {
@@ -693,56 +710,62 @@ mod query_option_tests {
         let wire = v1::TaskRequest {
             ..Default::default()
         };
-        assert!(map::<_, m::Request>(&wire).is_err());
+        assert!(map::<_, m::TaskInput>(&wire).is_err());
     }
 
     #[test]
     fn hierarchy_options_survive_task_and_stage_protobuf_transport() {
-        let request = m::Request {
-            operation: codeana_model::Operation::RuntimeImplementations,
-            instantiability: codeana_model::Instantiability::Unknown,
-            transitive: true,
-            algorithm: codeana_model::DispatchAlgorithm::Exact,
-            analysis_world: codeana_model::AnalysisWorld::WorkspaceClosed,
-            stages: vec![m::Stage {
-                operation: codeana_model::Operation::TypeRelations,
-                instantiability: codeana_model::Instantiability::All,
+        let request = m::TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: codeana_model::Operation::RuntimeImplementations,
+                instantiability: codeana_model::Instantiability::Unknown,
                 transitive: true,
-                algorithm: codeana_model::DispatchAlgorithm::Cha,
-                analysis_world: codeana_model::AnalysisWorld::ClasspathOpen,
+                algorithm: codeana_model::DispatchAlgorithm::Exact,
+                analysis_world: codeana_model::AnalysisWorld::WorkspaceClosed,
+                stages: vec![m::Stage {
+                    operation: codeana_model::Operation::TypeRelations,
+                    instantiability: codeana_model::Instantiability::All,
+                    transitive: true,
+                    algorithm: codeana_model::DispatchAlgorithm::Cha,
+                    analysis_world: codeana_model::AnalysisWorld::ClasspathOpen,
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
+            },
             ..Default::default()
         };
         let wire: v1::TaskRequest = map(&request).unwrap();
         let decoded = v1::TaskRequest::decode(wire.encode_to_vec().as_slice()).unwrap();
-        let restored: m::Request = map(&decoded).unwrap();
-        assert_eq!(restored.instantiability, "unknown");
-        assert!(restored.transitive);
-        assert_eq!(restored.algorithm, "exact");
-        assert_eq!(restored.analysis_world, "workspace-closed");
-        assert_eq!(restored.stages[0].instantiability, "all");
-        assert!(restored.stages[0].transitive);
-        assert_eq!(restored.stages[0].algorithm, "cha");
-        assert_eq!(restored.stages[0].analysis_world, "classpath-open");
+        let restored: m::TaskInput = map(&decoded).unwrap();
+        assert_eq!(restored.command.instantiability, "unknown");
+        assert!(restored.command.transitive);
+        assert_eq!(restored.command.algorithm, "exact");
+        assert_eq!(restored.command.analysis_world, "workspace-closed");
+        assert_eq!(restored.command.stages[0].instantiability, "all");
+        assert!(restored.command.stages[0].transitive);
+        assert_eq!(restored.command.stages[0].algorithm, "cha");
+        assert_eq!(restored.command.stages[0].analysis_world, "classpath-open");
     }
     #[test]
     fn meta_annotation_options_survive_task_and_stage_protobuf_transport() {
-        let request = m::Request {
-            operation: codeana_model::Operation::Annotations,
-            meta: true,
-            stages: vec![m::Stage {
+        let request = m::TaskInput {
+            command: codeana_model::OperationArgs {
                 operation: codeana_model::Operation::Annotations,
                 meta: true,
+                stages: vec![m::Stage {
+                    operation: codeana_model::Operation::Annotations,
+                    meta: true,
+                    ..Default::default()
+                }],
                 ..Default::default()
-            }],
+            },
             ..Default::default()
         };
         let wire: v1::TaskRequest = map(&request).unwrap();
         let decoded = v1::TaskRequest::decode(wire.encode_to_vec().as_slice()).unwrap();
-        let restored: m::Request = map(&decoded).unwrap();
-        assert!(restored.meta);
-        assert!(restored.stages[0].meta);
+        let restored: m::TaskInput = map(&decoded).unwrap();
+        assert!(restored.command.meta);
+        assert!(restored.command.stages[0].meta);
     }
 }
 

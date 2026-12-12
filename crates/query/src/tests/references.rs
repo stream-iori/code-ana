@@ -16,7 +16,7 @@ fn outgoing_references_filter_relations_and_preserve_occurrences() {
         reference.relation = relation.into();
         reader.facts.push(reference.clone());
     }
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::References,
         selector: "caller".into(),
         direction: codeana_model::Direction::Outgoing,
@@ -33,7 +33,7 @@ fn outgoing_references_filter_relations_and_preserve_occurrences() {
     );
     let incoming = run(
         &reader,
-        &Request {
+        &OperationArgs {
             selector: "callee".into(),
             module: "b".into(),
             direction: codeana_model::Direction::Incoming,
@@ -74,7 +74,7 @@ fn overview_relation_groups_follow_the_copied_graph_mapping() {
 }
 #[test]
 fn overview_rejects_unknown_relation_before_reading() {
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::Overview,
         overview_section: "dependencies".into(),
         relation: "unknown-group".into(),

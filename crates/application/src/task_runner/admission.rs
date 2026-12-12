@@ -3,7 +3,7 @@ use super::*;
 impl TaskRunner {
     pub(super) fn register(
         runtime: &Arc<TaskService>,
-        mut req: Request,
+        mut req: TaskInput,
         trace: Trace,
         started: Clock,
         activity: Option<Activity>,
@@ -36,7 +36,8 @@ impl TaskRunner {
             codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdRequired, "")
         );
         let (root, project, command) = bind_request(runtime, &mut req)?;
-        let worktree = (req.operation == Operation::Index).then(|| project_target(&project));
+        let worktree =
+            (req.command.operation == Operation::Index).then(|| project_target(&project));
         let admission = runtime.submissions.lock().unwrap();
         if periodic
             && let Some(target) = &worktree
@@ -137,14 +138,14 @@ impl TaskRunner {
 }
 pub(crate) fn bind_request(
     runtime: &TaskService,
-    req: &mut Request,
+    req: &mut TaskInput,
 ) -> Result<(PathBuf, String, BoundCommand)> {
     ensure!(
         req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
         codeana_model::DomainError::new(codeana_model::ErrorCode::DeadlineBudget, "")
     );
     ensure!(
-        req.max_output_bytes <= 8 * 1024 * 1024,
+        req.command.max_output_bytes <= 8 * 1024 * 1024,
         codeana_model::DomainError::new(
             codeana_model::ErrorCode::OutputBudget,
             "maximum 8 MiB".to_string()
@@ -159,13 +160,13 @@ pub(crate) fn bind_request(
     let path = root
         .to_str()
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
-    if req.operation == Operation::Compare {
+    if req.command.operation == Operation::Compare {
         req.project = path.into();
         return Ok((root.clone(), codeana_config::identity(&root).0, command));
     }
     // Registered queries bind to the same worktree identity as the published
     // graph. Index submissions revalidate the identity against the filesystem.
-    let query = codeana_query::OPERATIONS.contains(&req.operation.as_str());
+    let query = codeana_query::OPERATIONS.contains(&req.command.operation.as_str());
     let registered = runtime.store.known_project_path(path)?;
     let (project, _) = match registered {
         Some(identity) if query || !root.exists() => identity,

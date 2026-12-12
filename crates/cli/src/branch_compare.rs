@@ -71,14 +71,11 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
         None
     };
     let project = codeana_application::project_path(&cli.project)?;
-    let mut req = Request {
-        operation: Operation::Compare,
+    let mut req = TaskInput {
         project: project.to_str().context("NON_UTF8_PROJECT")?.into(),
         request_id: new_id("compare").into(),
         base: args.before.clone().unwrap_or_default(),
-        target: args.after.clone().unwrap_or_default(),
         cursor: args.cursor.clone().unwrap_or_default(),
-        paths: args.path.iter().cloned().collect(),
         revision: args.revision.clone().unwrap_or_default(),
         comparison: Some(Options {
             patch: args.patch,
@@ -89,9 +86,15 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
             project_explicit: cli.project_explicit,
             ..args.output.request()?.delivery
         },
-        max_records: args.max_records,
-        max_output_bytes: args.output.max_output_bytes,
         deadline_seconds: args.deadline_seconds,
+        command: codeana_model::OperationArgs {
+            operation: Operation::Compare,
+            target: args.after.clone().unwrap_or_default(),
+            paths: args.path.iter().cloned().collect(),
+            max_records: args.max_records,
+            max_output_bytes: args.output.max_output_bytes,
+            ..Default::default()
+        },
         ..Default::default()
     };
     if args.cursor.is_none() && !args.output.json && !args.output.detail {
@@ -111,7 +114,7 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
     {
         let home = private_home(&home)?;
         let mut connection = connect(&home, true).await?;
-        if req.delivery.format() == OutputFormat::CompactText || !req.paths.is_empty() {
+        if req.delivery.format() == OutputFormat::CompactText || !req.command.paths.is_empty() {
             connection.require_compact_output()?;
         }
         return direct_query::execute(

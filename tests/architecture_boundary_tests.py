@@ -9,6 +9,16 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_configuration_and_runtime_cannot_import_dispatch_responsibilities(self):
+        for field in ('TaskInput', 'OperationArgs'):
+            self.assertTrue(architecture.rust_violations(
+                'crates/config/src/capture.rs', f'fn capture(request: &{field}) {{}}'))
+        self.assertFalse(architecture.rust_violations(
+            'crates/config/src/capture.rs', 'fn capture(options: &CaptureOptions) {}'))
+        for name in ('query_store', 'comparison_store'):
+            self.assertTrue(architecture.rust_violations(
+                'crates/application/src/task_runner/lifecycle.rs', f'fn {name}(&self) {{}}'))
+
     def test_services_cannot_regain_a_concrete_store(self):
         for path in ('task_runner/lifecycle', 'paging', 'reports', 'query_service', 'operation_router',
                      'compare/reference', 'maintenance', 'query_batch'):

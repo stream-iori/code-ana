@@ -610,7 +610,7 @@ mod tests {
             "crates":[{"id":"rust-app","name":"rust-app","module":"rust-app","world":"rust-world","scope":"MAIN",
                 "root":"rust-src/lib.rs","directory":"rust-src","edition":"2024","target":"fixture","cfg":[],"dependencies":{},"publish":true}]});
         std::fs::write(root.join(".code-ana/rust.json"), serde_json::to_vec(&rust)?)?;
-        let capture = crate::capture(&root, &Request::default())?;
+        let capture = crate::capture(&root, &CaptureOptions::default())?;
         assert_eq!(capture.scope, CaptureScope::Task);
         assert_eq!(
             capture
@@ -672,7 +672,7 @@ mod tests {
     #[test]
     fn shared_physical_sources_have_separate_roles_and_bounded_unit_inputs() -> Result<()> {
         let (_project, root) = shared_project()?;
-        let capture = crate::capture(&root, &Request::default())?;
+        let capture = crate::capture(&root, &CaptureOptions::default())?;
         assert_eq!(capture.unit_views.len(), 2);
         let first = capture.unit_capture(&"first".into())?;
         let second = capture.unit_capture(&"second".into())?;
@@ -758,7 +758,7 @@ mod tests {
             )?);
         }
         std::fs::write(catalog_path, serde_json::to_vec(&catalog)?)?;
-        let capture = crate::capture(&root, &Request::default())?;
+        let capture = crate::capture(&root, &CaptureOptions::default())?;
         for (id, other) in [("first", "second"), ("second", "first")] {
             let c = capture.unit_capture(&id.into())?;
             let jars = c
@@ -806,7 +806,7 @@ mod tests {
         config.bytes = bytes.len() as u64;
         std::fs::write(catalog, serde_json::to_vec(&value)?)?;
         assert!(
-            crate::capture(&root, &Request::default())
+            crate::capture(&root, &CaptureOptions::default())
                 .unwrap_err()
                 .to_string()
                 .contains("INPUT_DUPLICATE_MODULE")

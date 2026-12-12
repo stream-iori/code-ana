@@ -1,12 +1,12 @@
 //! Read-only acceptance probe of the production capture path; never invokes a target build.
 use anyhow::{Context, Result, ensure};
-use codeana_model::{Request, hash_file};
+use codeana_model::hash_file;
 use std::path::PathBuf;
 
 fn main() -> Result<()> {
     let root = PathBuf::from(std::env::args().nth(1).context("project path required")?);
     let start = std::time::Instant::now();
-    let capture = codeana_config::capture(&root, &Request::default())?;
+    let capture = codeana_config::capture(&root, &Default::default())?;
     for (expected, blob) in &capture.blobs {
         ensure!(
             hash_file(blob.as_ref())? == *expected,

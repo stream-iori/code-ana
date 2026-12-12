@@ -1,7 +1,7 @@
 //! Actual captured-byte handoff and public semantic rows; product IPC is separate.
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::protobuf::typescript::v1 as p;
-use codeana_model::{AnalysisContext, Request};
+use codeana_model::AnalysisContext;
 use codeana_typescript_worker::{frozen, native::Native};
 use codeana_worker_runtime::ffi::{Notification, Owner};
 use prost::Message;
@@ -27,7 +27,7 @@ async fn actual_capture_handoff_survives_deleted_live_inputs() -> Result<()> {
         root.join(".code-ana/config.toml"),
         "schema_version=1\nkind='project'\n[languages.typescript]\nenabled=true\n[languages.typescript.discovery]\ninputs_manifest='.code-ana/native.json'\n",
     )?;
-    let capture = codeana_config::capture(&root, &Request::default())?;
+    let capture = codeana_config::capture(&root, &Default::default())?;
     let unit = metadata.contexts[0].unit.clone();
     let selected = capture.unit_capture(&unit)?;
     let snapshot = codeana_config::typescript_inputs::frozen_inputs(&selected)?;

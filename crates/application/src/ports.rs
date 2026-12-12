@@ -45,8 +45,8 @@ pub trait TaskEventWriter: Send + Sync {
     fn event(&self, id: &TaskId, event: &Event) -> Result<u64>;
 }
 pub trait TaskRepository: TaskEventWriter {
-    fn find(&self, request: &Request) -> Result<Option<TaskId>>;
-    fn register(&self, id: &TaskId, request: &Request) -> Result<(TaskId, bool)>;
+    fn find(&self, request: &TaskInput) -> Result<Option<TaskId>>;
+    fn register(&self, id: &TaskId, request: &TaskInput) -> Result<(TaskId, bool)>;
     fn running(&self, id: &TaskId, event: &Event) -> Result<()>;
     fn finish(
         &self,
@@ -522,7 +522,7 @@ pub(super) mod storage {
         }
     }
     impl TaskRepository for Store {
-        fn find(&self, request: &Request) -> Result<Option<TaskId>> {
+        fn find(&self, request: &TaskInput) -> Result<Option<TaskId>> {
             Ok(self.find_task(request)?.map(Into::into))
         }
         fn get(&self, id: &TaskId) -> Result<TaskSnapshot> {
@@ -537,7 +537,7 @@ pub(super) mod storage {
         fn events(&self, id: &TaskId, after: u64) -> Result<Vec<(u64, Event)>> {
             Store::events(self, id, after)
         }
-        fn register(&self, id: &TaskId, request: &Request) -> Result<(TaskId, bool)> {
+        fn register(&self, id: &TaskId, request: &TaskInput) -> Result<(TaskId, bool)> {
             let (id, new) = self.register_task(id, request)?;
             Ok((id.into(), new))
         }

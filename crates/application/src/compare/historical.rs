@@ -64,13 +64,12 @@ impl EvidenceRequest<'_> {
                 root.join(".code-ana/config.toml").is_file(),
                 "HISTORICAL_CONFIG_MISSING"
             );
-            let request = Request {
-                operation: Operation::Index,
-                scope: "ALL".into(),
+            let request = codeana_config::CaptureOptions {
                 deadline_seconds: deadline
                     .saturating_duration_since(Instant::now())
                     .as_secs()
                     .saturating_add(1),
+                purpose: codeana_config::CapturePurpose::Index,
                 ..Default::default()
             };
             match codeana_config::capture_index(&root, &request, &home, None, stop) {

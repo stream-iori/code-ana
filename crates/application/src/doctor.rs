@@ -137,34 +137,45 @@ impl DoctorService {
         }
     }
 
-    pub(super) fn doctor(&self, root: &Path, req: &Request) -> Result<Output> {
+    pub(super) fn doctor(&self, root: &Path, overrides: &BuildOverrides) -> Result<Output> {
         let runtime = DoctorRuntime {
             generation: Some(self.generation.clone()),
             mock: self.workers.is_mock(),
             daemon_protocol: Some(DAEMON_PROTOCOL_VERSION),
             ..DoctorRuntime::new("running")
         };
-        inspect(root, req, &runtime, |effective| {
+        inspect(root, overrides, &runtime, |effective| {
             self.workers.java_toolchain(effective)
         })
     }
 }
 
-pub fn doctor(home: &Path, root: &Path, req: &Request, runtime: &DoctorRuntime) -> Result<Output> {
+pub fn doctor(
+    home: &Path,
+    root: &Path,
+    overrides: &BuildOverrides,
+    runtime: &DoctorRuntime,
+) -> Result<Output> {
     let user = codeana_config::load_user(home)?;
-    inspect(root, req, runtime, |effective| {
+    inspect(root, overrides, runtime, |effective| {
         java::toolchain_evidence(&user, effective)
     })
 }
 
 fn inspect(
     root: &Path,
-    req: &Request,
+    overrides: &BuildOverrides,
     runtime: &DoctorRuntime,
     java_toolchain_evidence: impl FnOnce(&codeana_config::Effective) -> Result<java::ToolchainEvidence>,
 ) -> Result<Output> {
     let inspected_executable = std::env::current_exe()?;
-    let effective = codeana_config::resolve_files(root, req)?;
+    let effective = codeana_config::resolve_files(
+        root,
+        &codeana_config::CaptureOptions {
+            overrides: overrides.clone(),
+            ..Default::default()
+        },
+    )?;
     let python_discovery = codeana_config::python_inputs::discover(root, &effective.config, true);
     let python_input_error = python_discovery
         .as_ref()
@@ -360,11 +371,8 @@ language = "python"
 root = "app"
 "#,
         )?;
-        let request = Request {
-            operation: Operation::Doctor,
-            ..Default::default()
-        };
-        let output = doctor(&home, &root, &request, &DoctorRuntime::new("stopped"))?;
+        let overrides = BuildOverrides::default();
+        let output = doctor(&home, &root, &overrides, &DoctorRuntime::new("stopped"))?;
         let local = output.records[0].wire()?;
         assert_eq!(local["runtime"]["state"], "stopped");
         assert_eq!(local["preparation"]["catalog_state"], "missing");
@@ -377,7 +385,7 @@ root = "app"
             codeana_config::load_user(&home)?,
         );
         let service = DoctorService::new("test-generation".into(), Arc::new(workers));
-        let observed = service.doctor(&root, &request)?.records[0].wire()?;
+        let observed = service.doctor(&root, &overrides)?.records[0].wire()?;
         assert_eq!(observed["runtime"]["generation"], "test-generation");
         assert_eq!(
             observed["preparation"]["catalog_state"],

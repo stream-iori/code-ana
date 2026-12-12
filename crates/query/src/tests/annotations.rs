@@ -31,7 +31,7 @@ fn meta_annotation_depth_and_duplicate_producer_pairs_are_explicit() {
         .attributes
         .set_wire_field("raw_name".into(), json!("a"));
     reader.facts.push(duplicate);
-    let request: Request =
+    let request: OperationArgs =
         serde_json::from_value(json!({"operation":"annotations","selector":"caller","meta":true}))
             .unwrap();
     let output = run(&reader, &request, &|_| bail!("no source")).unwrap();
@@ -69,7 +69,7 @@ fn meta_annotation_uncertain_path_never_recovers_exactness_at_a_later_edge() {
     }
     let output = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: Operation::Annotations,
             selector: "caller".into(),
             meta: true,
@@ -112,7 +112,7 @@ fn meta_annotations_preserve_paths_occurrences_and_stop_cycles() {
             .set_wire_field("meta_annotation".into(), json!(meta));
         reader.facts.push(fact);
     }
-    let req: Request =
+    let req: OperationArgs =
         serde_json::from_value(json!({"operation":"annotations","selector":"caller","meta":true}))
             .unwrap();
     let out = run(&reader, &req, &|_| bail!("no source")).unwrap();
@@ -136,7 +136,7 @@ fn meta_annotations_preserve_paths_occurrences_and_stop_cycles() {
     assert!(out.evidence.enumeration);
     let plain = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Annotations,
             selector: "caller".into(),
             ..Default::default()
@@ -145,7 +145,7 @@ fn meta_annotations_preserve_paths_occurrences_and_stop_cycles() {
     )
     .unwrap();
     assert_eq!(plain.records.len(), 2);
-    let invalid: Request =
+    let invalid: OperationArgs =
         serde_json::from_value(json!({"operation":"resolve","selector":"caller","meta":true}))
             .unwrap();
     assert!(preflight(&invalid).is_err());

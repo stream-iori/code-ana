@@ -29,17 +29,17 @@ pub fn preflight(path: Option<&Path>) -> Result<()> {
 }
 
 pub fn emit(
-    request: &Request,
+    request: &TaskInput,
     result: &TaskResult,
     bytes: &[u8],
     export: Option<&Path>,
 ) -> Result<i32> {
     if let Some(path) = export {
         let receipt = codeana_application::presentation::export_receipt(request, result, path)?;
-        let limit = if request.max_output_bytes == 0 {
+        let limit = if request.command.max_output_bytes == 0 {
             DEFAULT_MAX_OUTPUT_BYTES as usize
         } else {
-            request.max_output_bytes as usize
+            request.command.max_output_bytes as usize
         };
         anyhow::ensure!(
             receipt.len() <= limit,
@@ -91,10 +91,13 @@ mod tests {
     use super::*;
     #[test]
     fn an_oversized_export_receipt_is_refused_before_file_publication() {
-        let request = Request {
-            max_output_bytes: 2048,
+        let request = TaskInput {
             delivery: DeliveryOptions {
                 format: Some(OutputFormat::Json),
+                ..Default::default()
+            },
+            command: codeana_model::OperationArgs {
+                max_output_bytes: 2048,
                 ..Default::default()
             },
             ..Default::default()

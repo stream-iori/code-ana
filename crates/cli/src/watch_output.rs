@@ -4,7 +4,7 @@ use codeana_application::presentation;
 use codeana_model::*;
 
 pub struct WatchOutput {
-    request: Request,
+    request: TaskInput,
     task: String,
     after: u64,
     fragments: Vec<(Vec<u8>, bool, u64)>,
@@ -13,7 +13,7 @@ pub struct WatchOutput {
     phase: String,
 }
 impl WatchOutput {
-    pub fn new(request: &Request, task: &str, after: u64) -> Self {
+    pub fn new(request: &TaskInput, task: &str, after: u64) -> Self {
         Self {
             request: request.clone(),
             task: task.into(),
@@ -25,7 +25,7 @@ impl WatchOutput {
         }
     }
     fn push(&mut self, bytes: Vec<u8>, record: bool, seq: u64) {
-        let limit = self.request.max_output_bytes.max(2048) as usize;
+        let limit = self.request.command.max_output_bytes.max(2048) as usize;
         if self.omitted || self.bytes.saturating_add(bytes.len()) > limit {
             self.omitted = true;
             return;
@@ -63,13 +63,13 @@ impl WatchOutput {
         Ok(())
     }
     pub fn finish(mut self, result: &mut TaskResult, last: u64) -> Result<Vec<u8>> {
-        let limit = self.request.max_output_bytes.max(2048) as usize;
+        let limit = self.request.command.max_output_bytes.max(2048) as usize;
         if result.output.delivery.context.operation != Operation::Unspecified {
-            self.request.operation = result.output.delivery.context.operation;
+            self.request.command.operation = result.output.delivery.context.operation;
         }
         result.output.delivery.context.format = self.request.delivery.format();
         result.output.delivery.context.detail = self.request.delivery.detail();
-        result.output.delivery.context.max_output_bytes = self.request.max_output_bytes;
+        result.output.delivery.context.max_output_bytes = self.request.command.max_output_bytes;
         if self.after > 0 {
             result.output.delivery.range_known = false;
         }
@@ -156,10 +156,13 @@ mod tests {
     #[test]
     fn observation_budget_counts_header_events_and_footer_and_preserves_commit() {
         for format in [OutputFormat::Text, OutputFormat::Json] {
-            let req = Request {
-                max_output_bytes: 2048,
+            let req = TaskInput {
                 delivery: DeliveryOptions {
                     format: Some(format),
+                    ..Default::default()
+                },
+                command: codeana_model::OperationArgs {
+                    max_output_bytes: 2048,
                     ..Default::default()
                 },
                 ..Default::default()

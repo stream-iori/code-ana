@@ -54,7 +54,7 @@ pub(super) fn render(
         write!(
             out,
             "branch {} ({}): {count}",
-            branch.branch.name, branch.branch.request.operation
+            branch.branch.name, branch.branch.request.command.operation
         )?;
         if let Some(total) = delivery.total {
             write!(out, " / {total}")?;

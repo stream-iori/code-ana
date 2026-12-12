@@ -65,7 +65,7 @@ impl ResumePlan {
             ready >= 2 || (ready == 1 && batches),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::InvalidArgument,
-                "--resume requires at least two ready analysis units or one unit with resumable batches"
+                "index resume requires at least two ready analysis units or one unit with resumable batches"
             )
         );
         Ok(())

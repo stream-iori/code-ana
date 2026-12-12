@@ -1,7 +1,7 @@
 //! Text matching over captured bytes; bounded context windows and result batches.
 use super::*;
 
-pub(crate) fn text_matcher(req: &Request) -> Result<Option<regex::Regex>> {
+pub(crate) fn text_matcher(req: &OperationArgs) -> Result<Option<regex::Regex>> {
     ensure!(
         !req.selector.is_empty(),
         codeana_model::DomainError::new(codeana_model::ErrorCode::TextPatternRequired, "")
@@ -234,9 +234,9 @@ pub fn stream_text<'a, R>(
     sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
 ) -> Result<Output>
 where
-    Request: From<&'a R>,
+    OperationArgs: From<&'a R>,
 {
-    CompiledQuery::compile(Request::from(request))?
+    CompiledQuery::compile(OperationArgs::from(request))?
         .stream_text_candidates(reader, source, None, sink)
 }
 pub fn stream_text_candidates<'a, R>(
@@ -247,9 +247,9 @@ pub fn stream_text_candidates<'a, R>(
     sink: &mut dyn FnMut(Vec<Record>) -> Result<()>,
 ) -> Result<Output>
 where
-    Request: From<&'a R>,
+    OperationArgs: From<&'a R>,
 {
-    CompiledQuery::compile(Request::from(request))?
+    CompiledQuery::compile(OperationArgs::from(request))?
         .stream_text_candidates(reader, source, candidates, sink)
 }
 
@@ -283,7 +283,7 @@ mod tests {
     fn upstream_literal_unicode_crlf_and_repeated_matches_preserve_context() {
         let text = "before\r\n中文.* 中文.*\r\nafter\r\n";
         let source = upstream_source(text);
-        let mut req = Request {
+        let mut req = OperationArgs {
             operation: codeana_model::Operation::SearchText,
             selector: "中文.*".into(),
             text_context: 1,
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn upstream_invalid_regex_is_checked_without_files_and_missing_literal_is_empty() {
-        let mut req = Request {
+        let mut req = OperationArgs {
             operation: codeana_model::Operation::SearchText,
             selector: "[".into(),
             text_regex: true,
@@ -371,7 +371,7 @@ mod tests {
     #[test]
     fn upstream_closed_output_and_expired_check_stop_without_scanning_remaining_lines() {
         let text = "hit\n".repeat(10000);
-        let req = Request {
+        let req = OperationArgs {
             operation: codeana_model::Operation::SearchText,
             selector: "hit".into(),
             ..Default::default()
@@ -409,7 +409,7 @@ mod tests {
             language: String::new(),
             auxiliary: false,
         };
-        let req = Request {
+        let req = OperationArgs {
             operation: codeana_model::Operation::SearchText,
             selector: "match".into(),
             text_context: 1,

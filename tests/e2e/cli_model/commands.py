@@ -227,7 +227,7 @@ def measure(args):
                                        binaries={name: sha256(binary/name) for name in COMMAND_BINARIES})
                     evidence[label] = dict(workflows=expected, maven=check_export(trial, maven))
                     stats[label]['audit'] = audit(trial, project, endpoints, plan,
-                        indexed['status']['report'], sites['data']['records'][0]['id'], new_commands=True)
+                        indexed['status']['report'], sites['data']['records'][0]['id'])
                     save(root/'stats.json', stats)
                 finally:
                     if (trial.home/'endpoint.json').exists():

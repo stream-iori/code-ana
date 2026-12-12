@@ -107,7 +107,7 @@ fn wide_dispatch_uses_batched_adjacency_and_method_reads() {
     };
     let output = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Dispatch,
             selector: "site".into(),
             depth: 4,
@@ -182,7 +182,7 @@ fn dispatch_respects_receiver_types_and_skips_abstract_override_candidates() {
     reader.facts.push(site);
     let result = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Dispatch,
             selector: "runtime-site".into(),
             depth: 8,
@@ -235,7 +235,7 @@ fn language_capabilities_never_default_to_java() {
             // Deliberately Java-looking modifiers must not select Java semantics.
             fact.attributes.element_kind = "CLASS".to_owned().into();
         }
-        let request = Request {
+        let request = OperationArgs {
             operation: Operation::Dispatch,
             selector: "site1".into(),
             ..Default::default()
@@ -255,7 +255,7 @@ fn language_capabilities_never_default_to_java() {
             assert_eq!(row["possible"], false);
             let err = run(
                 &reader,
-                &Request {
+                &OperationArgs {
                     algorithm: DispatchAlgorithm::Cha,
                     ..request
                 },
@@ -278,7 +278,7 @@ fn language_capabilities_never_default_to_java() {
             assert!(
                 run(
                     &reader,
-                    &Request {
+                    &OperationArgs {
                         operation,
                         selector: "caller".into(),
                         ..Default::default()
@@ -296,7 +296,7 @@ fn language_capabilities_never_default_to_java() {
         assert!(
             run(
                 &reader,
-                &Request {
+                &OperationArgs {
                     operation: Operation::Resolve,
                     selector: "caller".into(),
                     ..Default::default()
@@ -325,7 +325,7 @@ fn java_dispatch_does_not_interpret_foreign_or_untyped_declarations() {
         target.attributes.element_kind = "METHOD".to_owned().into();
         let error = run(
             &reader,
-            &Request {
+            &OperationArgs {
                 operation: Operation::Dispatch,
                 selector: "site1".into(),
                 ..Default::default()
@@ -354,7 +354,7 @@ fn static_dispatch_keeps_partial_binding_evidence_and_exact_filter() {
             .unwrap();
         binding.status = "unresolved".into();
         binding.declaration_resolved = false;
-        let request = Request {
+        let request = OperationArgs {
             operation: Operation::Dispatch,
             selector: "site1".into(),
             ..Default::default()
@@ -372,7 +372,7 @@ fn static_dispatch_keeps_partial_binding_evidence_and_exact_filter() {
         assert!(
             run(
                 &reader,
-                &Request {
+                &OperationArgs {
                     algorithm: DispatchAlgorithm::Exact,
                     ..request
                 },
@@ -411,7 +411,7 @@ fn unresolved_call_is_not_a_confirmed_candidate() {
     };
     let calls = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Calls,
             selector: "main".into(),
             ..Default::default()
@@ -423,7 +423,7 @@ fn unresolved_call_is_not_a_confirmed_candidate() {
     assert!(!calls.evidence.semantic);
     let dispatch = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Dispatch,
             selector: "site".into(),
             ..Default::default()
@@ -470,7 +470,7 @@ fn possible_candidates_are_explained_and_excluded_from_confirmed_calls() {
     };
     let calls = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Calls,
             selector: "caller".into(),
             ..Default::default()
@@ -482,7 +482,7 @@ fn possible_candidates_are_explained_and_excluded_from_confirmed_calls() {
     assert!(!calls.evidence.semantic);
     let dispatch = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::Dispatch,
             selector: "site".into(),
             ..Default::default()
@@ -517,7 +517,7 @@ fn possible_candidates_are_explained_and_excluded_from_confirmed_calls() {
         .unwrap();
         let calls = run(
             &reader,
-            &Request {
+            &OperationArgs {
                 operation: codeana_model::Operation::Calls,
                 selector: "caller".into(),
                 ..Default::default()
@@ -529,7 +529,7 @@ fn possible_candidates_are_explained_and_excluded_from_confirmed_calls() {
         assert!(!calls.evidence.semantic);
         let dispatch = run(
             &reader,
-            &Request {
+            &OperationArgs {
                 operation: codeana_model::Operation::Dispatch,
                 selector: "site".into(),
                 ..Default::default()
@@ -596,7 +596,7 @@ fn dispatch_distinguishes_exact_and_open_world_targets() {
             json!({"id":"type-edge","kind":"relation","owner":owner,"parent":"child-class","target":"class","relation":"extends","evidence_complete":true,"declaration_resolved":true}),
         ),
     ];
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::Dispatch,
         selector: "site".into(),
         ..Default::default()

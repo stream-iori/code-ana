@@ -11,23 +11,23 @@ impl MaintenanceService {
     }
     pub(super) fn execute(
         &self,
-        req: &Request,
+        command: MaintenanceCommand,
         project: &str,
         active_tasks: usize,
     ) -> Result<Output> {
-        let record = match req.operation {
-            Operation::Gc => Record::display(&self.store.gc_project(req.execute, Some(project))?)?,
-            Operation::Recover => {
+        let record = match command {
+            MaintenanceCommand::Gc(mode) => Record::display(
+                &self
+                    .store
+                    .gc_project(mode == MaintenanceMode::Apply, Some(project))?,
+            )?,
+            MaintenanceCommand::Recover(mode) => {
                 ensure!(
                     active_tasks <= 1,
                     DomainError::new(ErrorCode::RecoveryRequiresDrain, "")
                 );
-                Record::display(&self.store.recover(req.execute)?)?
+                Record::display(&self.store.recover(mode == MaintenanceMode::Apply)?)?
             }
-            _ => bail!(DomainError::new(
-                ErrorCode::UnsupportedOperation,
-                req.operation.to_string()
-            )),
         };
         Ok(Output {
             records: vec![record],

@@ -140,7 +140,6 @@ impl ReportService {
     ) -> Result<Result<()>> {
         let store = self.store.clone();
         Ok(tokio::task::spawn_blocking(move || {
-            codeana_storage::test_fault(store.home(), "report_write")?;
             ensure!(
                 serde_json::to_vec(&report)?.len() <= 4 * 1024 * 1024,
                 DomainError::new(ErrorCode::ReportBudget, "")
@@ -152,11 +151,11 @@ impl ReportService {
     pub(super) fn save_unpublished_report(
         &self,
         id: &str,
-        req: &Request,
+        req: &TaskInput,
         capture: Option<&Capture>,
         result: &mut TaskResult,
     ) -> Result<()> {
-        if req.operation != Operation::Index
+        if req.command.operation != Operation::Index
             || !matches!(result.report, codeana_model::ReportState::Off)
             || capture.is_some_and(|c| c.effective.config.observability.mode == "off")
         {
@@ -229,16 +228,14 @@ impl ReportService {
         result.report = id.into();
         Ok(())
     }
-    pub(super) fn report(&self, req: &Request, project: &str) -> Result<Output> {
-        let value: ReportDocument = self.store.load_report(&req.selector, project)?;
+    pub(super) fn report(&self, command: &ReportCommand, project: &str) -> Result<Output> {
+        let value: ReportDocument = self.store.load_report(&command.target, project)?;
         ensure!(
             value.schema_version == REPORT_SCHEMA_VERSION,
             "REPORT_SCHEMA_UNSUPPORTED"
         );
-        let record = if req.base.is_empty() {
-            Record::display(&value)?
-        } else {
-            let base: ReportDocument = self.store.load_report(&req.base, project)?;
+        let record = if let Some(base_id) = &command.base {
+            let base: ReportDocument = self.store.load_report(base_id, project)?;
             ensure!(
                 base.schema_version == REPORT_SCHEMA_VERSION,
                 "REPORT_SCHEMA_UNSUPPORTED"
@@ -304,13 +301,15 @@ impl ReportService {
                 }
             }
             Record::display(&ReportComparison {
-                base: &req.base,
-                target: &req.selector,
+                base: base_id,
+                target: &command.target,
                 comparable: true,
                 delta,
                 base_summary: a,
                 target_summary: b,
             })?
+        } else {
+            Record::display(&value)?
         };
         Ok(Output {
             records: vec![record],

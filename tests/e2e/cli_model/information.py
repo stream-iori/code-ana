@@ -45,7 +45,7 @@ def trial_run(trial, candidate, java, endpoints, flow, plan, encoding):
         files = []
     else:
         save(request_file, data)
-        verified_args = (*compare_args, '--compact', '--verify', request_file)
+        verified_args = (*compare_args, '--verify', request_file)
         handoff_addition = request_file.read_text()
         files = [request_file]
     verified = trial.run('verify', java, *verified_args)
@@ -54,7 +54,7 @@ def trial_run(trial, candidate, java, endpoints, flow, plan, encoding):
     for symbol in ('java.lang.Object', 'java.lang.String'):
         assert symbol in verified
     facts = json.loads(trial.run(
-        'check', java, *[arg for arg in verified_args if arg != '--compact'], '--json'))['data']['records'][1]
+        'check', java, *verified_args, '--json'))['data']['records'][1]
     handoff = handoff_addition + trial.calls['verify'][-1]['visible']
 
     pipeline = trial.root/'trace.txt'
@@ -134,7 +134,7 @@ def measure(args):
                   evidence_equal=observed['base'] == observed['head'])
     save(root/'receipt.json', result)
     assert result['evidence_equal']
-    differences = ('compare', 'search-text', 'source', 'pipeline')
+    differences = ('compare', 'search text', 'source', 'query pipeline')
     result['equal_default_actions'] = verify_audit(root, stats, differences)
     result['changed_default_actions'] = differences
     save(root/'receipt.json', result)

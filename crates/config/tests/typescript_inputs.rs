@@ -1,6 +1,6 @@
 use anyhow::{Context, Result};
 use codeana_config::{UnitInput, capture, resolve, resolve_files};
-use codeana_model::{Request, SourceLanguage, typescript as ts};
+use codeana_model::{SourceLanguage, typescript as ts};
 use serde_json::json;
 use std::path::{Path, PathBuf};
 fn fixture() -> Result<(tempfile::TempDir, PathBuf, ts::Inputs)> {
@@ -59,10 +59,10 @@ fn write_config(root: &Path, js: bool, ts: bool, manifest: &str) -> Result<()> {
 #[test]
 fn two_explicit_source_languages_resolve_one_backend_and_freeze_both() -> Result<()> {
     let (_temp, root, _) = fixture()?;
-    let effective = resolve(&root, &Request::default())?;
+    let effective = resolve(&root, &Default::default())?;
     assert_eq!(effective.inputs.len(), 1);
     assert!(matches!(effective.inputs[0], UnitInput::TypeScript { .. }));
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert_eq!(frozen.unit_views.len(), 1);
     let published = frozen
         .manifest
@@ -107,7 +107,7 @@ fn each_compiler_context_has_its_own_capture_view_and_world() -> Result<()> {
     }
     inputs.contexts.push(second);
     write_inputs(&root, &inputs)?;
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert_eq!(frozen.unit_views.len(), 2);
     assert!(
         frozen
@@ -139,7 +139,7 @@ fn disabling_a_language_requires_repreparation_and_auxiliary_sources_stay_privat
     let (_temp, root, mut inputs) = fixture()?;
     write_config(&root, false, true, "native.json")?;
     assert!(
-        format!("{:#}", resolve(&root, &Request::default()).err().unwrap())
+        format!("{:#}", resolve(&root, &Default::default()).err().unwrap())
             .contains("TYPESCRIPT_PUBLICATION_DISABLED")
     );
     inputs.contexts[0].publish_languages = vec![SourceLanguage::TypeScript];
@@ -149,7 +149,7 @@ fn disabling_a_language_requires_repreparation_and_auxiliary_sources_stay_privat
     js.scope = None;
     js.world = None;
     write_inputs(&root, &inputs)?;
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert!(
         frozen
             .manifest
@@ -178,27 +178,27 @@ fn stale_source_directory_and_negative_queries_refuse_capture() -> Result<()> {
         }
         // A directory at a failed file lookup is still a failed file lookup,
         // but its addition contradicts the previously complete parent listing.
-        assert!(capture(&root, &Request::default()).is_err(), "{change}");
+        assert!(capture(&root, &Default::default()).is_err(), "{change}");
     }
     Ok(())
 }
 #[test]
 fn descriptor_location_is_incidental_but_sdk_content_is_semantic() -> Result<()> {
     let (_temp, root, mut inputs) = fixture()?;
-    let first = resolve(&root, &Request::default())?;
+    let first = resolve(&root, &Default::default())?;
     std::fs::write(
         root.join(".code-ana/other.json"),
         serde_json::to_vec(&inputs)?,
     )?;
     write_config(&root, true, true, "other.json")?;
-    let second = resolve(&root, &Request::default())?;
+    let second = resolve(&root, &Default::default())?;
     assert_eq!(first.semantic_digest, second.semantic_digest);
     inputs.compiler.library_sha256 = "f".repeat(64);
     write_inputs(&root, &inputs)?;
     write_config(&root, true, true, "native.json")?;
     assert_ne!(
         first.semantic_digest,
-        resolve(&root, &Request::default())?.semantic_digest
+        resolve(&root, &Default::default())?.semantic_digest
     );
     Ok(())
 }
@@ -206,12 +206,12 @@ fn descriptor_location_is_incidental_but_sdk_content_is_semantic() -> Result<()>
 fn missing_inventory_is_explicit_but_files_mode_needs_no_semantic_inventory() -> Result<()> {
     let (_temp, root, _) = fixture()?;
     std::fs::remove_file(root.join(".code-ana/native.json"))?;
-    assert!(resolve(&root, &Request::default()).is_err());
-    assert!(resolve_files(&root, &Request::default())?.inputs.is_empty());
+    assert!(resolve(&root, &Default::default()).is_err());
+    assert!(resolve_files(&root, &Default::default())?.inputs.is_empty());
     let text = "schema_version=1\nkind='project'\n[languages.typescript]\nenabled=true\n";
     std::fs::write(root.join(".code-ana/config.toml"), text)?;
     assert!(
-        format!("{:#}", resolve(&root, &Request::default()).err().unwrap())
+        format!("{:#}", resolve(&root, &Default::default()).err().unwrap())
             .contains("TYPESCRIPT_INPUTS_REQUIRED")
     );
     Ok(())
@@ -229,7 +229,7 @@ fn conflicting_source_configuration_and_undeclared_content_are_rejected() -> Res
     )?;
     std::fs::write(&config, text.replacen("native.json", "other.json", 1))?;
     assert!(
-        format!("{:#}", resolve(&root, &Request::default()).err().unwrap())
+        format!("{:#}", resolve(&root, &Default::default()).err().unwrap())
             .contains("TYPESCRIPT_CONTEXT_CONFLICT")
     );
     write_config(&root, true, true, "native.json")?;
@@ -245,7 +245,7 @@ fn conflicting_source_configuration_and_undeclared_content_are_rejected() -> Res
     });
     write_inputs(&root, &inputs)?;
     assert!(
-        format!("{:#}", resolve(&root, &Request::default()).err().unwrap())
+        format!("{:#}", resolve(&root, &Default::default()).err().unwrap())
             .contains("TYPESCRIPT_INPUT_OUTSIDE_DECLARED_ROOTS")
     );
     Ok(())
@@ -291,7 +291,7 @@ fn explicit_dependency_sources_and_ancestor_negatives_are_frozen_without_global_
             &format!("inputs_manifest='.code-ana/native.json'\ndependency_roots=[{root_literal}]"),
         ),
     )?;
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert!(
         frozen
             .manifest
@@ -318,11 +318,11 @@ fn an_observed_file_at_a_failed_directory_lookup_invalidates_when_replaced_by_a_
         kind: ts::LookupKind::Directory,
     });
     write_inputs(&root, &inputs)?;
-    capture(&root, &Request::default())?;
+    capture(&root, &Default::default())?;
     std::fs::remove_file(&path)?;
     std::fs::create_dir(&path)?;
     assert!(
-        format!("{:#}", capture(&root, &Request::default()).err().unwrap())
+        format!("{:#}", capture(&root, &Default::default()).err().unwrap())
             .contains("TYPESCRIPT_MISSING_LOOKUP_STALE")
     );
     Ok(())
@@ -339,7 +339,7 @@ fn filters_change_publication_but_preserve_required_checker_inputs() -> Result<(
             "{text}\n[[modules]]\nid='app'\nlanguage='typescript'\nroot='.'\n[modules.scan]\nexclude=['src/b.js']\n"
         ),
     )?;
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert!(
         frozen
             .manifest
@@ -366,7 +366,7 @@ fn enabled_switches_are_required_and_dependency_roots_cannot_be_the_filesystem_r
         &config,
         "schema_version=1\nkind='project'\n[languages.typescript]\n",
     )?;
-    assert!(resolve_files(&root, &Request::default()).is_err());
+    assert!(resolve_files(&root, &Default::default()).is_err());
     write_config(&root, true, true, "native.json")?;
     let text = std::fs::read_to_string(&config)?;
     std::fs::write(
@@ -377,7 +377,7 @@ fn enabled_switches_are_required_and_dependency_roots_cannot_be_the_filesystem_r
         ),
     )?;
     assert!(
-        format!("{:#}", resolve(&root, &Request::default()).err().unwrap())
+        format!("{:#}", resolve(&root, &Default::default()).err().unwrap())
             .contains("TYPESCRIPT_DEPENDENCY_ROOT")
     );
     Ok(())
@@ -433,7 +433,7 @@ fn actual_compiler_inventory_uses_public_capture_without_live_fallback() -> Resu
         );
         bodies.insert(file.sha256.clone(), std::fs::read(source)?);
     }
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert_eq!(frozen.unit_views.len(), 1);
     let published = frozen
         .manifest
@@ -448,7 +448,7 @@ fn actual_compiler_inventory_uses_public_capture_without_live_fallback() -> Resu
     for (digest, body) in &bodies {
         assert_eq!(&frozen.blobs[digest].read(1 << 20)?, body);
     }
-    assert!(capture(&root, &Request::default()).is_err());
+    assert!(capture(&root, &Default::default()).is_err());
     let proof = json!({"real_go_inventory":true,"public_capture":true,"live_inputs_deleted":true,"captured_bodies_verified":bodies.len(),"published_sources":published,"units":frozen.unit_views.len(),"compiler":original.compiler,"component_only":true,"product_indexing":false});
     std::fs::write(
         evidence.join("capture-proof.json"),
@@ -463,7 +463,7 @@ fn a_changed_target_volume_case_rule_cannot_be_silently_replayed() -> Result<()>
     inputs.contexts[0].case_sensitive = !inputs.contexts[0].case_sensitive;
     write_inputs(&root, &inputs)?;
     assert!(
-        format!("{:#}", capture(&root, &Request::default()).err().unwrap())
+        format!("{:#}", capture(&root, &Default::default()).err().unwrap())
             .contains("TYPESCRIPT_CASE_RULES_STALE")
     );
     Ok(())
@@ -491,7 +491,7 @@ fn actual_resolution_inventories_freeze_roles_and_reject_stale_observations() ->
             .iter()
             .map(|file| Ok((file.sha256.clone(), std::fs::read(&file.path)?)))
             .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-        let frozen = capture(&root, &Request::default())?;
+        let frozen = capture(&root, &Default::default())?;
         assert_eq!(frozen.unit_views.len(), 1);
         for descriptor in [".code-ana/native.json", ".code-ana/alias.json"] {
             assert!(
@@ -521,7 +521,7 @@ fn actual_resolution_inventories_freeze_roles_and_reject_stale_observations() ->
         let mut changed = original.clone();
         changed.push(b' ');
         std::fs::write(config, &changed)?;
-        assert!(capture(&root, &Request::default()).is_err());
+        assert!(capture(&root, &Default::default()).is_err());
         std::fs::write(config, original)?;
         // A previously failed resolution becoming positive must invalidate preparation.
         let lookup = context
@@ -535,16 +535,16 @@ fn actual_resolution_inventories_freeze_roles_and_reject_stale_observations() ->
             })
             .ok_or_else(|| anyhow::anyhow!("REAL_FAILED_LOOKUP_REQUIRED: {case}"))?;
         std::fs::write(&lookup.path, b"{}")?;
-        assert!(capture(&root, &Request::default()).is_err());
+        assert!(capture(&root, &Default::default()).is_err());
         std::fs::remove_file(&lookup.path)?;
-        capture(&root, &Request::default())?;
+        capture(&root, &Default::default())?;
         for file in &context.files {
             std::fs::remove_file(&file.path)?;
         }
         for (digest, body) in &bodies {
             assert_eq!(&frozen.blobs[digest].read(32 << 20)?, body);
         }
-        assert!(capture(&root, &Request::default()).is_err());
+        assert!(capture(&root, &Default::default()).is_err());
         proofs.push(
             json!({"case":case,"captured_bodies":bodies.len(),"published":published,
             "live_files_deleted":true,"control_and_failed_lookup_staleness":true}),
@@ -560,7 +560,7 @@ fn actual_resolution_inventories_freeze_roles_and_reject_stale_observations() ->
 #[test]
 fn equivalent_inventory_locations_are_normalized_before_context_conflict_checks() -> Result<()> {
     let (_temp, root, inputs) = fixture()?;
-    let baseline = resolve(&root, &Request::default())?.semantic_digest.clone();
+    let baseline = resolve(&root, &Default::default())?.semantic_digest.clone();
     let mut reordered = inputs.clone();
     reordered.contexts[0].files.reverse();
     reordered.contexts[0].absent.reverse();
@@ -571,10 +571,10 @@ fn equivalent_inventory_locations_are_normalized_before_context_conflict_checks(
     let path = root.join(".code-ana/config.toml");
     let text = std::fs::read_to_string(&path)?;
     std::fs::write(&path, text.replacen("native.json", "alias.json", 1))?;
-    let resolved = resolve(&root, &Request::default())?;
+    let resolved = resolve(&root, &Default::default())?;
     assert_eq!(resolved.inputs.len(), 1);
     assert_eq!(resolved.semantic_digest, baseline);
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert_eq!(frozen.unit_views.len(), 1);
     for descriptor in [".code-ana/native.json", ".code-ana/alias.json"] {
         assert!(
@@ -601,10 +601,10 @@ fn equivalent_inventory_locations_are_normalized_before_context_conflict_checks(
         text.replacen("inputs_manifest='.code-ana/native.json'\n", "", 1),
     )?;
     assert_eq!(
-        resolve(&root, &Request::default())?.semantic_digest,
+        resolve(&root, &Default::default())?.semantic_digest,
         baseline
     );
-    assert_eq!(capture(&root, &Request::default())?.unit_views.len(), 1);
+    assert_eq!(capture(&root, &Default::default())?.unit_views.len(), 1);
     Ok(())
 }
 
@@ -619,7 +619,7 @@ fn a_case_only_source_rename_requires_preparation_even_with_identical_bytes() ->
         inputs.validate().map_err(anyhow::Error::msg)?;
         write_inputs(&root, &inputs)?;
         std::fs::rename(root.join(before), root.join(after))?;
-        let error = capture(&root, &Request::default())
+        let error = capture(&root, &Default::default())
             .err()
             .ok_or_else(|| anyhow::anyhow!("case-only rename accepted"))?;
         if !inputs.contexts[0].case_sensitive {
@@ -673,7 +673,7 @@ fn actual_physical_spelling_inventory_is_captured_and_sealed() -> Result<()> {
         .iter()
         .map(|file| Ok((file.sha256.clone(), std::fs::read(&file.path)?)))
         .collect::<Result<std::collections::BTreeMap<_, _>>>()?;
-    let frozen = capture(&root, &Request::default())?;
+    let frozen = capture(&root, &Default::default())?;
     assert_eq!(frozen.unit_views.len(), 1);
     assert!(
         frozen
@@ -691,7 +691,7 @@ fn actual_physical_spelling_inventory_is_captured_and_sealed() -> Result<()> {
     );
     // Body and inode can stay identical while the physical dentry spelling changes.
     std::fs::rename(root.join("Actual.ts"), root.join("actual.ts"))?;
-    let error = capture(&root, &Request::default())
+    let error = capture(&root, &Default::default())
         .err()
         .context("STALE_SPELLING_ACCEPTED")?;
     assert!(format!("{error:#}").contains("TYPESCRIPT_INPUT_SPELLING_STALE"));
@@ -722,7 +722,7 @@ fn frozen_references_use_captured_blobs_and_actual_filtered_publication() -> Res
     let mut text = std::fs::read_to_string(&config)?;
     text.push_str("\n[scan]\nexclude=['src/b.js']\n");
     std::fs::write(config, text)?;
-    let captured = capture(&root, &Request::default())?;
+    let captured = capture(&root, &Default::default())?;
     assert!(codeana_config::typescript_inputs::frozen_inputs(&captured).is_err());
     let (id, _view) = captured.unit_views.iter().next().unwrap();
     let unit = captured.unit_capture(id)?;

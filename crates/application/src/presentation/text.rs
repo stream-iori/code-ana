@@ -13,7 +13,7 @@ struct FactGroups<'a> {
 }
 
 pub(super) fn text_body(
-    request: &Request,
+    request: &TaskInput,
     result: &TaskResult,
     records: &[Record],
     footer: bool,
@@ -26,10 +26,13 @@ pub(super) fn text_body(
     let mut caller_group = None;
     let mut caller_file = None;
     let compact = request.delivery.format() == OutputFormat::CompactText;
-    let batch_world = (!footer && compact).then_some(request.world.as_str());
-    let group_calls =
-        (footer || compact) && matches!(request.operation, Operation::Calls | Operation::Pipeline);
-    let compact_compare = request.operation == Operation::Compare && compact;
+    let batch_world = (!footer && compact).then_some(request.command.world.as_str());
+    let group_calls = (footer || compact)
+        && matches!(
+            request.command.operation,
+            Operation::Calls | Operation::Pipeline
+        );
+    let compact_compare = request.command.operation == Operation::Compare && compact;
     let records = if compact_compare {
         crate::compare::text::append(records, &mut out)?;
         &[][..]
@@ -144,9 +147,9 @@ pub(super) fn text_body(
     Ok(out)
 }
 
-fn header(out: &mut String, request: &Request, result: &TaskResult, footer: bool) -> bool {
+fn header(out: &mut String, request: &TaskInput, result: &TaskResult, footer: bool) -> bool {
     let graph_revision = result.revision.starts_with("rev_")
-        && codeana_query::OPERATIONS.contains(&request.operation.as_str());
+        && codeana_query::OPERATIONS.contains(&request.command.operation.as_str());
     let show_revision = footer && (graph_revision || result.manifest.is_some());
     if show_revision {
         let _ = writeln!(out, "revision: {}", result.revision);
@@ -167,7 +170,7 @@ impl<'a> FactGroups<'a> {
     fn fact(
         &mut self,
         out: &mut String,
-        request: &Request,
+        request: &TaskInput,
         row: &'a FactRecord,
         label: &str,
         compact: bool,
@@ -229,7 +232,7 @@ impl<'a> FactGroups<'a> {
             position(f.attributes.source_range.as_ref()),
             external_note(f.target_kind, f.target_origin.as_ref())
         );
-        if request.operation == Operation::Resolve
+        if request.command.operation == Operation::Resolve
             || (signature != f.id.as_str()
                 && (matches!(f.kind, FactKind::CallSite | FactKind::Reference)
                     || !f.declaration_resolved
@@ -299,7 +302,7 @@ impl<'a> FactGroups<'a> {
             for key in ["source_range", "element_kind", "entity_kind", "metadata"] {
                 fields.remove(key);
             }
-            if request.operation == Operation::Resolve
+            if request.command.operation == Operation::Resolve
                 && fields.get("id").and_then(Value::as_str) == Some(f.id.as_str())
             {
                 fields.remove("id");
@@ -451,9 +454,9 @@ fn comment(out: &mut String, row: &CommentMatch) {
     }
 }
 
-fn display(out: &mut String, request: &Request, record: &Record) -> Result<()> {
+fn display(out: &mut String, request: &TaskInput, record: &Record) -> Result<()> {
     let mut value = public_operation_record(request, record)?;
-    if request.operation == Operation::Index
+    if request.command.operation == Operation::Index
         && !request.delivery.detail()
         && let Value::Object(fields) = &mut value
     {
@@ -473,7 +476,7 @@ fn display(out: &mut String, request: &Request, record: &Record) -> Result<()> {
     if !request.delivery.detail()
         && let Value::Object(fields) = &mut value
     {
-        match request.operation {
+        match request.command.operation {
             Operation::Doctor => {
                 doctor_readiness(out, fields);
                 for key in ["effective", "inspected_executable", "java_bundle"] {
@@ -502,13 +505,13 @@ fn display(out: &mut String, request: &Request, record: &Record) -> Result<()> {
 
 fn append_footer(
     out: &mut String,
-    request: &Request,
+    request: &TaskInput,
     result: &TaskResult,
     compact_compare: bool,
     show_revision: bool,
 ) {
     out.push_str(empty_result_text(request, result));
-    if matches!(request.operation, Operation::Index)
+    if matches!(request.command.operation, Operation::Index)
         || result.publication == PublicationState::Published
     {
         let _ = writeln!(out, "index: {}", result.publication);
@@ -661,7 +664,7 @@ mod tests {
         ];
         let result = TaskResult::success(Output::default());
         let body = text_body(
-            &Request::default(),
+            &TaskInput::default(),
             &result,
             &rows,
             false,
@@ -733,7 +736,7 @@ mod tests {
             evidence,
             ..Default::default()
         });
-        let value = String::from_utf8(encode(&Request::default(), &result)?)?;
+        let value = String::from_utf8(encode(&TaskInput::default(), &result)?)?;
         for expected in [
             "a.rs @2:3–2:7",
             "note",

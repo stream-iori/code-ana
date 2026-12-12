@@ -303,15 +303,19 @@ fn capture_workspace(policy: &CaptureSelection<'_>, manifest: &mut CaptureManife
 }
 pub type CaptureCancellation = std::sync::Arc<dyn Fn() -> bool + Send + Sync>;
 
-pub fn capture(root: &Path, request: &Request) -> Result<Capture> {
+pub fn capture(root: &Path, request: &CaptureOptions) -> Result<Capture> {
     capture_metered(root, request, None, None, None, None)
 }
-pub fn capture_query(root: &Path, request: &Request, budget: &ResourceBudget) -> Result<Capture> {
+pub fn capture_query(
+    root: &Path,
+    request: &CaptureOptions,
+    budget: &ResourceBudget,
+) -> Result<Capture> {
     capture_metered(root, request, Some(budget), None, None, None)
 }
 pub fn capture_controlled(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     budget: Option<&ResourceBudget>,
     cancelled: CaptureCancellation,
 ) -> Result<Capture> {
@@ -343,7 +347,7 @@ pub fn capture_worktree_file(
 
 pub fn capture_index(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     home: &Path,
     private: Option<&inputs::PrivateInputs>,
     cancelled: CaptureCancellation,
@@ -353,7 +357,7 @@ pub fn capture_index(
 
 fn capture_metered(
     root: &Path,
-    request: &Request,
+    request: &CaptureOptions,
     budget: Option<&ResourceBudget>,
     cancelled: Option<CaptureCancellation>,
     private: Option<&inputs::PrivateInputs>,
@@ -371,7 +375,7 @@ fn capture_metered(
     let root = root.canonicalize()?;
     let cancelled_capture =
         || started.elapsed() >= deadline || cancelled.as_ref().is_some_and(|c| c());
-    let git_before = if request.operation == Operation::Index {
+    let git_before = if request.purpose == CapturePurpose::Index {
         crate::git::Repo::open(&root, &cancelled_capture)
             .ok()
             .and_then(|repo| {
@@ -381,9 +385,7 @@ fn capture_metered(
     } else {
         None
     };
-    let text_search = request.operation == Operation::SearchText
-        || (request.operation == Operation::Pipeline
-            && matches!(request.stages.as_slice(), [stage] if stage.operation == Operation::SearchText));
+    let text_search = request.purpose == CapturePurpose::WorktreeText;
     let files_only = text_search;
     let mut spool = tempfile::Builder::new();
     spool.prefix("codeana-capture-");
@@ -614,7 +616,7 @@ fn capture_metered(
     let target = codeana_model::project_target(&project);
     let mut index_source = codeana_model::IndexSource {
         capture_policy: effective.capture_digest.clone(),
-        inputs: if request.operation == Operation::Index {
+        inputs: if request.purpose == CapturePurpose::Index {
             freshness::witnesses(&root, &effective, &manifest, &observations)
         } else {
             Vec::new()

@@ -97,7 +97,7 @@ pub(super) mod tests {
         .unwrap();
         std::fs::write(root.join(".code-ana/config.toml"),
             "schema_version=1\nkind=\"project\"\n[languages.python]\nenabled=true\n[languages.python.discovery]\ninputs_manifest=\".code-ana/python-inputs.json\"\n").unwrap();
-        let capture = codeana_config::capture(&root, &Request::default()).unwrap();
+        let capture = codeana_config::capture(&root, &Default::default()).unwrap();
         (project, capture)
     }
 

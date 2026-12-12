@@ -1031,9 +1031,12 @@ mod tests {
         let published = store.publish_staged(candidate, "query")?;
         let reader = store.read(&published.id)?;
         let source = |unit: &SourceUnit| store.blob_bounded(&unit.hash, unit.size);
-        let request = Request {
-            operation: Operation::SearchComments,
-            selector: "库存 HTTPServer2".into(),
+        let request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::SearchComments,
+                selector: "库存 HTTPServer2".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let out = codeana_query::run(&reader, &request, &source)?;
@@ -1050,9 +1053,12 @@ mod tests {
         );
         let code = codeana_query::run(
             &reader,
-            &Request {
-                operation: Operation::SearchCode,
-                search_in: SearchIn::Comments,
+            &TaskInput {
+                command: codeana_model::OperationArgs {
+                    operation: Operation::SearchCode,
+                    search_in: SearchIn::Comments,
+                    ..request.command.clone()
+                },
                 ..request.clone()
             },
             &source,
@@ -1068,19 +1074,22 @@ mod tests {
         assert_eq!(replay.wire()?, code.records[0].wire()?);
         let pipeline = codeana_query::run(
             &reader,
-            &Request {
-                operation: Operation::Pipeline,
-                stages: vec![
-                    Stage {
-                        operation: Operation::SearchComments,
-                        selector: request.selector.clone(),
-                        ..Default::default()
-                    },
-                    Stage {
-                        operation: Operation::Resolve,
-                        ..Default::default()
-                    },
-                ],
+            &TaskInput {
+                command: codeana_model::OperationArgs {
+                    operation: Operation::Pipeline,
+                    stages: vec![
+                        Stage {
+                            operation: Operation::SearchComments,
+                            selector: request.command.selector.clone(),
+                            ..Default::default()
+                        },
+                        Stage {
+                            operation: Operation::Resolve,
+                            ..Default::default()
+                        },
+                    ],
+                    ..request.command.clone()
+                },
                 ..request.clone()
             },
             &source,
@@ -1089,9 +1098,9 @@ mod tests {
         assert!(
             codeana_query::run(
                 &reader,
-                &Request {
+                &OperationArgs {
                     selector: "库存 absentToken".into(),
-                    ..request.clone()
+                    ..request.command.clone()
                 },
                 &source
             )?
@@ -1101,9 +1110,9 @@ mod tests {
         assert!(
             codeana_query::run(
                 &reader,
-                &Request {
+                &OperationArgs {
                     selector: "!!!".into(),
-                    ..request
+                    ..request.command
                 },
                 &source
             )

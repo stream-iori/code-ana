@@ -19,7 +19,7 @@ impl QueryService {
     pub(super) fn execute(
         &self,
         route: &Route,
-        req: &Request,
+        req: &TaskInput,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         ensure!(
@@ -49,7 +49,7 @@ impl QueryService {
         let stale = lease.stale();
         let trace = codeana_contracts::diagnostics::current()
             .revision(&id)
-            .world(&req.world);
+            .world(&req.command.world);
         trace.sync(|| {
             let token = cancel.clone();
             let reader = match timings::query_phase("open_reader", || {
@@ -88,7 +88,7 @@ impl QueryService {
     fn read_graph(
         &self,
         query: &CompiledQuery,
-        req: &Request,
+        req: &TaskInput,
         root: &Path,
         project: &str,
         stale: bool,
@@ -143,13 +143,13 @@ impl QueryService {
     }
 }
 
-pub(super) fn read_basis(req: &Request, mode: SourceMode, capture: String) -> ReadBasis {
+pub(super) fn read_basis(req: &TaskInput, mode: SourceMode, capture: String) -> ReadBasis {
     ReadBasis {
         source_mode: mode,
         capture,
-        world: req.world.clone(),
-        scope: req.scope.clone(),
-        module: req.module.clone(),
+        world: req.command.world.clone(),
+        scope: req.command.scope.clone(),
+        module: req.command.module.clone(),
     }
 }
 
@@ -164,14 +164,14 @@ pub(super) enum Route {
 #[cfg(test)]
 thread_local! { pub(super) static REQUEST_COMPILES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) }; }
 
-pub(super) fn compile_query(req: &Request) -> Result<Arc<CompiledQuery>> {
+pub(super) fn compile_query(req: &TaskInput) -> Result<Arc<CompiledQuery>> {
     #[cfg(test)]
     REQUEST_COMPILES.with(|count| count.set(count.get() + 1));
     Ok(Arc::new(CompiledQuery::compile(req.into())?))
 }
 
 impl Route {
-    pub(super) fn compile(req: &Request) -> Result<Self> {
+    pub(super) fn compile(req: &TaskInput) -> Result<Self> {
         if !req.cursor.is_empty() {
             return Ok(Self::FrozenPage);
         }
@@ -209,7 +209,7 @@ impl PreparedLiveText {
     pub(super) fn capture(
         store: &dyn QueryRepository,
         root: &Path,
-        req: &Request,
+        req: &TaskInput,
         plan: Arc<CompiledQuery>,
         budget: ResourceBudget,
         cancelled: codeana_config::CaptureCancellation,
@@ -234,7 +234,16 @@ impl PreparedLiveText {
             .as_ref()
             .map(|bound| (bound.revision().id.to_string(), bound.stale()));
         codeana_storage::test_fault(store.home(), "before_capture")?;
-        match codeana_config::capture_controlled(root, req, Some(&prepared.budget), cancelled) {
+        match codeana_config::capture_controlled(
+            root,
+            &codeana_config::CaptureOptions {
+                purpose: codeana_config::CapturePurpose::WorktreeText,
+                deadline_seconds: req.deadline_seconds,
+                ..Default::default()
+            },
+            Some(&prepared.budget),
+            cancelled,
+        ) {
             Ok(capture) => prepared.capture = Some(capture),
             Err(error) if resource_error(&error) => (),
             Err(error) => return Err(error),
@@ -245,7 +254,7 @@ impl PreparedLiveText {
     pub(super) fn execute(
         self,
         paging: &paging::PagingService,
-        req: &Request,
+        req: &TaskInput,
         project: &str,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
@@ -277,7 +286,7 @@ impl PreparedLiveText {
 
 pub(super) fn execute_worktree_source(
     paging: &paging::PagingService,
-    req: &Request,
+    req: &TaskInput,
     project: &str,
     selection: &WorktreeSource,
     (bytes, hash): (Vec<u8>, String),
@@ -289,7 +298,7 @@ pub(super) fn execute_worktree_source(
         selection,
         &bytes,
         hash,
-        req.max_output_bytes,
+        req.command.max_output_bytes,
         &|work, payload| {
             if cancel.is_cancelled() {
                 return Err(DomainError::new(ErrorCode::Cancelled, ""));
@@ -321,7 +330,7 @@ pub(super) fn execute_worktree_source(
 
 fn execute_live_text(
     paging: &paging::PagingService,
-    req: &Request,
+    req: &TaskInput,
     plan: &CompiledQuery,
     c: Capture,
     budget: &ResourceBudget,

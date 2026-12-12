@@ -242,9 +242,12 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     for site in &call_sites {
         let dispatch = codeana_query::run(
             &reader,
-            &Request {
-                operation: Operation::Dispatch,
-                selector: site.id.to_string(),
+            &TaskInput {
+                command: codeana_model::OperationArgs {
+                    operation: Operation::Dispatch,
+                    selector: site.id.to_string(),
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             &|s| store.blob(&s.hash),
@@ -252,10 +255,13 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
         ensure!(dispatch.records.len() == 1, "PUBLIC_STATIC_DISPATCH");
         let error = codeana_query::run(
             &reader,
-            &Request {
-                operation: Operation::Dispatch,
-                selector: site.id.to_string(),
-                algorithm: DispatchAlgorithm::Cha,
+            &TaskInput {
+                command: codeana_model::OperationArgs {
+                    operation: Operation::Dispatch,
+                    selector: site.id.to_string(),
+                    algorithm: DispatchAlgorithm::Cha,
+                    ..Default::default()
+                },
                 ..Default::default()
             },
             &|s| store.blob(&s.hash),
@@ -268,9 +274,12 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     }
     let source = codeana_query::run(
         &reader,
-        &Request {
-            operation: Operation::Source,
-            selector: target.to_string(),
+        &TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Source,
+                selector: target.to_string(),
+                ..Default::default()
+            },
             ..Default::default()
         },
         &|s| store.blob(&s.hash),
@@ -286,9 +295,12 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     );
     let resolve = codeana_query::run(
         &reader,
-        &Request {
-            operation: Operation::Resolve,
-            selector: "greet".into(),
+        &TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Resolve,
+                selector: "greet".into(),
+                ..Default::default()
+            },
             ..Default::default()
         },
         &|s| store.blob(&s.hash),
@@ -296,9 +308,12 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     ensure!(!resolve.records.is_empty(), "PUBLIC_RESOLVE");
     let comments = codeana_query::run(
         &reader,
-        &Request {
-            operation: Operation::SearchComments,
-            selector: "类型脚本文档".into(),
+        &TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::SearchComments,
+                selector: "类型脚本文档".into(),
+                ..Default::default()
+            },
             ..Default::default()
         },
         &|s| store.blob(&s.hash),
@@ -326,9 +341,12 @@ fn actual_typescript_archive_publishes_and_queries_real_declarations_and_calls()
     );
     let inner = codeana_query::run(
         &reader,
-        &Request {
-            operation: Operation::SearchComments,
-            selector: "调用内部说明".into(),
+        &TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::SearchComments,
+                selector: "调用内部说明".into(),
+                ..Default::default()
+            },
             ..Default::default()
         },
         &|s| store.blob(&s.hash),

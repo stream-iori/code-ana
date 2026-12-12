@@ -4,6 +4,7 @@
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
+| 协议 | daemon 18、worker 28、SDK 5、catalog 11、公开投影 9。使用空 home 建库。下文历史测量沿用测量时版本。 | [现行版本](contracts.md#现行版本) |
 | 服务 | Rust CLI → loopback gRPC → 每应用 home 一个常驻 Rust daemon | `crates/cli/`、`crates/daemon/`、`proto/codeana/v1/task.proto` |
 | Go | macOS ARM64，纯 Go 单模块、MAIN/TEST、跨包静态调用与声明差异。五后端混合发布和单元复用已用自建 fixture 验证。 | [接入边界](modules/go-worker.md) |
 | 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17／25 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
@@ -112,7 +113,7 @@ Rust 恢复跳过首批提取，重建共享 HIR/声明目录并封存后续批�
 
 ## 查询和比较的信息协议（2026-11-30）
 
-daemon 15、公开投影 8 和 catalog 11 配套使用，新版在空 home 重建。单查、pipeline 和批次经同一前台查询协议。版本守卫与正文来源独立，比较候选可以使用同 home、同项目的短引用核验。阶段计算限制、跳过和批次分支精查均由回执报告。复验见 [实施与验收](delivery.md#查询与比较信息协议复验)。
+daemon 15、公开投影 8 和 catalog 10 配套使用，新版在空 home 重建。单查、pipeline 和批次经同一前台查询协议。版本守卫与正文来源独立，比较候选可以使用同 home、同项目的短引用核验。阶段计算限制、跳过和批次分支精查均由回执报告。复验见 [实施与验收](delivery.md#查询与比较信息协议复验)。
 
 | 固定 Java 工作流 | 基线 `7834f9c` → 新协议 |
 |---|---:|
@@ -1323,7 +1324,7 @@ Native 首次安装因活跃 JVM 触发 `STOP_RUNTIME_BEFORE_NATIVE_INSTALL:9792
 |---|---|---|
 | CLI-daemon handshake | 4 | `DAEMON_PROTOCOL_VERSION` |
 | worker protocol | 23 | `WORKER_PROTOCOL_VERSION` |
-| graph model | 5 | `codeana_model::VERSION`；manifest 仍沿用 `graph_model_version` 键 |
+| graph model | 5 | `codeana_model::VERSION`；manifest 仍沿用 `fact_ir` 键 |
 | analysis request/result | 12 | Java bridge 与 Rust host 必须成套 |
 | C ABI | 4 | 共享库/header/host 必须成套 |
 | javac 模型 / compiler batch | javac-model-v51 / 2 | 匹配的 G1 开发 Native/JVM SDK 已安装 |

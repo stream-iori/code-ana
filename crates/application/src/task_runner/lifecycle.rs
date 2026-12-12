@@ -195,12 +195,6 @@ impl TaskService {
     pub(crate) fn close_query_readers(&self) {
         self.store.close_query_readers();
     }
-    pub(crate) fn comparison_store(&self) -> Arc<dyn ComparisonRepository> {
-        self.store.clone()
-    }
-    pub(crate) fn query_store(&self) -> Arc<dyn QueryRepository> {
-        self.store.clone()
-    }
     pub fn cancel(&self, id: &str) -> Result<()> {
         self.task(id)?;
         if let Some(job) = self.jobs.lock().unwrap().get(id) {

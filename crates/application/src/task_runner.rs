@@ -100,7 +100,7 @@ struct Submission {
     periodic: bool,
     project: String,
     worktree: Option<String>,
-    request: Request,
+    request: TaskInput,
     command: BoundCommand,
     job: Arc<Job>,
     _admission: Admission,
@@ -132,11 +132,11 @@ impl TaskRunner {
     pub(super) async fn submit(
         runtime: Arc<TaskService>,
         execution: crate::task_execution::TaskExecution,
-        req: Request,
+        req: TaskInput,
         periodic: bool,
     ) -> Result<Option<String>> {
         ensure!(
-            req.operation != Operation::Compare,
+            req.command.operation != Operation::Compare,
             DomainError::new(
                 ErrorCode::UnsupportedOperation,
                 "compare uses the foreground Query RPC"
@@ -155,7 +155,7 @@ impl TaskRunner {
             DomainError::new(ErrorCode::DeadlineBudget, "")
         );
         let deadline = Instant::now() + task_duration(&req);
-        let operation = req.operation.to_string();
+        let operation = req.command.operation.to_string();
         let current = diagnostics::current();
         let trace = if current.trace_id.is_some() {
             current
@@ -227,7 +227,7 @@ impl TaskRunner {
                 .trace
                 .event("request_start", None, started, serde_json::Value::Null);
         }
-        let worktree = submission.request.operation == Operation::Index;
+        let worktree = submission.command.requires_analysis();
         let refresh = submission
             .worktree
             .as_deref()
@@ -237,13 +237,16 @@ impl TaskRunner {
         let (accepted, ready) = tokio::sync::oneshot::channel();
         tokio::spawn(async move {
             let (refresh_permit, capture) = if eager {
-                let capture = Self::capture(&runtime, &submission).await;
+                let capture = Self::capture(&runtime, &submission, execution.queries.clone()).await;
                 let _ = accepted.send(());
                 (refresh, capture)
             } else {
                 let _ = accepted.send(());
                 match Self::await_refresh(&runtime, &submission, refresh).await {
-                    Ok(permit) => (Some(permit), Self::capture(&runtime, &submission).await),
+                    Ok(permit) => (
+                        Some(permit),
+                        Self::capture(&runtime, &submission, execution.queries.clone()).await,
+                    ),
                     Err(error) => (None, Some(Err(error))),
                 }
             };
@@ -356,13 +359,20 @@ impl TaskRunner {
                     let request = req.clone();
                     let runtime = runtime.clone();
                     let operations = execution.operations.clone();
+                    let project = project.clone();
                     let cancellation = job.control.token.clone();
                     let trace = job.trace.clone();
                     let blocking = Clock::start();
                     tokio::task::spawn_blocking(move || {
                         trace.phase("blocking_wait", blocking);
                         timings::source_scope(trace, || {
-                            operations.execute(&command, &request, &cancellation, runtime.active())
+                            operations.execute(
+                                &command,
+                                &project,
+                                &request,
+                                &cancellation,
+                                runtime.active(),
+                            )
                         })
                     })
                     .await??
@@ -388,7 +398,7 @@ impl TaskRunner {
     }
 }
 
-pub(super) fn enforce_strict(req: &Request, result: &mut TaskResult) {
+pub(super) fn enforce_strict(req: &TaskInput, result: &mut TaskResult) {
     if req.strict
         && result.exit_code == 0
         && result.execution == ExecutionState::Completed
@@ -398,7 +408,7 @@ pub(super) fn enforce_strict(req: &Request, result: &mut TaskResult) {
     }
 }
 
-pub(super) fn task_duration(req: &Request) -> Duration {
+pub(super) fn task_duration(req: &TaskInput) -> Duration {
     Duration::from_secs(if req.deadline_seconds == 0 {
         120
     } else {
@@ -464,7 +474,7 @@ mod lifecycle_tests {
         for semantic in [true, false] {
             for enumeration in [true, false] {
                 for strict in [true, false] {
-                    let req = Request {
+                    let req = TaskInput {
                         strict,
                         ..Default::default()
                     };
@@ -552,10 +562,13 @@ mod lifecycle_tests {
                 "published-checkout",
             )
             .unwrap();
-        let mut request = Request {
-            operation: Operation::Resolve,
+        let mut request = TaskInput {
             project: root.to_str().unwrap().to_owned(),
-            selector: "greet".into(),
+            command: codeana_model::OperationArgs {
+                operation: Operation::Resolve,
+                selector: "greet".into(),
+                ..Default::default()
+            },
             ..Default::default()
         };
         let (_, project, _) = bind_request(&runtime, &mut request).unwrap();

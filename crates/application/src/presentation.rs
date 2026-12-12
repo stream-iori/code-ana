@@ -322,9 +322,9 @@ pub fn public_record(record: &Record, detail: bool) -> Result<Value> {
     Ok(value)
 }
 
-pub fn public_operation_record(request: &Request, record: &Record) -> Result<Value> {
+pub fn public_operation_record(request: &TaskInput, record: &Record) -> Result<Value> {
     let mut value = public_record(record, request.delivery.detail())?;
-    if request.operation == Operation::Report
+    if request.command.operation == Operation::Report
         && let Some(Value::Array(diagnostics)) = value.get_mut("diagnostics")
     {
         for diagnostic in diagnostics {
@@ -473,12 +473,12 @@ pub(super) fn json_receipt<R>(
     JsonReceipt::new(name, result, Records { records })
 }
 
-pub fn encode(request: &Request, result: &TaskResult) -> Result<Vec<u8>> {
-    encode_named(request, result, request.operation.as_str())
+pub fn encode(request: &TaskInput, result: &TaskResult) -> Result<Vec<u8>> {
+    encode_named(request, result, request.command.operation.as_str())
 }
 
 pub(crate) fn encode_named(
-    request: &Request,
+    request: &TaskInput,
     result: &TaskResult,
     operation: &str,
 ) -> Result<Vec<u8>> {
@@ -730,7 +730,7 @@ fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
     }
 }
 
-pub fn record_text(request: &Request, record: Record) -> Result<Vec<u8>> {
+pub fn record_text(request: &TaskInput, record: Record) -> Result<Vec<u8>> {
     let result = TaskResult::success(Output {
         records: vec![record],
         evidence: Evidence::complete(),
@@ -746,7 +746,7 @@ pub fn record_text(request: &Request, record: Record) -> Result<Vec<u8>> {
     )
     .map(String::into_bytes)
 }
-fn text(request: &Request, result: &TaskResult) -> Result<String> {
+fn text(request: &TaskInput, result: &TaskResult) -> Result<String> {
     text_body(
         request,
         result,
@@ -758,7 +758,7 @@ fn text(request: &Request, result: &TaskResult) -> Result<String> {
 }
 
 pub(super) fn batch_records(
-    request: &Request,
+    request: &TaskInput,
     result: &TaskResult,
     records: &[Record],
     numbered: bool,
@@ -868,7 +868,7 @@ fn compact_call_site(
     Ok(())
 }
 
-fn empty_result_text(request: &Request, result: &TaskResult) -> &'static str {
+fn empty_result_text(request: &TaskInput, result: &TaskResult) -> &'static str {
     let output = &result.output;
     let delivery = &output.delivery;
     if result.execution != ExecutionState::Completed
@@ -884,10 +884,11 @@ fn empty_result_text(request: &Request, result: &TaskResult) -> &'static str {
         && output.evidence.enumeration
         && output.evidence.semantic;
     let operation = request
+        .command
         .stages
         .last()
-        .filter(|_| request.operation == Operation::Pipeline)
-        .map_or(request.operation, |stage| stage.operation);
+        .filter(|_| request.command.operation == Operation::Pipeline)
+        .map_or(request.command.operation, |stage| stage.operation);
     match operation {
         Operation::SearchCode | Operation::SearchComments | Operation::Resolve if complete => {
             "No matches in the current index.\n"
@@ -939,7 +940,7 @@ pub fn export_file(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
 }
 
 pub fn export_receipt(
-    request: &Request,
+    request: &TaskInput,
     result: &TaskResult,
     path: &std::path::Path,
 ) -> Result<Vec<u8>> {
@@ -1023,7 +1024,7 @@ mod tests {
             evidence: Evidence::complete(),
             ..Default::default()
         });
-        let rendered = text(&Request::default(), &result)?;
+        let rendered = text(&TaskInput::default(), &result)?;
         let (a, b) = rendered
             .split_once("  world: world-b\n")
             .expect("second world");
@@ -1061,10 +1062,13 @@ mod tests {
                 runtime_implementation: None,
             })))
         };
-        let mut request = Request {
-            operation: Operation::CallSites,
+        let mut request = TaskInput {
             delivery: DeliveryOptions {
                 format: Some(OutputFormat::CompactText),
+                ..Default::default()
+            },
+            command: codeana_model::OperationArgs {
+                operation: Operation::CallSites,
                 ..Default::default()
             },
             ..Default::default()
@@ -1085,7 +1089,7 @@ mod tests {
         assert!(rendered.contains("site-fields: {}\n  call_site call-site:missing"));
         assert_eq!(rendered.matches("binding: unknown").count(), 2);
 
-        request.operation = Operation::SearchText;
+        request.command.operation = Operation::SearchText;
         request.delivery = DeliveryOptions::default();
         result.output.records = [1, 2, 4]
             .into_iter()
@@ -1181,8 +1185,11 @@ mod tests {
             revision: "rev_test".into(),
             ..Default::default()
         });
-        let mut request = Request {
-            operation: Operation::Calls,
+        let mut request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Calls,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let rendered = text(&request, &result).unwrap();
@@ -1216,7 +1223,7 @@ mod tests {
         );
 
         request.delivery.format = None;
-        request.operation = Operation::Pipeline;
+        request.command.operation = Operation::Pipeline;
         assert_eq!(text(&request, &result).unwrap(), rendered);
         result.output.records = vec![records[1].clone()];
         assert!(
@@ -1252,8 +1259,11 @@ mod tests {
             },
             "capabilities": {"search_text": "available"}
         });
-        let mut request = Request {
-            operation: Operation::Doctor,
+        let mut request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Doctor,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut result = TaskResult::success(Output {
@@ -1341,10 +1351,13 @@ mod tests {
         if let Record::Fact(row) = &mut first {
             row.call_targets.push(binding);
         }
-        let request = Request {
-            operation: Operation::CallSites,
+        let request = TaskInput {
             delivery: DeliveryOptions {
                 format: Some(OutputFormat::CompactText),
+                ..Default::default()
+            },
+            command: codeana_model::OperationArgs {
+                operation: Operation::CallSites,
                 ..Default::default()
             },
             ..Default::default()
@@ -1382,7 +1395,7 @@ mod tests {
             "attributes":{"language":"java","element_kind":"METHOD","modifiers":["public"],"declared_modifiers":["public"],"implicit_modifiers":[],"signature":"greet(java.lang.String name)","parameters":[{"name":"name","type":"java.lang.String"}],"returnType":"java.lang.String","visibility":"public","business_pk":42,"display_custom":"meaningful","vendor":{"hash":"proof","enabled":false,"unknown":null,"empty":"","display_name":"business label","business_pk":42}}
         })).unwrap();
         let body =
-            String::from_utf8(record_text(&Request::default(), fact.clone().into()).unwrap())
+            String::from_utf8(record_text(&TaskInput::default(), fact.clone().into()).unwrap())
                 .unwrap();
         assert!(body.contains("method greet(java.lang.String) -> java.lang.String [public]"));
         assert!(body.contains("parameter-names: name"));
@@ -1402,7 +1415,7 @@ mod tests {
         let mut generic = fact;
         generic.signature = "p.A#greet(java.lang.Object)".into();
         let body =
-            String::from_utf8(record_text(&Request::default(), generic.into()).unwrap()).unwrap();
+            String::from_utf8(record_text(&TaskInput::default(), generic.into()).unwrap()).unwrap();
         assert!(body.contains("type: java.lang.String"));
     }
     #[test]
@@ -1414,13 +1427,16 @@ mod tests {
         r.output.evidence.semantic = false;
         r.output.evidence.reasons.push("missing_inputs".into());
         r.output.cursor = "page:2".into();
-        let text = String::from_utf8(encode(&Request::default(), &r).unwrap()).unwrap();
+        let text = String::from_utf8(encode(&TaskInput::default(), &r).unwrap()).unwrap();
         assert!(text.contains("semantic: partial"));
         assert!(text.contains("delivery: page"));
         assert!(!text.contains("computation: limited"));
         assert!(text.ends_with("end\n"));
-        let request = Request {
-            operation: Operation::SearchCode,
+        let request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::SearchCode,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let mut limited = TaskResult::success(Output {

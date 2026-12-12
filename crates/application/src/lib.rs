@@ -269,13 +269,14 @@ impl Engine {
         let query = query_service::QueryService::new(store.clone(), paging.clone());
         let operations = operation_router::OperationRouter::new(
             query,
-            store.clone(),
             reports.clone(),
             doctor,
             maintenance.clone(),
         );
-        let index = ports::storage::IndexAdapter(store);
+        let index = ports::storage::IndexAdapter(store.clone());
         let execution = task_execution::TaskExecution {
+            queries: Arc::new(store.clone()),
+            comparisons: Arc::new(store),
             user_query_limits,
             index: IndexService::new(index.clone()),
             index_worktree: Arc::new(index),
@@ -343,7 +344,7 @@ impl Engine {
     pub fn active(&self) -> usize {
         self.runtime.active()
     }
-    pub async fn submit(&self, req: Request) -> Result<String> {
+    pub async fn submit(&self, req: TaskInput) -> Result<String> {
         // Once registered, a write belongs to the runtime even if SubmitTask disconnects.
         let trace = codeana_contracts::diagnostics::current();
         tokio::spawn(trace.scope(task_runner::TaskRunner::submit(
@@ -387,11 +388,14 @@ impl Engine {
                     if engine.is_draining() {
                         break;
                     }
-                    let request = Request {
+                    let request = TaskInput {
                         project: entry.project.clone(),
                         request_id: new_id("periodic-index").into(),
-                        operation: Operation::Index,
                         background: true,
+                        command: codeana_model::OperationArgs {
+                            operation: Operation::Index,
+                            ..Default::default()
+                        },
                         ..Default::default()
                     };
                     let trace = codeana_contracts::diagnostics::Trace::incoming(
@@ -687,7 +691,7 @@ pub fn is_query_operation(operation: Operation) -> bool {
     codeana_query::OPERATIONS.contains(&operation.as_str())
 }
 
-pub fn preflight_request(request: &Request) -> Result<()> {
+pub fn preflight_request(request: &TaskInput) -> Result<()> {
     input_contract::validate(request)?;
     codeana_query::preflight(request)
 }

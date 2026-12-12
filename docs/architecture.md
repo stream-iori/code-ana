@@ -64,7 +64,7 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
 | lang-java-adaptor/native-bridge、jvm-runner | Native C 入口 / 显式 JVM 执行入口 | Java 25 构建环境与目标 Java 8／17／25 分开 |
 | tests、scripts | fixture、故障/产品回归、构建/打包 | 开发可显式编译 fixture，不授予产品自动构建权限 |
 
-Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使用 `IndexCommand` / `QueryRequest`。查询消费按能力拆分的读接口并输出 `Record`；未知语言 metadata 仅透传。索引阶段持有 worker/candidate，任务与发布接入窄端口，提交后的报告/确认不改变发布事实。编码契约见 [公共契约](contracts.md)。
+Rust 将 `TaskInput` 绑定为 `TaskCommand`。索引使用 `IndexCommand`，查询由 `OperationArgs` 编译为 `CompiledQuery`，续页直接读取冻结结果。报告、维护和诊断各自接收目标、执行模式或构建覆盖项。查询消费按能力拆分的读接口并输出 `Record`；未知语言 metadata 仅透传。索引阶段持有 worker/candidate，任务与发布接入窄端口，提交后的报告/确认不改变发布事实。编码契约见 [公共契约](contracts.md)。
 
 后台调度与执行使用同一个 `TaskCommand`。前台查询单独编排准入、期限与交付，查询服务负责读取已固定的 revision。索引流程通过 `IndexWorktree` 读取活动提交证明和更新过期标记。worker 启动和索引规划共用后端能力声明。
 
@@ -87,7 +87,7 @@ Rust 接入 DTO 经显式映射进入 `TaskCommand`，索引和查询分别使�
 | Rust 数据边界 | 约定 |
 |---|---|
 | 身份与状态 | 身份 newtype 保留字符串编码；操作、方向、端点、算法、分析世界、任务状态、错误码、分析模式和阶段记录族使用枚举 |
-| 请求与协议 | `Request` 用于接入、配置捕获及持久化；领域/protobuf 逐字段映射，不经通用 JSON 中转 |
+| 请求与协议 | `TaskInput` 用于接入和持久化，单份 `OperationArgs` 保存操作参数。配置只读 `CaptureOptions`，包括用途、构建覆盖项和时限。protobuf 使用显式映射 |
 | 业务结果 | 稳定实体字段使用 struct / enum；索引、缓存、分组及按名称组织的集合使用 Map |
 | JSON | 限于传输/持久化编解码、公共展示、原始协议验证和不解释的 producer 扩展；核心业务不得通过 `wire_map` / `Record::wire` 按键读取字段 |
 

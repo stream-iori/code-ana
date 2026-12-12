@@ -506,7 +506,7 @@ mod tests {
         let reader = Budget(ResourceBudget::new(ResourceLimits::default()));
         let load = |_: &SourceUnit| Ok(text.as_bytes().to_vec());
         let mut session = SourceSession::new(Input::Raw(&load));
-        let request = Request::default();
+        let request = OperationArgs::default();
         let (result, stats) = source_metrics::measure(|| {
             let first = snippets(
                 &reader,

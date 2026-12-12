@@ -1,7 +1,7 @@
 //! A bounded text query specification, not a shell program.
 use anyhow::{Context, Result, ensure};
 use clap::{Args, FromArgMatches};
-use codeana_model::{DomainError, ErrorCode, Operation, Request, Stage};
+use codeana_model::{DomainError, ErrorCode, Operation, Stage, TaskInput};
 use std::{fs::File, io::Read, path::Path};
 
 const MAX_SPEC_BYTES: u64 = 1024 * 1024;
@@ -85,9 +85,9 @@ fn parse(text: &str) -> Result<(Vec<Stage>, Vec<usize>)> {
     Ok((stages, lines))
 }
 
-pub fn diagnostic(error: &anyhow::Error, request: &Request, lines: &[usize]) -> String {
+pub fn diagnostic(error: &anyhow::Error, request: &TaskInput, lines: &[usize]) -> String {
     if let Some(&codeana_application::PipelineStageIndex(index)) = error.downcast_ref()
-        && let Some((&line, stage)) = lines.get(index).zip(request.stages.get(index))
+        && let Some((&line, stage)) = lines.get(index).zip(request.command.stages.get(index))
     {
         let causes = error
             .chain()

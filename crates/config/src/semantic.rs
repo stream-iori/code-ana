@@ -110,9 +110,14 @@ mod tests {
     fn prepared_identity_ignores_generation_receipts_and_runtime_policy_but_keeps_context_rules() {
         let root = tempfile::tempdir().unwrap();
         let text = "schema_version=1\nkind='project'\n[languages.java]\nenabled=true\n[[modules]]\nid='app'\nlanguage='java'\nroot='.'\nsource_roots=[{path='src',scope='MAIN'}]\n";
-        let mut effective =
-            crate::resolution::resolve_text(root.path(), &Request::default(), false, text, false)
-                .unwrap();
+        let mut effective = crate::resolution::resolve_text(
+            root.path(),
+            &CaptureOptions::default(),
+            false,
+            text,
+            false,
+        )
+        .unwrap();
         let child = effective.context.clone();
         effective.input_units.push(ResolvedUnit {
             prepared: PreparedUnit {

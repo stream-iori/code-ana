@@ -10,7 +10,7 @@ daemon 绑定新查询时编译一次，独立批次每支编译一次。pipelin
 
 当前 query 经 `GraphAccess` 等窄接口读取 Anatomist 逻辑投影；CLI/pipeline 使用本项目输出契约。类型/方法关系与 CHA 已有固定图回归，不在查询时重跑 javac。
 
-`QueryRequest` 与 `Record` 是核心参数/结果；pipeline 使用枚举端点取输入，转移上阶段记录集，不复制完整向量或按 JSON 键取字段。`Record` 区分事实、调用、派发、路径、源码、文本和聚合。稳定属性由 `FactAttributes` 表达，Map 保留索引/分组用途；冻结页契约见 [公共契约](../contracts.md)。
+`OperationArgs` 与 `Record` 是核心参数/结果；pipeline 使用枚举端点取输入，转移上阶段记录集，不复制完整向量或按 JSON 键取字段。`Record` 区分事实、调用、派发、路径、源码、文本和聚合。稳定属性由 `FactAttributes` 表达，Map 保留索引/分组用途；冻结页契约见 [公共契约](../contracts.md)。
 
 读能力分为 `SourceContext`、`GraphAccess`、`AnnotationReader`、`OverviewReader` 和 `DependencyReader`。CommentReader、类型化注释事实、上下文归一化及存储/CLI/RPC/pipeline 路由已在 C1 源码接入，当前产品验收状态见文末和当前实现。扫描方法必须显式实现，生产读取使用有界 SQL；FILES 文本/源码只需 `SourceContext`，不实现语义图能力。
 
@@ -197,7 +197,7 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类型，可按名字/签名定位、search-code、structure 和 source 读取。语法、绑定、类型辅助 facet 不参与实体发现或结构树。配置节点的选择范围和属性从当前 Anatomist 逻辑投影读取；旧物理 schema 需要空 home 重建。raw type/binding/syntax 图查询不支持。
 
-`annotations ENTITY --meta` 在直接注解 occurrence 上展开元注解，保留 `direct`、`meta_depth` 和 `via`。同一 occurrence 的不同路径分别返回；路径内防环，固定最多 16 层，达到深度或工作预算明确披露枚举缺口。元注解先由直接 occurrence 的公开 hash/ordinal 定位主机记录的分析单元，再在该单元内按 annotation/meta 对合并跨 producer 重复记录；缓存按单元/world/producer 隔离，不按全项目同名 FQN 借用定义。直接注解未精确绑定时保留 possible 现场，不按名字扩展；任一元注解路径经过不确定边，后续精确边也不能恢复完整证据。属性值为 null，来源位置仍是直接注解现场。pipeline 对应阶段使用 `--meta`；其他操作设置 meta 拒绝。gRPC TaskRequest 字段 43、Stage 字段 8，以及 `annotations-meta-v1` 能力检查确保选项被传递。
+`annotations ENTITY --meta` 在直接注解 occurrence 上展开元注解，保留 `direct`、`meta_depth` 和 `via`。同一 occurrence 的不同路径分别返回；路径内防环，固定最多 16 层，达到深度或工作预算明确披露枚举缺口。元注解先由直接 occurrence 的公开 hash/ordinal 定位主机记录的分析单元，再在该单元内按 annotation/meta 对合并跨 producer 重复记录；缓存按单元/world/producer 隔离，不按全项目同名 FQN 借用定义。直接注解未精确绑定时保留 possible 现场，不按名字扩展；任一元注解路径经过不确定边，后续精确边也不能恢复完整证据。属性值为 null，来源位置仍是直接注解现场。pipeline 对应阶段使用 `--meta`；其他操作设置 meta 拒绝。gRPC ReadCommand 字段 25、Stage 字段 8，以及 `annotations-meta-v1` 能力检查确保选项被传递。
 
 
 ### Java 层级和静态派发
@@ -211,7 +211,7 @@ Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类�
 
 层级邻接、声明和方法按最多 500 端点批读；CHA 的相关类型闭包预读后，各运行时类型的方法优先级在任务内缓存中计算。1200 个实现的独立固定图用例断言 1201 条结果及少于 60 次读取，避免按每个类型查询 SQL。最大 depth 为 32；工作/结果限制分别披露。pipeline stage 接受 instantiability/transitive/algorithm/analysis_world，非法命令组合预检失败。
 
-协议字段：TaskRequest 44/45/46/47；Stage 9/10/11/12。CLI 检查 runtime-implementations-v1、relation-transitive-v1、java-dispatch-v1、java-analysis-world-v1；旧 daemon 缺能力时明确拒绝。
+对应协议字段为 ReadCommand 26/27/28/29 和 Stage 9/10/11/12。CLI 检查 runtime-implementations-v1、relation-transitive-v1、java-dispatch-v1、java-analysis-world-v1；旧 daemon 缺能力时明确拒绝。
 
 ## 紧凑图库与 FTS
 

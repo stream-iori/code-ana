@@ -13,17 +13,17 @@ pub struct QueryPageLimits {
     pub max_output_bytes: u64,
 }
 
-impl From<&crate::Request> for QueryPageLimits {
-    fn from(req: &crate::Request) -> Self {
+impl From<&crate::TaskInput> for QueryPageLimits {
+    fn from(req: &crate::TaskInput) -> Self {
         Self {
-            max_records: req.max_records,
-            max_output_bytes: req.max_output_bytes,
+            max_records: req.command.max_records,
+            max_output_bytes: req.command.max_output_bytes,
         }
     }
 }
 
-impl From<&crate::QueryRequest> for QueryPageLimits {
-    fn from(req: &crate::QueryRequest) -> Self {
+impl From<&crate::OperationArgs> for QueryPageLimits {
+    fn from(req: &crate::OperationArgs) -> Self {
         Self {
             max_records: req.max_records,
             max_output_bytes: req.max_output_bytes,
@@ -197,12 +197,15 @@ mod page_limit_tests {
     #[test]
     fn transport_and_executor_use_identical_page_boundaries() {
         for (records, bytes) in [(0, 0), (10_000, 2048), (10_001, 2047)] {
-            let request = crate::Request {
-                max_records: records,
-                max_output_bytes: bytes,
+            let request = crate::TaskInput {
+                command: crate::OperationArgs {
+                    max_records: records,
+                    max_output_bytes: bytes,
+                    ..Default::default()
+                },
                 ..Default::default()
             };
-            let query = crate::QueryRequest::from(&request);
+            let query = crate::OperationArgs::from(&request);
             for limit in [
                 QueryPageLimits::from(&request),
                 QueryPageLimits::from(&query),

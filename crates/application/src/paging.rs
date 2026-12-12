@@ -4,7 +4,7 @@ use super::*;
 #[serde(deny_unknown_fields)]
 pub(crate) struct Page<T = Output> {
     projection_version: u32,
-    request: Request,
+    request: TaskInput,
     order_policy: QueryOrderPolicy,
     output: T,
     options: String,
@@ -53,18 +53,18 @@ impl PageRecords {
     }
 }
 
-fn option_request(req: &Request) -> Request {
+fn option_request(req: &TaskInput) -> TaskInput {
     let mut r = req.clone();
     r.request_id.clear();
     r.delivery.normalize_identity();
     r.cursor.clear();
-    r.max_records = 0;
-    r.max_output_bytes = 0;
+    r.command.max_records = 0;
+    r.command.max_output_bytes = 0;
     r.background = false;
     r.deadline_seconds = 0;
     r
 }
-fn options(req: &Request) -> String {
+fn options(req: &TaskInput) -> String {
     digest(&option_request(req))
 }
 
@@ -81,7 +81,7 @@ impl PagingService {
 
     pub(crate) fn resource_page(
         &self,
-        req: &Request,
+        req: &TaskInput,
         project: &str,
         binding: Option<(&str, bool)>,
         budget: &ResourceBudget,
@@ -98,7 +98,12 @@ impl PagingService {
         output.delivery.context.stale = stale;
         self.page(req, project, output)
     }
-    pub(crate) fn page(&self, req: &Request, project: &str, output: Output) -> Result<TaskResult> {
+    pub(crate) fn page(
+        &self,
+        req: &TaskInput,
+        project: &str,
+        output: Output,
+    ) -> Result<TaskResult> {
         let limit = QueryPageLimits::from(req).records()?;
         let bytes_limit = QueryPageLimits::from(req).bytes()?;
         let mut result = TaskResult::success(output);
@@ -129,7 +134,7 @@ impl PagingService {
     }
     fn stream_page(
         &self,
-        req: &Request,
+        req: &TaskInput,
         project: &str,
         mut output: Output,
         records: PageRecords,
@@ -143,7 +148,7 @@ impl PagingService {
     }
     pub(crate) fn search_page(
         &self,
-        req: &Request,
+        req: &TaskInput,
         query: &codeana_query::CompiledQuery,
         project: &str,
         reader: &dyn GraphReader,
@@ -168,7 +173,7 @@ impl PagingService {
     }
     pub(crate) fn text_page(
         &self,
-        req: &Request,
+        req: &TaskInput,
         selection: &codeana_query::CompiledQuery,
         reader: &dyn SourceContext,
         source: &dyn Fn(&SourceUnit) -> Result<Vec<u8>>,
@@ -269,7 +274,7 @@ impl PagingService {
     }
     fn freeze_page(
         &self,
-        req: &Request,
+        req: &TaskInput,
         project: &str,
         output: Output,
         spool: codeana_storage::PageSpool,
@@ -285,7 +290,7 @@ impl PagingService {
         let page = Page {
             projection_version: PUBLIC_PROJECTION_VERSION,
             request: req.clone(),
-            order_policy: QueryOrderPolicy::for_operation(req.operation),
+            order_policy: QueryOrderPolicy::for_operation(req.command.operation),
             output,
             options: options(req),
             created: now(),
@@ -300,7 +305,7 @@ impl PagingService {
         }
         Ok(result)
     }
-    pub(crate) fn restore_request(&self, incoming: &Request) -> Result<Request> {
+    pub(crate) fn restore_request(&self, incoming: &TaskInput) -> Result<TaskInput> {
         if incoming.cursor.is_empty() {
             return Ok(incoming.clone());
         }
@@ -329,14 +334,14 @@ impl PagingService {
         );
         let mut original = stored.request;
         ensure!(
-            incoming.operation == original.operation,
+            incoming.command.operation == original.command.operation,
             DomainError::new(
                 ErrorCode::CursorOptionsMismatch,
                 "operation differs from frozen request"
             )
         );
         ensure!(
-            incoming.selector.is_empty() && incoming.worktree_source.is_none(),
+            incoming.command.selector.is_empty() && incoming.worktree_source.is_none(),
             DomainError::new(
                 ErrorCode::CursorOptionsMismatch,
                 "omit selector and file range when resuming"
@@ -349,7 +354,6 @@ impl PagingService {
                     "max_records",
                     "max_output_bytes",
                     "format",
-                    "compact",
                     "detail",
                     "export",
                     "deadline_seconds",
@@ -374,7 +378,7 @@ impl PagingService {
             let stored_format = original.delivery.format();
             ensure!(
                 format == stored_format
-                    || (incoming.operation == Operation::CallSites
+                    || (incoming.command.operation == Operation::CallSites
                         && format == OutputFormat::Text
                         && stored_format == OutputFormat::CompactText),
                 DomainError::new(ErrorCode::CursorOptionsMismatch, "format differs")
@@ -389,30 +393,30 @@ impl PagingService {
         original.request_id = incoming.request_id.clone();
         original.cursor = incoming.cursor.clone();
         original.background = false;
-        if incoming.max_records != 0
+        if incoming.command.max_records != 0
             || incoming
                 .delivery
                 .supplied
                 .iter()
                 .any(|s| s == "max_records")
         {
-            original.max_records = incoming.max_records;
+            original.command.max_records = incoming.command.max_records;
         }
-        if incoming.max_output_bytes != 0
+        if incoming.command.max_output_bytes != 0
             || incoming
                 .delivery
                 .supplied
                 .iter()
                 .any(|s| s == "max_output_bytes")
         {
-            original.max_output_bytes = incoming.max_output_bytes;
+            original.command.max_output_bytes = incoming.command.max_output_bytes;
         }
         original.deadline_seconds = incoming.deadline_seconds;
         original.delivery.clear_presence();
         Ok(original)
     }
 
-    pub(crate) fn continue_page(&self, req: &Request, project: &str) -> Result<TaskResult> {
+    pub(crate) fn continue_page(&self, req: &TaskInput, project: &str) -> Result<TaskResult> {
         let (id, offset) = req
             .cursor
             .rsplit_once(':')
@@ -447,7 +451,7 @@ impl PagingService {
 }
 
 fn slice_page(
-    req: &Request,
+    req: &TaskInput,
     id: &str,
     mut output: Output,
     total: usize,
@@ -556,9 +560,12 @@ mod tests {
                 }],
             })
         };
-        let mut request = Request {
-            operation: Operation::Calls,
-            max_output_bytes: 2048,
+        let mut request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Calls,
+                max_output_bytes: 2048,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let output = Output {
@@ -633,11 +640,14 @@ mod tests {
         let directory = tempfile::tempdir()?;
         let project = std::fs::canonicalize(directory.path())?;
         let engine = PagingService::new(Store::open(&project)?);
-        let request = Request {
+        let request = TaskInput {
             project: project.to_string_lossy().into_owned(),
-            operation: Operation::SearchCode,
-            selector: "same".into(),
-            max_records: 1,
+            command: codeana_model::OperationArgs {
+                operation: Operation::SearchCode,
+                selector: "same".into(),
+                max_records: 1,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let first = engine.page(
@@ -652,20 +662,23 @@ mod tests {
                 ..Default::default()
             },
         )?;
-        let resume = Request {
-            operation: request.operation,
+        let resume = TaskInput {
             cursor: first.output.cursor,
+            command: codeana_model::OperationArgs {
+                operation: request.command.operation,
+                ..Default::default()
+            },
             ..Default::default()
         };
-        let conflict = |candidate: &Request, expected| {
+        let conflict = |candidate: &TaskInput, expected| {
             let error = engine.restore_request(candidate).unwrap_err();
             assert_eq!(error.downcast_ref::<DomainError>().unwrap().code, expected);
         };
         let mut mismatch = resume.clone();
-        mismatch.operation = Operation::SearchText;
+        mismatch.command.operation = Operation::SearchText;
         conflict(&mismatch, ErrorCode::CursorOptionsMismatch);
         let mut mismatch = resume.clone();
-        mismatch.selector = "different".into();
+        mismatch.command.selector = "different".into();
         conflict(&mismatch, ErrorCode::CursorOptionsMismatch);
         let mut mismatch = resume.clone();
         mismatch.delivery.supplied.push("revision".into());
@@ -679,10 +692,10 @@ mod tests {
         conflict(&mismatch, ErrorCode::CursorOptionsMismatch);
 
         let mut resume = resume;
-        resume.max_output_bytes = 4096;
+        resume.command.max_output_bytes = 4096;
         let restored = engine.restore_request(&resume)?;
-        assert_eq!(restored.selector, request.selector);
-        assert_eq!(restored.max_output_bytes, 4096);
+        assert_eq!(restored.command.selector, request.command.selector);
+        assert_eq!(restored.command.max_output_bytes, 4096);
         let next = engine.continue_page(&restored, "project")?;
         assert_eq!(next.output.records[0].wire()?, json!({"id": "second"}));
         assert!(next.output.cursor.is_empty());
@@ -702,12 +715,15 @@ mod tests {
         let mut evidence = Evidence::complete();
         budget.apply(&mut evidence);
         let usage = evidence.resource_usage.clone();
-        let mut request = Request {
-            operation: Operation::SearchCode,
-            selector: "x".into(),
-            max_records: 1,
-            max_output_bytes: 32768,
+        let mut request = TaskInput {
             strict: true,
+            command: codeana_model::OperationArgs {
+                operation: Operation::SearchCode,
+                selector: "x".into(),
+                max_records: 1,
+                max_output_bytes: 32768,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let first = engine
@@ -737,11 +753,14 @@ mod tests {
     async fn frozen_pages_store_only_metadata_and_allow_different_page_sizes() {
         let directory = tempfile::tempdir().unwrap();
         let engine = PagingService::new(Store::open(directory.path()).unwrap());
-        let mut request = Request {
-            operation: codeana_model::Operation::SearchCode,
-            selector: "same".into(),
-            max_records: 7,
-            max_output_bytes: 32768,
+        let mut request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: codeana_model::Operation::SearchCode,
+                selector: "same".into(),
+                max_records: 7,
+                max_output_bytes: 32768,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let records: Vec<_> = (0..15003)
@@ -767,7 +786,7 @@ mod tests {
         assert!(metadata["output"]["records"].as_array().unwrap().is_empty());
         let mut actual = first.output.records;
         request.cursor = first.output.cursor;
-        request.max_records = 83;
+        request.command.max_records = 83;
         while !request.cursor.is_empty() {
             let next = engine.continue_page(&request, "project").unwrap();
             actual.extend(next.output.records);
@@ -778,7 +797,7 @@ mod tests {
             records
         );
         request.cursor = format!("{id}:0");
-        request.selector = "different".into();
+        request.command.selector = "different".into();
         assert!(
             engine
                 .continue_page(&request, "project")

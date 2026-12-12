@@ -2,6 +2,8 @@
 use super::*;
 #[derive(Clone)]
 pub(super) struct TaskExecution {
+    pub queries: Arc<dyn QueryRepository>,
+    pub comparisons: Arc<dyn ComparisonRepository>,
     pub user_query_limits: ResourceLimits,
     pub index: IndexService<ports::storage::IndexAdapter>,
     pub index_worktree: Arc<dyn ports::IndexWorktree>,

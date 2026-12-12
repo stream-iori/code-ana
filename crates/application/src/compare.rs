@@ -28,7 +28,7 @@ impl Page {
     fn open(
         repo: &Repo,
         cmd: &Command,
-        req: &Request,
+        req: &TaskInput,
         project: String,
         check: &dyn Fn() -> bool,
     ) -> Result<Self> {
@@ -118,7 +118,7 @@ impl Comparison {
     fn open(
         root: &Path,
         cmd: &Command,
-        req: &Request,
+        req: &TaskInput,
         project: String,
         graph_read: Option<(&dyn ComparisonRepository, &ResourceBudget)>,
         cancel: &CancellationToken,
@@ -127,7 +127,7 @@ impl Comparison {
         let repo = Repo::open(root, &check).context("GIT_PROJECT_REQUIRED")?;
         let page = Page::open(&repo, cmd, req, project.clone(), &check)?;
         let mut changes = source::changes(&repo, &page.commits, &check)?;
-        if let Some(path) = req.paths.first() {
+        if let Some(path) = req.command.paths.first() {
             changes.retain(|file| {
                 Endpoint::ALL
                     .iter()
@@ -209,7 +209,7 @@ impl Comparison {
 
     fn render_files(
         &self,
-        req: &Request,
+        req: &TaskInput,
         live: Option<live::Live>,
         store: Option<&dyn ComparisonRepository>,
         cancel: &CancellationToken,
@@ -462,22 +462,22 @@ impl Comparison {
     }
 }
 
-fn max_records(req: &Request) -> usize {
-    if req.max_records == 0 {
+fn max_records(req: &TaskInput) -> usize {
+    if req.command.max_records == 0 {
         DEFAULT_MAX_RECORDS as usize
     } else {
-        req.max_records as usize
+        req.command.max_records as usize
     }
 }
-fn byte_limit(req: &Request) -> usize {
-    if req.max_output_bytes == 0 {
+fn byte_limit(req: &TaskInput) -> usize {
+    if req.command.max_output_bytes == 0 {
         DEFAULT_MAX_OUTPUT_BYTES as usize
     } else {
-        req.max_output_bytes as usize
+        req.command.max_output_bytes as usize
     }
 }
 
-pub fn source_only(root: &Path, req: &Request, cancel: &CancellationToken) -> Result<TaskResult> {
+pub fn source_only(root: &Path, req: &TaskInput, cancel: &CancellationToken) -> Result<TaskResult> {
     let command = validate(req)?;
     let project = codeana_config::identity(root).0;
     let (comparison, _) = Comparison::open(root, &command, req, project, None, cancel)?;
@@ -494,7 +494,7 @@ pub fn source_only(root: &Path, req: &Request, cancel: &CancellationToken) -> Re
     comparison.render_files(req, None, None, cancel)
 }
 
-pub(super) fn validate(req: &Request) -> Result<Command> {
+pub(super) fn validate(req: &TaskInput) -> Result<Command> {
     let command = Command::try_from(req)?;
     ensure!(
         max_records(req) >= 2
@@ -511,7 +511,7 @@ pub(super) fn validate(req: &Request) -> Result<Command> {
 pub(super) struct Execution<'a> {
     pub root: PathBuf,
     pub project: String,
-    pub req: Request,
+    pub req: TaskInput,
     pub command: Command,
     pub store: Arc<dyn ComparisonRepository>,
     pub workers: &'a WorkerService,

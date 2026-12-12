@@ -19,7 +19,7 @@ fn symbol_search_does_not_treat_the_first_ten_thousand_as_complete() {
         .collect();
     let output = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::SearchCode,
             selector: "same".into(),
             ..Default::default()
@@ -55,7 +55,7 @@ fn configuration_names_and_structure_exclude_helper_facets() {
     for selector in ["bean", "config:bean"] {
         let output = run(
             &reader,
-            &Request {
+            &OperationArgs {
                 operation: codeana_model::Operation::Structure,
                 selector: selector.into(),
                 depth: 4,
@@ -76,7 +76,7 @@ fn configuration_names_and_structure_exclude_helper_facets() {
     assert!(
         run(
             &reader,
-            &Request {
+            &OperationArgs {
                 operation: codeana_model::Operation::Resolve,
                 selector: "config:binding".into(),
                 ..Default::default()
@@ -91,7 +91,7 @@ fn incoming_sites_preserve_callers_outside_anchor_module() {
     let reader = navigation_fixture();
     let output = run(
         &reader,
-        &Request {
+        &OperationArgs {
             operation: codeana_model::Operation::CallSites,
             selector: "callee".into(),
             module: "b".into(),
@@ -143,7 +143,7 @@ fn resolve_unique_is_checked_inside_selected_module() {
         },
         facts,
     };
-    let mut request = Request {
+    let mut request = OperationArgs {
         operation: Operation::Resolve,
         selector: "Api".into(),
         unique: true,
@@ -215,7 +215,7 @@ fn auxiliary_source_navigation_uses_captured_declaration_without_rebinding() {
         },
         facts: vec![declaration, auxiliary.clone()],
     };
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::Source,
         selector: auxiliary.id.to_string(),
         unique: true,
@@ -323,7 +323,7 @@ fn upstream_search_selection_matches_multiple_globs_with_literal_separators() {
         ..template.clone()
     })
     .collect();
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::SearchCode,
         paths: vec!["src/**/A?.java".into(), "docs/*.md".into()],
         ..Default::default()
@@ -342,7 +342,7 @@ fn upstream_search_selection_matches_multiple_globs_with_literal_separators() {
 #[test]
 fn upstream_search_selection_owns_paths_and_rejects_invalid_patterns() {
     let mut paths = vec!["src/**/A.java".to_owned()];
-    let request = Request {
+    let request = OperationArgs {
         operation: codeana_model::Operation::SearchCode,
         paths: paths.clone(),
         ..Default::default()
@@ -373,7 +373,7 @@ fn upstream_search_selection_owns_paths_and_rejects_invalid_patterns() {
         "src\\A.java",
     ] {
         assert!(
-            preflight(&Request {
+            preflight(&OperationArgs {
                 paths: vec![invalid.into()],
                 ..request.clone()
             })

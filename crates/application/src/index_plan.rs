@@ -318,7 +318,7 @@ pub(crate) mod tests {
             root.join(".code-ana/config.toml"),
             "schema_version=1\nkind='project'\n[languages.typescript]\nenabled=true\n[languages.typescript.discovery]\ninputs_manifest='.code-ana/native.json'\n[[modules]]\nid='app'\nlanguage='typescript'\nroot='.'\n",
         )?;
-        let frozen = codeana_config::capture(&root, &Request::default())?;
+        let frozen = codeana_config::capture(&root, &Default::default())?;
         let plan = IndexPlan::build(&frozen)?;
         assert_eq!(
             plan.units

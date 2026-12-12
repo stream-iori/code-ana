@@ -1,7 +1,7 @@
 //! Shared response delivery for the CLI and standalone input exporter.
 use anyhow::Result;
 use clap::Args;
-use codeana_model::{DeliveryOptions, Evidence, Output, Record, Request, TaskResult};
+use codeana_model::{DeliveryOptions, Evidence, Output, Record, TaskInput, TaskResult};
 use std::path::PathBuf;
 
 pub mod output_io;
@@ -19,14 +19,17 @@ pub struct LocalOutputArgs {
 }
 
 impl LocalOutputArgs {
-    pub fn request(&self) -> Result<Request> {
-        Ok(Request {
+    pub fn request(&self) -> Result<TaskInput> {
+        Ok(TaskInput {
             delivery: DeliveryOptions {
                 format: self.json.then_some(codeana_model::OutputFormat::Json),
                 detail: Some(self.detail),
                 ..Default::default()
             },
-            max_output_bytes: self.max_output_bytes,
+            command: codeana_model::OperationArgs {
+                max_output_bytes: self.max_output_bytes,
+                ..Default::default()
+            },
             ..Default::default()
         })
     }
@@ -48,7 +51,7 @@ pub fn local_response<T: serde::Serialize>(
 
 pub fn emit_local(
     operation: &str,
-    request: &Request,
+    request: &TaskInput,
     mut result: TaskResult,
     export: Option<&std::path::Path>,
 ) -> Result<i32> {

@@ -51,7 +51,7 @@ pub(crate) trait ComparisonRepository: GraphLeaseReader {
         values: &[(String, codeana_model::compare::SavedVerification)],
     ) -> Result<()>;
 }
-pub(crate) trait ReportRepository: Home {
+pub(crate) trait ReportRepository: Send + Sync {
     fn save_report(&self, id: &str, project: &str, report: &ReportDocument) -> Result<()>;
     fn load_report(&self, id: &str, project: &str) -> Result<ReportDocument>;
 }
@@ -105,11 +105,7 @@ pub(crate) trait WorktreeRepository: ProjectCatalog + Home {
     fn index_source(&self, id: &str) -> Result<IndexSource>;
 }
 pub(crate) trait RuntimeRepository:
-    LifecycleRepository
-    + WorktreeRepository
-    + QueryRepository
-    + ComparisonRepository
-    + MaintenanceRepository
+    LifecycleRepository + WorktreeRepository + MaintenanceRepository
 {
 }
 mod storage {
@@ -179,6 +175,7 @@ mod storage {
     }
     impl ReportRepository for Store {
         fn save_report(&self, id: &str, project: &str, report: &ReportDocument) -> Result<()> {
+            codeana_storage::test_fault(self.home(), "report_write")?;
             self.put_object("report", id, project, report)
         }
         fn load_report(&self, id: &str, project: &str) -> Result<ReportDocument> {

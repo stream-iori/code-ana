@@ -117,6 +117,6 @@ pub struct BatchJoin {
 /// a branch comparison, or a frozen continuation.
 #[derive(Debug)]
 pub enum QueryPlan {
-    Single(Box<crate::Request>),
+    Single(Box<crate::TaskInput>),
     Batch(Box<BatchInput>),
 }

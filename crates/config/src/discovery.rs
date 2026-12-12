@@ -99,7 +99,7 @@ pub(super) fn discover_rust(
 
 pub(super) fn resolve_modules(
     c: &mut ProjectConfig,
-    request: &Request,
+    request: &CaptureOptions,
     has_java_inputs: bool,
 ) -> Result<()> {
     let mut ids = BTreeSet::new();
@@ -235,12 +235,12 @@ pub(super) fn resolve_modules(
                 )
             );
         }
-        if let Some(v) = &request.source_version
+        if let Some(v) = &request.overrides.source_version
             && m.language == "java"
         {
             m.analysis.source_version = Some(v.clone());
         }
-        if let Some(v) = &request.toolchain
+        if let Some(v) = &request.overrides.toolchain
             && m.language == "java"
         {
             m.analysis.toolchain = Some(v.clone());

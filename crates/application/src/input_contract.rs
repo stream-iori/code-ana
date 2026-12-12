@@ -66,28 +66,25 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     if codeana_query::input_contract::input_fields(operation).is_some() {
         fields.push("cursor");
     }
-    if operation == Operation::CallSites {
-        fields.push("compact");
-    }
     if operation == Operation::Source {
         fields.extend(["paths", "lines"]);
     }
     Some(fields)
 }
-pub(crate) fn validate(request: &Request) -> Result<()> {
+pub(crate) fn validate(request: &TaskInput) -> Result<()> {
     use codeana_query::input_contract::{depth_requires_transitive, overview_sections_for};
 
-    let fields = input_fields(request.operation).ok_or_else(|| {
+    let fields = input_fields(request.command.operation).ok_or_else(|| {
         DomainError::new(
             ErrorCode::UnsupportedOperation,
-            request.operation.to_string(),
+            request.command.operation.to_string(),
         )
     })?;
     ensure!(
         !request.resume || (request.full && !request.activate),
         DomainError::new(
             ErrorCode::InvalidArgument,
-            "--resume requires --full and excludes --activate"
+            "index resume requires a full build and excludes activation"
         )
     );
     for field in &request.delivery.supplied {
@@ -95,13 +92,13 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
             fields.contains(&field.as_str()) || matches!(field.as_str(), "project" | "home"),
             DomainError::new(
                 ErrorCode::InvalidArgument,
-                format!("{} does not accept {field}", request.operation)
+                format!("{} does not accept {field}", request.command.operation)
             )
         );
     }
     for (present, field) in [
-        (!request.selector.is_empty(), "selector"),
-        (request.source_mode.is_some(), "source_mode"),
+        (!request.command.selector.is_empty(), "selector"),
+        (request.command.source_mode.is_some(), "source_mode"),
         (request.full, "full"),
         (request.resume, "resume"),
         (request.activate, "activate"),
@@ -118,44 +115,47 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         ),
         (request.execute, "execute"),
         (!request.base.is_empty(), "base"),
-        (!request.target.is_empty(), "target"),
+        (!request.command.target.is_empty(), "target"),
         (!request.revision.is_empty(), "revision"),
-        (!request.world.is_empty(), "world"),
-        (!request.module.is_empty(), "module"),
-        (!request.scope.is_empty() && request.scope != "ALL", "scope"),
-        (!request.paths.is_empty(), "paths"),
-        (!request.package.is_empty(), "package"),
-        (!request.package_prefix.is_empty(), "package_prefix"),
-        (!request.signature.is_empty(), "signature"),
-        (!request.entity_kind.is_empty(), "entity_kind"),
-        (!request.annotation.is_empty(), "annotation"),
-        (!request.visibility.is_empty(), "visibility"),
-        (request.synthetic.is_some(), "synthetic"),
-        (request.source_version.is_some(), "source_version"),
-        (request.toolchain.is_some(), "toolchain"),
-        (request.suggestions.is_some(), "suggestions"),
+        (!request.command.world.is_empty(), "world"),
+        (!request.command.module.is_empty(), "module"),
+        (
+            !request.command.scope.is_empty() && request.command.scope != "ALL",
+            "scope",
+        ),
+        (!request.command.paths.is_empty(), "paths"),
+        (!request.command.package.is_empty(), "package"),
+        (!request.command.package_prefix.is_empty(), "package_prefix"),
+        (!request.command.signature.is_empty(), "signature"),
+        (!request.command.entity_kind.is_empty(), "entity_kind"),
+        (!request.command.annotation.is_empty(), "annotation"),
+        (!request.command.visibility.is_empty(), "visibility"),
+        (request.command.synthetic.is_some(), "synthetic"),
+        (request.overrides.source_version.is_some(), "source_version"),
+        (request.overrides.toolchain.is_some(), "toolchain"),
+        (request.overrides.suggestions.is_some(), "suggestions"),
         (!request.expected_revision.is_empty(), "expected_revision"),
     ] {
         ensure!(
             !present || fields.contains(&field),
             DomainError::new(
                 ErrorCode::InvalidArgument,
-                format!("{} does not accept {field}", request.operation)
+                format!("{} does not accept {field}", request.command.operation)
             )
         );
     }
     let supplied = |field: &str| request.delivery.supplied.iter().any(|id| id == field);
     if let Some(source) = &request.worktree_source {
         ensure!(
-            request.operation == Operation::Source
-                && request.selector.is_empty()
-                && request.paths.is_empty()
-                && request.source_mode.is_none()
+            request.command.operation == Operation::Source
+                && request.command.selector.is_empty()
+                && request.command.paths.is_empty()
+                && request.command.source_mode.is_none()
                 && request.revision.is_empty()
-                && request.world.is_empty()
-                && request.module.is_empty()
-                && (request.scope.is_empty() || request.scope == "ALL")
-                && !request.unique
+                && request.command.world.is_empty()
+                && request.command.module.is_empty()
+                && (request.command.scope.is_empty() || request.command.scope == "ALL")
+                && !request.command.unique
                 && !request.background
                 && ![
                     "source_mode",
@@ -184,30 +184,33 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
                 "use --lines START:END with 1 <= START <= END"
             )
         );
-    } else if request.operation == Operation::Source {
+    } else if request.command.operation == Operation::Source {
         ensure!(
-            request.paths.is_empty() && !supplied("lines") && !supplied("paths"),
+            request.command.paths.is_empty() && !supplied("lines") && !supplied("paths"),
             DomainError::new(
                 ErrorCode::InvalidArgument,
                 "source --path and --lines are required together"
             )
         );
     }
-    if request.operation == Operation::Overview {
+    if request.command.operation == Operation::Overview {
         for (field, present) in [
-            ("package", !request.package.is_empty()),
-            ("package_prefix", !request.package_prefix.is_empty()),
-            ("package_depth", request.overview_depth > 0),
+            ("package", !request.command.package.is_empty()),
+            ("package_prefix", !request.command.package_prefix.is_empty()),
+            ("package_depth", request.command.overview_depth > 0),
             (
                 "direction",
-                matches!(request.direction, Direction::Incoming | Direction::Both),
+                matches!(
+                    request.command.direction,
+                    Direction::Incoming | Direction::Both
+                ),
             ),
-            ("relation", !request.relation.is_empty()),
+            ("relation", !request.command.relation.is_empty()),
         ] {
             let sections = overview_sections_for(field).expect("overview mode field");
             ensure!(
                 !(present || supplied(field))
-                    || sections.contains(&request.overview_section.as_str()),
+                    || sections.contains(&request.command.overview_section.as_str()),
                 DomainError::new(
                     ErrorCode::InvalidArgument,
                     format!(
@@ -220,7 +223,8 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         }
     }
     ensure!(
-        !(supplied("depth") && depth_requires_transitive(request.operation)) || request.transitive,
+        !(supplied("depth") && depth_requires_transitive(request.command.operation))
+            || request.command.transitive,
         DomainError::new(ErrorCode::InvalidArgument, "--depth requires --transitive")
     );
     ensure!(
@@ -232,8 +236,10 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
     );
     if request.delivery.format() == OutputFormat::CompactText {
         ensure!(
-            matches!(request.operation, Operation::Compare | Operation::CallSites)
-                && !request.background
+            matches!(
+                request.command.operation,
+                Operation::Compare | Operation::CallSites
+            ) && !request.background
                 && !request.delivery.detail(),
             DomainError::new(
                 ErrorCode::InvalidArgument,
@@ -242,10 +248,10 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
         );
     }
     ensure!(
-        request.max_output_bytes == 0 || request.max_output_bytes >= 2048,
+        request.command.max_output_bytes == 0 || request.command.max_output_bytes >= 2048,
         DomainError::new(ErrorCode::OutputBudgetTooSmall, "minimum 2048")
     );
-    if request.operation == Operation::Compare {
+    if request.command.operation == Operation::Compare {
         crate::compare::validate(request)?;
     }
     Ok(())
@@ -258,9 +264,12 @@ mod tests {
     #[test]
     fn index_rejects_supplied_and_wire_scope_before_admission() {
         for field in ["scope", "module", "world"] {
-            let mut request = Request {
-                operation: Operation::Index,
-                scope: "ALL".into(),
+            let mut request = TaskInput {
+                command: codeana_model::OperationArgs {
+                    operation: Operation::Index,
+                    scope: "ALL".into(),
+                    ..Default::default()
+                },
                 ..Default::default()
             };
             validate(&request).unwrap();
@@ -268,9 +277,9 @@ mod tests {
             assert!(validate(&request).is_err());
             request.delivery.supplied.clear();
             match field {
-                "module" => request.module = "app".into(),
-                "world" => request.world = "dev".into(),
-                _ => request.scope = "MAIN".into(),
+                "module" => request.command.module = "app".into(),
+                "world" => request.command.world = "dev".into(),
+                _ => request.command.scope = "MAIN".into(),
             }
             assert!(validate(&request).is_err());
         }
@@ -278,9 +287,12 @@ mod tests {
 
     #[test]
     fn index_resume_requires_full_and_excludes_activate() {
-        let mut request = Request {
-            operation: Operation::Index,
+        let mut request = TaskInput {
             resume: true,
+            command: codeana_model::OperationArgs {
+                operation: Operation::Index,
+                ..Default::default()
+            },
             ..Default::default()
         };
         for (full, activate) in [(false, false), (true, true)] {
@@ -298,13 +310,16 @@ mod tests {
 
     #[test]
     fn worktree_source_rejects_invalid_wire_inputs() {
-        let mut request = Request {
-            operation: Operation::Source,
+        let mut request = TaskInput {
             worktree_source: Some(WorktreeSource {
                 path: "src/App.java".into(),
                 start_line: 5,
                 end_line: 1,
             }),
+            command: codeana_model::OperationArgs {
+                operation: Operation::Source,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let invalid_range = validate(&request).unwrap_err();
@@ -314,7 +329,7 @@ mod tests {
         );
 
         request.worktree_source = None;
-        request.paths = vec!["src/App.java".into()];
+        request.command.paths = vec!["src/App.java".into()];
         let missing_range = validate(&request).unwrap_err();
         assert_eq!(
             missing_range.downcast_ref::<DomainError>().unwrap().code,

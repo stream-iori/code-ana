@@ -5,7 +5,7 @@ use codeana_contracts::{
     diagnostics::{self, Clock},
     v1 as p,
 };
-use codeana_model::{DomainError, ErrorCode, Operation, Request, SearchIn};
+use codeana_model::{DomainError, ErrorCode, Operation, SearchIn, TaskInput};
 use p::task_service_client::TaskServiceClient;
 use std::{
     fs::{File, OpenOptions},
@@ -38,7 +38,11 @@ impl Connection {
         )
     }
 
-    pub(super) fn check_capabilities(&self, req: &Request, reference_options: bool) -> Result<()> {
+    pub(super) fn check_capabilities(
+        &self,
+        req: &TaskInput,
+        reference_options: bool,
+    ) -> Result<()> {
         if req.worktree_source.is_some() {
             self.require(
                 codeana_contracts::WORKTREE_SOURCE_CAPABILITY,
@@ -49,21 +53,27 @@ impl Connection {
         if req.delivery.format() == codeana_model::OutputFormat::CompactText {
             self.require_compact_output()?;
         }
-        let budgeted_query = codeana_query_operation(req.operation);
-        let runtime_candidates = req.operation == Operation::RuntimeImplementations
+        let budgeted_query = codeana_query_operation(req.command.operation);
+        let runtime_candidates = req.command.operation == Operation::RuntimeImplementations
             || req
+                .command
                 .stages
                 .iter()
                 .any(|stage| stage.operation == Operation::RuntimeImplementations);
         let transitive_relations =
-            req.transitive || req.stages.iter().any(|stage| stage.transitive);
-        let dispatch_options = req.operation == Operation::Dispatch
+            req.command.transitive || req.command.stages.iter().any(|stage| stage.transitive);
+        let dispatch_options = req.command.operation == Operation::Dispatch
             || req
+                .command
                 .stages
                 .iter()
                 .any(|s| s.operation == Operation::Dispatch);
-        let analysis_world = !req.analysis_world.is_empty()
-            || req.stages.iter().any(|s| !s.analysis_world.is_empty());
+        let analysis_world = !req.command.analysis_world.is_empty()
+            || req
+                .command
+                .stages
+                .iter()
+                .any(|s| !s.analysis_world.is_empty());
         if budgeted_query
             || runtime_candidates
             || transitive_relations
@@ -73,13 +83,13 @@ impl Connection {
             for (required, capability) in [
                 (budgeted_query, "query-resources-v1"),
                 (
-                    codeana_model::VisibilityFilter::parse(&req.visibility)?
+                    codeana_model::VisibilityFilter::parse(&req.command.visibility)?
                         .is_some_and(codeana_model::VisibilityFilter::requires_extended_visibility),
                     codeana_contracts::EXTENDED_VISIBILITY_CAPABILITY,
                 ),
                 (
                     matches!(
-                        req.operation,
+                        req.command.operation,
                         Operation::Calls | Operation::Pipeline | Operation::Trace
                     ),
                     "call-recursion-v1",
@@ -100,7 +110,7 @@ impl Connection {
         }
         for (required, capability, code, detail) in [
             (
-                req.meta || req.stages.iter().any(|stage| stage.meta),
+                req.command.meta || req.command.stages.iter().any(|stage| stage.meta),
                 "annotations-meta-v1",
                 ErrorCode::DaemonAnnotationsMetaUnsupported,
                 "",
@@ -112,15 +122,16 @@ impl Connection {
                 "",
             ),
             (
-                !req.overview_section.is_empty() || req.overview_depth > 0,
+                !req.command.overview_section.is_empty() || req.command.overview_depth > 0,
                 "overview-sections-v1",
                 ErrorCode::DaemonOverviewSectionsUnsupported,
                 "",
             ),
             (
-                req.operation == Operation::SearchComments
-                    || req.search_in != SearchIn::Names
+                req.command.operation == Operation::SearchComments
+                    || req.command.search_in != SearchIn::Names
                     || req
+                        .command
                         .stages
                         .iter()
                         .any(|stage| stage.operation == Operation::SearchComments),
@@ -129,7 +140,9 @@ impl Connection {
                 "daemon comment-search-v2",
             ),
             (
-                req.text_regex || req.text_ignore_case || req.text_context > 0,
+                req.command.text_regex
+                    || req.command.text_ignore_case
+                    || req.command.text_context > 0,
                 "text-search-options-v1",
                 ErrorCode::DaemonTextOptionsUnsupported,
                 "",
@@ -513,18 +526,24 @@ mod tests {
                 "package-private",
             ] {
                 conn.check_capabilities(
-                    &Request {
-                        operation,
-                        visibility: value.into(),
+                    &TaskInput {
+                        command: codeana_model::OperationArgs {
+                            operation,
+                            visibility: value.into(),
+                            ..Default::default()
+                        },
                         ..Default::default()
                     },
                     false,
                 )?;
             }
             for value in ["crate", "restricted", "module", "namespace", "local"] {
-                let req = Request {
-                    operation,
-                    visibility: value.into(),
+                let req = TaskInput {
+                    command: codeana_model::OperationArgs {
+                        operation,
+                        visibility: value.into(),
+                        ..Default::default()
+                    },
                     ..Default::default()
                 };
                 let err = conn.check_capabilities(&req, false).unwrap_err();

@@ -730,28 +730,23 @@ pub struct Stage {
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-pub struct Request {
-    pub source_mode: Option<SourceMode>,
+pub struct BuildOverrides {
+    pub source_version: Option<String>,
+    pub toolchain: Option<String>,
+    pub suggestions: Option<bool>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct TaskInput {
+    pub command: OperationArgs,
+    pub overrides: BuildOverrides,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree_source: Option<WorktreeSource>,
     #[serde(default, skip_serializing_if = "DeliveryOptions::is_default")]
     pub delivery: DeliveryOptions,
     pub request_id: RequestId,
     pub project: String,
-    pub operation: Operation,
-    pub selector: String,
     pub revision: String,
-    pub scope: String,
-    pub world: String,
-    pub module: String,
-    pub direction: Direction,
-    pub relation: String,
-    pub unique: bool,
-    pub meta: bool,
-    pub instantiability: Instantiability,
-    pub transitive: bool,
-    pub algorithm: DispatchAlgorithm,
-    pub analysis_world: AnalysisWorld,
     pub full: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub resume: bool,
@@ -761,32 +756,9 @@ pub struct Request {
     pub execute: bool,
     pub background: bool,
     pub base: String,
-    pub target: String,
     pub cursor: String,
-    pub name: String,
-    pub stages: Vec<Stage>,
-    pub max_records: u32,
-    pub max_output_bytes: u64,
-    pub depth: u32,
     pub deadline_seconds: u64,
-    pub source_version: Option<String>,
-    pub toolchain: Option<String>,
-    pub suggestions: Option<bool>,
     pub expected_revision: String,
-    pub signature: String,
-    pub package: String,
-    pub package_prefix: String,
-    pub paths: Vec<String>,
-    pub entity_kind: String,
-    pub annotation: String,
-    pub visibility: String,
-    pub synthetic: Option<bool>,
-    pub text_regex: bool,
-    pub text_ignore_case: bool,
-    pub text_context: u32,
-    pub search_in: SearchIn,
-    pub overview_section: String,
-    pub overview_depth: u32,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Output {

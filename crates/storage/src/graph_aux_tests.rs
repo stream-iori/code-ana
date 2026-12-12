@@ -549,10 +549,13 @@ fn meta_annotation_queries_keep_shared_input_definitions_in_the_direct_occurrenc
     let (_directory, store, published, _) = annotation_context_fixture(false, true)?;
     let reader = store.read(&published.id)?;
     for (id, target) in [("left", "a.Left"), ("right", "b.Right")] {
-        let request = Request {
-            operation: Operation::Annotations,
-            selector: id.into(),
-            meta: true,
+        let request = TaskInput {
+            command: codeana_model::OperationArgs {
+                operation: Operation::Annotations,
+                selector: id.into(),
+                meta: true,
+                ..Default::default()
+            },
             ..Default::default()
         };
         let result =
@@ -577,10 +580,13 @@ fn meta_annotation_queries_keep_shared_input_definitions_in_the_direct_occurrenc
 fn meta_annotation_cache_is_local_to_each_occurrence_on_a_shared_global_node() -> Result<()> {
     let (_directory, store, published, _) = annotation_context_fixture(true, true)?;
     let reader = store.read(&published.id)?;
-    let request = Request {
-        operation: Operation::Annotations,
-        selector: "shared".into(),
-        meta: true,
+    let request = TaskInput {
+        command: codeana_model::OperationArgs {
+            operation: Operation::Annotations,
+            selector: "shared".into(),
+            meta: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let result = codeana_query::run(&reader, &request, &|_| anyhow::bail!("no source expected"))?;
@@ -611,10 +617,13 @@ fn meta_annotation_cache_is_local_to_each_occurrence_on_a_shared_global_node() -
 fn meta_annotation_unknown_direct_type_does_not_become_an_exact_name_binding() -> Result<()> {
     let (_directory, store, published, _) = annotation_context_fixture(false, false)?;
     let reader = store.read(&published.id)?;
-    let request = Request {
-        operation: Operation::Annotations,
-        selector: "left".into(),
-        meta: true,
+    let request = TaskInput {
+        command: codeana_model::OperationArgs {
+            operation: Operation::Annotations,
+            selector: "left".into(),
+            meta: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let result = codeana_query::run(&reader, &request, &|_| anyhow::bail!("no source expected"))?;
@@ -675,10 +684,13 @@ fn meta_annotation_lookup_rejects_forged_occurrence_identity_and_uses_the_query_
 #[test]
 fn mixed_reuse_preserves_global_occurrence_ids_and_their_meta_paths() -> Result<()> {
     let (_directory, store, first, rows) = annotation_context_fixture(true, true)?;
-    let request = Request {
-        operation: Operation::Annotations,
-        selector: "shared".into(),
-        meta: true,
+    let request = TaskInput {
+        command: codeana_model::OperationArgs {
+            operation: Operation::Annotations,
+            selector: "shared".into(),
+            meta: true,
+            ..Default::default()
+        },
         ..Default::default()
     };
     let snapshot = |revision: &Revision| -> Result<BTreeMap<String, String>> {

@@ -146,7 +146,7 @@ source_roots=[{path="src",scope="MAIN"}]
         let local = b"config.stopBubbling=true\n";
         std::fs::write(directory.path().join("lombok.config"), parent).unwrap();
         std::fs::write(root.join("src/p/lombok.config"), local).unwrap();
-        let captured = super::super::capture(&root, &Request::default()).unwrap();
+        let captured = super::super::capture(&root, &CaptureOptions::default()).unwrap();
         let configs: BTreeMap<_, _> = captured
             .manifest
             .files
@@ -166,7 +166,7 @@ source_roots=[{path="src",scope="MAIN"}]
         );
         std::fs::write(root.join("src/p/lombok.config"), b"changed").unwrap();
         assert_eq!(captured.blobs[&unit.hash].read(1024).unwrap(), local);
-        let changed = super::super::capture(&root, &Request::default()).unwrap();
+        let changed = super::super::capture(&root, &CaptureOptions::default()).unwrap();
         assert_ne!(
             changed
                 .manifest
@@ -190,7 +190,7 @@ source_roots=[{path="src",scope="MAIN"}]
                 .replace("mode=\"model\"", "mode=\"off\""),
         )
         .unwrap();
-        let captured = super::super::capture(&root, &Request::default()).unwrap();
+        let captured = super::super::capture(&root, &CaptureOptions::default()).unwrap();
         assert!(
             captured
                 .manifest
@@ -203,7 +203,7 @@ source_roots=[{path="src",scope="MAIN"}]
     fn configuration_file_budget_and_exclusion_are_hard_failures() {
         let (_directory, root) = fixture();
         std::fs::write(root.join("lombok.config"), vec![b'#'; 1024 * 1024 + 1]).unwrap();
-        let error = super::super::capture(&root, &Request::default())
+        let error = super::super::capture(&root, &CaptureOptions::default())
             .err()
             .unwrap()
             .to_string();
@@ -217,7 +217,7 @@ source_roots=[{path="src",scope="MAIN"}]
                 .replace("[scan]", "[scan]\nexclude=[\"lombok.config\"]"),
         )
         .unwrap();
-        let error = super::super::capture(&root, &Request::default())
+        let error = super::super::capture(&root, &CaptureOptions::default())
             .err()
             .unwrap()
             .to_string();

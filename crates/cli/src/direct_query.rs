@@ -7,7 +7,7 @@ pub(super) async fn execute(
     client: &mut TaskServiceClient<Channel>,
     endpoint: &Endpoint,
     request: p::QueryInput,
-    requested: &codeana_model::Request,
+    requested: &codeana_model::TaskInput,
     export: Option<&Path>,
 ) -> Result<i32> {
     let request = authenticated(request, endpoint)?;
@@ -48,7 +48,7 @@ pub(super) async fn execute(
         let context = &result.output.delivery.context;
         request.delivery.format = Some(context.format);
         request.delivery.detail = Some(context.detail);
-        request.max_output_bytes = context.max_output_bytes;
+        request.command.max_output_bytes = context.max_output_bytes;
         output_io::emit(&request, &result, &bytes, export)
     };
     let mut terminate = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

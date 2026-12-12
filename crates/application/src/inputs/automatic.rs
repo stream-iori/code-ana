@@ -4,7 +4,7 @@ use super::*;
 pub(crate) fn capture_static(
     root: &Path,
     home: &Path,
-    request: &codeana_model::Request,
+    request: &codeana_config::CaptureOptions,
     cancel: &tokio_util::sync::CancellationToken,
     deadline: std::time::Instant,
 ) -> Result<Option<codeana_config::Capture>> {

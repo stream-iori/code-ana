@@ -20,7 +20,7 @@ daemon 在有界入口内调度采集、查询、Git 读取和发布。索引默
 
 D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf。有界调度和进程树 RSS 采样的覆盖范围见 [当前实现](../current-state.md)。握手版本见 [公共契约](../contracts.md#现行版本)。
 
-接入 `Request` 经显式映射成为 `TaskCommand`，调度依据命令判断分析与写入许可。任务登记、事件、终态和提交恢复通过 `TaskRepository`；该端口不暴露 SQL 或连接。状态及错误使用枚举，错误分类读取类型化 cause，不拆分错误文案。
+接入 `TaskInput` 经显式映射成为 `TaskCommand`，调度依据命令判断分析与写入许可。任务登记、事件、终态和提交恢复通过 `TaskRepository`；该端口不暴露 SQL 或连接。状态及错误使用枚举，错误分类读取类型化 cause，不拆分错误文案。
 
 `Engine` 的存储、任务集合及生命周期字段私有；daemon 使用 `task`、`task_events`、`watch_task` 和 drain/cancel 方法。`TaskWatch` 用 RAII 维护 watcher 计数，断连释放订阅。`IndexService<R>` 通过 `IndexRepository` 管理关联候选类型，取消在进入持久化前、适配器写对象前及 CAS 前检查；提交后失败不回滚 revision。
 

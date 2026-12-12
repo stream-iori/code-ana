@@ -425,7 +425,7 @@ exclude=["**/excluded/**"]
             root.join(".code-ana/config.toml"),
             "schema_version=1\nkind=\"project\"\n[resources.index]\nworker_memory_bytes=268435456\n",
         )?;
-        let error = match resolve_files(&root, &Request::default()) {
+        let error = match resolve_files(&root, &CaptureOptions::default()) {
             Ok(_) => panic!("legacy worker memory limit was accepted"),
             Err(error) => error,
         };
