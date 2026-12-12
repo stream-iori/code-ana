@@ -22,6 +22,7 @@
 | 定向开发测试 | Rust 用 `cargo test -p CRATE --locked FILTER`。CLI 和工作区用例先构建原路径产物，再运行对应 Python 文件和 `Class.test_method`。 |
 | `just test-fast EVIDENCE` | 文档、架构、DDL、Rust 单测和集成、mock CLI 以及独立 Rust 后端。无需 JDK。 |
 | `just test-pr BASE EVIDENCE` | 日常 PR 门禁。纯文档跑文档检查，CLI 参数契约和呈现跑快速组与改动行覆盖，其余代码变更再按影响范围加真实后端冒烟。 |
+| `just test-cli-model-e2e --help` | [CLI 模型 E2E](#cli-模型-e2e) 独立运行。日常门禁只跑离线自测，显式加 `--codex` 才启动模型。 |
 | `just test-git-worktree` | 真实 Java、Rust、Python、JS/TS、混合 fixture 验证单库激活、Git 两端点和绑定核验。 |
 | `just test-full EVIDENCE` | 先跑 Java fixture，再跑局部及产品门禁、真实后端和 prepared、资源与生命周期、覆盖基线。当前完整环境为 macOS ARM64。 |
 | `just test-verify BASE EVIDENCE` | 一轮完成 PR 与完整门禁。快速门禁、相同冒烟用例和相同覆盖率采样各执行一次。 |
@@ -116,49 +117,62 @@ Native 没有冷热分类。应用缓存状态与 worker 复用是独立条件�
 
 Maven schema 4 的导出协议与 Resolver fixture 走 `just test-java-maven`；图产品套件覆盖依赖失效/恢复、源码模式、严格门禁和增量/全量一致。真实 SIGSEGV 测试会临时替换已安装库，必须与其他产品测试串行；启动和替换前检查 `STOP_RUNTIME_BEFORE_NATIVE_FAULT_TEST`，禁止带活跃 runtime 注入。
 
-### CLI 命令与帮助复验
+### CLI 模型 E2E
 
-在同机、同 SDK 上构建 `30c0e06` 基线和待测版。每套用独立 home 索引同一 Java fixture。保存 32 个公开动作、70 个短长帮助、Maven 清单和查询证据。准备和索引在测量之外。Java 包在独立 home 验证自动启动、重建、查询、状态和 Maven 扩展定位。
+[独立测试目录](../tests/e2e/cli_model/)包含四套场景，共用真实 CLI、临时 home、二进制恢复和模型调用逻辑。用 `just test-cli-model-e2e --help` 查看入口。每套测试用独立的证据目录，保留失败记录。普通 CLI 契约测试仍通过 `tests/cli_contract_e2e.py` 运行。
+
+| 套件 | 默认操作 | 显式加 `--codex` | 会话数 |
+|---|---|---|---:|
+| `commands` | 对照当前命令、帮助和查询结果 | 在同一轮确定性检查通过后让模型操作真实 CLI | 24 |
+| `tokens` | 测量历史输出压缩任务 | 回放两版命令记录 | 12 |
+| `information` | 测量历史查询和比较信息传递 | 回放两版命令记录 | 12 |
+| `space` | 测量历史输出、传输与冻结页 | 回放两版命令记录 | 30 |
+
+当前 CLI 改动用 `commands`。其余三套按下文的历史版本配对，单独回放时只传 `--codex --evidence`，读取先前测量保存的 `base/` 与 `head/` 记录。所有模型场景每题每版固定两次 `gpt-6.1-terra` 和一次 `gpt-6-luna`，均为 `medium`。离线自测可单跑 `PYTHONPATH=tests python3 -B -m unittest e2e.cli_model.offline_tests`。
+
+#### CLI 命令与帮助复验
+
+在同机、同 SDK 上构建 `30c0e06` 基线和待测版。两侧均需提供 CLI、daemon、Java worker 和 `codeana-export-java-inputs`。每套用独立 home 索引同一 Java fixture。保存 32 个公开动作、70 个短长帮助、Maven 清单和查询证据。准备和索引在测量之外。Java 包在独立 home 验证自动启动、重建、查询、状态和 Maven 扩展定位。
 
 ```sh
 just test-java-maven
 just test-pr 30c0e06 "$PR_EVIDENCE"
-python3 tests/cli_command_budget.py --baseline "$BASE_BIN" --stage-baseline --codex --evidence "$NEW_EVIDENCE"
+just test-cli-model-e2e commands --baseline "$BASE_BIN" --stage-baseline --evidence "$NEW_EVIDENCE"
 ```
 
-在隔离环境安装 `tiktoken 0.12.0`，使用 `o200k_base`。先校验两版的帮助、调用现场、反向调用、派发、工作区行读取、流水线、批次、版本约束和手工核验。再用独立 Codex 会话验证包概览、无索引读取、现场与派发、部分结果识别。每题每版固定两次 `gpt-6.1-terra`、一次 `gpt-6-luna`，思考强度统一 `medium`，共 24 次。所有预算脚本共用此限制，模型缺失直接报错。
+在隔离环境安装 `tiktoken 0.12.0`，使用 `o200k_base`。先校验两版的帮助、调用现场、反向调用、派发、工作区行读取、流水线、批次、版本约束和手工核验。要让独立 Codex 会话验证包概览、无索引读取、现场与派发、部分结果识别，在上述命令末尾加 `--codex`，使用新目录。模型缺失直接报错。
 
 新版本各模型须全部答对，保留 CLI 证据，不能把部分结果当作完整结果。分模型对照首次有效查询比例、每题 CLI 调用次数中位数、重试数和输入 token。首次有效查询比例不得下降，各题调用次数中位数不得增加。完整保留失败回执。
 
-### CLI 输出与 token 复验
+#### CLI 输出与 token 复验
 
 在装好本仓 Java fixture 所需 SDK 的环境中，用两套实际二进制对照。基线目录须包含 CLI、daemon 和 Java worker。若本机只放行原开发路径，可用 `--stage-baseline`。脚本复用开发门禁的进程检查、路径锁和备份恢复。
 
 ```sh
-python3 -B tests/cli_token_budget.py --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
-python3 -B tests/cli_token_budget.py --codex --evidence "$EVIDENCE"
+just test-cli-model-e2e tokens --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
+just test-cli-model-e2e tokens --codex --evidence "$EVIDENCE"
 ```
 
 首个命令需要 `tiktoken 0.12.0`。它核对四个固定任务的证据、字节、token、调用数及分页，并保存 33 个默认入口的原始 stdout/stderr。第二个命令将原始任务记录完整送入独立 Codex 会话，保存答案与用量事件。计入任务输入、命令、帮助、输出和续页，准备索引另列。缺失或答错的会话保留原回执。
 
-### 查询与比较信息协议复验
+#### 查询与比较信息协议复验
 
 基线为 `7834f9c` 的 CLI、daemon 和 Java worker。候选沿用开发二进制路径，双方使用独立空 home 和同一真实 Java fixture。测试需要 `tiktoken 0.12.0`。
 
 ```sh
-python3 -B tests/cli_information_budget.py --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
-python3 -B tests/cli_information_budget.py --codex --evidence "$EVIDENCE"
+just test-cli-model-e2e information --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
+just test-cli-model-e2e information --codex --evidence "$EVIDENCE"
 ```
 
 保存 33 个默认动作的原始回执，并核对比较、核验以及 trace → source 的证据。核验交接 token 至少降低 25%，完整两项工作流的 token 与 stdout 字节合计须降低，调用数不得增加。12 个独立 Codex 会话逐次检查答案，以两项输入 token 中位数的合计作对照，保留原始用量。同步运行 `just check-docs`、Java fixture 和 `just test-pr 7834f9c EVIDENCE`。本仓 Rust 功能验证用 `scripts/rust-source-dogfood.py` 生成冻结工程、独立 home 和固定预算。检查 `hash_file` 的单查、依赖查询、批次以及工作区漂移和留存正文，原样保存阻塞回执。
 
-### CLI 输出、传输和冻结页复验
+#### CLI 输出、传输和冻结页复验
 
 以下历史对照使用 `a96dd07` 的 CLI、daemon 和 Java worker 作为基线，候选为 `7834f9c`。当前二进制沿用开发路径，两侧使用独立空 home 和同一 Java SDK。脚本需要 Node.js 和 tiktoken 0.12.0。
 
 ```sh
-python3 -B tests/cli_space_budget.py --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
-python3 -B tests/cli_space_budget.py --codex --evidence "$EVIDENCE"
+just test-cli-model-e2e space --baseline "$BASE_BIN" --stage-baseline --evidence "$EVIDENCE"
+just test-cli-model-e2e space --codex --evidence "$EVIDENCE"
 ```
 
 首轮核对五类结果的完整证据和短引用展开，保存 33 个默认动作、gRPC 消息帧字节与冻结页文件大小。stdout token 单列，完整任务另计命令、帮助、计划文件和续页。Codex 每项每侧跑三次，答案逐次断言，用量分别保存输入、缓存输入和输出 token。

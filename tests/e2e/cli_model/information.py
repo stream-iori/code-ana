@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Check cross-query evidence, input tokens, and all default CLI actions."""
-import argparse
 import json
 from pathlib import Path
 import re
@@ -9,8 +7,9 @@ import subprocess
 import tempfile
 
 from acceptance_support import sha256
-from cli_token_budget import BINARIES, MAIN, Trial, audit, fixtures, runtime, save, sessions, verify_audit
 from product_support import ROOT
+
+from .support import BINARIES, MAIN, Trial, audit, fixtures, runtime, save, verify_audit
 
 
 QUESTIONS = {
@@ -144,19 +143,3 @@ def measure(args):
     assert stdout_bytes[1] < stdout_bytes[0], stdout_bytes
     assert all(after['tasks'][name]['calls'] <= before['tasks'][name]['calls'] for name in QUESTIONS)
     print(json.dumps(dict(handoff=[before['handoff_tokens'], after['handoff_tokens']], totals=totals)))
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--evidence', type=Path, required=True)
-    parser.add_argument('--baseline', type=Path)
-    parser.add_argument('--candidate', type=Path, default=ROOT/'target/debug')
-    parser.add_argument('--codex', action='store_true')
-    parser.add_argument('--stage-baseline', action='store_true')
-    args = parser.parse_args()
-    if args.codex:
-        sessions(args, QUESTIONS, require_each=False)
-    elif args.baseline is None:
-        parser.error('--baseline is required for measurement')
-    else:
-        measure(args)

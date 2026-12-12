@@ -1,6 +1,4 @@
-#!/usr/bin/env python3
 """Measure rendered text, gRPC response bodies and physical frozen pages."""
-import argparse
 from collections import Counter
 import json
 from pathlib import Path
@@ -11,8 +9,8 @@ import subprocess
 import tempfile
 
 from acceptance_support import sha256
-from cli_token_budget import BINARIES, MAIN, Trial, audit, fixtures, runtime, save, sessions, verify_audit
-from product_support import ROOT
+
+from .support import BINARIES, MAIN, Trial, audit, fixtures, runtime, save, verify_audit
 
 
 LIMITS = {'dispatch': .50, 'trace': .15, 'batch': .10, 'sites': .10, 'text': .08}
@@ -306,19 +304,3 @@ def measure(args):
     assert grpc['search-text'] >= .70 and grpc['call-sites'] >= .50, grpc
     assert frozen >= .75, frozen
     print(json.dumps(dict(stdout=reductions, totals=totals, grpc=grpc, frozen=frozen), indent=2))
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--evidence', type=Path, required=True)
-    parser.add_argument('--baseline', type=Path)
-    parser.add_argument('--candidate', type=Path, default=ROOT/'target/debug')
-    parser.add_argument('--codex', action='store_true')
-    parser.add_argument('--stage-baseline', action='store_true')
-    args = parser.parse_args()
-    if args.codex:
-        sessions(args, QUESTIONS)
-    elif args.baseline is None:
-        parser.error('--baseline is required for measurement')
-    else:
-        measure(args)

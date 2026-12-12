@@ -1,7 +1,4 @@
-#!/usr/bin/env python3
 """Compare the command surface and four live Codex workflows on a fixed Java fixture."""
-import argparse
-import codex_verification as verification
 from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
@@ -13,11 +10,14 @@ import tempfile
 
 from acceptance_support import sha256
 from cli_contract_e2e import COMMANDS
-from cli_token_budget import BINARIES, Trial, audit, fixtures, runtime, save, verify_audit
 from git_worktree_e2e import commit
-from product_support import JDK, MAVEN, ROOT
+from product_support import JDK, MAVEN
+
+from . import codex
+from .support import BINARIES, Trial, audit, fixtures, runtime, save, verify_audit
 
 
+COMMAND_BINARIES = (*BINARIES, 'codeana-export-java-inputs')
 OVERVIEW = ('overview', '--section', 'packages', '--package-prefix', 'p.workflow')
 CALLER = 'p.CliWorkflow#start()'
 REVIEW = dict(max_records=1, branches=[
@@ -154,13 +154,13 @@ sys.stderr.buffer.write(result.stderr)
 sys.exit(result.returncode)
 ''')
         wrapper.chmod(0o755)
-        result = verification.run(model, prompt, cwd, destination/'session', home=trial.home)
+        result = codex.run(model, prompt, cwd, destination/'session', home=trial.home)
         calls = trace.read_text() if trace.exists() else ''
     (destination/'calls.jsonl').write_text(calls)
     events = [json.loads(line) for line in result.stdout.splitlines()]
     messages = [event['item']['text'] for event in events
                 if event['type'] == 'item.completed' and event['item']['type'] == 'agent_message']
-    answer = verification.parse_answer(messages[-1]) if messages else None
+    answer = codex.parse_answer(messages[-1]) if messages else None
     usage = next((event['usage'] for event in events if event['type'] == 'turn.completed'), None)
     invocations = [json.loads(line) for line in calls.splitlines()]
     query_kinds = {call['args'][0] for call in invocations
@@ -171,7 +171,7 @@ sys.exit(result.returncode)
                                                and 'dispatch' in query_kinds)
     queries = [c for c in invocations if c['args'][0] != 'help' and not {'-h','--help'} & set(c['args'])]
     valid = next((i for i, c in enumerate(queries, 1) if c['code'] == 0), None)
-    summary = dict(side=label, case=case, pair=pair, model=model, effort=verification.EFFORT,
+    summary = dict(side=label, case=case, pair=pair, model=model, effort=codex.EFFORT,
                    code=result.returncode, usage=usage, cli_calls=len(invocations),
                    first_valid=valid, retries=sum(c['code'] != 0 for c in invocations),
                    false_complete=case == 'partial' and isinstance(answer, dict) and answer.get('complete') is True,
@@ -216,7 +216,7 @@ def measure(args):
     stats, evidence, sessions = {}, {}, []
     with tempfile.TemporaryDirectory(prefix='codeana-command-homes-', dir='/tmp') as homes:
         for label, directory in [('base', args.baseline), ('head', args.candidate)]:
-            with runtime(args, root, label, directory) as binary:
+            with runtime(args, root, label, directory, names=COMMAND_BINARIES) as binary:
                 trial = Trial(root/label, Path(homes).resolve()/label, binary, True)
                 try:
                     indexed = json.loads(trial.run('setup', project, 'index', '--format', 'json'))
@@ -224,7 +224,7 @@ def measure(args):
                     sites = json.loads(trial.run('checks', project, 'call-sites', 'main', '--format', 'json'))
                     expected, tasks = verify_workflows(trial, project, encoding, worktree, endpoints)
                     stats[label] = dict(tasks=tasks, help=run_help(trial, project, encoding),
-                                       binaries={name: sha256(binary/name) for name in BINARIES})
+                                       binaries={name: sha256(binary/name) for name in COMMAND_BINARIES})
                     evidence[label] = dict(workflows=expected, maven=check_export(trial, maven))
                     stats[label]['audit'] = audit(trial, project, endpoints, plan,
                         indexed['result']['report'], sites['records'][0]['id'], new_commands=True)
@@ -245,13 +245,13 @@ def measure(args):
     save(root/'receipt.json', dict(**valid, **stats))
     if not args.codex:
         return
-    verification.preflight()
+    codex.preflight()
     # Both deterministic sides have passed. Never show the baseline answer to a session.
     for label, directory in [('base', args.baseline), ('head', args.candidate)]:
-        with runtime(args, root/'live', label, directory) as binary:
-            assert stats[label]['binaries'] == {name: sha256(binary/name) for name in BINARIES}
+        with runtime(args, root/'live', label, directory, names=COMMAND_BINARIES) as binary:
+            assert stats[label]['binaries'] == {name: sha256(binary/name) for name in COMMAND_BINARIES}
             with ThreadPoolExecutor(max_workers=2) as pool:
-                for pair, model in enumerate(verification.SAMPLES, 1):
+                for pair, model in enumerate(codex.SAMPLES, 1):
                     futures = [pool.submit(isolated_session, root/'codex'/f'{label}-{case}-{pair}',
                                 binary, worktree if case == 'worktree' else project, label, case,
                                 pair, task, expected[case], model) for case, task in QUESTIONS.items()]
@@ -261,7 +261,7 @@ def measure(args):
     summary = session_summary(sessions)
     valid['codex'] = dict(samples=sessions, models=summary)
     save(root/'receipt.json', dict(**valid, **stats))
-    assert len(sessions) == 2 * len(QUESTIONS) * len(verification.SAMPLES)
+    assert len(sessions) == 2 * len(QUESTIONS) * len(codex.SAMPLES)
     assert all(row['code'] == 0 and row['usage'] for row in sessions)
     assert all(row['correct'] and not row['false_complete'] for row in sessions if row['side']=='head')
     assert all(metrics['first_valid_ok'] and metrics['cli_calls_ok'] for metrics in summary.values()), summary
@@ -289,7 +289,7 @@ def isolated_session(destination, binary, project, label, case, pair, task, expe
 
 def session_summary(sessions):
     result = {}
-    for model in verification.MODELS:
+    for model in codex.MODELS:
         samples = [row for row in sessions if row['model'] == model]
         medians, first = {}, {}
         for side in ('base','head'):
@@ -309,13 +309,3 @@ def session_summary(sessions):
                              cli_calls_ok=all(medians['head'][c]['cli_calls'] <= medians['base'][c]['cli_calls']
                                               for c in QUESTIONS))
     return result
-
-
-if __name__ == '__main__':
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--evidence', type=Path, required=True)
-    parser.add_argument('--baseline', type=Path, required=True)
-    parser.add_argument('--candidate', type=Path, default=ROOT/'target/debug')
-    parser.add_argument('--stage-baseline', action='store_true')
-    parser.add_argument('--codex', action='store_true')
-    measure(parser.parse_args())

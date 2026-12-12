@@ -31,6 +31,11 @@ check-docs:
 test-fast evidence:
   python3 tests/local_test_gate.py fast {{quote(evidence)}}
 
+# CLI model E2E. Use --help for suites. Only --codex starts model sessions.
+[positional-arguments]
+test-cli-model-e2e *args:
+  @PYTHONPATH=tests python3 -B -m e2e.cli_model "$@"
+
 test-pr base evidence:
   python3 tests/local_test_gate.py pr {{quote(base)}} {{quote(evidence)}}
 

@@ -14,7 +14,7 @@ from unittest.mock import patch
 from acceptance_support import atomic_json
 from coverage_support import (ROOT, changes, coverage_summary, read_go, read_jacoco, read_lcov,
                               rust_test_lines, source_scope)
-import codex_verification
+from e2e.cli_model import offline_tests
 from product_plan import check_inventory, freeze, plan_stages, verify_stage
 from gate_processes import Command, Ownership, Process, process_table
 from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,
@@ -176,25 +176,6 @@ class SelectionTests(unittest.TestCase):
             self.assertFalse(plan_stages(stages)['full']['reuse'])
             with self.assertRaises(GateFailure):
                 freeze(Path(folder), stages)
-
-    def test_codex_answer_preserves_source_and_requires_one_object(self):
-        reply = '{"text":"static int start() { return answer(41); }","method":"answer"}'
-        self.assertEqual(codex_verification.parse_answer(reply),
-                         dict(text='static int start() { return answer(41); }', method='answer'))
-        for invalid in ('', 'not JSON', '[]', reply + reply, 'answer ' + reply):
-            with self.subTest(invalid=invalid):
-                self.assertIsNone(codex_verification.parse_answer(invalid))
-
-    def test_codex_verification_model_allowlist(self):
-        self.assertEqual(codex_verification.SAMPLES, ('gpt-6.1-terra','gpt-6.1-terra','gpt-6-luna'))
-        for model in codex_verification.SAMPLES:
-            for home in [None, '/tmp/fixture']:
-                argv = codex_verification.command(model, home=home)
-                self.assertEqual(argv[argv.index('--model')+1], model)
-                self.assertIn('model_reasoning_effort="medium"', argv)
-                self.assertIn('--ignore-user-config', argv)
-        with self.assertRaises(ValueError):
-            codex_verification.command('other-model')
 
     def test_scheduler_never_overlaps_exclusive_or_two_heavy_shards(self):
         groups = [(['h1'], 'heavy'), (['n'], 'normal'), (['h2'], 'heavy'), (['e'], 'exclusive')]
@@ -532,6 +513,11 @@ class GateTests(unittest.TestCase):
             self.assertEqual(diff, {'crates/application/src/lib.rs':{2},
                                     'crates/application/src/new.rs':{1}})
 
+
+
+def load_tests(loader, tests, pattern):
+    tests.addTests(loader.loadTestsFromModule(offline_tests))
+    return tests
 
 
 if __name__ == '__main__':
