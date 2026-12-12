@@ -10,6 +10,36 @@ from sdk_manifest import java
 from graph_product_support import TABLES, canonical_graph
 
 class GraphStorage(JavaProductHarness):
+    def test_native_visibility_alias_and_frozen_no_match_evidence(self):
+        path = 'src/p/VisibilityProbe.java'
+        source = self.project / path
+        source.write_text('package p; class VisibilityProbe { int first() { return 1; } '
+                          'int second() { return 2; } private int secret() { return 0; } }\n')
+        revision = self.cli('index', '--full', timeout=180)[1]['revision']
+
+        def query(value, *args):
+            return self.cli('search-code', '--visibility', value, '--path', path, *args)
+
+        package, terminal = query('package')
+        alias, other = query('package-private')
+        self.assertEqual(package, alias)
+        self.assertEqual(terminal['evidence'], other['evidence'])
+        self.assertTrue({'first', 'second'}.issubset({r['name'] for r in package}))
+        self.assertEqual([r['name'] for r in query('private')[0]], ['secret'])
+        for visibility in ('crate', 'restricted', 'module', 'namespace', 'local'):
+            empty, response = query(visibility)
+            self.assertEqual(empty, [])
+            self.assertEqual(response['evidence'], terminal['evidence'])
+        page, response = query('package-private', '--max-records', '1')
+        self.assertTrue(response['cursor'])
+        source.unlink()
+        self.cli('index', '--full', timeout=180)
+        while response['cursor']:
+            extra, response = self.cli('search-code', '--cursor', response['cursor'], '--max-records', '2')
+            self.assertEqual(revision, response['revision'])
+            page.extend(extra)
+        self.assertEqual(page, package)
+
     def test_blob_compression_switch_preserves_active_archives_and_refresh(self):
         path = 'src/p/CompressionProbe.java'
         source = self.project / path
@@ -403,6 +433,7 @@ enabled=false
 # Explicit suite avoids inheriting the legacy capability matrix.
 def load_tests(loader,tests,pattern):
     names = [
+        'test_native_visibility_alias_and_frozen_no_match_evidence',
         'test_blob_compression_switch_preserves_active_archives_and_refresh',
         'test_maven_fallback_transitions_preserve_source_and_strict_head',
         'test_mixed_java_rust_delta_full_and_strict_preserve_both_languages',

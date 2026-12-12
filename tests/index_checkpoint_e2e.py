@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import json
 import os
+import shutil
 import sqlite3
 import subprocess
 import time
@@ -11,9 +12,10 @@ import unittest
 
 import multilang_analysis_e2e
 from backend_test_support import requires_backends
+from diagnostic_log import daemon_records
 from graph_product_support import canonical_graph
 from prepared_product_support import PreparedHarness
-from product_support import BIN, ProductHarness, active_revisions
+from product_support import BIN, JDK, ProductHarness, active_revisions
 
 
 class CheckpointHarness(PreparedHarness):
@@ -76,6 +78,52 @@ class IndexCheckpoint(CheckpointHarness):
                 f'<artifactId>{module}</artifactId></project>')
         (java / 'src/main/java/Stock.java').rename(java / 'app/src/main/java/Stock.java')
         (java / 'api/src/main/java/Inventory.java').write_text('public class Inventory {}\n')
+
+    def test_toolchain_drift_never_publishes_or_acknowledges(self):
+        # Only mutate a private copy. The same Java installation serves other tests.
+        private = self.root / 'jdk'
+        shutil.copytree(JDK, private, symlinks=True)
+        release = private / 'release'
+        self.assertFalse(release.is_symlink())
+        original = release.read_bytes()
+        config = self.home / 'config.toml'
+        self.assertIn(str(JDK), config.read_text())
+        config.write_text(config.read_text().replace(str(JDK), str(private)))
+        multilang_analysis_e2e.PreparedTypeScriptMatrix.prepare_fixture(self)
+        first = self.cli('index', '--prepare', '--full', timeout=180)[1]['revision']
+
+        expected = canonical_graph(self, first)
+
+        def reject_drift(task, paused=False):
+            try:
+                release.write_bytes(original + b'\n# fixture-drift\n')
+                if paused:
+                    (self.home / 'test-fault-release').touch()
+                output = self.cli('task', 'watch', task, code=1, raw=True, timeout=180)
+                self.assertIn('TOOLCHAIN_INPUT_DRIFT', output)
+                self.assertEqual(self.cli('overview')[1]['revision'], first)
+                self.assertFalse(any(row.get('task_id') == task and row['event'] == 'unit_acknowledged'
+                                     for row in daemon_records(self.home)))
+            finally:
+                release.write_bytes(original)
+
+        def drift_after(event, *args):
+            task = self.cli_record('index', *args, '--background', timeout=90)['task']
+            with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+                self.wait_until(lambda: db.execute(
+                    'SELECT 1 FROM events WHERE task=? AND body LIKE ?', (task, f'%{event}%'),
+                ).fetchone(), event, timeout=90)
+            reject_drift(task)
+
+        drift_after('unit_update java reuse')
+        drift_after('unit_update java full', '--full', '--resume')
+        self.assertFalse([p for p in (self.home / 'index-checkpoints').glob('*/*/complete.json')
+                          if not p.parent.name.startswith(('.', 'batch-'))])
+        reject_drift(self.pause_at('checkpoint_unit_committed'), paused=True)
+        drift_after('unit_checkpoint_hit java', '--full', '--resume')
+        result = self.cli('index', '--full', '--resume', timeout=180)[1]
+        self.assertEqual(result['publication'], 'published')
+        self.assertEqual(canonical_graph(self, result['revision']), expected)
 
     def test_resumes_at_durable_boundaries(self):
         self.config = '''schema_version=1
