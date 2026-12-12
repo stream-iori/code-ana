@@ -12,9 +12,6 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
                 "full",
                 "resume",
                 "activate",
-                "scope",
-                "module",
-                "world",
                 "source_version",
                 "toolchain",
                 "suggestions",
@@ -257,6 +254,27 @@ pub(crate) fn validate(request: &Request) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn index_rejects_supplied_and_wire_scope_before_admission() {
+        for field in ["scope", "module", "world"] {
+            let mut request = Request {
+                operation: Operation::Index,
+                scope: "ALL".into(),
+                ..Default::default()
+            };
+            validate(&request).unwrap();
+            request.delivery.supplied.push(field.into());
+            assert!(validate(&request).is_err());
+            request.delivery.supplied.clear();
+            match field {
+                "module" => request.module = "app".into(),
+                "world" => request.world = "dev".into(),
+                _ => request.scope = "MAIN".into(),
+            }
+            assert!(validate(&request).is_err());
+        }
+    }
 
     #[test]
     fn index_resume_requires_full_and_excludes_activate() {

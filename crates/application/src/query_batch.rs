@@ -193,6 +193,7 @@ pub(super) async fn run(
         });
         let request_id = input.request_id.clone();
         let compact_text = input.compact_text;
+        let strict = input.strict;
         let byte_limit = plan.byte_limit;
         let result = trace
             .clone()
@@ -202,12 +203,17 @@ pub(super) async fn run(
             .await;
         timer.abort();
         match result {
-            Ok(bytes) => Ok(batch_reply(
-                compact_text,
-                bytes,
-                byte_limit,
-                TaskResult::success(Output::default()),
-            )),
+            Ok((bytes, partial)) => {
+                let mut result = TaskResult::success(Output::default());
+                if partial {
+                    result.output.delivery.state = DeliveryState::Partial;
+                    if strict {
+                        result.reject_quality();
+                        result.output.delivery.strict_rejected = true;
+                    }
+                }
+                Ok(batch_reply(compact_text, bytes, byte_limit, result))
+            }
             Err(error) => {
                 let code = diagnostics::error_code(&error);
                 trace.terminal(started, trace_outcome(code), code, serde_json::Value::Null);
@@ -333,7 +339,7 @@ async fn execute(
     cancel: CancellationToken,
     deadline: Instant,
     started: Clock,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, bool)> {
     let trace = diagnostics::current();
     let lookup = store.clone();
     let pin_cancel = cancel.clone();
@@ -429,7 +435,7 @@ async fn execute(
             "partial": partial, "branches": count, "failed_branches": failures,
         }),
     );
-    Ok(bytes)
+    Ok((bytes, partial))
 }
 
 enum BranchJob<T, F> {

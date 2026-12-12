@@ -2,9 +2,19 @@ use super::*;
 use codeana_contracts::QUERY_BATCH_CAPABILITY;
 use codeana_model::{DomainError, ErrorCode};
 
-pub(super) async fn execute(cli: &Cli, path: &Path, compact_text: bool) -> Result<i32> {
+pub(super) async fn execute(
+    cli: &Cli,
+    path: &Path,
+    compact_text: bool,
+    strict: bool,
+) -> Result<i32> {
+    let bytes = codeana_config::bounded_read(path, 128 << 10).with_context(|| {
+        format!(
+            "read query-batch PLAN.json at {} (use a file with a branches array)",
+            path.display()
+        )
+    })?;
     let input = (|| -> Result<codeana_model::BatchInput> {
-        let bytes = codeana_config::bounded_read(path, 128 << 10)?;
         let mut input: codeana_model::BatchInput = serde_json::from_slice(&bytes)
             .context(DomainError::new(ErrorCode::BatchInvalidPlan, "JSON plan"))?;
         let project = if input.project.is_empty() {
@@ -21,13 +31,17 @@ pub(super) async fn execute(cli: &Cli, path: &Path, compact_text: bool) -> Resul
             .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?
             .into();
         input.compact_text = compact_text;
+        input.strict = strict;
         codeana_application::preflight_query_batch(&input)?;
         Ok(input)
     })();
     let input = match input {
         Ok(input) => input,
         Err(error) => {
-            eprintln!("{error:#}");
+            eprintln!(
+                "query-batch {}: {error:#}. See query-batch --help for a PLAN.json example",
+                path.display()
+            );
             return Ok(2);
         }
     };

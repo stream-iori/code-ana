@@ -15,7 +15,7 @@ mod language_policy;
 mod navigation;
 mod overview;
 mod pipeline;
-pub use pipeline::PipelineStageIndex;
+pub use pipeline::{PipelineStageIndex, stage_handoff};
 mod source;
 mod text;
 use codeana_model::QueryRequest as Request;
@@ -115,6 +115,26 @@ fn overview_relations(value: &str) -> Result<Vec<String>> {
     }
     Ok(selected.into_iter().collect())
 }
+fn reference_relations(value: &str) -> Result<Vec<String>> {
+    let invalid = || {
+        DomainError::new(
+            ErrorCode::ReferenceRelationInvalid,
+            format!(
+                "--relation {value:?} expects {}. Use calls for invocations or type-relations for inheritance",
+                input_contract::REFERENCE_RELATIONS
+            ),
+        )
+    };
+    let relations = overview_relations(value).map_err(|_| invalid())?;
+    ensure!(
+        relations
+            .iter()
+            .all(|r| !matches!(r.as_str(), "calls" | "extends" | "implements")),
+        invalid()
+    );
+    Ok(relations)
+}
+
 fn hierarchy_options(
     operation: Operation,
     instantiability: Instantiability,
@@ -143,6 +163,17 @@ struct Filters {
 
 fn preflight_query(request: &Request, common: Option<&Filters>) -> Result<Filters> {
     ensure!(
+        request.scope.is_empty() || input_contract::QUERY_SCOPES.contains(&request.scope.as_str()),
+        DomainError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "--scope {:?} expects {}",
+                request.scope,
+                input_contract::QUERY_SCOPES.join(", ")
+            )
+        )
+    );
+    ensure!(
         request.search_in == SearchIn::Names
             || request.operation == Operation::SearchCode
             || request.operation == Operation::Pipeline,
@@ -159,13 +190,7 @@ fn preflight_query(request: &Request, common: Option<&Filters>) -> Result<Filter
         codeana_model::DomainError::new(codeana_model::ErrorCode::MetaRequiresAnnotations, "")
     );
     if request.operation == codeana_model::Operation::References && !request.relation.is_empty() {
-        let relations = overview_relations(&request.relation)?;
-        ensure!(
-            relations
-                .iter()
-                .all(|r| !matches!(r.as_str(), "calls" | "extends" | "implements")),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::ReferenceRelationInvalid, "")
-        );
+        reference_relations(&request.relation)?;
     }
     if request.operation == codeana_model::Operation::Overview
         && request.overview_section == "dependencies"

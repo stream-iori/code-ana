@@ -15,7 +15,7 @@ pub(super) struct Args {
     patch: bool,
     #[arg(
         long,
-        value_name = "REQUEST",
+        value_name = "REQUEST.json",
         help = "Verify one call or reference at before/after UTF-16 anchors"
     )]
     verify: Option<PathBuf>,
@@ -50,14 +50,26 @@ pub(super) struct Args {
 
 pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
     output_io::preflight(args.output.export.as_deref())?;
-    let verify = args
-        .verify
-        .as_ref()
-        .map(|path| {
-            let bytes = codeana_config::bounded_read(path, 16 << 10)?;
-            serde_json::from_slice(&bytes).context("invalid --verify request")
-        })
-        .transpose()?;
+    let verify = if let Some(path) = &args.verify {
+        let bytes = codeana_config::bounded_read(path, 16 << 10).with_context(|| {
+            format!(
+                "read --verify REQUEST.json at {} (use compare BEFORE AFTER --verify REQUEST.json)",
+                path.display()
+            )
+        })?;
+        match serde_json::from_slice(&bytes) {
+            Ok(request) => Some(request),
+            Err(error) => {
+                eprintln!(
+                    "invalid --verify request {}: {error}. Use compare BEFORE AFTER --verify REQUEST.json",
+                    path.display()
+                );
+                return Ok(2);
+            }
+        }
+    } else {
+        None
+    };
     let project = codeana_application::project_path(&cli.project)?;
     let mut req = Request {
         operation: Operation::Compare,

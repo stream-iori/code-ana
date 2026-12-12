@@ -91,6 +91,8 @@ pub struct BatchInput {
     pub request_id: String,
     #[serde(skip)]
     pub compact_text: bool,
+    #[serde(skip)]
+    pub strict: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]

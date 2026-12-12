@@ -210,20 +210,14 @@ impl CompiledQuery {
             })),
             Operation::TypeRelations | Operation::CallableRelations => {
                 let type_relations = req.operation == Operation::TypeRelations;
-                let valid = if type_relations {
-                    matches!(
-                        req.relation.as_str(),
-                        "" | "extends" | "implements" | "wires_possible"
-                    )
-                } else {
-                    matches!(
-                        req.relation.as_str(),
-                        "" | "overrides" | "implements_method"
-                    )
-                };
+                let relations = input_contract::hierarchy_relations(req.operation);
+                let valid = req.relation.is_empty() || relations.contains(&req.relation.as_str());
                 ensure!(
                     valid,
-                    DomainError::new(ErrorCode::HierarchyRelationInvalid, "")
+                    DomainError::new(
+                        ErrorCode::HierarchyRelationInvalid,
+                        format!("--relation expects {}", relations.join(", "))
+                    )
                 );
                 graph(GraphOperation::Relations(Hierarchy {
                     type_relations,

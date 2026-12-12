@@ -43,42 +43,42 @@ const PIPELINE_EXAMPLE: &str = "Put these lines in query.txt, then run codeana-c
 const OVERVIEW_EXAMPLE: &str = "Count declarations by package\n  codeana-cli overview --section packages --package-prefix app\nA prefix includes that package and its descendants. Each row gives the declaration count for its package.";
 const REVISION_GUIDANCE: &str = "On stale evidence, check the worktree. Refresh for current graph relations and guard follow-up reads with the returned --revision.";
 const SITE_HANDOFF: &str = "Read call-site text with call-sites CALLER, then source SITE_ID.";
-const COMMAND_HELP: &str = "Use codeana-cli <command> --help for details.";
+const COMMAND_HELP: &str = "Use codeana-cli <command> --help for details. Add --format json after the command for structured output.";
 
 fn guidance(name: &str) -> String {
     let core = match name {
         "index" => {
-            "Enable languages and set scan ranges in the project config. Each project has one active checkout per home. --activate transfers it after a full rebuild. --prepare prepares inputs and submits the index. --background starts when that index is submitted. --prepare-only prepares inputs locally and returns the input manifest."
+            "Index ranges come from .code-ana/config.toml ([scan], modules.scan) and prepared inputs. --prepare submits after preparation. --prepare-only ends locally. --resume requires --full and excludes --prepare and --activate. One checkout is active per home and project. --activate transfers it with a full rebuild."
         }
         "compare" => {
-            "Scan two Git refs and retain candidates for --verify-ref. Use --verify REQUEST with both refs for manual anchors, or --path PATH for one changed file. --cursor restores the pinned refs and layout."
+            "Scan two Git refs. Verify a returned candidate with --verify-ref REF. Manual checks read a JSON file with 1-based lines and UTF-16 columns. --cursor restores the pinned refs and layout."
         }
         "doctor" => {
             "Check local project configuration, toolchains and files near this CLI. Show the authenticated runtime when available. SDK presence still requires index validation."
         }
         "resolve" => {
-            "Use a public ID, canonical selector or name. Copy the returned ID into a follow-up query. --unique requires exactly one match and shows a few candidate IDs when ambiguous."
+            "Use a public ID, canonical selector or name. --unique lists candidate IDs on ambiguity.\n  codeana-cli resolve \"p.App#main()\" --unique"
         }
         "search-code" => {
-            "Search declaration and configuration names by default. Supply a pattern or a declaration filter such as --path. --in comments requires search terms and returns linked declarations. Use search-comments for the comment occurrences themselves."
+            "Supply a pattern or a declaration filter. --in comments returns linked declarations. Use search-comments for individual occurrences.\n  codeana-cli search-code --path \"src/**\""
         }
         "search-comments" => {
-            "Find captured comment occurrences with ranges and declaration links. Each query term must match."
+            "Each word must match. Quote multiple terms as a single argument.\n  codeana-cli search-comments \"foo bar\""
         }
         "structure" => {
             "Read contained declarations from the selected entity. The default depth is 1."
         }
         "calls" => {
-            "Read grouped static caller/callee relations with their call-site IDs. Use call-sites for individual occurrences. recursion=direct marks a method calling itself."
+            "Grouped static caller/callee relations with site IDs. Use call-sites for individual occurrences.\n  codeana-cli calls main --direction in"
         }
         "call-sites" => {
-            "Return each static call occurrence with its own location and binding. Foreground text groups shared context by default. Use --detail for expanded proof."
+            "One static occurrence per record. Copy its ID to source SITE_ID or dispatch SITE_ID. Use --detail for binding evidence.\n  codeana-cli call-sites main"
         }
         "references" => {
-            "Return typed reference occurrences. Direction defaults to in. Use calls or call-sites for invocations."
+            "Typed references exclude calls and inheritance. Use calls for invocations and type-relations for inheritance.\n  codeana-cli references main --relation reads"
         }
         "source" => {
-            "Use a declaration, call-site ID, reference ID, or captured project-relative file path to read verified indexed bytes. Use --source-mode archive for archived bytes. --revision guards the graph in either mode. Read the full declaration in the worktree after an edit with --path FILE --lines START:END, which works before indexing."
+            "A selector (symbol, site ID, reference ID or captured path) requires a graph. Verify worktree hashes by default or read archived bytes with --source-mode archive. --revision guards either read.\n  codeana-cli source main\nRead current worktree lines without an index. Omit graph options and --background.\n  codeana-cli source --path src/App.java --lines 1:3"
         }
         "annotations" => {
             "Java annotation occurrences on the selected declaration. --meta includes meta-annotation paths."
@@ -93,25 +93,27 @@ fn guidance(name: &str) -> String {
             "List statically inferred Java implementation candidates with instantiability evidence. Use source to verify the binding context."
         }
         "dispatch" => {
-            "Read call target evidence. CHA and --analysis-world apply to Java. Exact bindings follow the indexed language's evidence."
+            "Get SITE_ID from call-sites CALLER. --world selects captured evidence. --analysis-world controls Java CHA assumptions.\n  codeana-cli call-sites main\n  codeana-cli dispatch SITE_ID"
         }
         "trace" => {
-            "Locate a bounded static path. --target names the destination, and direction defaults to out."
+            "Find a bounded path, default depth 1. An empty result cannot rule out longer paths.\n  codeana-cli trace main --target greet --depth 3"
         }
-        "overview" => "Scope, world and module work in every section.",
+        "overview" => {
+            "Scope, world and module work in every section. For dependencies, --relation all excludes calls, extends and implements. Request them explicitly."
+        }
         "search-text" => {
-            "Search a fresh worktree capture by default. With no project config, built-in scan rules apply. Use --source-mode archive for captured text and --revision to guard the graph version."
+            "Search current files without an index. Defaults to a case-sensitive literal. --source-mode archive reads captured text. --revision guards the graph version.\n  codeana-cli search-text greet --context 2"
         }
         "pipeline" => {
-            "Run one typed query per line. Start with a selector or search. Later stages consume an endpoint from the prior stage. Set --target on the trace stage. Put scope, revision, filters and page limits on the outer command."
+            "Up to 16 dependent stages at one revision. calls yields relations and needs --from site to read sites. call-sites already yields site IDs, so follow it with source alone. Set --target on the trace stage. Put scope, revision, filters and page limits on the outer command. search-text and overview run alone."
         }
         "query-batch" => {
-            r#"Branches support resolve, one-hop calls, call-sites and source. Share scope and revision across branches. Pass a plan such as the following.
+            r#"Run 1 to 8 independent branches with a shared scope and revision. Save this as PLAN.json and run codeana-cli query-batch PLAN.json.
   {"branches":[{"name":"sites","operation":"call-sites","selector":"main"},{"name":"body","operation":"source","selector":"main"}]}
-Use the returned revision in a follow-up plan. Rerun dependent reads on REVISION_CHANGED."#
+Use resolve, one-hop calls, call-sites or source. Exit 0 can include failed branches. Check partial, then each result, evidence, delivery and next. --strict exits 3 for partial results. No cursor. Refine and rerun at the returned revision. On REVISION_CHANGED, rerun dependent reads."#
         }
         "report" => {
-            "Use --base BASE_REPORT_ID for comparable reports. Export Markdown with --format markdown --export NEWPATH."
+            "Copy REPORT_ID from the index result (report). Use --base for comparable reports. Markdown needs a new path and excludes --base.\n  codeana-cli report REPORT_ID --format markdown --export NEWPATH"
         }
         "gc" => {
             "Preview unreferenced assets in the selected project. Add --execute to collect them."
@@ -127,12 +129,15 @@ Use the returned revision in a follow-up plan. Rerun dependent reads on REVISION
             if !instructions.is_empty() {
                 instructions.push('\n');
             }
-            if codeana_application::stage_consumes_input(operation) {
-                instructions.push_str("Pipeline stage options: ");
-                instructions.push_str(&options);
-            } else {
-                instructions
-                    .push_str("Pipeline first stage only. Set filters on the outer command.");
+            instructions.push_str("Pipeline. ");
+            if !codeana_application::stage_consumes_input(operation) {
+                instructions.push_str("First stage only. ");
+            }
+            if !options.is_empty() {
+                write!(instructions, "Stage options: {options}. ").unwrap();
+            }
+            if let Some(handoff) = codeana_application::stage_handoff(operation) {
+                instructions.push_str(&handoff);
             }
         }
         if matches!(
@@ -216,16 +221,16 @@ pub fn command() -> clap::Command {
             }
             let long = guidance(&name);
             if !long.is_empty() {
-                sub = sub.after_long_help(long);
+                sub = sub.before_long_help(long);
             }
             match name.as_str() {
-                "pipeline" => sub = sub.after_help(PIPELINE_EXAMPLE).after_long_help(format!("{PIPELINE_EXAMPLE}\n\n{}", guidance(&name))),
+                "pipeline" => sub = sub.after_help(PIPELINE_EXAMPLE).before_long_help(format!("{PIPELINE_EXAMPLE}\n\n{}", guidance(&name))),
                 "report" => sub = sub.after_help("Export Markdown with --format markdown --export NEWPATH."),
-                "overview" => sub = sub.after_help(OVERVIEW_EXAMPLE).after_long_help(format!("{OVERVIEW_EXAMPLE}\n{}", guidance(&name))),
+                "overview" => sub = sub.after_help(OVERVIEW_EXAMPLE).before_long_help(format!("{OVERVIEW_EXAMPLE}\n{}", guidance(&name))),
                 "call-sites" => sub = sub.after_help("Read exact site text with codeana-cli source SITE_ID."),
                 "query-batch" => sub = sub.after_help("Branches support resolve, one-hop calls, call-sites and source."),
                 "compare" => {
-                    sub = sub.override_usage("codeana-cli compare BEFORE AFTER [OPTIONS]\n       codeana-cli compare --verify-ref REF [OPTIONS]\n       codeana-cli compare --cursor CURSOR [OPTIONS]");
+                    sub = sub.override_usage("codeana-cli compare BEFORE AFTER [OPTIONS]\n       codeana-cli compare BEFORE AFTER --verify REQUEST.json [OPTIONS]\n       codeana-cli compare --verify-ref REF [OPTIONS]\n       codeana-cli compare --cursor CURSOR [OPTIONS]");
                 }
                 _ => {}
             }
@@ -271,6 +276,8 @@ fn selector_name(name: &str) -> Option<(&'static str, &'static str)> {
         "search-code" => Some(("PATTERN", " [PATTERN]")),
         "search-text" => Some(("PATTERN", " PATTERN")),
         "search-comments" => Some(("TERMS", " TERMS")),
+        "dispatch" => Some(("SITE_ID", " SITE_ID")),
+        "runtime-implementations" => Some(("TYPE", " TYPE")),
         "source" => Some(("SYMBOL_SITE_OR_PATH", " SYMBOL_SITE_OR_PATH")),
         _ => Some(("SYMBOL", " SYMBOL")),
     }
@@ -328,28 +335,63 @@ fn configure_arg(
         "depth" if operation.is_some_and(codeana_application::depth_requires_transitive) => {
             arg.help("Maximum hops with --transitive")
         }
+        "full" => arg.help("Rebuild the complete configured index"),
+        "execute" if name == "gc" => {
+            arg.help("Delete unused assets in this project (default: preview)")
+        }
+        "execute" => arg.help("Repair storage across this home (default: preview)"),
+        "relation" if name == "references" => arg.help(format!(
+            "Comma-separated reference groups: {}",
+            codeana_application::REFERENCE_RELATIONS
+        )),
+        "relation" => arg.help(format!(
+            "Select one of {}",
+            codeana_application::hierarchy_relations(operation.unwrap()).join(", ")
+        )),
+        "entity_kind" => arg.help("Exact indexed kind, e.g. method or class (case sensitive)"),
+        "signature" => arg.help("Filter declarations by signature"),
+        "annotation" => arg.help("Filter declarations by annotation"),
+        "synthetic" => arg.help("Select synthetic or explicit declarations"),
+        "meta" => arg.help("Follow Java meta-annotation paths"),
+        "transitive" => arg.help("Traverse multiple levels, bounded by --depth"),
+        "regex" => arg.help("Use a regular expression instead of a literal"),
+        "ignore_case" => arg.help("Match without case sensitivity"),
+        "context" => arg.help("Lines before and after each match (maximum 100)"),
         "depth" => arg.help("Maximum traversal depth"),
         "direction" => arg
             .value_parser(["in", "out"])
             .help(if name == "references" {
-                "Defaults to in"
+                "in finds uses of this entity (default), out follows its references"
+            } else if matches!(name, "type-relations" | "callable-relations") {
+                "Relationship direction (default out)"
             } else {
-                "Defaults to out"
+                "out follows callees (default), in finds callers"
             }),
         "revision" => arg
             .value_name("REV")
             .help("Require this graph revision")
             .help_heading("Scope"),
-        "scope" => arg.help("Source scope").help_heading("Scope"),
+        "scope" => arg
+            .help("Source scope (case sensitive)")
+            .value_parser(clap::builder::PossibleValuesParser::new(
+                codeana_application::QUERY_SCOPES.iter().copied(),
+            ))
+            .help_heading("Scope"),
         "world" => arg.help("Analysis world ID").help_heading("Scope"),
         "module" => arg.help("Module ID").help_heading("Scope"),
         "expected_revision" => arg.help("Require this revision before replacing the index"),
         "source_version" => arg.help("Override the Java source version"),
         "toolchain" => arg.help("Select a configured Java JDK"),
         "suggestions" => arg.help("Enable or suppress build suggestions"),
-        "algorithm" => arg.help("Binding algorithm. CHA is Java-only"),
-        "analysis_world" => arg.help("Java CHA world assumption"),
-        "instantiability" => arg.help("Filter Java candidates by instantiability evidence"),
+        "algorithm" => arg
+            .hide_possible_values(true)
+            .help("auto (default), exact, or cha (Java only)"),
+        "analysis_world" => arg
+            .hide_possible_values(true)
+            .help("Java CHA: workspace-open, workspace-closed or classpath-open"),
+        "instantiability" => arg
+            .hide_possible_values(true)
+            .help("Java candidates: yes (default), unknown or all"),
         "source_mode" => arg.help(if name == "source" {
             "Verified worktree (default) or archived bytes"
         } else {
@@ -413,19 +455,19 @@ fn description(name: &str) -> &'static str {
         "call-sites" => "List individual static calls and their site IDs",
         "references" => "Locate typed reference occurrences",
         "source" => "Read indexed source or worktree lines",
-        "annotations" => "Inspect annotation occurrences",
+        "annotations" => "Inspect Java annotation occurrences",
         "type-relations" => "Inspect inheritance and implementation",
         "callable-relations" => "Inspect override and implementation relations",
-        "runtime-implementations" => "Find static implementation candidates",
-        "dispatch" => "Inspect call target evidence",
+        "runtime-implementations" => "Find static Java implementation candidates",
+        "dispatch" => "Inspect targets of a call-site ID",
         "trace" => "Find a static call path",
         "pipeline" => "Run dependent queries in one revision",
         "query-batch" => "Run independent queries in one revision",
         "report" => "Read or export a stored report",
         "task" => "Observe or cancel a submitted task",
         "daemon" => "Manage this home's service",
-        "gc" => "Collect unreferenced project assets",
-        "recover" => "Inspect or repair this home's storage",
+        "gc" => "Preview or delete unused project assets",
+        "recover" => "Preview or repair this home's storage",
         _ => "",
     }
 }
@@ -483,6 +525,15 @@ fn validate(matches: &ArgMatches) -> Result<(), clap::Error> {
     let Some(allowed) = fields(name) else {
         return Ok(());
     };
+    if name == "index"
+        && let Some(field) = explicit(sub)
+            .into_iter()
+            .find(|s| matches!(s.as_str(), "scope" | "module" | "world"))
+    {
+        return Err(invalid(format!(
+            "index does not accept --{field}. Set [scan] or modules.scan in .code-ana/config.toml and prepare project inputs"
+        )));
+    }
     if name == "index" && sub.get_flag("prepare_only") {
         for field in explicit(sub) {
             if !matches!(
@@ -651,6 +702,66 @@ pub fn query_mut(command: &mut Command) -> Option<&mut QueryArgs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn every_visible_option_explains_its_effect() {
+        fn inspect(command: &clap::Command) {
+            for arg in command
+                .get_arguments()
+                .filter(|arg| arg.get_long().is_some() && !arg.is_hide_set())
+            {
+                assert!(
+                    arg.get_help().is_some(),
+                    "{} --{}",
+                    command.get_name(),
+                    arg.get_long().unwrap()
+                );
+            }
+            for child in command.get_subcommands().filter(|sub| !sub.is_hide_set()) {
+                inspect(child);
+            }
+        }
+        inspect(&command());
+    }
+
+    #[test]
+    fn rejects_invalid_combinations_before_opening_a_home() {
+        for args in [
+            "calls main --full",
+            "overview --activate",
+            "compare HEAD",
+            "index --resume",
+            "index --full --resume --prepare",
+            "index --full --resume --activate",
+            "index --prepare-only --background",
+            "index --background --export output",
+            "report one --base two --format markdown --export file",
+            "report one --format markdown",
+            "source --lines 1:3",
+            "source --path file",
+            "source --path file --lines 3:1",
+            "overview App",
+            "pipeline file --cursor page:1",
+            "resolve main --scope main",
+        ] {
+            assert!(
+                parse_from(std::iter::once("codeana-cli").chain(args.split_whitespace())).is_err(),
+                "{args}"
+            );
+        }
+        for args in [
+            "index --full --resume",
+            "resolve main --scope MAIN",
+            "query-batch plan.json --strict",
+            "source --path file --lines 1:3",
+            "dispatch site",
+        ] {
+            assert!(
+                parse_from(std::iter::once("codeana-cli").chain(args.split_whitespace())).is_ok(),
+                "{args}"
+            );
+        }
+    }
+
     #[test]
     fn calls_help_and_parser_reject_index_options() {
         let help = parse_from(["codeana-cli", "calls", "--help"])

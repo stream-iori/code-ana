@@ -20,7 +20,7 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 16 |
+| daemon | 17 |
 | worker | 26 |
 | graph model | 7 |
 | 图库物理 schema | 20 |
@@ -180,6 +180,8 @@ watch 逐个检查连续序号，缺失、乱序、未知投影或缺少终态�
 `pipeline FILE` 读取最多 1 MiB 的 UTF-8 文件。每行一个阶段，忽略空行，最多 16 个阶段。阶段参数由对应查询的帮助列出。后续消费阶段用 `--from entity|caller|callee|site|target|parent` 选取前一阶段支持的端点。search-code、search-comments、overview 和 search-text 只可作首阶段。版本、作用域和分页选项写在外层命令。trace 的 `--target` 以及正文操作的 `--source-mode` 写在对应阶段。CLI 在创建 home、准备输入或连接 daemon 前完成本地语法和参数校验。参数错误写入 stderr 并退出 2。能定位到阶段的错误带物理行号、操作和涉及的选项。文件读取失败写 stderr 并退出 1。
 
 
+`index` 的输入范围由项目配置和已准备的清单决定。CLI 和 daemon 均拒绝显式传入的 `--scope`、`--module`、`--world`。查询使用区分大小写的 scope。读取批次计划和手工核验请求时，文件 I/O 失败退出 1，格式或参数错误退出 2。
+
 TaskRequest 字段 51–54 保存格式、详情 presence 和显式参数。字段 58 为前台工作区文件行范围，CLI 通过 `worktree-source-range-v1` 核对 daemon 能力。OutputRecord 携带投影版本和带枚举标签的 Record 编码，Terminal 的 Delivery 保留交付上下文。应用内持久终态采用 TaskResult，在协议边界映射 protobuf。
 
 前台图库查询、文本查询、pipeline、独立批次和续页调用 `Query(QueryInput)`。其 oneof 选取单查询请求或批次计划；CLI 先校验参数，再按相同的模型映射到 protobuf。服务器按序返回最终回执的 `QueryChunk` 和一个带原始总字节数的 `QueryEnd`。块按原始字节寻址，每块至多 256 KiB，超过或等于 1 KiB 且 zstd 压缩更小时使用压缩编码。前台解码总量至多 64 MiB。CLI 校验块偏移、解码长度、终态版本、总长度、原始字节预算及 gRPC 正常闭合，再写 stdout 或原子导出。任务回放属于显式后台任务，前台查询的关联信息通过异步诊断记录。分页 cursor 在冻结页提交后返回。
@@ -198,7 +200,7 @@ pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求�
 
 `resolve` 默认文本交付可复用的公开 ID。`--unique` 歧义时保留 `AMBIGUOUS_SELECTOR`，同时给出最多三个候选 ID。`calls` 和以调用关系结束的 pipeline 在每页内按连续的 caller 和来源文件分组。混合文件和缺少位置的关系逐条展示。现场 ID、UTF-16 坐标、次数和递归标记随完整关系交付。若单条关系超出字节预算，`RECORD_EXCEEDS_OUTPUT_BUDGET` 提示使用 `call-sites` 读取调用现场。前台 `call-sites` 的默认文本合并同 world、文件、caller 的连续标题及同值字段，保留每次调用及其绑定状态。`--compact` 和显式 `--format text` 可同时使用，`--detail` 展开证明。组头 `site-fields` 适用于随后同组行，遇到新组头或 world、文件、caller 变化时结束。`trace` 的 `@n` 引用本路径的第 n 个节点。`dispatch` 的 `@pN` 引用本调用组的证据，`proof` 与 `type-proof` 区分角色。`search-text` 的 `matches` 可用闭区间表示连续命中。
 
-批次经同一只读 Query RPC，CLI 检查批次和精简投影能力。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。正常生成分支回执时 CLI 退出 0，即使部分分支失败。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。分支的计算、语义、枚举和交付各自披露，`next` 指示缩小分支。pipeline 显示受限或跳过的阶段，需重试时给计划动作；冻结页仍由 cursor 续读。举例见 [查询模块](modules/query.md#agent-批量查询)。
+批次经同一只读 Query RPC，CLI 检查批次和精简投影能力。批次在同一项目与 world 内固定一次 revision，每个分支独占借用该 revision 的只读 SQLite 连接。daemon 按最终输出执行总字节预算。默认生成分支回执时退出 0，即使部分分支失败。能力 `query-batch-v3` 使用 QueryBatchRequest 字段 13 传递命令级 `--strict`。最终交付中任一分支失败、截断或缺失语义或枚举证据，批次就标记 `partial`。严格模式保留原有分支记录，通过 QueryEnd 报告严格拒绝并退出 3。根查询遇到 `REVISION_CHANGED`、`INDEX_UPDATING` 或 `NO_INDEX` 时退出 1，回执给出错误及可用的版本信息。批次无 cursor 和持久任务事件。分支的计算、语义、枚举和交付各自披露，`next` 指示缩小分支。pipeline 显示受限或跳过的阶段，需重试时给计划动作；冻结页仍由 cursor 续读。举例见 [查询模块](modules/query.md#agent-批量查询)。
 
 新查询按业务字段稳定排序，不将整条记录序列化为 JSON 比较。查询记录族顺序为 Fact、Call、Trace、Dispatch、Source、Text、Project、Group、Display；同键保留原顺序与重复次数，可选字段 None 在 Some 之前。
 

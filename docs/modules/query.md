@@ -96,7 +96,7 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 ## Agent 批量查询
 
-将计划保存为文件，用 `codeana-cli query-batch PLAN` 执行。
+将计划保存为文件，用 `codeana-cli query-batch PLAN.json` 执行。若要求完整结果，用 `codeana-cli query-batch PLAN.json --strict`。计划文件只描述查询，不接受 `strict`。
 
 ```json
 {
@@ -114,6 +114,7 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 |---|---|
 | 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、`source`。单批最多两个分支并发，共享重查执行槽、截止时间和预分配的 work／payload。默认一次执行一支，至少三个查询槽时可同时执行两支。 |
 | 交付 | 文本头共享 revision、world 和 stale，分支按声明顺序列出记录、证据及状态。单分支超时、失败或受限时，仍交付其他已完成分支，并标记批次 partial。 |
+| 部分结果 | 默认退出 0。指定 `--strict` 时，分支失败、证据不全或最终交付截断都退出 3，保留可用分支。检查 `partial` 及各分支的 `result`、`evidence`、`delivery`、`next`。无 cursor。 |
 | 根级失败 | 活动图不存在或版本换代时，CLI 退出 1，文本给出错误和可用的版本冲突详情。 |
 | 组合 | 如 `link: relations[1] -> sites[2]`，关联两端均为所在分支的已交付行。行号从 1 开始，同一关系的不同源码位置各有一条链接。调用行可用 `sites[n]` 指向当前批次已交付的完整现场 ID。未交付现场的 ID 在调用行原位输出。 |
 | 限额 | `max_records` 默认且最多每分支 100 条。整体 `max_output_bytes` 默认 32 KiB，包含终态和关联。超限按声明顺序保留可交付前缀，`delivery-limit` 区分记录数和字节限制。计算或交付受限时显示 `next`。用同一 revision 缩小分支、范围或关联后重发。 |
@@ -123,6 +124,8 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 前台 `call-sites SELECTOR` 默认按 world、文件和 caller 分组，并合并现场及绑定中值相同的已知字段。组头 `site-fields` 共享连续现场中的完全同值字段。每次调用仍有独立 ID、位置和绑定状态。`--detail` 展开证明。续页恢复初始投影，可按页导出。
 
 ## 4. pipeline 与证据
+
+`calls main` 返回调用关系。下一行 `source --from site` 展开关系上的现场。`call-sites main` 已逐条返回现场，下一行直接写 `source`。单独查询派发时，把现场 ID 传给 `dispatch SITE_ID`。工作区文本和概览没有可供下游导航的端点，只能单独成行使用。
 
 把下面两行保存到 `query.txt`。
 
@@ -190,7 +193,7 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 `overview` 直接查询项目摘要或用 `--section modules|packages|dependencies` 聚合索引。所有视图可用 scope、world、module。分组视图可用 `--package` 或 `--package-prefix`，其中 packages 和 dependencies 可用 `--package-depth`。packages 的默认文本将包名和声明数放在同一行，例如 `package app.storage declarations 12`。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 按冻结定义只合并 type/reads/writes/config；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
 
-`references` 默认读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 接受与 overview 相同的关系名和分组。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
+`references` 默认读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 支持 `type,reads,writes,config,all` 等引用分组，不接受调用和继承关系。用 `calls` 查调用，用 `type-relations` 查继承。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
 
 Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类型，可按名字/签名定位、search-code、structure 和 source 读取。语法、绑定、类型辅助 facet 不参与实体发现或结构树。配置节点的选择范围和属性从当前 Anatomist 逻辑投影读取；旧物理 schema 需要空 home 重建。raw type/binding/syntax 图查询不支持。
 

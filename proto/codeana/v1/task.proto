@@ -25,6 +25,7 @@ message QueryBatchRequest {
  uint32 max_records = 10;
  string request_id = 11;
  bool compact_text = 12;
+ bool strict = 13;
 }
 message QueryBatchBranch {
  string name = 1;

@@ -2,6 +2,26 @@
 //! query validation remains authoritative for values and language capabilities.
 use codeana_model::Operation;
 
+pub const QUERY_SCOPES: &[&str] = &[
+    "ALL",
+    "MAIN",
+    "TEST",
+    "GENERATED",
+    "DEPENDENCY",
+    "CONTROL",
+    "JAVA_CONFIG",
+    "PREPARATION",
+];
+pub const REFERENCE_RELATIONS: &str = "type, reads, writes, config, all";
+
+pub fn hierarchy_relations(operation: Operation) -> &'static [&'static str] {
+    match operation {
+        Operation::TypeRelations => &["extends", "implements", "wires_possible"],
+        Operation::CallableRelations => &["overrides", "implements_method"],
+        _ => &[],
+    }
+}
+
 pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     if !super::OPERATIONS.contains(&operation.as_str()) {
         return None;

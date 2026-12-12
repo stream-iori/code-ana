@@ -33,7 +33,42 @@ struct StageOutput {
     explicit: bool,
 }
 
+/// The CLI and endpoint errors describe the same transitions the compiler accepts.
+pub fn stage_handoff(operation: Operation) -> Option<String> {
+    Some(StageOutput::for_operation(operation).ok()?.handoff())
+}
+
 impl StageOutput {
+    fn handoff(self) -> String {
+        if matches!(self.endpoints, RecordEndpoints::None) {
+            return "Terminal stage. No navigable endpoints.".into();
+        }
+        let mut text = if self.explicit {
+            "Next stage requires --from".to_owned()
+        } else {
+            "Next stage can consume this result directly. Omit --from".to_owned()
+        };
+        if !self.entity_only {
+            let names = [
+                Endpoint::Caller,
+                Endpoint::Callee,
+                Endpoint::Parent,
+                Endpoint::Target,
+                Endpoint::Site,
+            ]
+            .into_iter()
+            .filter(|e| self.endpoints.supports(*e))
+            .map(|e| e.as_str())
+            .collect::<Vec<_>>();
+            if !self.explicit {
+                text.push_str(" or choose");
+            }
+            text.push(' ');
+            text.push_str(&names.join("|"));
+        }
+        text
+    }
+
     fn for_operation(operation: Operation) -> Result<Self> {
         use Operation::*;
         let (endpoints, entity_only, explicit) = match operation {
@@ -69,16 +104,13 @@ impl StageOutput {
         );
         ensure!(
             !self.explicit || !endpoint.is_empty(),
-            DomainError::new(
-                ErrorCode::PipelineTypeMismatch,
-                "select a previous-stage endpoint with --from"
-            )
+            DomainError::new(ErrorCode::PipelineTypeMismatch, self.handoff())
         );
         ensure!(
             self.endpoints.supports(endpoint) && (!self.entity_only || endpoint.is_empty()),
             DomainError::new(
                 ErrorCode::PipelineInvalidEndpoint,
-                format!("--from {endpoint} is unavailable on the previous stage")
+                format!("--from {endpoint} is unavailable. {}", self.handoff())
             )
         );
         Ok(())
@@ -123,13 +155,7 @@ fn validate_stage(
         )
     );
     if operation == Operation::References && !stage.relation.is_empty() {
-        let selected = overview_relations(&stage.relation).context("--relation")?;
-        ensure!(
-            selected
-                .iter()
-                .all(|r| !matches!(r.as_str(), "calls" | "extends" | "implements")),
-            DomainError::new(ErrorCode::ReferenceRelationInvalid, "--relation")
-        );
+        reference_relations(&stage.relation)?;
     }
     ensure!(
         stage.depth <= 32,

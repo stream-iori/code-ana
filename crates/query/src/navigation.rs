@@ -96,7 +96,7 @@ pub(super) fn occurrences(
                     select(r, base)?
                 } else {
                     let mut hits = Vec::new();
-                    for relation in overview_relations(relation)? {
+                    for relation in reference_relations(relation)? {
                         hits.extend(select(
                             r,
                             FactFilter {

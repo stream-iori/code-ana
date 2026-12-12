@@ -23,11 +23,11 @@ mod python_inputs;
 mod query_batch;
 mod reports;
 mod typescript_inputs;
-pub use codeana_query::PipelineStageIndex;
 pub use codeana_query::input_contract::{
-    depth_requires_transitive, input_fields as query_input_fields, overview_sections_for,
-    stage_consumes_input,
+    QUERY_SCOPES, REFERENCE_RELATIONS, depth_requires_transitive, hierarchy_relations,
+    input_fields as query_input_fields, overview_sections_for, stage_consumes_input,
 };
+pub use codeana_query::{PipelineStageIndex, stage_handoff};
 pub use reports::report_markdown;
 mod input_contract;
 mod operation_router;

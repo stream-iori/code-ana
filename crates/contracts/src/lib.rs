@@ -24,7 +24,7 @@ pub mod worker_diagnostics {
     tonic::include_proto!("codeana.diagnostics.v1");
     pub const MAX_FRAME: usize = 4096;
 }
-pub const QUERY_BATCH_CAPABILITY: &str = "query-batch-v2";
+pub const QUERY_BATCH_CAPABILITY: &str = "query-batch-v3";
 pub const COMPACT_OUTPUT_CAPABILITY: &str = "compact-output-v1";
 pub const EXTENDED_VISIBILITY_CAPABILITY: &str = "visibility-rust-js-ts-v1";
 pub const WORKTREE_SOURCE_CAPABILITY: &str = "worktree-source-range-v1";

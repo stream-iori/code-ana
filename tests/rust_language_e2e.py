@@ -190,6 +190,13 @@ class RustLanguage(RustHarness):
     def test_real_parser_worlds_queries_incremental_and_strict(self):
         rows,terminal=self.cli('index',timeout=90)
         first=terminal['revision']
+        before = self.canonical(first)
+        for option, value in [('--scope', 'TEST'), ('--module', 'fixture-app'), ('--world', 'unknown')]:
+            with self.subTest(option=option):
+                diagnostic = self.cli('index', '--full', option, value, raw=True, code=2)
+                self.assertIn('.code-ana/config.toml', diagnostic)
+                self.assertEqual(self.cli('overview')[1]['revision'], first)
+        self.assertEqual(before, self.canonical(first))
         self.assertFalse(terminal['evidence']['semantic'])
         with self.db(first) as db:
             self.assertGreater(db.execute("SELECT count(*) FROM nodes WHERE language='rust'").fetchone()[0],12)
@@ -200,7 +207,7 @@ class RustLanguage(RustHarness):
         _, unchanged=self.cli('index',timeout=90)
         self.assertEqual(first, unchanged['revision'])
         self.assertEqual(unchanged['publication'], 'unchanged')
-        with sqlite3.connect(self.home/'catalog.db') as catalog:
+        with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as catalog, catalog:
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_update rust reuse%'").fetchone()[0],0)
         first=unchanged['revision']
         with self.db(first) as db:

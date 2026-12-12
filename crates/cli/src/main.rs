@@ -70,8 +70,13 @@ enum Command {
     SearchText(QueryArgs),
     Pipeline(QueryArgs),
     QueryBatch {
-        #[arg(value_name = "PLAN")]
+        #[arg(
+            value_name = "PLAN.json",
+            help = "File with 1 to 8 independent branches"
+        )]
         plan: PathBuf,
+        #[arg(long, help = "Exit 3 on partial results and keep successful branches")]
+        strict: bool,
         #[arg(long, hide_short_help = true, value_parser = ["text", "json"], default_value = "text", help = "Text output by default. Use --format json for structured output")]
         format: String,
     },
@@ -417,8 +422,13 @@ async fn run() -> Result<i32> {
     if let Some(query) = command_contract::query_mut(&mut cli.command) {
         output_io::preflight(query.export.as_deref())?;
     }
-    if let Command::QueryBatch { plan, format } = &cli.command {
-        return query_batch::execute(&cli, plan, format == "text").await;
+    if let Command::QueryBatch {
+        plan,
+        format,
+        strict,
+    } = &cli.command
+    {
+        return query_batch::execute(&cli, plan, format == "text", *strict).await;
     }
     let markdown = matches!(&cli.command, Command::Report(args) if args.query.format.as_deref() == Some("markdown"));
     let prepare_only = matches!(&cli.command, Command::Index(args) if args.prepare_only);

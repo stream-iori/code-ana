@@ -306,6 +306,7 @@ impl From<&m::BatchInput> for v1::QueryBatchRequest {
             max_output_bytes: value.max_output_bytes,
             request_id: value.request_id.clone(),
             compact_text: value.compact_text,
+            strict: value.strict,
             branches: value
                 .branches
                 .iter()
@@ -340,6 +341,7 @@ impl TryFrom<&v1::QueryBatchRequest> for m::BatchInput {
             max_output_bytes: value.max_output_bytes,
             request_id: value.request_id.clone(),
             compact_text: value.compact_text,
+            strict: value.strict,
             branches: value
                 .branches
                 .iter()
