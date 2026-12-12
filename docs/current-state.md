@@ -5,6 +5,7 @@
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
 | 服务 | Rust CLI → loopback gRPC → 每应用 home 一个常驻 Rust daemon | `crates/cli/`、`crates/daemon/`、`proto/codeana/v1/task.proto` |
+| Go | macOS ARM64，纯 Go 单模块、MAIN/TEST、跨包静态调用与声明差异。五后端混合发布和单元复用已用自建 fixture 验证。 | [接入边界](modules/go-worker.md) |
 | 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17／25 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |

@@ -6,6 +6,7 @@
 
 | 文档 | 负责什么 |
 |---|---|
+| [Go 解析](go-integration.md) | 包选择、语义分析与进程边界 |
 | [CLI 完整重构目标与方案](cli-refactor-plan.md) | 最终输入/help/输出/分页/错误/运行/导出契约，完整命令范围、目标样例及 S0–S7 阶段 |
 | [产品场景六格与能力覆盖](cli-application-scenarios.md) | P01–P15 的情境/任务/完成结果、六格、C01–C31 支撑能力及 35 条命令路径 |
 | [业务能力与领域边界](cli-business-capabilities.md) | B1–B7 的业务价值、规则权威与协作 |
