@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Read-only batch behavior through the normal CLI and authenticated gRPC service."""
-from product_support import active_graph
+from product_support import debug_fault_test, active_graph
 import json
 import os
 import re
@@ -97,7 +97,6 @@ class QueryBatch(MockProductHarness):
         self.assertNotIn('branch ', failed)
 
     def batch_in_progress(self, plan):
-        self.require_debug_faults()
         self.stop()
         self.start('pause:query_batch_bound')
         process = subprocess.Popen(self.request(plan), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -124,8 +123,8 @@ class QueryBatch(MockProductHarness):
         return [json.loads(line) for line in path.read_bytes().splitlines(keepends=True)
                 if line.endswith(b'\n')]
 
+    @debug_fault_test
     def test_short_reads_survive_batch_admission_and_execution_saturation(self):
-        self.require_debug_faults()
         revision = self.cli('index', 'build')[1]['revision']
         for point, slots, running in [('query_batch_bound', 2, 0),
                                       ('query_batch_branch', 2, 1),
@@ -167,6 +166,7 @@ class QueryBatch(MockProductHarness):
                         self.assertEqual(child.returncode, 0, stderr)
                         self.assertEqual(json.loads(stdout)['context']['revision'], revision)
 
+    @debug_fault_test
     def test_index_deadline_includes_reader_drain(self):
         old = self.cli('index', 'build')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan(revision=old))
@@ -258,8 +258,8 @@ class QueryBatch(MockProductHarness):
         self.assertEqual([event['data'] for event in events if event['event'] == 'revision_changed'], [changed])
         self.assertFalse(any(event['event'] == 'branch_end' for event in events))
 
+    @debug_fault_test
     def test_first_index_exposes_no_graph_until_publication(self):
-        self.require_debug_faults()
         first_query = self.batch(self.resolve_plan(), code=1)
         self.assertEqual(first_query['error']['code'], 'NO_INDEX')
         self.assertFalse(first_query['data']['branches'])
@@ -308,6 +308,7 @@ class QueryBatch(MockProductHarness):
         self.assertIn('capture', {e.get('phase') for e in events})
         self.assertNotIn('greet', json.dumps(batch))
 
+    @debug_fault_test
     def test_writer_waits_for_pinned_batch_and_rejects_new_graph_queries(self):
         old = self.cli('index', 'build')[1]['revision']
         plan = self.resolve_plan()
@@ -343,6 +344,7 @@ class QueryBatch(MockProductHarness):
         self.assertNotEqual(terminal['revision'], old)
         self.assertEqual(self.batch(self.resolve_plan())['context']['revision'], terminal['revision'])
 
+    @debug_fault_test
     def test_expired_batch_records_timeout_for_each_unstarted_branch(self):
         old = self.cli('index', 'build')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan(revision=old, deadline_seconds=1,
@@ -360,6 +362,7 @@ class QueryBatch(MockProductHarness):
         self.assertEqual(terminal['data']['outcome'], 'timeout')
         self.assertEqual(terminal['data']['result']['failed_branches'], 2)
 
+    @debug_fault_test
     def test_caller_disconnect_releases_batch_without_persisting_events(self):
         old = self.cli('index', 'build')[1]['revision']
         process = self.batch_in_progress(self.resolve_plan(revision=old))

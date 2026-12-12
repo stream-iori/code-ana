@@ -16,12 +16,16 @@ from scenario_support import scenarios
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
-DEBUG_ONLY={
- 'test_cancel_before_commit_retains_head','test_timeout_before_commit_retains_head',
- 'test_cancel_during_commit_reports_publication','test_cancel_after_commit_reports_publication',
- 'test_duplicate_can_cancel_a_capture_before_first_submit_returns','test_staging_crash',
- 'test_graph_transaction_crash','test_graph_commit_crash','test_report_write_failure_after_publication',
- 'test_post_commit_error_recovers_capture_identity'}
+def select_release_cases(tests):
+    selected, excluded = [], {}
+    for test in tests:
+        method = getattr(test, test._testMethodName)
+        if getattr(method, 'requires_debug_faults', False):
+            excluded[test.id()] = 'debug fault hook; covered by debug product gate'
+        else:
+            selected.append(test)
+    return selected, excluded
+
 
 def main():
     parser=argparse.ArgumentParser()
@@ -48,9 +52,7 @@ def main():
     tests=[];exclusions={}
     if args.kind=='rust':
         module=importlib.import_module('rust_graph_e2e')
-        for test in iter_tests(unittest.defaultTestLoader.loadTestsFromModule(module)):
-            if test._testMethodName in DEBUG_ONLY:exclusions[test.id()]='debug fault hook; covered by debug product gate'
-            else:tests.append(test)
+        tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromModule(module)))
         tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module('rust_language_e2e'))))
         batch = importlib.import_module('query_batch_e2e')
         tests.append(batch.QueryBatch('test_revision_guard_rejects_a_moved_head_through_all_query_entries'))
@@ -71,6 +73,8 @@ def main():
     tests.extend(selected);exclusions.update(excluded)
     for name in (['rust_comment_e2e'] if args.kind=='rust' else ['rust_comment_e2e','python_comment_e2e']):
         tests.extend(iter_tests(unittest.defaultTestLoader.loadTestsFromModule(importlib.import_module(name))))
+    tests, debug_only = select_release_cases(tests)
+    exclusions.update(debug_only)
     expected=[test.id() for test in tests]
     (output/'expected-cases.json').write_text(json.dumps(expected,indent=2)+'\n')
     before=identities(path for path in package.rglob('*') if path.is_file())

@@ -80,19 +80,18 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
             assert data['schema_version'] == 4
             assert data['receipt']['extension_sha256'] == sha256(package/'lib/java/maven-input-worker.jar')
             steps.append(dict(name='maven-export', schema_version=4, exit_code=0))
-            for name in ('index', 'build','calls','source'):
-                result=subprocess.run(command+(['index', 'build'] if name=='index' else [name,'main'])+['--json','--detail'],
+            for name, argument in (('index', 'build'), ('calls', 'main'), ('source', 'main')):
+                result=subprocess.run(command + [name, argument, '--json', '--detail'],
                     capture_output=True,text=True,timeout=180)
                 (evidence/(name+'.stdout')).write_text(result.stdout)
                 (evidence/(name+'.stderr')).write_text(result.stderr)
                 if result.returncode:
                     raise ValueError('PACKAGED_FIXTURE_QUERY_FAILED: '+name+' '+result.stdout[-2000:]+' '+result.stderr[-2000:])
-                records = decode_response(result.stdout)[0]
-                terminals = [decode_response(result.stdout)[1]]
-                if result.returncode or len(terminals)!=1 or terminals[0]['execution']!='completed' or not records:
+                records, terminal = decode_response(result.stdout)
+                if terminal['execution'] != 'completed' or not records:
                     raise ValueError('PACKAGED_FIXTURE_QUERY_FAILED: '+name+' '+result.stdout[-2000:]+' '+result.stderr[-2000:])
-                if name=='index' and (terminals[0]['publication']!='published'
-                    or terminals[0]['evidence'].get('semantic') is not True or records[0].get('facts',0)<=0):
+                if name=='index' and (terminal['publication']!='published'
+                    or terminal['evidence'].get('semantic') is not True or records[0].get('facts',0)<=0):
                     raise ValueError('PACKAGED_FIXTURE_EMPTY_OR_INCOMPLETE_INDEX')
                 steps.append(dict(name=name,records=len(records),exit_code=result.returncode))
             running = subprocess.run(command[:3]+['daemon', 'status', '--detail', '--json'],

@@ -28,6 +28,14 @@ from cli_response import decode_response
 from active_graph import active_graph, active_revisions, revision_metadata
 
 
+def debug_fault_test(method):
+    """Declare the fault hook dependency for both discovery and direct runs."""
+    enabled = BIN.resolve() == (ROOT / 'target/debug').resolve()
+    test = unittest.skipUnless(enabled, 'fault points exist only in debug mock binary')(method)
+    test.requires_debug_faults = True
+    return test
+
+
 class ProductHarness(unittest.TestCase):
     def record_time(self, phase, start):
         timings = getattr(self, 'timings', None)
@@ -194,6 +202,8 @@ class MockProductHarness(ProductHarness):
 
 
     def start(self, fault=None):
+        if fault and not getattr(getattr(self, self._testMethodName), 'requires_debug_faults', False):
+            self.fail('declare fault injection with @debug_fault_test')
         self.log = open(self.root / 'daemon.log', 'a')
         env = os.environ.copy()
         env.pop('CODEANA_TEST_FAULT', None)
@@ -226,13 +236,7 @@ class MockProductHarness(ProductHarness):
                 shutil.copyfile(p, dest)
 
 
-    def require_debug_faults(self):
-        if BIN.resolve() != (ROOT / 'target/debug').resolve():
-            self.skipTest('fault points exist only in debug mock binary')
-
-
     def assert_crash_boundary(self, point, committed, kill=False):
-        self.require_debug_faults()
         old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')

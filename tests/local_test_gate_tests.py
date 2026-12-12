@@ -71,6 +71,15 @@ class Cases(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_release_retains_database_failures_and_excludes_debug_faults(self):
+        from release_fixture_gate import select_release_cases
+        from rust_graph_e2e import GraphProduct
+        lost_ack = GraphProduct('test_terminal_commit_lost_ack_is_idempotent')
+        transient = GraphProduct('test_terminal_persistence_retries_without_reexecuting')
+        selected, excluded = select_release_cases([lost_ack, transient])
+        self.assertEqual(selected, [transient])
+        self.assertEqual(set(excluded), {lost_ack.id()})
+
     def test_index_delivery_changes_run_checkpoint_cases(self):
         self.assertTrue(needs_checkpoint_tests(['lang-rust-adaptor/src/extract/batch.rs']))
         self.assertTrue(needs_checkpoint_tests(['crates/worker-runtime/src/session.rs']))

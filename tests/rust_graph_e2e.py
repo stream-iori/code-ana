@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """JDK-free product checks for the typed Anatomist graph contract."""
 from itertools import product
-from product_support import active_graph
+from product_support import debug_fault_test, active_graph
 import contextlib,hashlib,json,os,sqlite3,subprocess,time,unittest
 from product_support import BIN,FIX
 import product_support
@@ -214,8 +214,8 @@ class GraphProduct(product_support.MockProductHarness):
             events = [json.loads(body) for body, in db.execute('SELECT body FROM events WHERE task=?', (task,))]
             self.assertEqual(sum('Result' in event for event in events), 1)
 
+    @debug_fault_test
     def test_terminal_commit_lost_ack_is_idempotent(self):
-        self.require_debug_faults()
         self.stop()
         self.start('error:terminal_committed')
         task = self.cli_record('index', 'build', '--background')['task']
@@ -357,7 +357,6 @@ class GraphProduct(product_support.MockProductHarness):
 
 
     def assert_cancel_publication(self, point, published, timeout=False):
-        self.require_debug_faults()
         old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')
@@ -396,20 +395,24 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual(self.task(task)['terminal'], status)
         self.assertEqual(self.cli('overview')[1]['revision'], head)
 
+    @debug_fault_test
     def test_cancel_before_commit_retains_head(self):
         self.assert_cancel_publication('before_graph_commit', False)
 
+    @debug_fault_test
     def test_timeout_before_commit_retains_head(self):
         self.assert_cancel_publication('before_apply', False, timeout=True)
 
+    @debug_fault_test
     def test_cancel_during_commit_reports_publication(self):
         self.assert_cancel_publication('graph_commit_admitted', True)
 
+    @debug_fault_test
     def test_cancel_after_commit_reports_publication(self):
         self.assert_cancel_publication('graph_committed', True)
 
+    @debug_fault_test
     def test_duplicate_can_cancel_a_capture_before_first_submit_returns(self):
-        self.require_debug_faults()
         old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')
@@ -471,20 +474,23 @@ class GraphProduct(product_support.MockProductHarness):
             for task in tasks:
                 self.cli('task', 'cancel', task, raw=True)
 
+    @debug_fault_test
     def test_staging_crash(self):
         self.assert_crash_boundary('before_apply', False)
 
 
+    @debug_fault_test
     def test_graph_transaction_crash(self):
         self.assert_crash_boundary('before_graph_commit', False, kill=True)
 
 
+    @debug_fault_test
     def test_graph_commit_crash(self):
         self.assert_crash_boundary('graph_committed', True)
 
 
+    @debug_fault_test
     def test_report_write_failure_after_publication(self):
-        self.require_debug_faults()
         old = self.cli('index', 'build')[1]['revision']
         self.stop()
         self.state('edited')
@@ -496,8 +502,8 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertEqual(self.cli('overview')[1]['revision'], terminal['revision'])
         self.assertRegex(terminal['manifest'], r'^[0-9a-f]{64}$')
 
+    @debug_fault_test
     def test_post_commit_error_recovers_capture_identity(self):
-        self.require_debug_faults()
         baseline = self.cli('index', 'build')[1]
         self.stop()
         self.state('edited')

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Worktree replacement, archived Git comparisons and periodic refresh."""
-from product_support import active_revisions
+from product_support import debug_fault_test, active_revisions
 import json
 import contextlib
 import sqlite3
@@ -49,8 +49,8 @@ class WorktreeIndex(MockProductHarness):
         self.assertEqual((rejected_page['code'], rejected_page['cursor']), ('PAGE_RETENTION_BUDGET', ''))
         self.assertEqual(self.cli('resolve', 'greet')[1]['revision'], updated['revision'])
 
+    @debug_fault_test
     def test_replay_over_quota_saves_a_compact_receipt(self):
-        self.require_debug_faults()
         for index in range(450):
             path = self.project / 'src' / f'Extra{index}.java'
             path.write_text(f'class Extra{index} {{}} // replaymarker ' + 'evidence ' * 140 + '\n')
@@ -73,8 +73,8 @@ class WorktreeIndex(MockProductHarness):
         self.assertEqual(terminal['code'], 'TASK_REPLAY_BUDGET')
         self.assertIn('TASK_REPLAY_BUDGET', self.cli('task', 'watch', task, code=1, raw=True))
 
+    @debug_fault_test
     def test_failed_refresh_reports_stale_across_restart_and_batch(self):
-        self.require_debug_faults()
         stale_line = 'stale: Workspace changes confirmed. Change scope is unknown.'
         old = self.cli('index', 'build')[1]['revision']
         self.stop()
@@ -180,8 +180,8 @@ class WorktreeIndex(MockProductHarness):
         self.assertTrue(saved_page['context']['stale'])
         self.assertEqual(saved_page['context']['revision'], old)
 
+    @debug_fault_test
     def test_manual_index_captures_its_own_inputs_after_a_periodic_capture(self):
-        self.require_debug_faults()
         baseline = self.cli('index', 'build')[1]
         self.stop()
         (self.home / 'config.toml').write_text(
@@ -215,8 +215,8 @@ class WorktreeIndex(MockProductHarness):
         self.assertEqual(terminal['revision'], requested['revision'])
         self.assertIn('hello', rows[0]['text'])
 
+    @debug_fault_test
     def test_cancelled_transfer_keeps_owner_across_restart(self):
-        self.require_debug_faults()
         self.git('init')
         self.git('add', '-A', '-f')
         self.git('-c', 'commit.gpgsign=false', 'commit', '-m', 'first')
@@ -283,6 +283,7 @@ class WorktreeIndex(MockProductHarness):
         self.assertEqual(timer_projects(), {str(other.resolve())})
 
 
+    @debug_fault_test
     def test_timer_schedules_two_worktrees_and_keeps_daemon_resident(self):
         another = self.root / 'another'
         shutil.copytree(self.project, another)

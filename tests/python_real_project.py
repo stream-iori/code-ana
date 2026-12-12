@@ -98,9 +98,8 @@ def run(args):
     def cli(*command, timeout=900):
         result = subprocess.run([str(binary/'codeana-cli'), '--home', str(home), '--project', str(project), *command, '--json', '--detail'],
                                 capture_output=True, text=True, timeout=timeout)
-        records = decode_response(result.stdout)[0]
-        terminal = [decode_response(result.stdout)[1]]
-        return result, records, terminal[-1] if terminal else None
+        records, terminal = decode_response(result.stdout)
+        return result, records, terminal
 
     try:
         with (evidence/'daemon.log').open('w') as log:

@@ -13,7 +13,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import patch
-from product_support import MockProductHarness, BIN, ROOT
+from product_support import debug_fault_test, MockProductHarness, BIN, ROOT
 
 from support.cli_commands import COMMANDS
 
@@ -529,8 +529,8 @@ class CliContract(MockProductHarness):
         self.assertEqual(replay['context']['revision'], revision)
         self.assertEqual([event['record'] for event in replay['data']['events'] if 'record' in event], records[0])
 
+    @debug_fault_test
     def test_direct_query_and_worker_finish_with_diagnostic_writer_paused(self):
-        self.require_debug_faults()
         self.cli('index', 'build')
         self.stop()
         self.start('pause:diagnostic_writer')
@@ -603,8 +603,8 @@ class CliContract(MockProductHarness):
         self.assertIn('hit', {e['data']['action'] for e in warm if e['event'] == 'connection_pool'})
         self.assertEqual({e['generation'] for e in warm}, {terminal['generation']})
 
+    @debug_fault_test
     def test_worker_can_publish_after_the_diagnostic_receiver_disconnects(self):
-        self.require_debug_faults()
         self.stop()
         self.start('error:worker_diagnostic_receiver')
         result = self.cli('index', 'build', timeout=10)[1]
@@ -834,7 +834,6 @@ class CliContract(MockProductHarness):
                 self.assertIsNone(value['delivery']['total'])
 
     def pause_before_publish(self):
-        self.require_debug_faults()
         self.cli('index', 'build')
         self.stop()
         self.state('edited')
@@ -846,6 +845,7 @@ class CliContract(MockProductHarness):
             self.assertLess(time.monotonic(), deadline, self.daemon_log())
             time.sleep(.02)
 
+    @debug_fault_test
     def test_stop_timeout_does_not_claim_exit(self):
         self.pause_before_publish()
         self.cli_record('index', 'build', '--background')
@@ -863,6 +863,7 @@ class CliContract(MockProductHarness):
             (self.home / 'test-fault-release').write_text('release')
             self.daemon.wait(timeout=15)
 
+    @debug_fault_test
     def test_export_race_keeps_the_actual_publication(self):
         self.pause_before_publish()
         path = self.root / 'contended.txt'
