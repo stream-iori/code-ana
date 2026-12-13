@@ -47,6 +47,7 @@ mod maintenance;
 mod timings;
 mod worker;
 mod worker_budget;
+mod worker_capacity;
 pub mod worker_diagnostics;
 mod worker_service;
 use anyhow::{Context, Result, bail, ensure};
