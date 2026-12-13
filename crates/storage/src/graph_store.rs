@@ -19,7 +19,7 @@ mod inserts {
 mod hashes {
     include!("anatomist-hashes.rs");
 }
-pub const SCHEMA_VERSION: i64 = 21;
+pub const SCHEMA_VERSION: i64 = 22;
 pub const SOURCE_SCHEMA_VERSION: i64 = codeana_model::GRAPH_SCHEMA_VERSION as i64;
 pub const PAGE_SIZE: i64 = 4096;
 
@@ -62,6 +62,7 @@ pub(super) fn clear_facts(db: &Connection) -> Result<()> {
         DELETE FROM annotation_meta_owners;
         DELETE FROM annotation_meta_sources;
         DELETE FROM annotation_meta_relations;
+        DELETE FROM worlds WHERE world_pk<>0;
         DELETE FROM unit_project_meta;
         DELETE FROM unit_providers;
         DELETE FROM index_providers;
@@ -78,7 +79,7 @@ pub(super) fn clear_facts(db: &Connection) -> Result<()> {
 
 /// Match StagedGraphStore's bulk index/FTS suspension. Unique constraints remain active.
 pub fn suspend_bulk(db: &Connection) -> Result<Vec<String>> {
-    let mut query=db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND ((type='index' AND tbl_name IN ('graph_nodes','graph_edges','graph_annotations','annotation_meta_relations','graph_comments','graph_comment_links') AND upper(ltrim(sql)) NOT LIKE 'CREATE UNIQUE INDEX%') OR (type='trigger' AND tbl_name='graph_nodes' AND name IN ('nodes_ai','nodes_ad','nodes_au')) OR (type='trigger' AND tbl_name='graph_comments' AND name IN ('comments_ai','comments_ad','comments_au'))) ORDER BY CASE type WHEN 'index' THEN 0 ELSE 1 END,name")?;
+    let mut query=db.prepare("SELECT type,name,sql FROM sqlite_schema WHERE sql IS NOT NULL AND ((type='index' AND tbl_name IN ('graph_nodes','graph_edges','graph_call_site_owners','graph_call_sites','graph_call_site_targets','graph_annotations','annotation_meta_relations','graph_comments','graph_comment_links') AND upper(ltrim(sql)) NOT LIKE 'CREATE UNIQUE INDEX%') OR (type='trigger' AND tbl_name='graph_nodes' AND name IN ('nodes_ai','nodes_ad','nodes_au')) OR (type='trigger' AND tbl_name='graph_comments' AND name IN ('comments_ai','comments_ad','comments_au'))) ORDER BY CASE type WHEN 'index' THEN 0 ELSE 1 END,name")?;
     let structures = query
         .query_map([], |r| {
             Ok((
@@ -464,6 +465,23 @@ pub fn promote(db: &Connection) -> Result<()> {
     promote_graph(db, false)
 }
 pub fn promote_graph(db: &Connection, full: bool) -> Result<()> {
+    // The staging and wire formats keep their textual identities. Seed the dictionary
+    // before bulk inserts, including world-only owners and dependency targets.
+    db.execute_batch(
+        "INSERT OR IGNORE INTO worlds(value)
+        SELECT world FROM staged.stage_manifest
+        UNION SELECT world FROM staged.stage_unit_inputs
+        UNION SELECT world FROM staged.stage_nodes
+        UNION SELECT world FROM staged.stage_edges
+        UNION SELECT world FROM staged.stage_call_sites
+        UNION SELECT world FROM staged.stage_annotations
+        UNION SELECT world FROM staged.stage_comments
+        UNION SELECT world FROM staged.stage_coverage
+        UNION SELECT world FROM staged.stage_diagnostics
+        UNION SELECT world FROM staged.stage_file_cache
+        UNION SELECT world FROM staged.stage_file_dependencies
+        UNION SELECT world FROM staged.stage_symbol_dependencies;",
+    )?;
     let sql = if full {
         ensure!(!db.prepare("SELECT 1 FROM staged.stage_edges WHERE relation <> 'CALLS'
               AND NOT ((coalesce(is_external,0)=0 AND resolved_target IS NOT NULL AND external_target_fqn IS NULL)
@@ -506,6 +524,17 @@ mod tests {
                 .unwrap_err()
                 .to_string()
                 .contains("rebuild in a new app home")
+        );
+        db.pragma_update(None, "user_version", 21)?;
+        assert!(
+            initialize(&db)
+                .unwrap_err()
+                .to_string()
+                .contains("rebuild in a new app home")
+        );
+        assert_eq!(
+            db.query_row("PRAGMA user_version", [], |r| r.get::<_, i64>(0))?,
+            21
         );
         db.pragma_update(None, "user_version", 16)?;
         assert!(

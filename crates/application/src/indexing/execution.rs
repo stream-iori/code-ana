@@ -57,6 +57,19 @@ struct StagedUnits {
 }
 
 impl IndexTask {
+    async fn verify_units(&self, sessions: &RunningUnits, phase: &'static str) -> Result<()> {
+        let mut checked = BTreeSet::new();
+        for unit in &sessions.units {
+            if let Some(java) = unit.input.java()
+                && !checked.insert(java.toolchain.as_ref())
+            {
+                continue;
+            }
+            self.verify_inputs(unit, phase).await?;
+        }
+        Ok(())
+    }
+
     async fn verify_inputs(&self, unit: &RunningUnit, phase: &'static str) -> Result<()> {
         if let Some(bytes) = unit.input.verify().await? {
             self.task.diagnostic("toolchain_verified", serde_json::json!({
@@ -180,6 +193,7 @@ impl IndexTask {
         cancel: &CancellationToken,
     ) -> Result<()> {
         use codeana_contracts::diagnostics::{self, Clock};
+        let toolchains = crate::java::Toolchains::default();
         for (index, unit) in plan
             .units
             .iter()
@@ -196,6 +210,7 @@ impl IndexTask {
                 &directory,
                 sessions.scratch.clone(),
                 self.index.home(),
+                toolchains.clone(),
             )
             .await?;
             sessions.units.push(running);
@@ -299,9 +314,7 @@ impl IndexTask {
             }
         }
         if staging.delivery == DeliveryPlan::Unchanged {
-            for unit in &sessions.units {
-                self.verify_inputs(unit, "unchanged").await?;
-            }
+            self.verify_units(sessions, "unchanged").await?;
             return Ok(None);
         }
         // A selective archive needs the verified candidate's source references
@@ -327,9 +340,14 @@ impl IndexTask {
                 additional,
                 staging_context,
             };
-            let (result_mode, candidate, outcomes) = self
-                .deliver_units(sessions, delivery, &plan.baseline, checkpoint, cancel)
-                .await?;
+            let (result_mode, candidate, outcomes) = Box::pin(self.deliver_units(
+                sessions,
+                delivery,
+                &plan.baseline,
+                checkpoint,
+                cancel,
+            ))
+            .await?;
             for unit in plan
                 .units
                 .iter()
@@ -341,9 +359,7 @@ impl IndexTask {
                     .context("ANALYSIS_UNIT_MISSING")?;
                 self.unit_result(&unit.id, kind)?;
             }
-            for unit in &sessions.units {
-                self.verify_inputs(unit, "publication").await?;
-            }
+            self.verify_units(sessions, "publication").await?;
             let analyze_ms = analyzing.elapsed().as_millis() as u64;
             Ok::<_, anyhow::Error>(StagedUnits {
                 candidate,

@@ -68,9 +68,9 @@ pub(crate) fn promote(db: &Connection) -> Result<()> {
       SELECT source_file FROM staged.stage_diagnostics WHERE source_file IS NOT NULL
       UNION SELECT source_file FROM staged.stage_coverage WHERE source_file IS NOT NULL;
       INSERT INTO graph_index_diagnostics(severity,code,phase,source_file,module,scope,symbol,language,provider_id,provider_reason,reason_code,sample_details,occurrence_count,sample,world,unit_pk)
-      SELECT severity,code,phase,(SELECT file_pk FROM source_files WHERE path=s.source_file),module,scope,symbol,language,provider_id,provider_reason,reason_code,sample_details,occurrence_count,sample,world,unit_pk FROM staged.stage_diagnostics s;
+      SELECT severity,code,phase,(SELECT file_pk FROM source_files WHERE path=s.source_file),module,scope,symbol,language,provider_id,provider_reason,reason_code,sample_details,occurrence_count,sample,(SELECT world_pk FROM worlds WHERE value=s.world),unit_pk FROM staged.stage_diagnostics s;
       INSERT INTO graph_analysis_coverage(source_file,module,scope,language,provider_id,capability,status,occurrences,groups_count,codes,code_counts,details_truncated,world,unit_pk)
-      SELECT (SELECT file_pk FROM source_files WHERE path=s.source_file),module,scope,language,provider_id,capability,status,occurrences,groups_count,codes,code_counts,details_truncated,world,unit_pk FROM staged.stage_coverage s WHERE 1
+      SELECT (SELECT file_pk FROM source_files WHERE path=s.source_file),module,scope,language,provider_id,capability,status,occurrences,groups_count,codes,code_counts,details_truncated,(SELECT world_pk FROM worlds WHERE value=s.world),unit_pk FROM staged.stage_coverage s WHERE 1
       ON CONFLICT(unit_pk,provider_id,source_file,module,scope,capability,world) DO UPDATE SET
         language=excluded.language,status=excluded.status,occurrences=excluded.occurrences,groups_count=excluded.groups_count,codes=excluded.codes,code_counts=excluded.code_counts,details_truncated=excluded.details_truncated;
       INSERT OR REPLACE INTO unit_providers(unit_pk,provider_id,language,provider_version,operations,limitations,profile_hash)

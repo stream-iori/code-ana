@@ -249,7 +249,7 @@ fn validate_owners(
         ])?;
     }
     drop(insert);
-    ensure!(!db.prepare("SELECT 1 FROM graph_comments c JOIN source_files f ON f.file_pk=c.source_file LEFT JOIN captured_comment_sources s ON s.path=f.path AND s.world=c.world AND s.module=c.module AND s.scope=c.scope AND s.language=c.language AND s.hash=c.source_hash WHERE s.path IS NULL LIMIT 1")?.exists([])?,invalid("published comment source/hash/world is not captured"));
+    ensure!(!db.prepare("SELECT 1 FROM graph_comments c JOIN source_files f ON f.file_pk=c.source_file LEFT JOIN captured_comment_sources s ON s.path=f.path AND s.world=(SELECT value FROM worlds WHERE world_pk=c.world) AND s.module=c.module AND s.scope=c.scope AND s.language=c.language AND s.hash=c.source_hash WHERE s.path IS NULL LIMIT 1")?.exists([])?,invalid("published comment source/hash/world is not captured"));
     db.execute_batch("DROP TABLE captured_comment_sources")?;
     check()?;
     Ok(())
@@ -266,7 +266,7 @@ pub(crate) fn promote(
     ensure!(!db.prepare("SELECT 1 FROM staged.stage_comment_links l LEFT JOIN nodes n ON n.id=l.declaration_id AND n.source_file=l.source_file AND n.module=l.module AND n.scope=l.scope AND n.world=l.world WHERE l.declaration_id IS NOT NULL AND n.id IS NULL LIMIT 1")?.exists([])?,invalid("comment declaration source/world mismatch"));
     db.execute_batch("INSERT OR IGNORE INTO source_files(path) SELECT DISTINCT source_file FROM staged.stage_comments;
       INSERT INTO graph_comments(id,source_file,source_hash,module,scope,world,language,provider_id,producer_id,kind,byte_start,byte_end,begin_line,begin_column,end_line,end_column,body,body_map,rule_version,terms)
-      SELECT c.id,f.file_pk,c.source_hash,c.module,c.scope,c.world,c.language,c.provider_id,c.producer_id,c.kind,c.byte_start,c.byte_end,c.begin_line,c.begin_column,c.end_line,c.end_column,c.body,c.body_map,c.rule_version,c.terms FROM staged.stage_comments c JOIN source_files f ON f.path=c.source_file;
+      SELECT c.id,f.file_pk,c.source_hash,c.module,c.scope,(SELECT world_pk FROM worlds WHERE value=c.world),c.language,c.provider_id,c.producer_id,c.kind,c.byte_start,c.byte_end,c.begin_line,c.begin_column,c.end_line,c.end_column,c.body,c.body_map,c.rule_version,c.terms FROM staged.stage_comments c JOIN source_files f ON f.path=c.source_file;
       INSERT INTO graph_comment_links(comment_pk,relation,declaration_pk,byte_start,byte_end,begin_line,begin_column,end_line,end_column,basis,rule_version)
       SELECT c.comment_pk,l.relation,n.node_pk,l.byte_start,l.byte_end,l.begin_line,l.begin_column,l.end_line,l.end_column,l.basis,l.rule_version FROM staged.stage_comment_links l JOIN graph_comments c ON c.id=l.comment_id LEFT JOIN graph_nodes n ON n.id=l.declaration_id;")?;
     validate_owners(db, manifest, check)?;

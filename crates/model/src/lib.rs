@@ -899,6 +899,7 @@ pub struct Revision {
 }
 #[derive(Debug, Clone, Default)]
 pub struct FactFilter {
+    pub incomplete_coverage_only: bool,
     pub kinds: Vec<FactKind>,
     pub ids: Vec<String>,
     pub parents: Vec<String>,

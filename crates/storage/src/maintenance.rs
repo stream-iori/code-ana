@@ -153,9 +153,9 @@ impl Store {
     pub fn sweep_blobs(&self) -> Result<()> {
         let clock = Clock::start();
         let _sweep = self.reaper.lock().unwrap();
-        let result = self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
+        let snapshot = self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
             if !guard.updating.is_empty() {
-                return Ok(0);
+                return Ok(None);
             }
             let mut roots = Self::pinned_blob_roots(guard);
             for (target, head) in &guard.heads {
@@ -167,9 +167,38 @@ impl Store {
                         .map(|source| source.hash.clone()),
                 );
             }
-            let blobs = self.orphan_blobs(&roots, RETENTION_BATCH)?;
-            self.remove_blobs(&blobs)?;
-            Ok::<_, anyhow::Error>(blobs.len())
+            let heads = guard
+                .heads
+                .iter()
+                .map(|(target, head)| (target.clone(), head.revision.clone()))
+                .collect::<BTreeMap<_, _>>();
+            Ok::<_, anyhow::Error>(Some((heads, roots)))
+        });
+        let result = snapshot.and_then(|snapshot| {
+            let Some((heads, roots)) = snapshot else {
+                return Ok(0);
+            };
+            // Scanning the entire blob directory must not stall new query leases.
+            let mut blobs = self.orphan_blobs(&roots, RETENTION_BATCH)?;
+            if blobs.is_empty() {
+                return Ok(0);
+            }
+            self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
+                if !guard.updating.is_empty()
+                    || heads.len() != guard.heads.len()
+                    || guard
+                        .heads
+                        .iter()
+                        .any(|(target, head)| heads.get(target) != Some(&head.revision))
+                {
+                    return Ok(0);
+                }
+                blobs.retain(|hash| {
+                    !guard.staged_blobs.contains_key(hash) && !guard.active_blobs.contains_key(hash)
+                });
+                self.remove_blobs(&blobs)?;
+                Ok(blobs.len())
+            })
         });
         diagnostics::current().event("blob_sweep", None, clock, match &result {
             Ok(removed) => serde_json::json!({"removed": removed}),

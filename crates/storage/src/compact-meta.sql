@@ -21,14 +21,14 @@ CREATE UNIQUE INDEX idx_annotation_meta_identity ON annotation_meta_relations(
 CREATE INDEX idx_annotation_meta_source ON annotation_meta_relations(annotation_fqn);
 CREATE INDEX idx_annotation_meta_target ON annotation_meta_relations(meta_annotation_fqn);
 CREATE TABLE annotation_meta_sources(id INTEGER PRIMARY KEY,
- source_file INTEGER REFERENCES source_files(file_pk),identity_file INTEGER NOT NULL,world TEXT NOT NULL DEFAULT '',unit_pk INTEGER NOT NULL DEFAULT 0 REFERENCES unit_catalog(unit_pk),UNIQUE(unit_pk,identity_file,world));
+ source_file INTEGER REFERENCES source_files(file_pk),identity_file INTEGER NOT NULL,world INTEGER NOT NULL DEFAULT 0 REFERENCES worlds(world_pk),unit_pk INTEGER NOT NULL DEFAULT 0 REFERENCES unit_catalog(unit_pk),UNIQUE(unit_pk,identity_file,world));
 CREATE TABLE annotation_meta_owners(relation_id INTEGER NOT NULL REFERENCES annotation_meta_relations(id),
  source_id INTEGER NOT NULL REFERENCES annotation_meta_sources(id),
  resolution_status TEXT NOT NULL CHECK(resolution_status IN('exact','heuristic','unresolved')),
  source_location TEXT,PRIMARY KEY(relation_id,source_id)) WITHOUT ROWID;
 CREATE INDEX idx_annotation_meta_owner_source ON annotation_meta_owners(source_id,relation_id);
 CREATE VIEW annotation_meta_units AS SELECT r.id,r.annotation_fqn,r.meta_annotation_fqn,r.raw_name,r.language,
- r.provider_id,r.mechanism,o.resolution_status,f.path AS source_file,o.source_location,r.producer_id,s.world,s.unit_pk
+ r.provider_id,r.mechanism,o.resolution_status,f.path AS source_file,o.source_location,r.producer_id,(SELECT value FROM worlds WHERE world_pk=s.world) AS world,s.unit_pk
  FROM annotation_meta_owners o JOIN annotation_meta_relations r ON r.id=o.relation_id
  JOIN annotation_meta_sources s ON s.id=o.source_id LEFT JOIN source_files f ON f.file_pk=s.source_file;
 CREATE VIEW annotation_meta_owned AS SELECT id,annotation_fqn,meta_annotation_fqn,raw_name,language,provider_id,mechanism,resolution_status,source_file,source_location,producer_id,world FROM annotation_meta_units;
@@ -38,9 +38,10 @@ CREATE TRIGGER annotation_meta_owned_insert INSTEAD OF INSERT ON annotation_meta
 END;
 CREATE TRIGGER annotation_meta_units_insert INSTEAD OF INSERT ON annotation_meta_units BEGIN
  INSERT OR IGNORE INTO source_files(path) SELECT NEW.source_file WHERE NEW.source_file IS NOT NULL;
+ INSERT OR IGNORE INTO worlds(value) VALUES(coalesce(NEW.world,''));
  INSERT OR IGNORE INTO annotation_meta_sources(source_file,identity_file,world,unit_pk)
  VALUES((SELECT file_pk FROM source_files WHERE path=NEW.source_file),
- CASE WHEN coalesce(NEW.source_file,'')='' THEN 0 ELSE (SELECT file_pk FROM source_files WHERE path=NEW.source_file) END,coalesce(NEW.world,''),coalesce(NEW.unit_pk,0));
+ CASE WHEN coalesce(NEW.source_file,'')='' THEN 0 ELSE (SELECT file_pk FROM source_files WHERE path=NEW.source_file) END,(SELECT world_pk FROM worlds WHERE value=coalesce(NEW.world,'')),coalesce(NEW.unit_pk,0));
  INSERT OR IGNORE INTO annotation_meta_relations(annotation_fqn,meta_annotation_fqn,raw_name,language,provider_id,mechanism,resolution_status,producer_id)
  VALUES(NEW.annotation_fqn,NEW.meta_annotation_fqn,NEW.raw_name,NEW.language,NEW.provider_id,NEW.mechanism,NEW.resolution_status,NEW.producer_id);
  INSERT OR IGNORE INTO annotation_meta_owners(relation_id,source_id,resolution_status,source_location)
@@ -48,11 +49,11 @@ CREATE TRIGGER annotation_meta_units_insert INSTEAD OF INSERT ON annotation_meta
  WHERE r.provider_id=NEW.provider_id AND r.annotation_fqn=NEW.annotation_fqn
  AND coalesce(r.meta_annotation_fqn,'')=coalesce(NEW.meta_annotation_fqn,'') AND r.raw_name=NEW.raw_name
  AND r.language=NEW.language AND r.mechanism=NEW.mechanism AND r.producer_id=NEW.producer_id
- AND s.identity_file=CASE WHEN coalesce(NEW.source_file,'')='' THEN 0 ELSE (SELECT file_pk FROM source_files WHERE path=NEW.source_file) END AND s.world=coalesce(NEW.world,'') AND s.unit_pk=coalesce(NEW.unit_pk,0);
+ AND s.identity_file=CASE WHEN coalesce(NEW.source_file,'')='' THEN 0 ELSE (SELECT file_pk FROM source_files WHERE path=NEW.source_file) END AND s.world=(SELECT world_pk FROM worlds WHERE value=coalesce(NEW.world,'')) AND s.unit_pk=coalesce(NEW.unit_pk,0);
 END;
 CREATE TRIGGER annotation_meta_owned_delete INSTEAD OF DELETE ON annotation_meta_owned BEGIN
  DELETE FROM annotation_meta_owners WHERE relation_id=OLD.id AND source_id IN
- (SELECT s.id FROM annotation_meta_sources s LEFT JOIN source_files f ON f.file_pk=s.source_file WHERE f.path IS OLD.source_file AND s.world=OLD.world);
+ (SELECT s.id FROM annotation_meta_sources s LEFT JOIN source_files f ON f.file_pk=s.source_file WHERE f.path IS OLD.source_file AND s.world=(SELECT world_pk FROM worlds WHERE value=OLD.world));
 END;
 
 -- Rust incremental metadata: strings are interned, dependencies have one canonical copy.
@@ -117,7 +118,7 @@ END;
 CREATE TABLE graph_comments(
  comment_pk INTEGER PRIMARY KEY,id TEXT NOT NULL UNIQUE,
  source_file INTEGER NOT NULL REFERENCES source_files(file_pk),source_hash TEXT NOT NULL,
- module TEXT NOT NULL,scope TEXT NOT NULL,world TEXT NOT NULL,language TEXT NOT NULL,
+ module TEXT NOT NULL,scope TEXT NOT NULL,world INTEGER NOT NULL REFERENCES worlds(world_pk),language TEXT NOT NULL,
  provider_id TEXT NOT NULL,producer_id TEXT NOT NULL,
  kind TEXT NOT NULL CHECK(kind IN('line','block','doc','doc_attribute','docstring')),
  byte_start INTEGER NOT NULL CHECK(byte_start>=0),byte_end INTEGER NOT NULL CHECK(byte_end>byte_start),
@@ -137,11 +138,11 @@ CREATE TABLE graph_comment_links(
  basis TEXT NOT NULL CHECK(basis IN('language_rule')),rule_version TEXT NOT NULL);
 CREATE UNIQUE INDEX comment_links_identity ON graph_comment_links(comment_pk,relation,coalesce(declaration_pk,0),byte_start,byte_end,basis,rule_version);
 CREATE INDEX comment_links_declaration ON graph_comment_links(declaration_pk,comment_pk);
-CREATE VIEW comments AS SELECT c.id,f.path AS source_file,c.source_hash,c.module,c.scope,c.world,c.language,
+CREATE VIEW comments AS SELECT c.id,f.path AS source_file,c.source_hash,c.module,c.scope,(SELECT value FROM worlds WHERE world_pk=c.world) AS world,c.language,
  c.provider_id,c.producer_id,c.kind,c.byte_start,c.byte_end,c.begin_line,c.begin_column,c.end_line,c.end_column,
  c.body,c.body_map,c.rule_version FROM graph_comments c JOIN source_files f ON f.file_pk=c.source_file;
 CREATE VIEW comment_links AS SELECT c.id AS comment_id,l.relation,n.id AS declaration_id,
- f.path AS source_file,c.module,c.scope,c.world,l.byte_start,l.byte_end,l.begin_line,l.begin_column,l.end_line,l.end_column,l.basis,l.rule_version
+ f.path AS source_file,c.module,c.scope,(SELECT value FROM worlds WHERE world_pk=c.world) AS world,l.byte_start,l.byte_end,l.begin_line,l.begin_column,l.end_line,l.end_column,l.basis,l.rule_version
  FROM graph_comment_links l JOIN graph_comments c ON c.comment_pk=l.comment_pk
  JOIN source_files f ON f.file_pk=c.source_file LEFT JOIN graph_nodes n ON n.node_pk=l.declaration_pk;
 CREATE VIRTUAL TABLE comment_terms USING fts5(terms,content='graph_comments',content_rowid='comment_pk',tokenize="unicode61 remove_diacritics 0 tokenchars '_'");

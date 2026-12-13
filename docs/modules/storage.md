@@ -17,6 +17,10 @@
 
 一个应用 home 内，同一项目的 worktree 共享项目身份和固定图库路径。当前目录、revision 和已核实的 Git 源信息从 `live_index` 恢复。旧格式使用空 home 重建。
 
+升级到物理版本 22 时保留原 home，指定新的空 home 重新建库。catalog 仍为 11，上游逻辑图仍为 38。旧版程序回退时使用原 home。共享的 world 字典只用于正式图库，暂存、传输、签名和排序仍使用字符串。Rust 专用依赖表继续使用自身的字符串字典。
+
+全量写入在同一事务中延后创建普通二级索引，保留唯一约束。调用点写入复用预编译语句，只缓存上一条相同单元、调用者、路径和 world 的 owner。增量按事实哈希和 world 跳过未变化节点的写入。派生依赖按物理引用去重，仍完整核验跨文件和跨单元关系。统计按表更新，摘要复用已验证的表计数。后台回收在协调锁外扫描文件，删除前再次核对所有项目的活动版本和仍被占用的正文。
+
 ## 冻结查询页
 
 冻结页按原顺序保存类型化记录。SQLite 用块起始序号索引定位续页区间。常规块最多 32 条、原文至多 1 MiB，长记录独立成块。块内记录带长度，块带原始长度和用于校验序号、记录数与原始内容的 SHA-256。zstd 压缩更小时写压缩块。续页只读相交块，校验版本、长度和摘要后按原顺序交付。
@@ -50,6 +54,7 @@
 | graph_index_diagnostics / graph_analysis_coverage | index_diagnostics / analysis_coverage | 零事实文件与 partial 缺口仍保留 |
 | index_providers / project_meta | 同名表 | provider 身份、逻辑 schema 与计数 |
 | graph_rust_source_states / graph_rust_analysis_dependencies | rust_source_states / rust_analysis_dependencies | world/key 字典与整数引用，WITHOUT ROWID；依赖只保存一次，baseline 批量还原 |
+| worlds | world / target_world | 物理版本 22。整数 0 对应空字符串。逻辑视图还原原文，目标 world 也参与回收检查 |
 | source_files | 路径逻辑列 | 全局复用路径，NULL 与空字符串分开 |
 | external_targets / external_evidence_values | 外部目标及类型和来源 | 边与调用目标归属对应的单元和 world。相同的类型、坐标和摘要在字典中共享。 |
 | metadata_values | metadata 逻辑列 | 仅原始 UTF-8 ≥256 bytes 且重复至少两次共享 |

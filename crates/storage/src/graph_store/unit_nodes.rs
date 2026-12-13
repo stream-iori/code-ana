@@ -16,6 +16,7 @@ pub(crate) fn setup(
     units: &BTreeMap<&AnalysisUnitId, i64>,
 ) -> Result<()> {
     if let Some(ledger) = &revision.unit_ownership {
+        let mut insert = stage.prepare("INSERT INTO stage_unit_inputs VALUES(?,?,?)")?;
         for unit in ledger
             .units
             .iter()
@@ -23,10 +24,7 @@ pub(crate) fn setup(
         {
             let pk = units[&unit.unit];
             for input in &unit.inputs {
-                stage.execute(
-                    "INSERT INTO stage_unit_inputs VALUES(?,?,?)",
-                    params![pk, input.path, input.world],
-                )?;
+                insert.execute(params![pk, input.path, input.world])?;
             }
         }
     }
@@ -80,18 +78,15 @@ pub(crate) fn observe(db: &Connection, row: &Row, world: &str, unit: i64) -> Res
                 Some(cell::Value::Text(s)) => Some(s.as_str()),
                 _ => None,
             };
-            db.execute("INSERT INTO stage_node_units(unit_pk,node_id,node_key,node_hash,arity_key) VALUES(?,?,?,?,?) ON CONFLICT(unit_pk,node_id) DO UPDATE SET node_key=excluded.node_key,node_hash=excluded.node_hash,declaration_hash=NULL,arity_key=excluded.arity_key",
-                params![unit,text(row,0),key(row,world,&[4,1,19,20,12,23]),definition(row,world),arity])?;
+            db.prepare_cached("INSERT INTO stage_node_units(unit_pk,node_id,node_key,node_hash,arity_key) VALUES(?,?,?,?,?) ON CONFLICT(unit_pk,node_id) DO UPDATE SET node_key=excluded.node_key,node_hash=excluded.node_hash,declaration_hash=NULL,arity_key=excluded.arity_key")?.execute(params![unit,text(row,0),key(row,world,&[4,1,19,20,12,23]),definition(row,world),arity])?;
         }
         Table::Declaration => {
-            db.execute(
-                "INSERT OR REPLACE INTO stage_declaration_units VALUES(?,?,?)",
-                params![
+            db.prepare_cached("INSERT OR REPLACE INTO stage_declaration_units VALUES(?,?,?)")?
+                .execute(params![
                     unit,
                     key(row, world, &[3, 0, 23, 24, 17, 29]),
                     definition(row, world)
-                ],
-            )?;
+                ])?;
         }
         _ => {}
     }
@@ -199,7 +194,7 @@ pub(crate) fn validate_retained_references(db: &Connection) -> Result<()> {
             LEFT JOIN baseline.source_files f ON f.file_pk=o.source_file
             WHERE o.unit_pk<>0 AND {where_clause}
               AND (coalesce(f.path,'')<>'' OR o.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units))
-              AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=f.path AND r.world=o.world)
+              AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=f.path AND r.world=(SELECT value FROM baseline.worlds WHERE world_pk=o.world))
               AND NOT {access} LIMIT 1");
         ensure!(
             !db.prepare(&sql)?.exists([])?,
@@ -225,7 +220,7 @@ pub(crate) fn seed(stage: &Connection) -> Result<()> {
 pub(crate) fn promote(db: &Connection, full: bool) -> Result<()> {
     // Calls are promoted separately. Match the partial stage_edges_fact index here.
     db.execute_batch("CREATE TEMP TABLE IF NOT EXISTS graph_replaced(source_file TEXT,world TEXT,PRIMARY KEY(source_file,world));
-      DELETE FROM node_units WHERE unit_pk IN(SELECT unit_pk FROM staged.stage_active_units) AND node_pk IN(SELECT n.node_pk FROM graph_nodes n LEFT JOIN source_files f ON f.file_pk=n.source_file WHERE coalesce(f.path,'')='' OR EXISTS(SELECT 1 FROM temp.graph_replaced r WHERE r.source_file=f.path AND r.world=n.world));
+      DELETE FROM node_units WHERE unit_pk IN(SELECT unit_pk FROM staged.stage_active_units) AND node_pk IN(SELECT n.node_pk FROM graph_nodes n LEFT JOIN source_files f ON f.file_pk=n.source_file WHERE coalesce(f.path,'')='' OR EXISTS(SELECT 1 FROM temp.graph_replaced r WHERE r.source_file=f.path AND r.world=(SELECT value FROM worlds WHERE world_pk=n.world)));
       INSERT INTO node_units(unit_pk,node_pk,node_hash,declaration_hash,arity_key) SELECT m.unit_pk,n.node_pk,m.node_hash,m.declaration_hash,m.arity_key FROM staged.stage_node_units m JOIN graph_nodes n ON n.id=m.node_id WHERE 1
       ON CONFLICT(unit_pk,node_pk) DO UPDATE SET node_hash=excluded.node_hash,declaration_hash=excluded.declaration_hash,arity_key=excluded.arity_key
       WHERE node_units.node_hash IS NOT excluded.node_hash OR node_units.declaration_hash IS NOT excluded.declaration_hash
@@ -237,11 +232,11 @@ pub(crate) fn promote(db: &Connection, full: bool) -> Result<()> {
     db.execute_batch("UPDATE graph_edges AS e
       SET unit_pk=(SELECT s.unit_pk FROM staged.stage_edges s
                    WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash
-                     AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world)
+                     AND s.fact_ordinal=e.fact_ordinal AND s.world=(SELECT value FROM worlds WHERE world_pk=e.world))
       WHERE EXISTS(SELECT 1 FROM staged.stage_edges s
                    WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash
-                     AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world AND s.unit_pk<>e.unit_pk);
-      UPDATE graph_annotations AS a SET unit_pk=(SELECT s.unit_pk FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world) WHERE EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world AND s.unit_pk<>a.unit_pk);")?;
+                     AND s.fact_ordinal=e.fact_ordinal AND s.world=(SELECT value FROM worlds WHERE world_pk=e.world) AND s.unit_pk<>e.unit_pk);
+      UPDATE graph_annotations AS a SET unit_pk=(SELECT s.unit_pk FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=(SELECT value FROM worlds WHERE world_pk=a.world)) WHERE EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=(SELECT value FROM worlds WHERE world_pk=a.world) AND s.unit_pk<>a.unit_pk);")?;
     Ok(())
 }
 

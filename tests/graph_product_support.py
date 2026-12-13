@@ -41,7 +41,7 @@ def assert_graph_integrity(db):
         ('PRAGMA integrity_check', [('ok',)]),
         ('PRAGMA foreign_key_check', []),
         ('PRAGMA page_size', [(4096,)]),
-        ('PRAGMA user_version', [(21,)]),
+        ('PRAGMA user_version', [(22,)]),
         ("SELECT value FROM project_meta WHERE key='schema_version'", [('38',)]),
         ("SELECT name FROM sqlite_master WHERE name LIKE '%semantic_annotations%' OR name='facts'", []),
     ):

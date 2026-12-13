@@ -52,13 +52,14 @@ impl Store {
             return Ok(None);
         }
         let scratch = tempfile::tempdir()?;
-        let mut cache = DerivedCacheSession::open(
+        let key = digest(&(NAMESPACE, manifest, archive));
+        let mut cache = DerivedCacheSession::open_key(
             &self.home.join("derived-cache"),
             scratch.path(),
-            &[NAMESPACE],
+            NAMESPACE,
+            &key,
             DerivedCacheLimits::default(),
         )?;
-        let key = digest(&(NAMESPACE, manifest, archive));
         let entry = cache.namespace_path(NAMESPACE)?.join(&key);
         let path = entry.join("text.db");
         if !path.is_file() {
@@ -67,27 +68,32 @@ impl Store {
             db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA max_page_count=32768; CREATE TABLE identity(manifest TEXT NOT NULL); CREATE TABLE sources(id INTEGER PRIMARY KEY,world TEXT,path TEXT,invalid INTEGER); CREATE VIRTUAL TABLE text_fts USING fts5(body,tokenize='trigram case_sensitive 1');")?;
             let transaction = db.transaction()?;
             transaction.execute("INSERT INTO identity VALUES(?)", [&key])?;
-            for (index, source) in files().enumerate() {
-                check()?;
-                let bytes = read_source(source)?;
-                ensure!(
-                    hash(&bytes) == source.hash,
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::SourceHashMismatch,
-                        ""
-                    )
-                );
-                let text = std::str::from_utf8(&bytes);
-                let id = index as i64 + 1;
-                transaction.execute(
-                    "INSERT INTO sources VALUES(?,?,?,?)",
-                    params![id, source.world, source.path, i64::from(text.is_err())],
-                )?;
-                if let Ok(text) = text {
-                    transaction.execute(
-                        "INSERT INTO text_fts(rowid,body) VALUES(?,?)",
-                        params![id, text],
-                    )?;
+            {
+                let mut source_insert =
+                    transaction.prepare("INSERT INTO sources VALUES(?,?,?,?)")?;
+                let mut text_insert =
+                    transaction.prepare("INSERT INTO text_fts(rowid,body) VALUES(?,?)")?;
+                for (index, source) in files().enumerate() {
+                    check()?;
+                    let bytes = read_source(source)?;
+                    ensure!(
+                        hash(&bytes) == source.hash,
+                        codeana_model::DomainError::new(
+                            codeana_model::ErrorCode::SourceHashMismatch,
+                            ""
+                        )
+                    );
+                    let text = std::str::from_utf8(&bytes);
+                    let id = index as i64 + 1;
+                    source_insert.execute(params![
+                        id,
+                        source.world,
+                        source.path,
+                        i64::from(text.is_err())
+                    ])?;
+                    if let Ok(text) = text {
+                        text_insert.execute(params![id, text])?;
+                    }
                 }
             }
             transaction.commit()?;

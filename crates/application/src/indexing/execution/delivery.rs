@@ -103,26 +103,51 @@ impl IndexTask {
             }
             DeliveryPlan::Archives => {
                 let mut archives = vec![];
+                let mut pending = Vec::new();
                 for unit in &mut sessions.units {
-                    let update = updates
-                        .get_mut(&unit.unit)
-                        .context("ANALYSIS_UNIT_MISSING")?;
-                    if !update.kind.requires_analysis() {
-                        continue;
+                    let update = updates.get(&unit.unit).context("ANALYSIS_UNIT_MISSING")?;
+                    if update.kind.requires_analysis() {
+                        let update = updates
+                            .remove(&unit.unit)
+                            .context("ANALYSIS_UNIT_MISSING")?;
+                        pending.push((unit, update));
                     }
-                    let (archive, outcome) = self
-                        .archive_unit(
-                            unit,
-                            update,
-                            &revision,
-                            expected,
-                            sessions.scratch.path(),
-                            checkpoint,
-                            cancel,
-                        )
-                        .await?;
-                    outcomes.insert(update.unit.clone(), outcome);
-                    archives.push(archive);
+                }
+                let mut pending = pending.into_iter();
+                let scratch = sessions.scratch.path();
+                while let Some((first, mut left)) = pending.next() {
+                    check_checkpoint_cancel(cancel)?;
+                    let parallel = self.workers.parallel_units() == 2
+                        && self
+                            .task
+                            .control
+                            .read_pressure
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                            == 0;
+                    let group = cancel.child_token();
+                    // Keep both worker state machines out of the parent future's stack frame.
+                    let a = Box::pin(self.archive_unit(
+                        first, &mut left, &revision, expected, scratch, checkpoint, &group,
+                    ));
+                    let results = if parallel && let Some((second, mut right)) = pending.next() {
+                        let b = Box::pin(self.archive_unit(
+                            second, &mut right, &revision, expected, scratch, checkpoint, &group,
+                        ));
+                        let (a, b) = join_units(a, b, &group).await?;
+                        vec![(left, a), (right, b)]
+                    } else {
+                        let result = a.await?;
+                        vec![(left, result)]
+                    };
+                    // Persist results in plan order, irrespective of worker completion order.
+                    for (update, (archive, outcome)) in results {
+                        if let Some(kind) = outcome.reported_kind() {
+                            self.unit_result(&update.unit, kind)?;
+                        }
+                        outcomes.insert(update.unit.clone(), outcome);
+                        updates.insert(update.unit.clone(), update);
+                        archives.push(archive);
+                    }
                 }
                 let store = self.index.clone().with_context(Some(staging_context));
                 let expected = expected.clone();
@@ -246,9 +271,6 @@ impl IndexTask {
             (result.header, result.records, outcome)
         };
         record_outcome(update, &header)?;
-        if let Some(kind) = outcome.reported_kind() {
-            self.unit_result(&update.unit, kind)?;
-        }
 
         Ok((
             ArchiveInput {
@@ -258,5 +280,71 @@ impl IndexTask {
             },
             outcome,
         ))
+    }
+}
+
+// Never drop a live analysis or checkpoint writer. Report the first failure after
+// the other worker has observed cancellation and relinquished its resources.
+async fn join_units<T>(
+    left: impl Future<Output = Result<T>>,
+    right: impl Future<Output = Result<T>>,
+    group: &CancellationToken,
+) -> Result<(T, T)> {
+    tokio::pin!(left, right);
+    tokio::select! {
+        a = &mut left => {
+            if a.is_err() { group.cancel(); }
+            let b = right.await;
+            Ok((a?,b?))
+        }
+        b = &mut right => {
+            if b.is_err() { group.cancel(); }
+            let a = left.await;
+            let b = b?;
+            Ok((a?,b))
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn pair_overlaps_and_returns_plan_order() {
+        let barrier = tokio::sync::Barrier::new(2);
+        let a = async {
+            barrier.wait().await;
+            tokio::task::yield_now().await;
+            Ok(1)
+        };
+        let b = async {
+            barrier.wait().await;
+            Ok(2)
+        };
+        let token = CancellationToken::new();
+        assert_eq!(join_units(a, b, &token).await.unwrap(), (1, 2));
+        assert!(!token.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn pair_drains_peer_and_preserves_failure() {
+        for left in [true, false] {
+            let group = CancellationToken::new();
+            let failing = async { anyhow::bail!("first") };
+            let mut drained = false;
+            let peer = async {
+                group.cancelled().await;
+                drained = true;
+                anyhow::bail!("cancelled")
+            };
+            let result: Result<((), ())> = if left {
+                join_units(failing, peer, &group).await
+            } else {
+                join_units(peer, failing, &group).await
+            };
+            assert_eq!(result.unwrap_err().to_string(), "first");
+            assert!(drained);
+        }
     }
 }

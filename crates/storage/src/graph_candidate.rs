@@ -585,17 +585,17 @@ fn preserve_staged_sources(
         sources.push_str(
             " UNION SELECT c.source_file,c.world FROM baseline.comments c
               WHERE (c.source_file,c.world) NOT IN(SELECT source_file,world FROM replaced)
-              UNION SELECT f.path,e.world FROM baseline.graph_edges e
+              UNION SELECT f.path,(SELECT value FROM baseline.worlds WHERE world_pk=e.world) FROM baseline.graph_edges e
               JOIN baseline.source_files f ON f.file_pk=e.source_file
               WHERE e.host_derived=0 AND e.is_external=0
-                AND (f.path,e.world) NOT IN(SELECT source_file,world FROM replaced)
-              UNION SELECT f.path,a.world FROM baseline.graph_annotations a
+                AND (f.path,(SELECT value FROM baseline.worlds WHERE world_pk=e.world)) NOT IN(SELECT source_file,world FROM replaced)
+              UNION SELECT f.path,(SELECT value FROM baseline.worlds WHERE world_pk=a.world) FROM baseline.graph_annotations a
               JOIN baseline.source_files f ON f.file_pk=a.source_file
-              WHERE (f.path,a.world) NOT IN(SELECT source_file,world FROM replaced)
-              UNION SELECT f.path,o.world FROM baseline.graph_call_site_owners o
+              WHERE (f.path,(SELECT value FROM baseline.worlds WHERE world_pk=a.world)) NOT IN(SELECT source_file,world FROM replaced)
+              UNION SELECT f.path,(SELECT value FROM baseline.worlds WHERE world_pk=o.world) FROM baseline.graph_call_site_owners o
               JOIN baseline.source_files f ON f.file_pk=o.source_file
-              WHERE (f.path,o.world) NOT IN(SELECT source_file,world FROM replaced)
-              UNION SELECT f.path,d.world FROM baseline.graph_index_diagnostics d
+              WHERE (f.path,(SELECT value FROM baseline.worlds WHERE world_pk=o.world)) NOT IN(SELECT source_file,world FROM replaced)
+              UNION SELECT f.path,(SELECT value FROM baseline.worlds WHERE world_pk=d.world) FROM baseline.graph_index_diagnostics d
               JOIN baseline.source_files f ON f.file_pk=d.source_file
               WHERE d.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units)",
         );
@@ -626,16 +626,16 @@ fn replace_affected(db: &Connection, owners: &[Owner]) -> Result<()> {
         )?;
     }
     // Retain matching hash/ordinal pairs exactly as Anatomist incremental promotion does.
-    db.execute_batch("DELETE FROM graph_comments WHERE EXISTS(SELECT 1 FROM source_files f JOIN graph_replaced r ON r.source_file=f.path WHERE f.file_pk=graph_comments.source_file AND r.world=graph_comments.world);
+    db.execute_batch("DELETE FROM graph_comments WHERE EXISTS(SELECT 1 FROM source_files f JOIN graph_replaced r ON r.source_file=f.path WHERE f.file_pk=graph_comments.source_file AND r.world=(SELECT value FROM worlds WHERE world_pk=graph_comments.world));
       DELETE FROM graph_edges AS e WHERE host_derived=0 AND (
         e.is_external=1 OR
-        (e.source_file,e.world) IN(SELECT f.file_pk,r.world FROM graph_replaced r JOIN source_files f ON f.path=r.source_file) OR
+        (e.source_file,e.world) IN(SELECT f.file_pk,(SELECT world_pk FROM worlds WHERE value=r.world) FROM graph_replaced r JOIN source_files f ON f.path=r.source_file) OR
         (coalesce((SELECT f.path FROM source_files f WHERE f.file_pk=e.source_file),'')='' AND e.unit_pk IN(SELECT unit_pk FROM staged.stage_active_units))
-      ) AND NOT EXISTS(SELECT 1 FROM staged.stage_edges s WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash AND s.fact_ordinal=e.fact_ordinal AND s.world=e.world);
+      ) AND NOT EXISTS(SELECT 1 FROM staged.stage_edges s WHERE s.relation<>'CALLS' AND s.fact_hash=e.fact_hash AND s.fact_ordinal=e.fact_ordinal AND s.world=(SELECT value FROM worlds WHERE world_pk=e.world));
       DELETE FROM graph_annotations AS a WHERE (
-        (a.source_file,a.world) IN(SELECT f.file_pk,r.world FROM graph_replaced r JOIN source_files f ON f.path=r.source_file) OR
+        (a.source_file,a.world) IN(SELECT f.file_pk,(SELECT world_pk FROM worlds WHERE value=r.world) FROM graph_replaced r JOIN source_files f ON f.path=r.source_file) OR
         (coalesce((SELECT f.path FROM source_files f WHERE f.file_pk=a.source_file),'')='' AND a.unit_pk IN(SELECT unit_pk FROM staged.stage_active_units))
-      ) AND NOT EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=a.world);
+      ) AND NOT EXISTS(SELECT 1 FROM staged.stage_annotations s WHERE s.fact_hash=a.fact_hash AND s.fact_ordinal=a.fact_ordinal AND s.world=(SELECT value FROM worlds WHERE world_pk=a.world));
       DELETE FROM nodes WHERE (source_file,world) IN(SELECT source_file,world FROM graph_replaced) AND id NOT IN(SELECT id FROM staged.stage_nodes);
       DELETE FROM rust_analysis_dependencies WHERE (source_file,world) IN(SELECT source_file,world FROM graph_replaced);
       DELETE FROM rust_source_states WHERE (source_file,world) IN(SELECT source_file,world FROM graph_replaced);
@@ -686,9 +686,9 @@ fn seed_baseline(
       SELECT symbol_id,domain,language,provider_id,entity_kind,language_kind,qualified_name,label,kind,declaration_kind,type_kind,visibility,modifiers,declared_modifiers,implicit_modifiers,declaring_type,declaration_namespace,source_file,declaration_source_location,declaration_begin_line,declaration_begin_column,declaration_end_line,declaration_end_column,module,scope,nesting_depth,direct_member,synthetic,binding_resolved,producer_id,world FROM baseline.nodes n WHERE declaration_kind IS NOT NULL AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=n.source_file AND r.world=n.world);
       INSERT INTO stage_edges(source_ref,target_ref,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,external_evidence,relation,semantic,mechanism,language,provider_id,call_kind,confidence,resolution,context,is_external,source_file,source_location,begin_line,begin_column,end_line,end_column,source_ordinal,syntax_target,receiver_static_type,metadata,source_module,source_scope,source_is_key,target_is_key,resolved_source,resolved_target,producer_id,world,unit_pk,fact_hash,fact_ordinal)
       SELECT e.source_id,e.target_id,e.external_target_fqn,e.external_target_symbol,e.external_target_language,e.external_target_provider_id,e.external_evidence,e.relation,e.semantic,e.mechanism,e.language,e.provider_id,e.call_kind,e.confidence,e.resolution,e.context,e.is_external,e.source_file,e.source_location,e.begin_line,e.begin_column,e.end_line,e.end_column,e.source_ordinal,e.syntax_target,e.receiver_static_type,e.metadata,n.module,n.scope,1,1,e.source_id,e.target_id,e.producer_id,e.world,g.unit_pk,e.fact_hash,e.fact_ordinal FROM baseline.edges e JOIN baseline.graph_edges g ON g.id=e.id JOIN baseline.nodes n ON n.id=e.source_id WHERE g.host_derived=0 AND g.is_external=1 AND (coalesce(e.source_file,'')<>'' OR g.unit_pk NOT IN(SELECT unit_pk FROM stage_active_units)) AND NOT EXISTS(SELECT 1 FROM replaced r WHERE r.source_file=e.source_file AND r.world=e.world);
-      INSERT INTO stage_coverage SELECT f.path,c.module,c.scope,c.language,c.provider_id,c.capability,c.status,c.occurrences,c.groups_count,c.codes,c.code_counts,c.details_truncated,c.world,c.unit_pk
+      INSERT INTO stage_coverage SELECT f.path,c.module,c.scope,c.language,c.provider_id,c.capability,c.status,c.occurrences,c.groups_count,c.codes,c.code_counts,c.details_truncated,(SELECT value FROM baseline.worlds WHERE world_pk=c.world),c.unit_pk
       FROM baseline.graph_analysis_coverage c JOIN baseline.source_files f ON f.file_pk=c.source_file
-      WHERE c.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND coalesce(f.path,'') NOT IN('','*') AND (f.path,c.world) NOT IN(SELECT source_file,world FROM replaced);
+      WHERE c.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND coalesce(f.path,'') NOT IN('','*') AND (f.path,(SELECT value FROM baseline.worlds WHERE world_pk=c.world)) NOT IN(SELECT source_file,world FROM replaced);
       INSERT INTO stage_diagnostics SELECT d.severity,d.code,d.phase,d.source_file,d.module,d.scope,d.symbol,d.language,d.provider_id,d.provider_reason,d.reason_code,d.sample_details,d.occurrence_count,d.sample,d.world,g.unit_pk
       FROM baseline.index_diagnostics d JOIN baseline.graph_index_diagnostics g ON g.id=d.id
       WHERE g.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND d.code<>'CLASSPATH_UNAVAILABLE' AND coalesce(d.source_file,'') NOT IN ('','*') AND (d.source_file,d.world) NOT IN(SELECT source_file,world FROM replaced);")?;

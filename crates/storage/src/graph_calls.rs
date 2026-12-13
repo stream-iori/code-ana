@@ -56,6 +56,50 @@ struct Group {
     metadata: Option<String>,
     targets: Vec<Target>,
 }
+struct Writer<'db> {
+    last: Option<(i64, String, String, String, i64)>,
+    file: rusqlite::Statement<'db>,
+    owner: rusqlite::Statement<'db>,
+    lookup: rusqlite::Statement<'db>,
+    site: rusqlite::Statement<'db>,
+    target: rusqlite::Statement<'db>,
+}
+impl<'db> Writer<'db> {
+    fn new(db: &'db Connection) -> Result<Self> {
+        Ok(Self {
+            last: None,
+            file: db.prepare("INSERT OR IGNORE INTO source_files(path) VALUES(?)")?,
+            owner: db.prepare("INSERT OR IGNORE INTO graph_call_site_owners(caller_id,source_file,world,unit_pk) SELECT node_pk,(SELECT file_pk FROM source_files WHERE path=?),(SELECT world_pk FROM worlds WHERE value=?),? FROM graph_nodes WHERE id=?")?,
+            lookup: db.prepare("SELECT o.owner_pk FROM graph_call_site_owners o JOIN graph_nodes n ON n.node_pk=o.caller_id JOIN source_files f ON f.file_pk=o.source_file WHERE n.id=? AND f.path=? AND o.world=(SELECT world_pk FROM worlds WHERE value=?) AND o.unit_pk=?")?,
+            site: db.prepare("INSERT INTO call_sites(site_pk,stable_hash,owner_pk,begin_line,begin_column,end_line,end_column,ordinal,context,syntax_target,receiver_static_type,dispatch_kind,metadata,origin,resolution_status,producer_id,language,provider_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'extracted',?,?,?,?)")?,
+            target: db.prepare("INSERT INTO call_site_targets(call_site_pk,target_id,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,external_evidence,resolution_status,confidence,producer_id) VALUES(?,?,?,?,?,?,?,?,?,?)")?,
+        })
+    }
+    fn owner_pk(&mut self, s: &Site) -> Result<i64> {
+        if let Some((unit, caller, source, world, pk)) = &self.last
+            && *unit == s.unit
+            && caller == &s.caller
+            && source == &s.source
+            && world == &s.world
+        {
+            return Ok(*pk);
+        }
+        self.file.execute([&s.source])?;
+        self.owner
+            .execute(params![s.source, s.world, s.unit, s.caller])?;
+        let pk = self
+            .lookup
+            .query_row(params![s.caller, s.source, s.world, s.unit], |r| r.get(0))?;
+        self.last = Some((
+            s.unit,
+            s.caller.clone(),
+            s.source.clone(),
+            s.world.clone(),
+            pk,
+        ));
+        Ok(pk)
+    }
+}
 impl Group {
     fn add(&mut self, target: Target) {
         if let Some(old) = self.targets.iter_mut().find(|t| {
@@ -116,23 +160,33 @@ impl Group {
         .join("\n");
         Sha256::digest(canonical.as_bytes()).to_vec()
     }
-    fn write(&self, db: &Connection, pk: i64) -> Result<()> {
+    fn write(&self, writer: &mut Writer<'_>, pk: i64) -> Result<()> {
         let s = &self.site;
-        db.execute(
-            "INSERT OR IGNORE INTO source_files(path) VALUES(?)",
-            [&s.source],
-        )?;
-        db.execute("INSERT OR IGNORE INTO graph_call_site_owners(caller_id,source_file,world,unit_pk) SELECT node_pk,(SELECT file_pk FROM source_files WHERE path=?),?,? FROM graph_nodes WHERE id=?",params![s.source,s.world,s.unit,s.caller])?;
-        let owner: i64 = db.query_row(
-            "SELECT o.owner_pk FROM graph_call_site_owners o JOIN graph_nodes n ON n.node_pk=o.caller_id JOIN source_files f ON f.file_pk=o.source_file WHERE n.id=? AND f.path=? AND o.world=? AND o.unit_pk=?",
-            params![s.caller, s.source, s.world,s.unit],
-            |r| r.get(0),
-        )?;
-        db.execute("INSERT INTO call_sites(site_pk,stable_hash,owner_pk,begin_line,begin_column,end_line,end_column,ordinal,context,syntax_target,receiver_static_type,dispatch_kind,metadata,origin,resolution_status,producer_id,language,provider_id) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'extracted',?,?,?,?)",
-          params![pk,self.hash(),owner,s.begin_line,s.begin_column,s.end_line,s.end_column,s.ordinal,self.context,self.syntax,self.receiver,self.dispatch,self.metadata,self.status(),s.producer,s.language,s.provider]).map_err(crate::graph_store::identity_error)?;
-        let mut statement=db.prepare_cached("INSERT INTO call_site_targets(call_site_pk,target_id,external_target_fqn,external_target_symbol,external_target_language,external_target_provider_id,external_evidence,resolution_status,confidence,producer_id) VALUES(?,?,?,?,?,?,?,?,?,?)")?;
+        let owner = writer.owner_pk(s)?;
+        writer
+            .site
+            .execute(params![
+                pk,
+                self.hash(),
+                owner,
+                s.begin_line,
+                s.begin_column,
+                s.end_line,
+                s.end_column,
+                s.ordinal,
+                self.context,
+                self.syntax,
+                self.receiver,
+                self.dispatch,
+                self.metadata,
+                self.status(),
+                s.producer,
+                s.language,
+                s.provider
+            ])
+            .map_err(crate::graph_store::identity_error)?;
         for t in &self.targets {
-            statement.execute(params![
+            writer.target.execute(params![
                 pk,
                 t.id,
                 t.external,
@@ -186,6 +240,7 @@ pub fn rebuild(
         [],
         |r| r.get(0),
     )?;
+    let mut writer = Writer::new(db)?;
     while let Some(row) = rows.next()? {
         let site = Site {
             unit: row.get(25)?,
@@ -205,7 +260,7 @@ pub fn rebuild(
             provider: row.get(20)?,
         };
         if current.as_ref().is_some_and(|g| g.site != site) {
-            current.take().unwrap().write(db, pk)?;
+            current.take().unwrap().write(&mut writer, pk)?;
             pk += 1;
             if pk % 2048 == 0 {
                 check()?;
@@ -264,7 +319,7 @@ pub fn rebuild(
         }
     }
     if let Some(g) = current {
-        g.write(db, pk)?;
+        g.write(&mut writer, pk)?;
     }
     check()?;
     Ok(())

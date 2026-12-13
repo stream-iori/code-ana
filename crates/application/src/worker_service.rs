@@ -157,11 +157,20 @@ impl WorkerService {
             }
         });
     }
-    pub(super) async fn prepare_java(&self, captured: Capture) -> Result<java::PreparedJava> {
+    pub(super) fn parallel_units(&self) -> usize {
+        self.user.limits.max_parallel_units.unwrap_or(1)
+    }
+    pub(super) async fn prepare_java(
+        &self,
+        captured: Capture,
+        cache: java::Toolchains,
+    ) -> Result<java::PreparedJava> {
         let user = self.user.clone();
         let home = self.home.clone();
         let trace = codeana_contracts::diagnostics::current();
-        tokio::task::spawn_blocking(move || trace.sync(|| java::prepare(&captured, &user, &home)))
-            .await?
+        tokio::task::spawn_blocking(move || {
+            trace.sync(|| java::prepare(&captured, &user, &home, &cache))
+        })
+        .await?
     }
 }

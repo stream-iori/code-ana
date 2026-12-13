@@ -40,7 +40,7 @@ impl ReadContext {
         let mut query = self.connection.prepare("SELECT DISTINCT a.unit_pk FROM graph_annotations a
           JOIN graph_nodes n ON n.node_pk=a.node_id LEFT JOIN source_files f ON f.file_pk=a.source_file
           WHERE a.fact_hash=? AND a.fact_ordinal=? AND n.id=? AND coalesce(f.path,'')=? AND a.producer_id=?
-          AND (a.world=? OR (a.world='' AND coalesce(f.path,'')='')) LIMIT 2")?;
+          AND (a.world=(SELECT world_pk FROM worlds WHERE value=?) OR (a.world=0 AND coalesce(f.path,'')='')) LIMIT 2")?;
         let mut rows = query.query(params![
             hash.as_slice(),
             ordinal,

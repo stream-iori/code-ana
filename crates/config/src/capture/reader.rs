@@ -112,6 +112,7 @@ struct DirectorySnapshot {
 pub struct SealedCapture {
     pub observations: Vec<ResolutionObservation>,
     pub blobs: BTreeMap<String, CapturedBlob>,
+    pub(super) text_bytes: BTreeMap<String, std::sync::Arc<[u8]>>,
     pub(crate) unit_paths: BTreeMap<AnalysisUnitId, BTreeSet<PathBuf>>,
 }
 pub struct CaptureReader {
@@ -131,6 +132,8 @@ pub struct CaptureReader {
     budget: Option<ResourceBudget>,
     cancelled: Option<CaptureCancellation>,
     live_reads: usize,
+    pub(super) text_bytes: BTreeMap<String, std::sync::Arc<[u8]>>,
+    inline_size: usize,
 }
 fn open_relative(root: &File, path: &Path, directory: bool) -> io::Result<File> {
     if path.as_os_str().len() > 16 * 1024 {
@@ -273,6 +276,8 @@ impl CaptureReader {
             budget,
             cancelled,
             live_reads: 0,
+            text_bytes: BTreeMap::new(),
+            inline_size: 0,
         };
         value.allow_root(root, None)?;
         Ok(value)
@@ -426,6 +431,18 @@ impl CaptureReader {
             .context("CAPTURE_UNDECLARED_ROOT")
     }
     pub fn file(&mut self, path: &Path, limit: usize) -> Result<(CapturedBlob, String, usize)> {
+        let (blob, digest, size) = self.content(path, limit, false)?;
+        Ok((blob.context("CAPTURE_IDENTITY_ONLY_INPUT")?, digest, size))
+    }
+    pub(super) fn text_file(&mut self, path: &Path, limit: usize) -> Result<(String, usize)> {
+        let (blob, digest, size) = self.content(path, limit, true)?;
+        ensure!(
+            blob.is_some() || self.text_bytes.contains_key(&digest),
+            "CAPTURE_IDENTITY_ONLY_INPUT"
+        );
+        Ok((digest, size))
+    }
+    fn content(&mut self, path: &Path, limit: usize, inline: bool) -> Result<KnownContent> {
         self.checkpoint()?;
         self.observe_for_unit(path)?;
         let (root, relative) = self.resolve_link_path(path)?;
@@ -435,7 +452,7 @@ impl CaptureReader {
                 file.size <= limit,
                 DomainError::new(ErrorCode::InputByteBudget, "")
             );
-            let blob = file.blob.clone().context("CAPTURE_IDENTITY_ONLY_INPUT")?;
+            let blob = file.blob.clone();
             return Ok((blob, file.digest.clone(), file.size));
         }
         self.charge_query(1, path.as_os_str().len() * 2 + 512)?;
@@ -448,14 +465,13 @@ impl CaptureReader {
         );
         let identity = FileIdentity::of(&before);
         if let Some((blob, digest, size)) = self.by_identity.get(&identity).cloned() {
-            let blob = blob.context("CAPTURE_IDENTITY_ONLY_INPUT")?;
             self.files.insert(
                 path.into(),
                 CachedFile {
                     root,
                     relative,
                     identity,
-                    blob: Some(blob.clone()),
+                    blob: blob.clone(),
                     digest: digest.clone(),
                     size,
                 },
@@ -477,14 +493,27 @@ impl CaptureReader {
             }
         }
         let check = || self.checkpoint();
-        let (blob, digest, size) = CapturedBlob::reader(
-            &self.spool,
-            Checked {
-                input: &mut input,
-                check: &check,
-            },
-            usize::try_from(before.len())?,
-        )?;
+        let source = Checked {
+            input: &mut input,
+            check: &check,
+        };
+        let len = usize::try_from(before.len())?;
+        let (blob, digest, size) = if inline && len <= 64 << 10 && self.inline_size + len <= 8 << 20
+        {
+            use std::io::Read;
+            let mut bytes = Vec::with_capacity(len + 1);
+            source.take(before.len() + 1).read_to_end(&mut bytes)?;
+            ensure!(bytes.len() == len, "CAPTURE_INPUT_CHANGED");
+            let digest = codeana_model::hash(&bytes);
+            self.inline_size += len;
+            self.text_bytes
+                .entry(digest.clone())
+                .or_insert_with(|| bytes.into());
+            (None, digest, len)
+        } else {
+            let (blob, digest, size) = CapturedBlob::reader(&self.spool, source, len)?;
+            (Some(blob), digest, size)
+        };
         ensure!(size as u64 == before.len(), "CAPTURE_INPUT_CHANGED");
         ensure!(
             identity == FileIdentity::of(&input.metadata()?),
@@ -492,14 +521,14 @@ impl CaptureReader {
         );
         self.live_reads += 1;
         self.by_identity
-            .insert(identity.clone(), (Some(blob.clone()), digest.clone(), size));
+            .insert(identity.clone(), (blob.clone(), digest.clone(), size));
         self.files.insert(
             path.into(),
             CachedFile {
                 root,
                 relative,
                 identity,
-                blob: Some(blob.clone()),
+                blob: blob.clone(),
                 digest: digest.clone(),
                 size,
             },
@@ -742,10 +771,11 @@ impl CaptureReader {
                 "CAPTURE_INPUT_CHANGED: {}",
                 path.display()
             );
+            let captured = file.blob.is_some() || self.text_bytes.contains_key(&file.digest);
             observations.push(ResolutionObservation::File {
                 path,
                 sha256: file.digest.clone(),
-                captured: file.blob.is_some(),
+                captured,
                 identity: file.identity,
             });
             if let Some(blob) = file.blob {
@@ -786,6 +816,7 @@ impl CaptureReader {
             observations.push(ResolutionObservation::Missing { path });
         }
         Ok(SealedCapture {
+            text_bytes: self.text_bytes,
             observations,
             blobs,
             unit_paths: self.unit_paths,

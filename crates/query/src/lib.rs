@@ -505,6 +505,7 @@ fn selection_evidence(r: &dyn SourceContext, req: &Selection) -> Evidence {
 fn require_available_inputs(r: &dyn GraphAccess, req: &Selection, selector: &str) -> Result<()> {
     let mut filter = scope_filter(req);
     filter.kinds = vec![FactKind::Coverage];
+    filter.incomplete_coverage_only = true;
     let unavailable = select(r, filter)?
         .iter()
         .any(|f| f.owner.producer == "codeana-inputs" && f.status != "complete");
@@ -523,6 +524,7 @@ fn coverage(r: &dyn GraphAccess, req: &Selection, all_scopes: bool) -> Result<Ev
     let mut e = selection_evidence(r, req);
     let mut filter = scope_filter(req);
     filter.kinds = vec![FactKind::Coverage];
+    filter.incomplete_coverage_only = true;
     // Incoming callers can originate in any captured module. Their coverage matters too.
     if all_scopes {
         filter.module = None;
@@ -560,6 +562,7 @@ fn values(facts: impl IntoIterator<Item = Fact>) -> Vec<Record> {
 }
 #[derive(Default)]
 struct CallLinks {
+    locations: Vec<CallSiteLocation>,
     sites: Vec<String>,
     external: BTreeSet<ExternalTargetEvidence>,
 }
@@ -567,6 +570,11 @@ struct CallLinks {
 impl CallLinks {
     fn add(&mut self, site: &Fact, target: &Fact) {
         self.sites.push(site.id.to_string());
+        self.locations.push(CallSiteLocation {
+            id: site.id.to_string(),
+            path: site.source.clone(),
+            range: site.attributes.source_range.as_ref().cloned(),
+        });
         if target.target.starts_with("external:") {
             self.external.insert(target.external_target_evidence());
         }
@@ -685,33 +693,35 @@ fn stream_search_query(
     let evidence = coverage(r, req, false)?;
     let filter = selector_filter(r, req)?;
     let mut after = String::new();
-    loop {
-        let read = r
-            .scan_symbols_bounded(&req.selector, &filter, &after, 500)
-            .map_err(anyhow::Error::new)?;
-        let stopped = read.resource_limit.is_some();
-        let complete = read.complete;
-        let batch = read.records;
-        ensure!(
-            batch.len() <= 512,
-            codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidScanBatchResult, "")
-        );
-        if batch.is_empty() {
-            break;
-        }
-        for fact in &batch {
+    let mut delivery = Ok(());
+    r.visit_symbols(&req.selector, &filter, &mut |batch| {
+        delivery = (|| {
             ensure!(
-                fact.id > after,
-                codeana_model::DomainError::new(codeana_model::ErrorCode::UnorderedScanResult, "")
+                batch.len() <= 512,
+                codeana_model::DomainError::new(
+                    codeana_model::ErrorCode::InvalidScanBatchResult,
+                    ""
+                )
             );
-            after.clear();
-            after.push_str(fact.id.as_str());
-        }
-        sink(values(batch))?;
-        if complete || stopped {
-            break;
-        }
-    }
+            if batch.is_empty() {
+                return Ok(());
+            }
+            for fact in &batch {
+                ensure!(
+                    fact.id > after,
+                    codeana_model::DomainError::new(
+                        codeana_model::ErrorCode::UnorderedScanResult,
+                        ""
+                    )
+                );
+                after.clear();
+                after.push_str(fact.id.as_str());
+            }
+            sink(values(batch))
+        })();
+        delivery.is_ok()
+    })?;
+    delivery?;
     Ok(Output {
         delivery: Default::default(),
         revision: r.revision().id.to_string(),
@@ -843,7 +853,6 @@ fn run_query_inner(
         GraphOperation::Dispatch(options) => dispatch::run(r, selection, options, &mut evidence)?,
         GraphOperation::Pipeline(stages) => pipeline::run(r, stages, source, &mut evidence)?,
     };
-    calls::locate(r, &mut records)?;
     calls::bindings(r, &mut records)?;
     records.sort_by(Record::query_cmp);
     if records.len() > 10000 {

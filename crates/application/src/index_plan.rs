@@ -241,6 +241,7 @@ pub(crate) mod tests {
 
     pub(crate) fn capture() -> Capture {
         Capture {
+            text_bytes: Default::default(),
             automatically_prepared: false,
             index_source: Default::default(),
             scope: codeana_config::CaptureScope::Task,

@@ -164,6 +164,7 @@ impl Capture {
             manifest: view.manifest.clone(),
             archive: Default::default(),
             blobs: view.blobs.clone(),
+            text_bytes: Default::default(),
             observations: view.observations.clone(),
             unit_views: BTreeMap::new(),
         })

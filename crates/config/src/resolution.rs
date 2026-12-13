@@ -21,6 +21,13 @@ pub fn load_user(home: &Path) -> Result<UserConfig> {
         }
     };
     validate_query_resources(&u.resources.query)?;
+    ensure!(
+        (1..=2).contains(u.limits.max_parallel_units.get_or_insert(1)),
+        codeana_model::DomainError::new(
+            codeana_model::ErrorCode::InvalidWorkerLimit,
+            "max_parallel_units must be 1 or 2"
+        )
+    );
     let workers = u.limits.max_workers.get_or_insert(1);
     ensure!(
         (1..=8).contains(workers),

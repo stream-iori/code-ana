@@ -172,7 +172,7 @@ fn call_relation(from: String, to: String, links: CallLinks, depth: Option<u32>)
     let external =
         (!links.external.is_empty()).then(|| ExternalTargetEvidence::consensus(&links.external));
     CallRelation {
-        locations: Vec::new(),
+        locations: links.locations,
         recursion: CallRelation::recursion_for(&from, &to),
         from,
         to,
@@ -182,62 +182,6 @@ fn call_relation(from: String, to: String, links: CallLinks, depth: Option<u32>)
         target_origin: external.map(|e| e.target_origin),
         depth,
     }
-}
-
-/// One bounded batch per 500 distinct sites, shared by relations and trace hops.
-pub(super) fn locate(r: &dyn GraphAccess, records: &mut [Record]) -> Result<()> {
-    let mut ids = BTreeSet::new();
-    for record in records.iter() {
-        match record {
-            Record::Call(call) => ids.extend(call.sites.iter().cloned()),
-            Record::Trace(path) => {
-                for hop in &path.hops {
-                    ids.extend(hop.sites.iter().cloned());
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut locations = BTreeMap::new();
-    let ids: Vec<_> = ids.into_iter().collect();
-    for batch in ids.chunks(500) {
-        for fact in select(
-            r,
-            FactFilter {
-                kinds: vec![FactKind::CallSite],
-                ids: batch.to_vec(),
-                ..Default::default()
-            },
-        )? {
-            locations.insert(
-                fact.id.to_string(),
-                CallSiteLocation {
-                    id: fact.id.to_string(),
-                    path: fact.source,
-                    range: fact.attributes.source_range.as_ref().cloned(),
-                },
-            );
-        }
-    }
-    for record in records {
-        let attach = |call: &mut CallRelation| {
-            call.locations = call
-                .sites
-                .iter()
-                .filter_map(|id| locations.get(id).cloned())
-                .collect();
-        };
-        match record {
-            Record::Call(call) => attach(call),
-            Record::Trace(path) => {
-                for hop in &mut path.hops {
-                    attach(hop);
-                }
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 /// Call-site answers include existing binding facts; no dispatch inference is run.

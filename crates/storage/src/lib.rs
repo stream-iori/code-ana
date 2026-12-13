@@ -88,6 +88,7 @@ pub struct ReadContext {
     budget: Option<ResourceBudget>,
     connection: GraphConnection,
     sources: Arc<BTreeMap<String, usize>>,
+    world_sources: Arc<std::sync::OnceLock<graph_query::WorldSources>>,
     revision: Arc<Revision>,
     _pin: Arc<RevisionPin>,
 }
@@ -641,6 +642,7 @@ impl Store {
             cancellation: None,
             budget: Some(budget),
             sources,
+            world_sources: index.world_sources.clone(),
             connection,
             revision,
             _pin: pin,
@@ -710,6 +712,7 @@ impl Store {
             cancellation: None,
             budget,
             sources: Arc::new(sources),
+            world_sources: Default::default(),
             connection: GraphConnection::unpooled(c),
             revision: r,
             _pin: pin,
@@ -1281,6 +1284,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ordered_symbol_stream_stops_after_one_batch_and_keeps_reserved_declaration_ids() -> Result<()>
+    {
+        let dir = tempfile::tempdir()?;
+        let store = Store::open(dir.path())?;
+        let mut facts = result();
+        for n in 0..1003 {
+            let id = if n == 0 {
+                "edge:custom".into()
+            } else {
+                format!("n{n:04}")
+            };
+            facts.facts.push(serde_json::from_value(serde_json::json!({
+                "id":id, "kind":"declaration","name":"needle",
+                "owner":{"world":"w","producer":"mock","kind":"project","id":"p"}
+            }))?);
+        }
+        let graph = store.publish(revision(), &facts, "", "symbol-stream")?;
+        let reader = store.read(&graph.id)?;
+        let f = FactFilter::default();
+        let mut batches = Vec::new();
+        reader.visit_symbols("needle", &f, &mut |rows| {
+            batches.push(rows.len());
+            false
+        })?;
+        assert_eq!(batches, [500]);
+        let mut all = Vec::new();
+        reader.visit_symbols("needle", &f, &mut |rows| {
+            batches.push(rows.len());
+            all.extend(rows.into_iter().map(|r| r.id));
+            true
+        })?;
+        assert_eq!(batches, [500, 500, 500, 3]);
+        assert!(all.windows(2).all(|w| w[0] < w[1]));
+        let found = reader.select(&FactFilter {
+            ids: vec!["edge:custom".into(), "n1002".into()],
+            ..Default::default()
+        })?;
+        assert_eq!(
+            found.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            ["edge:custom", "n1002"]
+        );
+        Ok(())
+    }
+
+    #[test]
     fn query_read_stops_before_decoding_large_payload_and_is_sticky() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
@@ -1384,7 +1432,17 @@ mod tests {
         assert_eq!(store.blob(&source_hash)?, source);
         let stub_path = &store.blob_paths(&stub_hash)[1];
         store.put_blobs(&BTreeMap::from([(stub_hash.clone(), stub.clone())]))?;
+        store.sweep_blobs()?;
+        assert_eq!(store.blob(&stub_hash)?, stub);
+        let pin = store.pin_blobs([&stub_hash]);
+        let orphan = hash(b"orphan");
+        store.put_blobs(&BTreeMap::from([(orphan.clone(), b"orphan".to_vec())]))?;
         store.coord.lock().unwrap().staged_blobs.clear();
+        store.sweep_blobs()?;
+        assert!(store.blob_paths(&orphan).iter().all(|path| !path.exists()));
+        assert_eq!(store.blob(&source_hash)?, source);
+        assert_eq!(store.blob(&stub_hash)?, stub);
+        drop(pin);
         assert!(store.gc(true)?.blobs.contains(&stub_hash));
         assert!(!stub_path.exists());
         assert_eq!(store.blob(&source_hash)?, source);

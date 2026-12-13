@@ -155,6 +155,7 @@ impl RunningUnit {
         directory: &std::path::Path,
         scratch: std::sync::Arc<tempfile::TempDir>,
         home: &std::path::Path,
+        toolchains: crate::java::Toolchains,
     ) -> Result<Self> {
         let backend = capture
             .effective
@@ -163,9 +164,9 @@ impl RunningUnit {
             .context("CAPTURE_UNIT_REQUIRED")?
             .backend();
         let input = match backend {
-            AnalysisBackend::Java => {
-                PreparedInput::Java(Box::new(workers.prepare_java(capture.clone()).await?))
-            }
+            AnalysisBackend::Java => PreparedInput::Java(Box::new(
+                workers.prepare_java(capture.clone(), toolchains).await?,
+            )),
             AnalysisBackend::Rust => {
                 PreparedInput::Rust(Box::new(crate::rust_inputs::prepare(&capture, home).await?))
             }

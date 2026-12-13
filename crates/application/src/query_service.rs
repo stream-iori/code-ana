@@ -368,6 +368,9 @@ fn execute_live_text(
                 !cancel.is_cancelled(),
                 DomainError::new(ErrorCode::Cancelled, "")
             );
+            if let Some(bytes) = c.text_bytes.get(&s.hash) {
+                return Ok(bytes.to_vec());
+            }
             c.blobs
                 .get(&s.hash)
                 .context(DomainError::new(ErrorCode::CaptureBlobMissing, ""))?

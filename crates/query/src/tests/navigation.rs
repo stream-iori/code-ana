@@ -1,6 +1,92 @@
 use super::*;
 
 #[test]
+fn streamed_search_rejects_invalid_batches_before_delivery() {
+    struct Batches {
+        inner: MemoryReader,
+        pages: Vec<Vec<Fact>>,
+    }
+    impl SourceContext for Batches {
+        fn manifest(&self) -> &Manifest {
+            self.inner.manifest()
+        }
+        fn revision(&self) -> &Revision {
+            self.inner.revision()
+        }
+    }
+    impl GraphAccess for Batches {
+        fn select(&self, filter: &FactFilter) -> Result<Vec<Fact>, DomainError> {
+            self.inner.select(filter)
+        }
+        fn scan(
+            &self,
+            filter: &FactFilter,
+            after: &str,
+            limit: usize,
+        ) -> Result<Vec<Fact>, DomainError> {
+            self.inner.scan(filter, after, limit)
+        }
+        fn scan_symbols(
+            &self,
+            _: &str,
+            _: &FactFilter,
+            _: &str,
+            _: usize,
+        ) -> Result<Vec<Fact>, DomainError> {
+            panic!("streaming must use the visitor")
+        }
+        fn visit_symbols(
+            &self,
+            _: &str,
+            _: &FactFilter,
+            emit: &mut dyn FnMut(Vec<Fact>) -> bool,
+        ) -> Result<(), DomainError> {
+            for page in &self.pages {
+                if !emit(page.clone()) {
+                    return Ok(());
+                }
+            }
+            Ok(())
+        }
+    }
+    impl AnnotationReader for Batches {}
+    impl OverviewReader for Batches {}
+    impl DependencyReader for Batches {}
+
+    let inner = navigation_fixture();
+    let fact = inner.facts[0].clone();
+    let mut reader = Batches {
+        inner,
+        pages: vec![vec![fact.clone(); 513]],
+    };
+    let req = Selection {
+        selector: "caller".into(),
+        ..Default::default()
+    };
+    let err = stream_search_query(&reader, &req, &mut |_| panic!("oversized batch")).unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<DomainError>().unwrap().code,
+        ErrorCode::InvalidScanBatchResult
+    );
+
+    reader.pages = vec![vec![], vec![fact.clone()], vec![fact]];
+    let mut sizes = Vec::new();
+    let err = stream_search_query(&reader, &req, &mut |rows| {
+        sizes.push(rows.len());
+        Ok(())
+    })
+    .unwrap_err();
+    assert_eq!(
+        err.downcast_ref::<DomainError>().unwrap().code,
+        ErrorCode::UnorderedScanResult
+    );
+    assert_eq!(sizes, [1]);
+
+    let err = stream_search_query(&reader, &req, &mut |_| bail!("sink closed")).unwrap_err();
+    assert_eq!(err.to_string(), "sink closed");
+}
+
+#[test]
 fn symbol_search_does_not_treat_the_first_ten_thousand_as_complete() {
     let mut reader = navigation_fixture();
     let template = reader

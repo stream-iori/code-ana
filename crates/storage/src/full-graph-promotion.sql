@@ -45,7 +45,7 @@ SELECT n.id, n.symbol_id, coalesce(n.domain, 'language'), n.language,
        d.declaration_kind, d.type_kind, d.visibility, d.modifiers, d.declared_modifiers,
        d.implicit_modifiers, d.declaring_type, d.namespace, d.source_location,
        d.begin_line, d.begin_column, d.end_line, d.end_column, d.nesting_depth,
-       d.direct_member, d.synthetic, d.binding_resolved, n.fact_hash, n.world
+       d.direct_member, d.synthetic, d.binding_resolved, n.fact_hash, (SELECT world_pk FROM worlds WHERE value=n.world)
 FROM staged.stage_nodes n
 LEFT JOIN staged.stage_declarations d
     ON d.provider_id = n.provider_id AND d.symbol_id = n.symbol_id
@@ -66,7 +66,7 @@ SELECT src.node_pk, dst.node_pk, x.external_pk, s.relation, s.semantic, s.mechan
        coalesce(s.is_external, 0), f.file_pk, s.source_location,
        s.begin_line, s.begin_column, s.end_line, s.end_column, s.source_ordinal,
        s.syntax_target, s.receiver_static_type, s.metadata, coalesce(s.producer_id, 'java-core'),
-       s.fact_hash, coalesce(s.fact_ordinal, 0), s.world, s.unit_pk
+       s.fact_hash, coalesce(s.fact_ordinal, 0), (SELECT world_pk FROM worlds WHERE value=s.world), s.unit_pk
 FROM staged.stage_edges s
 LEFT JOIN graph_nodes src ON src.id = s.resolved_source
 LEFT JOIN graph_nodes dst ON dst.id = s.resolved_target
@@ -93,7 +93,7 @@ INSERT INTO graph_annotations(
 SELECT n.node_pk, a.annotation_fqn, a.raw_name, a.attributes, a.target_kind, a.target_path,
        a.language, coalesce(a.provider_id, 'java-core'), a.mechanism, a.resolution_status,
        f.file_pk, a.source_location, a.begin_line, a.begin_column, a.end_line, a.end_column,
-       coalesce(a.producer_id, 'java-core'), a.fact_hash, coalesce(a.fact_ordinal, 0), a.world, a.unit_pk
+       coalesce(a.producer_id, 'java-core'), a.fact_hash, coalesce(a.fact_ordinal, 0), (SELECT world_pk FROM worlds WHERE value=a.world), a.unit_pk
 FROM staged.stage_annotations a
 LEFT JOIN graph_nodes n ON n.id = a.resolved_node
 LEFT JOIN source_files f ON f.path = a.source_file

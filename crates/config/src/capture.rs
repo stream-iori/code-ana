@@ -282,7 +282,11 @@ fn capture_workspace(policy: &CaptureSelection<'_>, manifest: &mut CaptureManife
                 String::new(),
                 String::new(),
             ));
-            let (hash, size) = policy.reader.borrow_mut().file_identity(path, MAX_FRAME)?;
+            let (hash, size) = if text_search {
+                policy.reader.borrow_mut().text_file(path, MAX_FRAME)?
+            } else {
+                policy.reader.borrow_mut().file_identity(path, MAX_FRAME)?
+            };
             let world = if module.is_empty() {
                 "files".into()
             } else {
@@ -636,6 +640,7 @@ fn capture_metered(
         }
     }
     Ok(Capture {
+        text_bytes: sealed.text_bytes,
         automatically_prepared: private.is_some(),
         index_source,
         scope: CaptureScope::Task,

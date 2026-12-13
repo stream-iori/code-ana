@@ -5,11 +5,11 @@ pub(super) fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<(
     db.execute_batch("
         CREATE TEMP TABLE wanted_file_dependencies(
             unit_pk INTEGER, host_derived INTEGER, source_provider_id TEXT, source_file INTEGER,
-            depends_on_provider_id TEXT, depends_on_file INTEGER, world TEXT, target_world TEXT,
+            depends_on_provider_id TEXT, depends_on_file INTEGER, world INTEGER, target_world INTEGER,
             PRIMARY KEY(unit_pk,source_provider_id,source_file,depends_on_provider_id,depends_on_file,world,target_world)
         ) WITHOUT ROWID;
         CREATE TEMP TABLE wanted_symbol_dependencies(
-            host_derived INTEGER,unit_pk INTEGER,target_key BLOB,source_file INTEGER,world TEXT,
+            host_derived INTEGER,unit_pk INTEGER,target_key BLOB,source_file INTEGER,world INTEGER,
             PRIMARY KEY(unit_pk,target_key,source_file,world)
         ) WITHOUT ROWID;
     ")?;
@@ -24,20 +24,21 @@ pub(super) fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<(
         ),
     )?;
     let mut rows = statement.query([])?;
-    let mut insert = db.prepare_cached(
-        "INSERT OR IGNORE INTO wanted_symbol_dependencies VALUES(1,?,?,(SELECT file_pk FROM source_files WHERE path=?),?)",
-    )?;
+    let mut insert =
+        db.prepare_cached("INSERT OR IGNORE INTO wanted_symbol_dependencies VALUES(1,?,?,?,?)")?;
     let mut count = 0usize;
     while let Some(row) = rows.next()? {
         if count.is_multiple_of(2048) {
             check()?;
         }
         count += 1;
-        let value: String = row.get(2)?;
-        let file: String = row.get(1)?;
-        let key = sha2::Sha256::digest(value.as_bytes());
-        let world: String = row.get(4)?;
-        insert.execute(params![row.get::<_, i64>(5)?, &key[..8], file, world])?;
+        let key = sha2::Sha256::digest(row.get_ref(1)?.as_str()?.as_bytes());
+        insert.execute(params![
+            row.get::<_, i64>(0)?,
+            &key[..8],
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?
+        ])?;
     }
     db.execute_batch("
         DELETE FROM graph_file_dependencies AS d WHERE host_derived=1 AND NOT EXISTS(
@@ -126,7 +127,7 @@ pub(super) fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) ->
                  WHERE g.host_derived=1 AND g.relation='WIRES'
                    AND g.source_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
                    AND g.target_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
-                   AND g.source_location IS ? AND g.unit_pk=? AND g.world=?
+                   AND g.source_location IS ? AND g.unit_pk=? AND g.world=(SELECT world_pk FROM worlds WHERE value=?)
                    AND g.source_file IS (SELECT file_pk FROM source_files WHERE path=?)
                    AND g.confidence=? AND coalesce(g.metadata,m.value)=? LIMIT 1",
                     params![
@@ -141,7 +142,7 @@ pub(super) fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) ->
                 db.execute(
                     "INSERT INTO graph_edges(source_id,target_id,relation,confidence,source_file,source_location,metadata,producer_id,world,unit_pk,host_derived)
                      VALUES((SELECT node_pk FROM graph_nodes WHERE id=?),(SELECT node_pk FROM graph_nodes WHERE id=?),
-                            'WIRES',?,(SELECT file_pk FROM source_files WHERE path=?),?,?,'derived-wiring',?,?,1)",
+                            'WIRES',?,(SELECT file_pk FROM source_files WHERE path=?),?,?,'derived-wiring',(SELECT world_pk FROM worlds WHERE value=?),?,1)",
                     params![source, candidate, confidence, file, location, metadata, world, unit],
                 )?;
                 db.last_insert_rowid()

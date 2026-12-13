@@ -250,6 +250,7 @@ impl std::ops::DerefMut for Effective {
 }
 #[derive(Debug, Clone)]
 pub struct Capture {
+    pub text_bytes: BTreeMap<String, std::sync::Arc<[u8]>>,
     pub automatically_prepared: bool,
     pub index_source: codeana_model::IndexSource,
     pub scope: CaptureScope,
@@ -425,6 +426,8 @@ mod tests {
             },
         )
         .unwrap();
+        assert_eq!(files.text_bytes[&hash(bytes)].as_ref(), bytes);
+        assert!(!files.blobs.contains_key(&hash(bytes)));
         assert!(
             files
                 .manifest
@@ -943,6 +946,23 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
                     .to_string()
                     .contains(code)
             );
+        }
+    }
+    #[test]
+    fn parallel_units_are_opt_in_and_independent() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            load_user(dir.path()).unwrap().limits.max_parallel_units,
+            Some(1)
+        );
+        for n in 0..=3 {
+            std::fs::write(dir.path().join("config.toml"), format!("schema_version=1\nkind=\"user\"\n[limits]\nmax_workers=4\nmax_parallel_units={n}\n")).unwrap();
+            let result = load_user(dir.path());
+            assert_eq!(result.is_ok(), matches!(n, 1 | 2));
+            if let Ok(config) = result {
+                assert_eq!(config.limits.max_parallel_units, Some(n));
+                assert_eq!(config.limits.max_workers, Some(4));
+            }
         }
     }
     #[test]

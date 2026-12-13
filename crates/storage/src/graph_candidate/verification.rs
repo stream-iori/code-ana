@@ -36,12 +36,18 @@ pub(in crate::staged) fn verify_candidate(
         "comments",
         "comment_links",
     ] {
-        let count: i64 =
-            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
+        let physical = if table == "annotation_meta_owned" {
+            "annotation_meta_owners".to_owned()
+        } else {
+            format!("graph_{table}")
+        };
+        let count: i64 = db.query_row(&format!("SELECT count(*) FROM {physical}"), [], |r| {
+            r.get(0)
+        })?;
         summary.counts.insert(table.into(), count as u64);
         summary.fact_count += count as u64;
     }
-    let counts = crate::graph_query::overview_counts(db)?;
+    let counts = crate::graph_query::overview_counts(db, &summary.counts)?;
     db.execute(
         "INSERT OR REPLACE INTO project_meta VALUES('codeana.overview_counts',?)",
         [serde_json::to_string(&counts)?],
@@ -90,20 +96,21 @@ pub(in crate::staged) fn verify_candidate(
             .reasons
             .push("CLASSPATH_UNAVAILABLE".into());
     }
-    summary.diagnostic_rows = db.query_row("SELECT count(*) FROM index_diagnostics", [], |r| {
-        r.get::<_, i64>(0)
-    })? as u64;
+    summary.diagnostic_rows = counts[FactKind::Diagnostic.name()];
+    if summary.diagnostic_rows == 0 {
+        return Ok(summary);
+    }
     summary.diagnostic_total = db.query_row(
-        "SELECT coalesce(sum(occurrence_count),0) FROM index_diagnostics",
+        "SELECT coalesce(sum(occurrence_count),0) FROM graph_index_diagnostics",
         [],
         |r| r.get::<_, i64>(0),
     )? as u64;
     summary.diagnostic_groups = db
-        .prepare("SELECT code,sum(occurrence_count) FROM index_diagnostics GROUP BY code ORDER BY sum(occurrence_count) DESC,code LIMIT 20")?
+        .prepare("SELECT code,sum(occurrence_count) FROM graph_index_diagnostics GROUP BY code ORDER BY sum(occurrence_count) DESC,code LIMIT 20")?
         .query_map([], |r| { Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as u64)) })?
         .collect::<rusqlite::Result<_>>()?;
     let group_count = db.query_row(
-        "SELECT count(DISTINCT code) FROM index_diagnostics",
+        "SELECT count(DISTINCT code) FROM graph_index_diagnostics",
         [],
         |r| r.get::<_, i64>(0),
     )? as u64;

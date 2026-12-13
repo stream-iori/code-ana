@@ -81,18 +81,20 @@ fn prepare_statistics(
     check: &dyn Fn() -> Result<()>,
 ) -> Result<CandidateStatistics> {
     let started = std::time::Instant::now();
-    let mut statement = db.prepare("SELECT name FROM sqlite_master WHERE type='index' AND tbl_name NOT LIKE 'sqlite_%' ORDER BY name")?;
-    let indexes = statement
-        .query_map([], |row| row.get::<_, String>(0))?
+    let mut statement = db.prepare("SELECT tbl_name,count(*) FROM sqlite_master WHERE type='index' AND tbl_name NOT LIKE 'sqlite_%' GROUP BY tbl_name ORDER BY tbl_name")?;
+    let tables = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)? as u64))
+        })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     drop(statement);
     let mut summary = CandidateStatistics::default();
-    for index in indexes {
+    for (table, count) in tables {
         check()?;
-        let result = db.execute_batch(&format!("ANALYZE \"{}\"", index.replace('"', "\"\"")));
+        let result = db.execute_batch(&format!("ANALYZE main.\"{}\"", table.replace('"', "\"\"")));
         check()?;
         match result {
-            Ok(()) => summary.analyzed_indexes += 1,
+            Ok(()) => summary.analyzed_indexes += count,
             Err(rusqlite::Error::SqliteFailure(error, detail))
                 if matches!(
                     error.code,
@@ -108,7 +110,7 @@ fn prepare_statistics(
             }
             Err(error) => summary
                 .warnings
-                .push(format!("STATISTICS_FAILED:{index}:{error}")),
+                .push(format!("STATISTICS_FAILED:{table}:{error}")),
         }
     }
     summary.elapsed_ms = started.elapsed().as_millis() as u64;

@@ -48,14 +48,21 @@ pub fn seal(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
         )?;
         cursor = id;
     }
-    for table in ["graph_nodes", "graph_edges", "graph_call_sites"] {
-        check()?;
-        db.execute_batch(&format!(
+    // An empty set may still require unsharing previously interned values.
+    if cursor != 0
+        || db
+            .prepare("SELECT 1 FROM metadata_values LIMIT 1")?
+            .exists([])?
+    {
+        for table in ["graph_nodes", "graph_edges", "graph_call_sites"] {
+            check()?;
+            db.execute_batch(&format!(
             "UPDATE {table} SET metadata=(SELECT value FROM metadata_values m WHERE m.value_pk={table}.metadata_pk),metadata_pk=NULL
                WHERE metadata_pk IS NOT NULL AND metadata_pk NOT IN(SELECT value_pk FROM compact_metadata_wanted);
              UPDATE {table} SET metadata_pk=(SELECT value_pk FROM compact_metadata_wanted w WHERE w.value={table}.metadata),metadata=NULL
                WHERE metadata IN(SELECT value FROM compact_metadata_wanted);"
         ))?;
+        }
     }
     db.execute_batch("DROP TABLE compact_metadata_wanted;
       DELETE FROM annotation_meta_relations WHERE id NOT IN(SELECT relation_id FROM annotation_meta_owners);
@@ -72,6 +79,10 @@ pub fn seal(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
         SELECT evidence_pk FROM external_targets WHERE evidence_pk IS NOT NULL);")?;
     db.execute_batch("DELETE FROM rust_strings WHERE string_pk NOT IN(SELECT world FROM graph_rust_source_states UNION SELECT world FROM graph_rust_analysis_dependencies UNION SELECT target_world FROM graph_rust_analysis_dependencies UNION SELECT target_key FROM graph_rust_analysis_dependencies)")?;
     let mut references = Vec::new();
+    let mut worlds = vec![
+        "SELECT 0".to_string(),
+        "SELECT target_world FROM graph_file_dependencies".to_string(),
+    ];
     for table in [
         "graph_nodes",
         "graph_edges",
@@ -86,10 +97,17 @@ pub fn seal(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
         "graph_rust_source_states",
         "graph_comments",
     ] {
+        if table != "graph_rust_source_states" {
+            worlds.push(format!("SELECT world FROM {table}"));
+        }
         references.push(format!(
             "SELECT source_file FROM {table} WHERE source_file IS NOT NULL"
         ));
     }
+    db.execute_batch(&format!(
+        "DELETE FROM worlds WHERE world_pk NOT IN({})",
+        worlds.join(" UNION ")
+    ))?;
     references.push("SELECT depends_on_file FROM graph_file_dependencies".into());
     db.execute_batch(&format!(
         "DELETE FROM source_files WHERE file_pk NOT IN({});",
@@ -112,6 +130,35 @@ mod tests {
     fn node(db: &Connection, id: &str, file: &str, metadata: Option<&str>, hash: u8) -> Result<()> {
         db.execute("INSERT INTO nodes(id,symbol_id,label,kind,qualified_name,source_file,module,scope,metadata,fact_hash) VALUES(?,?,?,'CLASS',?,?,'app','MAIN',?,?)",
             params![id,id,id,id,file,metadata,vec![hash;16]])?;
+        Ok(())
+    }
+    #[test]
+    fn world_dictionary_roundtrips_across_owners_and_reclaims_unused_keys() -> Result<()> {
+        let db = database()?;
+        db.execute_batch("INSERT INTO nodes(id,symbol_id,label,kind,qualified_name,source_file,module,scope,world) VALUES('a','a','a','CLASS','a','shared','app','MAIN','one'),('b','b','b','CLASS','b','shared','app','TEST','two');
+        INSERT INTO file_dependencies(source_provider_id,source_file,depends_on_provider_id,depends_on_file,world,target_world) VALUES('p','shared','p','shared','one','two');")?;
+        let raw: String =
+            db.query_row("SELECT typeof(world) FROM graph_nodes LIMIT 1", [], |r| {
+                r.get(0)
+            })?;
+        assert_eq!(raw, "integer");
+        db.execute("DELETE FROM nodes WHERE id='b'", [])?;
+        seal(&db, &|| Ok(()))?;
+        assert_eq!(
+            db.query_row(
+                "SELECT world||target_world FROM file_dependencies",
+                [],
+                |r| r.get::<_, String>(0)
+            )?,
+            "onetwo"
+        );
+        db.execute("DELETE FROM file_dependencies WHERE target_world='two'", [])?;
+        seal(&db, &|| Ok(()))?;
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM worlds", [], |r| r.get::<_, i64>(0))?,
+            2
+        );
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
         Ok(())
     }
     #[test]

@@ -129,7 +129,7 @@ NoCode 签名缓存已经接入：公共 derived-cache crate 管理持久目录�
 | 提交点 | `facts.db` 提交新 revision、输入、归档引用与任务回执。catalog 保存任务路由、过期观测和留存对象 |
 | 重启 | SQLite 先恢复回滚日志，再用图库回执修复未完成任务 |
 
-物理 schema 21 通过逻辑 schema 38 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
+物理 schema 22 通过逻辑 schema 38 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
 
 批次和 pipeline 在开始时固定同一 revision。落盘期间提交方排空项目的图读者，淘汰该版本的空闲读连接。新图查询返回 `INDEX_UPDATING`。其他项目查询、默认 `search text`、Git 对比的文件部分和独立冻结页继续服务。
 

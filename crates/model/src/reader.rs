@@ -61,6 +61,25 @@ pub trait GraphAccess: SourceContext {
             resource_limit,
         })
     }
+    /// Visit ordered, bounded batches. Returning false stops before fetching more rows.
+    fn visit_symbols(
+        &self,
+        text: &str,
+        filter: &FactFilter,
+        emit: &mut dyn FnMut(Vec<Fact>) -> bool,
+    ) -> Result<(), DomainError> {
+        let mut after = String::new();
+        loop {
+            let read = self.scan_symbols_bounded(text, filter, &after, 500)?;
+            let Some(last) = read.records.last() else {
+                return Ok(());
+            };
+            after = last.id.to_string();
+            if !emit(read.records) || read.complete || read.resource_limit.is_some() {
+                return Ok(());
+            }
+        }
+    }
     fn scan_symbols_bounded(
         &self,
         text: &str,

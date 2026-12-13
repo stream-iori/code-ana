@@ -21,16 +21,17 @@ class GraphSnapshot(unittest.TestCase):
         for name in ('compact-schema.sql', 'live-index.sql'):
             self.db.executescript((ROOT / 'crates/storage/src' / name).read_text())
         self.db.executescript("""
-          PRAGMA user_version=21;
+          PRAGMA user_version=22;
           INSERT INTO project_meta(key,value) VALUES ('schema_version','38');
           INSERT INTO live_index VALUES(1,'sample','{}','{}','{}');
           INSERT INTO source_files VALUES(1,'Foo.java');
-          INSERT INTO graph_comments VALUES(1,'id',1,'hash','app','MAIN','main','java','java-core',
+          INSERT INTO worlds VALUES(1,'main'),(2,'other');
+          INSERT INTO graph_comments VALUES(1,'id',1,'hash','app','MAIN',1,'java','java-core',
               'fixture','line',0,6,1,1,1,7,'text','[]','v1','text');
           INSERT INTO graph_comment_links VALUES(1,1,'documents',NULL,7,12,2,1,2,6,'language_rule','v1');
           INSERT INTO graph_nodes(node_pk,id,symbol_id,label,kind,qualified_name,source_file,module,scope)
               VALUES(1,'caller','symbol','foo','method','Foo.foo',1,'app','MAIN');
-          INSERT INTO graph_call_site_owners(owner_pk,caller_id,source_file,world) VALUES(1,1,1,'main');
+          INSERT INTO graph_call_site_owners(owner_pk,caller_id,source_file,world) VALUES(1,1,1,1);
           INSERT INTO graph_call_sites(site_pk,stable_hash,owner_pk,begin_line,begin_column,end_line,
               end_column,origin,resolution_status,producer_id) VALUES(1,zeroblob(32),1,1,1,1,2,'user','exact','fixture');
           INSERT INTO external_evidence_values VALUES(1,'first');
@@ -52,7 +53,7 @@ class GraphSnapshot(unittest.TestCase):
     def test_preserves_identity_world_evidence_duplicates_and_null(self):
         for statement in (
             "UPDATE graph_comments SET id='other'",
-            "UPDATE graph_call_site_owners SET world='other'",
+            "UPDATE graph_call_site_owners SET world=2",
             "UPDATE external_evidence_values SET value='other'",
             "INSERT INTO graph_call_site_targets SELECT * FROM graph_call_site_targets",
             "UPDATE graph_call_site_targets SET confidence=''",

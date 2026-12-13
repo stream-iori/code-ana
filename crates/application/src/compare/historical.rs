@@ -116,6 +116,7 @@ impl EvidenceRequest<'_> {
             &directory,
             scratch.clone(),
             self.home,
+            Default::default(),
         )
         .await?;
         unit.start(&workers, self.cancel, Some(self.deadline), &[], "")

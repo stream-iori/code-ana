@@ -10,14 +10,15 @@ fn text(row: &Row<'_>, column: &str) -> rusqlite::Result<String> {
 }
 fn attributes(row: &Row<'_>) -> Result<BTreeMap<String, JsonValue>> {
     let mut values = BTreeMap::new();
-    for column in row.as_ref().column_names() {
+    for i in 0..row.as_ref().column_count() {
+        let column = row.as_ref().column_name(i)?;
         // These are physical dictionary/row identities, never public graph attributes.
         if column.ends_with("_pk")
-            || (column == "id" && matches!(row.get_ref(column)?, ValueRef::Integer(_)))
+            || (column == "id" && matches!(row.get_ref(i)?, ValueRef::Integer(_)))
         {
             continue;
         }
-        let value = match row.get_ref(column)? {
+        let value = match row.get_ref(i)? {
             ValueRef::Null => JsonValue::Null,
             ValueRef::Text(s) => json!(std::str::from_utf8(s)?),
             ValueRef::Integer(n) => json!(n),
@@ -61,6 +62,45 @@ fn upstream_relation(raw: &str) -> String {
     .into()
 }
 
+#[derive(Default)]
+pub(super) struct WorldSources {
+    files: BTreeMap<String, String>,
+    identity: BTreeMap<String, usize>,
+    generic: String,
+}
+impl WorldSources {
+    fn build(files: &[SourceUnit]) -> Self {
+        let mut groups = BTreeMap::<&str, Vec<&str>>::new();
+        let mut identity = BTreeMap::new();
+        let mut generic = Vec::new();
+        for (index, file) in files.iter().enumerate() {
+            groups.entry(&file.world).or_default().push(&file.path);
+            if file.language.is_empty() && file.world.is_empty() {
+                generic.push(&file.path);
+            }
+            if !file.module.is_empty() && !identity.contains_key(&file.world) {
+                identity.insert(file.world.clone(), index);
+            }
+        }
+        Self {
+            files: groups
+                .into_iter()
+                .map(|(world, paths)| (world.to_owned(), json!(paths).to_string()))
+                .collect(),
+            identity,
+            generic: json!(generic).to_string(),
+        }
+    }
+    pub(super) fn bytes(&self) -> u64 {
+        (self
+            .files
+            .iter()
+            .map(|(k, v)| 2 * k.len() + v.len() + 128)
+            .sum::<usize>()
+            + self.generic.len()) as u64
+    }
+}
+
 struct Projection {
     kind: FactKind,
     world: &'static str,
@@ -74,6 +114,39 @@ struct Projection {
     scope: &'static str,
     name: &'static str,
     relation: &'static str,
+}
+impl Projection {
+    fn accepts_id(&self, id: &str) -> bool {
+        // Declaration IDs are producer-defined and may also start with these prefixes.
+        id.starts_with(match self.kind {
+            FactKind::ExternalSymbol => "external:",
+            FactKind::Relation => "edge:",
+            FactKind::CallSite => "call-site:",
+            FactKind::CallTarget => "call-target:",
+            FactKind::Facet => "annotation:",
+            FactKind::Coverage => "coverage:",
+            FactKind::Diagnostic => "diagnostic:",
+            _ => return true,
+        })
+    }
+    fn target_column(&self, ids: &[String]) -> &'static str {
+        if ids.iter().any(|id| id.starts_with("external:")) {
+            return self.target;
+        }
+        match self.kind {
+            FactKind::CallTarget => "t.target_id",
+            FactKind::Relation => "e.target_id",
+            _ => self.target,
+        }
+    }
+}
+fn site_hash(id: &str) -> Option<&str> {
+    let hash = id.strip_prefix("call-site:")?;
+    (hash.len() == 64
+        && hash
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
+    .then_some(hash)
 }
 fn projections(filter: &FactFilter) -> Vec<Projection> {
     let mut output = vec![
@@ -223,7 +296,10 @@ fn decode_external(value: Option<String>) -> Result<ExternalTargetEvidence> {
 }
 
 /// Immutable revision metadata; no extra graph table or index is introduced.
-pub(crate) fn overview_counts(db: &Connection) -> Result<BTreeMap<String, u64>> {
+pub(crate) fn overview_counts(
+    db: &Connection,
+    verified: &BTreeMap<String, u64>,
+) -> Result<BTreeMap<String, u64>> {
     let mut counts = BTreeMap::new();
     for p in projections(&FactFilter::default()) {
         let table = match p.kind {
@@ -232,13 +308,17 @@ pub(crate) fn overview_counts(db: &Connection) -> Result<BTreeMap<String, u64>> 
             FactKind::CallSite => "call_sites",
             FactKind::CallTarget => "call_site_targets",
             FactKind::Facet => "annotations",
-            FactKind::Coverage => "analysis_coverage",
-            FactKind::Diagnostic => "index_diagnostics",
+            FactKind::Coverage => "graph_analysis_coverage",
+            FactKind::Diagnostic => "graph_index_diagnostics",
             _ => p.from,
         };
-        let count: i64 =
-            db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?;
-        counts.insert(p.kind.name().into(), count as u64);
+        let count = match verified.get(table) {
+            Some(&count) => count,
+            None => db.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| {
+                r.get::<_, i64>(0).map(|count| count as u64)
+            })?,
+        };
+        counts.insert(p.kind.name().into(), count);
     }
     Ok(counts)
 }
@@ -309,9 +389,12 @@ impl ReadContext {
     ) -> Result<(String, Vec<String>)> {
         let mut sql = "1=1".to_owned();
         let mut values = Vec::new();
+        if p.kind == FactKind::Coverage && f.incomplete_coverage_only {
+            sql.push_str(" AND v.status IS NOT 'complete'");
+        }
         let mut selectors = vec![
             (p.parent, &f.parent),
-            (p.target, &f.target),
+            (p.target_column(f.target.as_slice()), &f.target),
             (p.source, &f.source),
             (p.name, &f.name),
         ];
@@ -320,8 +403,16 @@ impl ReadContext {
         }
         for (column, value) in selectors {
             if let Some(v) = value {
-                sql.push_str(&format!(" AND {column}=?"));
                 self.charge(1, v.len() as u64)?;
+                if p.kind == FactKind::CallTarget
+                    && column == p.parent
+                    && let Some(hash) = site_hash(v)
+                {
+                    sql.push_str(" AND c.stable_hash=unhex(?)");
+                    values.push(hash.into());
+                    continue;
+                }
+                sql.push_str(&format!(" AND {column}=?"));
                 values.push(v.clone());
             }
         }
@@ -338,7 +429,7 @@ impl ReadContext {
         for (column, ids) in [
             (p.id, &f.ids),
             (p.parent, &f.parents),
-            (p.target, &f.targets),
+            (p.target_column(&f.targets), &f.targets),
             (p.source, &f.sources),
         ] {
             if !ids.is_empty() {
@@ -346,11 +437,25 @@ impl ReadContext {
                     ids.len() <= 1000,
                     codeana_model::DomainError::new(codeana_model::ErrorCode::SelectorBudget, "")
                 );
+                self.charge(ids.len() as u64, ids.iter().map(|s| s.len() as u64).sum())?;
+                if ((p.kind == FactKind::CallSite && column == p.id)
+                    || (p.kind == FactKind::CallTarget && column == p.parent))
+                    && let Some(hashes) = ids
+                        .iter()
+                        .map(|id| site_hash(id))
+                        .collect::<Option<Vec<_>>>()
+                {
+                    sql.push_str(&format!(
+                        " AND c.stable_hash IN({})",
+                        vec!["unhex(?)"; ids.len()].join(",")
+                    ));
+                    values.extend(hashes.into_iter().map(str::to_owned));
+                    continue;
+                }
                 sql.push_str(&format!(
                     " AND {column} IN({})",
                     vec!["?"; ids.len()].join(",")
                 ));
-                self.charge(ids.len() as u64, ids.iter().map(|s| s.len() as u64).sum())?;
                 values.extend(ids.clone());
             }
         }
@@ -360,33 +465,16 @@ impl ReadContext {
             sql.push_str(&format!(" AND ({}='' OR {}=?)", p.world, p.world));
             values.push(world.clone());
             self.charge(self.revision.manifest.files.len() as u64, 0)?;
-            let sources: Vec<_> = self
-                .revision
-                .manifest
-                .files
-                .iter()
-                .filter(|s| &s.world == world)
-                .map(|s| &s.path)
-                .collect();
-            let generic: Vec<_> = self
-                .revision
-                .manifest
-                .files
-                .iter()
-                .filter(|s| s.world.is_empty() && s.language.is_empty())
-                .map(|s| &s.path)
-                .collect();
-            if let Some(identity) = self
-                .revision
-                .manifest
-                .files
-                .iter()
-                .find(|s| &s.world == world && !s.module.is_empty())
-            {
+            let worlds = self
+                .world_sources
+                .get_or_init(|| WorldSources::build(&self.revision.manifest.files));
+            let sources = worlds.files.get(world).map_or("[]", String::as_str);
+            if let Some(index) = worlds.identity.get(world) {
+                let identity = &self.revision.manifest.files[*index];
                 sql.push_str(&format!(" AND ({} IN(SELECT value FROM json_each(?)) OR ({} IN(SELECT value FROM json_each(?)) AND {}=? AND {}=?))",p.source,p.source,p.module,p.scope));
                 values.extend([
-                    serde_json::to_string(&sources)?,
-                    serde_json::to_string(&generic)?,
+                    sources.to_owned(),
+                    worlds.generic.clone(),
                     identity.module.clone(),
                     identity.scope.clone(),
                 ]);
@@ -395,7 +483,7 @@ impl ReadContext {
                     " AND {} IN(SELECT value FROM json_each(?))",
                     p.source
                 ));
-                values.push(serde_json::to_string(&sources)?);
+                values.push(sources.to_owned());
             }
         }
         if p.kind == FactKind::Declaration {
@@ -698,15 +786,32 @@ impl ReadContext {
         limit: usize,
         search: Option<&str>,
     ) -> Result<Vec<Fact>> {
+        self.scan_with_metrics(f, after, limit, search, None)
+    }
+    fn scan_with_metrics(
+        &self,
+        f: &FactFilter,
+        after: &str,
+        limit: usize,
+        search: Option<&str>,
+        emit: Option<&mut dyn FnMut(Vec<Fact>) -> bool>,
+    ) -> Result<Vec<Fact>> {
         if !diagnostics::detailed() {
-            return self.graph_scan_rows(f, after, limit, search, None);
+            return self.graph_scan_rows(f, after, limit, search, None, emit);
         }
         let trace = diagnostics::current();
         let detailed = trace.trace_id.is_some();
         let mut steps = 0;
         let counter = detailed.then(|| self.cache_miss_count()).flatten();
         let clock = detailed.then(Clock::sync);
-        let result = self.graph_scan_rows(f, after, limit, search, detailed.then_some(&mut steps));
+        let result = self.graph_scan_rows(
+            f,
+            after,
+            limit,
+            search,
+            detailed.then_some(&mut steps),
+            emit,
+        );
         if let Some(clock) = clock {
             let clock = clock.stop();
             trace.phase("graph_scan", clock);
@@ -748,6 +853,7 @@ impl ReadContext {
         limit: usize,
         search: Option<&str>,
         mut steps: Option<&mut u64>,
+        mut emit: Option<&mut dyn FnMut(Vec<Fact>) -> bool>,
     ) -> Result<Vec<Fact>> {
         ensure!(
             limit > 0 && limit <= MAX_FACTS + 1,
@@ -766,7 +872,16 @@ impl ReadContext {
         if self.resource_exhausted() {
             return Ok(result);
         }
+        for ids in [&f.ids, &f.parents, &f.targets, &f.sources] {
+            ensure!(
+                ids.len() <= 1000,
+                DomainError::new(ErrorCode::SelectorBudget, "")
+            );
+        }
         for p in projections(f) {
+            if !f.ids.is_empty() && !f.ids.iter().any(|id| p.accepts_id(id)) {
+                continue;
+            }
             if self.resource_exhausted() {
                 break;
             }
@@ -793,8 +908,8 @@ impl ReadContext {
                 FactKind::Diagnostic => "d.*",
                 _ => unreachable!(),
             };
-            let sql = format!(
-                "SELECT {columns},{} AS display_id,{} AS display_parent,{} AS display_target,{} AS display_source,{} AS display_module,{} AS display_scope,{} AS display_name,{} AS display_relation,{} AS display_world,{} AS display_producer FROM {} WHERE {predicate} ORDER BY {} LIMIT ?",
+            let mut sql = format!(
+                "SELECT {columns},{} AS display_id,{} AS display_parent,{} AS display_target,{} AS display_source,{} AS display_module,{} AS display_scope,{} AS display_name,{} AS display_relation,{} AS display_world,{} AS display_producer FROM {} WHERE {predicate} ORDER BY {}",
                 p.id,
                 p.parent,
                 p.target,
@@ -808,8 +923,12 @@ impl ReadContext {
                 p.from,
                 p.id
             );
-            values.push(limit.to_string());
-            let mut statement = self.connection.prepare(&sql)?;
+            if emit.is_none() {
+                sql.push_str(" LIMIT ?");
+                values.push(limit.to_string());
+            }
+            let mut statement = self.connection.prepare_cached(&sql)?;
+            statement.reset_status(rusqlite::StatementStatus::VmStep);
             let mut rows = statement.query(rusqlite::params_from_iter(values))?;
             while let Some(row) = rows.next()? {
                 if let Err(e) = self.charge_row(row) {
@@ -821,6 +940,13 @@ impl ReadContext {
                     return Err(e);
                 }
                 result.push(self.display(&p, row, f)?);
+                // Only the declaration projection has a single, globally ordered cursor.
+                if let Some(emit) = emit.as_mut()
+                    && result.len() == limit
+                    && !emit(std::mem::take(&mut result))
+                {
+                    break;
+                }
             }
             drop(rows);
             if let Some(steps) = steps.as_deref_mut() {
@@ -1113,11 +1239,11 @@ impl ReadContext {
             );
         } else {
             let mut pending = changed.clone();
-            let mut statement=self.connection.prepare("SELECT DISTINCT p.path,d.world FROM graph_file_dependencies d JOIN source_files p ON p.file_pk=d.source_file JOIN source_files t ON t.file_pk=d.depends_on_file JOIN unit_catalog u USING(unit_pk) WHERE t.path=? AND d.target_world=? AND (u.unit_id=? OR d.unit_pk=0) ORDER BY p.path,d.world")?;
+            let mut statement=self.connection.prepare("SELECT DISTINCT p.path,w.value FROM graph_file_dependencies d JOIN source_files p ON p.file_pk=d.source_file JOIN source_files t ON t.file_pk=d.depends_on_file JOIN unit_catalog u USING(unit_pk) JOIN worlds w ON w.world_pk=d.world WHERE t.path=? AND d.target_world=(SELECT world_pk FROM worlds WHERE value=?) AND (u.unit_id=? OR d.unit_pk=0) ORDER BY p.path,w.value")?;
             let mut symbols = self.connection.prepare(
                 "SELECT id,symbol_id FROM nodes WHERE source_file=? AND world=? ORDER BY id",
             )?;
-            let mut dependencies=self.connection.prepare("SELECT DISTINCT p.path,d.world FROM graph_symbol_dependencies d JOIN source_files p ON p.file_pk=d.source_file JOIN unit_catalog u USING(unit_pk) WHERE d.target_key=? AND (u.unit_id=? OR d.unit_pk=0) ORDER BY p.path,d.world")?;
+            let mut dependencies=self.connection.prepare("SELECT DISTINCT p.path,w.value FROM graph_symbol_dependencies d JOIN source_files p ON p.file_pk=d.source_file JOIN unit_catalog u USING(unit_pk) JOIN worlds w ON w.world_pk=d.world WHERE d.target_key=? AND (u.unit_id=? OR d.unit_pk=0) ORDER BY p.path,w.value")?;
             while let Some((target, world)) = pending.pop_first() {
                 for row in
                     statement.query_map([target.as_str(), world.as_str(), unit.as_str()], |r| {
@@ -1221,6 +1347,28 @@ impl GraphAccess for ReadContext {
     ) -> std::result::Result<Vec<Fact>, DomainError> {
         self.graph_scan(f, after, limit, None)
             .map_err(codeana_contracts::read_error)
+    }
+    fn visit_symbols(
+        &self,
+        text: &str,
+        f: &FactFilter,
+        emit: &mut dyn FnMut(Vec<Fact>) -> bool,
+    ) -> std::result::Result<(), DomainError> {
+        let mut f = f.clone();
+        f.kinds = vec![FactKind::Declaration];
+        let tail = self
+            .scan_with_metrics(
+                &f,
+                "",
+                500,
+                (!text.trim().is_empty()).then_some(text),
+                Some(emit),
+            )
+            .map_err(codeana_contracts::read_error)?;
+        if !tail.is_empty() {
+            emit(tail);
+        }
+        Ok(())
     }
     fn scan_symbols(
         &self,
@@ -1438,7 +1586,8 @@ impl OverviewReader for ReadContext {
                      GROUP BY {column} ORDER BY {column} LIMIT 10001"
                 )
             };
-            let mut statement = self.connection.prepare(&sql)?;
+            let mut statement = self.connection.prepare_cached(&sql)?;
+            statement.reset_status(rusqlite::StatementStatus::VmStep);
             let mut rows = statement.query(rusqlite::params_from_iter(values))?;
             let mut output = Vec::new();
             while let Some(row) = rows.next()? {
@@ -1522,6 +1671,25 @@ impl DependencyReader for ReadContext {
 #[cfg(test)]
 mod projection_tests {
     use super::*;
+    #[test]
+    fn fast_predicates_only_handle_canonical_calls_and_internal_targets() {
+        let hash = "af01".repeat(16);
+        assert_eq!(site_hash(&format!("call-site:{hash}")), Some(hash.as_str()));
+        assert!(site_hash(&format!("call-site:{}", hash.to_uppercase())).is_none());
+        assert!(site_hash(&format!("call-site:{hash}00")).is_none());
+        assert!(site_hash(&format!("call-site:{}", "g".repeat(64))).is_none());
+        let projections = projections(&FactFilter::default());
+        for p in projections {
+            if matches!(p.kind, FactKind::CallTarget | FactKind::Relation) {
+                assert_ne!(p.target_column(&["inside".into()]), p.target);
+                assert_eq!(
+                    p.target_column(&["inside".into(), "external:X".into()]),
+                    p.target
+                );
+            }
+        }
+    }
+
     #[test]
     fn physical_primary_keys_never_become_public_attributes() {
         let database = Connection::open_in_memory().unwrap();

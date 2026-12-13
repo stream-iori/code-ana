@@ -1,6 +1,6 @@
 # 当前实现与验证边界
 
-对齐日期 2026-12-12。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-12-13。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
@@ -11,9 +11,10 @@
 | 后端 | javac 唯一后端；显式 JVM 后端供开发/诊断，无自动回退 | `crates/application/src/java.rs` |
 | GC | Oracle GraalVM G1 默认；每进程仅创建一次 isolate，健康任务复用，故障后换进程 | `crates/java-worker/src/native.rs` |
 | 输出 | 内部 GRA1 + protobuf Row。CLI 默认文本，比较、批次和前台调用现场默认精简 | `crates/application/src/presentation.rs`、`proto/codeana/v1/task.proto` |
+| 单元执行 | 任务内默认串行，可显式配置双路归档分析，统一提交 | [索引编排](modules/indexing.md) |
 | 存储 | 每个 Git 项目一份活动 `facts.db`，图、活动目录、证明和回执一起提交 | [存储](modules/storage.md) |
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
-| 紧凑布局 | 整数引用、路径/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
+| 紧凑布局 | 物理 schema 22，整数引用、路径/world/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
 | 正文归档 | 清单保留分析输入身份，活动图选择性保留正文。按原始 SHA-256 去重，压缩可配置。 | [存储](modules/storage.md#正文归档) |
 | 配置 | 显式启用语言。Java plain 使用显式源码根，Maven 可用 `index --prepare-only` 准备输入 | [多语言输入准备](modules/inputs.md) |
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |

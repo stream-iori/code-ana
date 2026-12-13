@@ -14,7 +14,7 @@ pub struct PreparedJava {
     pub backend: &'static str,
     pub config: w::JavaConfig,
     pub(super) scratch: std::sync::Arc<tempfile::TempDir>,
-    toolchain: std::sync::Arc<[(PathBuf, String)]>,
+    pub(super) toolchain: std::sync::Arc<[(PathBuf, String)]>,
 }
 impl PreparedJava {
     pub async fn verify(&self) -> Result<u64> {
@@ -23,15 +23,62 @@ impl PreparedJava {
     }
 }
 
+type Digests = Vec<(PathBuf, String)>;
+
+/// The task drops this cache after preparation. Verification always reads fresh bytes.
+#[derive(Clone, Default)]
+pub(super) struct Toolchains(std::sync::Arc<std::sync::Mutex<BTreeMap<PathBuf, Digests>>>);
+
+fn hash_inputs(paths: &[PathBuf]) -> Result<Digests> {
+    std::thread::scope(|scope| {
+        // lib/modules dominates JDK 9+ images. Read it alongside the many smaller files.
+        let large = paths
+            .iter()
+            .position(|p| p.ends_with("lib/modules") || p.ends_with("lib/rt.jar"));
+        let worker = large.map(|i| scope.spawn(move || hash_file(&paths[i])));
+        let mut files = Vec::with_capacity(paths.len());
+        for (index, path) in paths.iter().enumerate() {
+            let sha = if Some(index) == large {
+                String::new()
+            } else {
+                hash_file(path)?
+            };
+            files.push((path.clone(), sha));
+        }
+        if let Some((index, worker)) = large.zip(worker) {
+            files[index].1 = worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("JDK digest thread failed"))??;
+        }
+        Ok(files)
+    })
+}
+
 fn verify_toolchain(inputs: &[(PathBuf, String)]) -> Result<u64> {
-    let mut total = 0;
-    for (path, expected) in inputs {
+    let check = |(path, expected): &(PathBuf, String)| -> Result<u64> {
         let drift = || DomainError::new(ErrorCode::ToolchainInputDrift, path.display().to_string());
         let (digest, size) = hash_file_counted(path).map_err(|_| drift())?;
         ensure!(digest == *expected, drift());
-        total += size;
-    }
-    Ok(total)
+        Ok(size)
+    };
+    std::thread::scope(|scope| {
+        let large = inputs
+            .iter()
+            .position(|(p, _)| p.ends_with("lib/modules") || p.ends_with("lib/rt.jar"));
+        let worker = large.map(|i| scope.spawn(move || check(&inputs[i])));
+        let mut total = 0;
+        for (i, input) in inputs.iter().enumerate() {
+            if Some(i) != large {
+                total += check(input)?;
+            }
+        }
+        if let Some(worker) = worker {
+            total += worker
+                .join()
+                .map_err(|_| anyhow::anyhow!("JDK verification thread failed"))??;
+        }
+        Ok(total)
+    })
 }
 pub fn installed_library() -> Result<PathBuf> {
     let exe = std::env::current_exe()?;
@@ -96,10 +143,11 @@ fn host_toolchain_inputs(home: &Path) -> Result<(String, Vec<(PathBuf, String)>)
             || relative.starts_with("lib")
             || relative == Path::new("release")
         {
-            files.push((entry.path().to_path_buf(), hash_file(entry.path())?));
+            files.push(entry.path().to_path_buf());
         }
     }
     files.sort();
+    let files = hash_inputs(&files)?;
     let identity = digest(
         &files
             .iter()
@@ -113,11 +161,15 @@ fn context_worlds(
     module: &str,
     xml_enabled: bool,
 ) -> BTreeMap<String, String> {
+    let mut expected = BTreeMap::new();
     manifest
         .files
         .iter()
         .filter(|source| {
-            source.world == key("world", &[module, &source.scope])
+            &source.world
+                == expected
+                    .entry(source.scope.as_str())
+                    .or_insert_with(|| key("world", &[module, &source.scope]))
                 && (source.language == "java"
                     || (xml_enabled
                         && source.module == module
@@ -148,7 +200,12 @@ struct JavaToolchain {
     host_identity: Option<String>,
 }
 
-pub fn prepare(c: &Capture, user: &UserConfig, user_home: &Path) -> Result<PreparedJava> {
+pub(super) fn prepare(
+    c: &Capture,
+    user: &UserConfig,
+    user_home: &Path,
+    cache: &Toolchains,
+) -> Result<PreparedJava> {
     let bundle = prepare_bundle()?;
     let inputs = codeana_contracts::diagnostics::measure("java_source_copy", || {
         prepare_captured_inputs(c, user_home)
@@ -161,7 +218,7 @@ pub fn prepare(c: &Capture, user: &UserConfig, user_home: &Path) -> Result<Prepa
         .filter(|m| m.language == "java")
         .collect();
     let toolchain = codeana_contracts::diagnostics::measure("java_jdk_hash", || {
-        prepare_toolchain(user, &modules)
+        prepare_toolchain_cached(user, &modules, cache)
     })?;
     let contexts = prepare_contexts(c, &inputs.input, modules)?;
     let config = prepare_config(
@@ -288,6 +345,13 @@ fn prepare_toolchain(
     user: &UserConfig,
     modules: &[&codeana_config::Module],
 ) -> Result<JavaToolchain> {
+    prepare_toolchain_cached(user, modules, &Toolchains::default())
+}
+fn prepare_toolchain_cached(
+    user: &UserConfig,
+    modules: &[&codeana_config::Module],
+    cache: &Toolchains,
+) -> Result<JavaToolchain> {
     let release = modules
         .first()
         .and_then(|m| m.analysis.source_version.as_deref())
@@ -393,23 +457,31 @@ fn prepare_toolchain(
             );
         }
     }
-    let mut toolchain = Vec::new();
-    // Hash the actual SDK execution/compiler/platform inputs, preserving relative identities.
-    for entry in walkdir::WalkDir::new(&home).follow_links(true) {
-        let entry = entry?;
-        if entry.path().is_file() {
-            let rel = entry.path().strip_prefix(&home)?;
-            if rel.starts_with("bin")
-                || rel.starts_with("lib")
-                || rel.starts_with("jre")
-                || rel.starts_with("jmods")
-                || rel == Path::new("release")
-            {
-                toolchain.push((entry.path().to_path_buf(), hash_file(entry.path())?));
+    let cached = cache.0.lock().unwrap().get(&home).cloned();
+    let mut toolchain = if let Some(files) = cached {
+        files
+    } else {
+        let mut toolchain = Vec::new();
+        // Hash the actual SDK execution/compiler/platform inputs, preserving relative identities.
+        for entry in walkdir::WalkDir::new(&home).follow_links(true) {
+            let entry = entry?;
+            if entry.path().is_file() {
+                let rel = entry.path().strip_prefix(&home)?;
+                if rel.starts_with("bin")
+                    || rel.starts_with("lib")
+                    || rel.starts_with("jre")
+                    || rel.starts_with("jmods")
+                    || rel == Path::new("release")
+                {
+                    toolchain.push(entry.path().to_path_buf());
+                }
             }
         }
-    }
-    toolchain.sort();
+        toolchain.sort();
+        let files = hash_inputs(&toolchain)?;
+        cache.0.lock().unwrap().insert(home.clone(), files.clone());
+        files
+    };
     let toolchain_digest = digest(
         &toolchain
             .iter()
@@ -493,6 +565,23 @@ fn prepare_contexts(
     modules: Vec<&codeana_config::Module>,
 ) -> Result<Vec<w::JavaContext>> {
     let prerequisites = prerequisite_modules(c);
+    let mut by_world = BTreeMap::new();
+    let mut resource_files = Vec::new();
+    let mut classpath_files = std::collections::BTreeSet::new();
+    for (index, file) in c.manifest.files.iter().enumerate() {
+        if file.language == "java" {
+            by_world
+                .entry(file.world.as_str())
+                .or_insert_with(Vec::new)
+                .push(index);
+        }
+        if file.language.is_empty() || file.scope == "JAVA_CONFIG" {
+            resource_files.push(file);
+        }
+        if file.path.starts_with(".code-ana/inputs/") {
+            classpath_files.insert((file.path.as_str(), file.hash.as_str()));
+        }
+    }
     let mut contexts = Vec::new();
     for module in modules {
         let selected = !c.effective.java_inputs().is_some_and(|inputs| {
@@ -520,16 +609,9 @@ fn prepare_contexts(
         let worlds = context_worlds(&c.manifest, &module.id, xml_enabled);
         for (scope, world) in worlds {
             let prerequisite = upstream
-                || (c
-                    .manifest
-                    .files
-                    .iter()
-                    .any(|s| s.language == "java" && s.world == world)
-                    && c.manifest
-                        .files
-                        .iter()
-                        .filter(|s| s.language == "java" && s.world == world)
-                        .all(|s| s.auxiliary));
+                || by_world
+                    .get(world.as_str())
+                    .is_some_and(|files| files.iter().all(|&i| c.manifest.files[i].auxiliary));
             if prerequisite && scope != "MAIN" {
                 continue;
             }
@@ -562,12 +644,17 @@ fn prepare_contexts(
             if scope == "TEST" {
                 input_worlds.insert(world.clone());
             }
-            let units: Vec<_> = c
-                .manifest
-                .files
+            // Preserve original manifest order in the compiler input digest.
+            let mut indices: Vec<_> = input_worlds
                 .iter()
-                .filter(|s| s.language == "java" && input_worlds.contains(&s.world))
+                .filter_map(|w| by_world.get(w.as_str()))
+                .flatten()
+                .copied()
                 .collect();
+            if input_worlds.len() > 1 {
+                indices.sort_unstable();
+            }
+            let units: Vec<_> = indices.into_iter().map(|i| &c.manifest.files[i]).collect();
             let sources = units
                 .iter()
                 .map(|s| {
@@ -578,10 +665,9 @@ fn prepare_contexts(
                     })
                 })
                 .collect::<Result<Vec<_>>>()?;
-            let resources = c
-                .manifest
-                .files
+            let resources = resource_files
                 .iter()
+                .copied()
                 .filter(|s| {
                     if s.scope == "JAVA_CONFIG" {
                         return module.lombok.mode.as_deref() == Some("model")
@@ -622,10 +708,7 @@ fn prepare_contexts(
                 for a in cp.into_iter().flatten() {
                     let rel = format!(".code-ana/inputs/{}.jar", a.sha256);
                     ensure!(
-                        c.manifest
-                            .files
-                            .iter()
-                            .any(|u| u.path == rel && u.hash == a.sha256),
+                        classpath_files.contains(&(rel.as_str(), a.sha256.as_str())),
                         codeana_model::DomainError::new(
                             codeana_model::ErrorCode::CapturedClasspathRequired,
                             ""

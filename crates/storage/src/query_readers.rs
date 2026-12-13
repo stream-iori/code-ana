@@ -34,7 +34,14 @@ impl QueryRevision {
     }
 
     fn retained_bytes(&self) -> u64 {
-        let index = self.index.get().map_or(0, |index| index.path_bytes);
+        let index = self.index.get().map_or(0, |index| {
+            index.path_bytes.saturating_add(
+                index
+                    .world_sources
+                    .get()
+                    .map_or(0, graph_query::WorldSources::bytes),
+            )
+        });
         self.catalog_bytes
             .saturating_add(index)
             .saturating_add((self.revision.manifest.files.len() as u64).saturating_mul(128))
@@ -42,6 +49,7 @@ impl QueryRevision {
 }
 
 pub(super) struct SourceIndex {
+    pub world_sources: Arc<OnceLock<graph_query::WorldSources>>,
     pub paths: Arc<BTreeMap<String, usize>>,
     pub sort_key_bytes: u64,
     path_bytes: u64,
@@ -57,6 +65,7 @@ impl SourceIndex {
         }
         Self {
             paths: Arc::new(paths),
+            world_sources: Default::default(),
             sort_key_bytes,
             path_bytes,
         }

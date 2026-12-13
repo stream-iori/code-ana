@@ -79,6 +79,29 @@ impl DerivedCacheSession {
         namespaces: &[&str],
         limits: DerivedCacheLimits,
     ) -> Result<Self> {
+        Self::open_selected(root, scratch, namespaces, limits, None)
+    }
+    /// Pin just the requested immutable entry. Publication still enforces the global quota.
+    pub fn open_key(
+        root: &Path,
+        scratch: &Path,
+        name: &str,
+        key: &str,
+        limits: DerivedCacheLimits,
+    ) -> Result<Self> {
+        ensure!(
+            valid_key(key),
+            codeana_model::DomainError::new(codeana_model::ErrorCode::DerivedCacheKey, "")
+        );
+        Self::open_selected(root, scratch, &[name], limits, Some(key))
+    }
+    fn open_selected(
+        root: &Path,
+        scratch: &Path,
+        namespaces: &[&str],
+        limits: DerivedCacheLimits,
+        key: Option<&str>,
+    ) -> Result<Self> {
         ensure!(
             limits.disk_bytes > 0
                 && limits.disk_bytes <= 256 << 20
@@ -125,7 +148,27 @@ impl DerivedCacheSession {
         }
         {
             let _lock = session.lock()?;
-            let mut entries = session.entries()?;
+            let mut entries = if let Some(key) = key {
+                let name = session.namespaces.first().unwrap().clone();
+                let parent = session.root.join(&name);
+                no_link(&parent)?;
+                let path = parent.join(key);
+                no_link(&path)?;
+                if !path.try_exists()? {
+                    Vec::new()
+                } else {
+                    ensure!(
+                        path.is_dir(),
+                        codeana_model::DomainError::new(
+                            codeana_model::ErrorCode::DerivedCacheLayout,
+                            ""
+                        )
+                    );
+                    session.load_entry(&path, &name, key)?.into_iter().collect()
+                }
+            } else {
+                session.entries()?
+            };
             trim(&mut entries, limits.disk_bytes, &mut session.stats)?;
             entries.sort_by(|a, b| {
                 b.accessed
@@ -289,6 +332,18 @@ impl DerivedCacheSession {
             }
         }
     }
+    fn load_entry(&mut self, path: &Path, name: &str, key: &str) -> Result<Option<Entry>> {
+        // Corrupt contents cannot be pinned. A link is an error, not a deletion target.
+        reject_tree_links(path, 0, &mut 0)?;
+        match read_entry(path, name, key, self.limits.entry_bytes) {
+            Ok(entry) => Ok(Some(entry)),
+            Err(_) => {
+                fs::remove_dir_all(path)?;
+                self.stats.corrupt += 1;
+                Ok(None)
+            }
+        }
+    }
     fn entries(&mut self) -> Result<Vec<Entry>> {
         let mut result = Vec::new();
         for group in fs::read_dir(&self.root)? {
@@ -342,14 +397,8 @@ impl DerivedCacheSession {
                         ""
                     )
                 );
-                // Corrupt contents cannot be pinned. A link is an error, not a deletion target.
-                reject_tree_links(&row.path(), 0, &mut 0)?;
-                match read_entry(&row.path(), &name, &key, self.limits.entry_bytes) {
-                    Ok(entry) => result.push(entry),
-                    Err(_) => {
-                        fs::remove_dir_all(row.path())?;
-                        self.stats.corrupt += 1;
-                    }
+                if let Some(entry) = self.load_entry(&row.path(), &name, &key)? {
+                    result.push(entry);
                 }
             }
         }
@@ -636,6 +685,28 @@ mod tests {
             pin_bytes: 1600,
             entry_bytes: 2000,
         }
+    }
+    #[test]
+    fn keyed_pins_verify_only_the_requested_entry() -> Result<()> {
+        let (_temp, root, scratch) = roots();
+        let mut initial = DerivedCacheSession::open(&root, &scratch, &["a"], small())?;
+        write(&initial, "a", 1, b"first");
+        write(&initial, "a", 2, b"second");
+        initial.commit()?;
+        let other = root.join("a").join(key(2)).join("payload/opaque.bin");
+        fs::write(&other, b"broken")?;
+        let read = DerivedCacheSession::open_key(&root, &scratch, "a", &key(1), small())?;
+        assert_eq!(read.stats().imported, 1);
+        assert!(other.exists());
+        let pinned = read.namespace_path("a")?;
+        assert_eq!(fs::read(pinned.join(key(1)).join("opaque.bin"))?, b"first");
+        assert!(!pinned.join(key(2)).exists());
+        let corrupt = DerivedCacheSession::open_key(&root, &scratch, "a", &key(2), small())?;
+        assert_eq!(corrupt.stats().corrupt, 1);
+        assert!(
+            DerivedCacheSession::open_key(&root, &scratch, "a", "../outside", small()).is_err()
+        );
+        Ok(())
     }
     #[test]
     fn eviction_and_corruption_do_not_change_task_pins_and_drop_does_not_publish() {

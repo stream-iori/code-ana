@@ -309,6 +309,7 @@ pub struct IndexRefresh {
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     pub max_workers: Option<usize>,
+    pub max_parallel_units: Option<usize>,
     pub max_query_tasks: Option<usize>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
