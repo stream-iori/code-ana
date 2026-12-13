@@ -17,6 +17,7 @@ from coverage_support import (ROOT, changes, coverage_summary, read_go, read_jac
 from e2e.cli_model import offline_tests
 from contract.graph_snapshot_tests import GraphSnapshot
 from product_plan import check_inventory, freeze, plan_stages, verify_stage
+from gates import local
 from gates.preflight import check_rust_names
 from gate_processes import Command, Ownership, Process, process_table
 from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,
@@ -72,7 +73,36 @@ class Cases(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
-    def test_rust_registration_requires_exactly_one_current_name(self):
+    def test_local_selection_merges_modules_and_broadens_unmapped_changes(self):
+        paths = ['crates/application/src/worker_service/session.rs',
+                 'crates/application/src/worker_capacity.rs', 'crates/storage/src/graph_recovery.rs']
+        chosen = local.select(paths + ['docs/delivery.md'])
+        self.assertFalse(chosen['expanded_to_pr'])
+        self.assertIn('worker_capacity::', chosen['filters'])
+        self.assertIn('tests::recovery_', chosen['filters'])
+        self.assertEqual(len(chosen['products']), 5)
+        for path in ['crates/storage/src/lib.rs', 'proto/worker.proto', 'lang-java-adaptor/X.java',
+                     'crates/storage/src/worker.rs', 'crates/application/src/worker_unknown.rs']:
+            self.assertTrue(local.select(paths + [path])['expanded_to_pr'])
+        self.assertEqual(local.focus_for('crates/cli/src/commands.rs'), 'cli')
+        self.assertEqual(local.focus_for('docs/delivery.md'), 'docs')
+        for name, focus in local.FOCUS.items():
+            for module in focus.modules:
+                self.assertEqual(local.focus_for('crates/' + module + '.rs'), name)
+
+    def test_no_empty_or_invalid_local_result(self):
+        with self.assertRaisesRegex(GateFailure, 'BASE'):
+            local.select([])
+        with self.assertRaises(GateFailure):
+            local.check_products(['wrong.selector'])
+        case = dict(id='tasks::foo', status='passed')
+        local.check_filters(['tasks::'], [case])
+        for cases in [[], [case, case], [dict(case, status='skipped')], [dict(case, id='other_tasks::foo')]]:
+            with self.assertRaises(GateFailure):
+                local.check_filters(['tasks::'], cases)
+
+    @patch('gates.local.check_mapping')
+    def test_rust_registration_requires_exactly_one_current_name(self, check_mapping):
         rows = [Scenario('fifo', 'rust', 'unit', 'capacity::fifo')]
         valid = 'capacity::fifo: test\n'
         self.assertEqual(check_rust_names(rows, valid), {'fifo': 'capacity::fifo'})

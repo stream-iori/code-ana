@@ -2,6 +2,7 @@
 from collections import Counter
 
 from gate_shards import require
+from gates import local
 from gates.selection import selected_suite
 from product_plan import check_inventory
 from scenario_support import BACKENDS, group_cases
@@ -22,6 +23,7 @@ def check_rust_names(rows, listing):
     mismatches = {row.selector: counts[row.selector] for row in required
                   if counts[row.selector] != 1}
     require(required and not mismatches, f'expected one Rust test per selector: {mismatches}')
+    local.check_mapping(counts)
     return {row.id: row.selector for row in required}
 
 

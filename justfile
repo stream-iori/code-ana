@@ -31,6 +31,9 @@ check-docs:
 test-preflight evidence:
   python3 tests/local_test_gate.py preflight {{quote(evidence)}}
 
+test-local base="HEAD" evidence="":
+  python3 tests/local_test_gate.py local {{quote(base)}} {{quote(evidence)}}
+
 test-fast evidence:
   python3 tests/local_test_gate.py fast {{quote(evidence)}}
 

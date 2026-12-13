@@ -21,6 +21,7 @@ import time
 import unittest
 
 from acceptance_support import atomic_json, identities, read_surefire, sha256, iter_tests
+from gates import local
 from gates.preflight import check_products, check_rust_names, rust_list_command
 from gates.selection import (needs_maven_export_tests, CLI_CONTRACT_PATHS, backend_scope, backend_scope_for_path,
                              docs_only, needs_checkpoint_tests, selected_suite)
@@ -41,6 +42,7 @@ RUST_COVERAGE = TARGET/'coverage-build/rust'
 RUNTIME_NAMES = tuple(f'codeana-{name}' for name in
                       ('cli', 'daemon', 'mock-worker', 'go-worker', 'java-worker', 'rust-worker', 'typescript-worker',
                        'export-java-inputs'))
+LOCAL_BINARIES = ('codeana-cli', 'codeana-daemon', 'codeana-mock-worker')
 JAVA_FIXTURE_JOBS = 2
 STAGE_JOURNAL = TARGET/'.local-gate-staged.json'
 def source_inputs():
@@ -264,6 +266,7 @@ class LocalGate:
         self.product_profile = None
         self.pr = None
         self.doc_pr = False
+        self.targeted = False
         self.timings_path = TARGET/'.local-gate-case-times.json'
         self.durations = {}
 
@@ -447,6 +450,8 @@ class LocalGate:
 
     def runtime_inputs(self, backends):
         names = RUNTIME_NAMES + (('codeana-python-worker',) if 'python' in backends else ())
+        if self.targeted:
+            names = LOCAL_BINARIES
         files = [TARGET/'debug'/name for name in names]
         require(all(path.is_file() for path in files), 'missing development binaries')
         if 'java' in backends:
@@ -917,12 +922,48 @@ class LocalGate:
             self.python_evidence('java-package', 'tests/java_release.py', '--bin-root', TARGET/'debug',
                                  '--stage-release', timeout=1500)
 
+    def local_tests(self):
+        selection = self.result['selection']
+        if 'docs' in selection['reasons'].values():
+            self.step('check-docs', ['just', 'check-docs'])
+        products = selection['products']
+        local.check_products(products)
+        filters = selection['filters']
+        if filters:
+            log = self.step('local-rust', ['cargo', 'test', '--locked', '--lib', '-p', 'codeana-application',
+                                           '-p', 'codeana-storage', '--', *filters])
+            cases = self.result['rust_cases'] = cargo_cases(log)
+            local.check_filters(filters, cases)
+        bins = [arg for name in LOCAL_BINARIES for arg in ('--bin', name)]
+        self.step('build-local', ['cargo', 'build', '--locked', *bins],
+                  outputs=tuple(TARGET/'debug'/name for name in LOCAL_BINARIES))
+        with self.product_runtime(set()):
+            tests, rows, _ = selected_suite('fast', {'rust'})
+            chosen = [test for test in tests if test.id() in products]
+            require(sorted(test.id() for test in chosen) == products, 'local cases outside fast suite')
+            groups = plan_for(chosen, {row.selector for row in rows if row.exclusive}, lanes=PRODUCT_LANES)
+            output = self.output/'local-products'
+            self.result['products'] = {'local': str(output/'receipt.json')}
+            run_shards(output, groups, jobs=self.jobs, durations=self.durations, env=self.env,
+                       cwd=ROOT, balanced=self.jobs > 1)
+
     def configure(self):
+        self.result['jobs'] = self.jobs
         profile = self.args.profile
         backends, scopes = set(), set()
-        if profile in ('pr', 'verify'):
+        if profile in ('pr', 'verify', 'local'):
             self.pr = changes(ROOT, self.args.base)
             base, paths, changed = self.pr
+            if profile == 'local':
+                self.result.update(base=base, changed_paths=paths, complete_plan=False)
+                selection = self.result['selection'] = local.select(paths)
+                if not selection['expanded_to_pr']:
+                    self.targeted = True
+                    self.doc_pr = docs_only(paths)
+                    return scopes, backends
+                print('Expanding local checks to PR for:', [p for p, group in selection['reasons'].items()
+                                                            if group == 'pr'], flush=True)
+                profile = 'pr'
             reasons = {}
             for path in paths:
                 selected, reason = backend_scope_for_path(path)
@@ -941,7 +982,6 @@ class LocalGate:
         if 'java' in backends or 'java' in scopes:
             self.java_tools()
             self.env.setdefault('CODEANA_TEST_MAVEN_WORKER', str(self.java_sdk.parent/'maven-input-worker.jar'))
-        self.result['jobs'] = self.jobs
         return scopes, backends
 
     def run(self):
@@ -957,11 +997,14 @@ class LocalGate:
                     require_inactive_runtime()
                 self.plan(scopes, backends)
                 self.save()
-                if not self.doc_pr and self.args.profile in ('pr','fast','full','verify','preflight'):
+                if not self.doc_pr and not self.targeted and self.args.profile not in ('suite', 'release'):
                     self.preflight()
                 if self.doc_pr:
                     self.step('check-docs', ['just', 'check-docs'])
-                    self.check_pr_coverage()
+                    if not self.targeted:
+                        self.check_pr_coverage()
+                elif self.targeted:
+                    self.local_tests()
                 elif self.args.profile in ('full', 'verify'):
                     self.full()
                 elif self.args.profile == 'release':
@@ -996,6 +1039,9 @@ def main():
         if profile=='release':
             for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk'):
                 command.add_argument(name, type=Path)
+    targeted = sub.add_parser('local')
+    targeted.add_argument('base', nargs='?', default='HEAD')
+    targeted.add_argument('evidence', nargs='?')
     suite = sub.add_parser('suite')
     suite.add_argument('evidence', type=Path)
     suite.add_argument('group', choices=('fast', 'smoke', 'full'))
@@ -1023,6 +1069,9 @@ def main():
         if args.profile == 'export-rust-coverage':
             export_rust_coverage(args.manifest, args.report)
             return 0
+        if args.profile == 'local':
+            args.evidence = Path(args.evidence) if args.evidence else TARGET/f'local-{time.time_ns()}'
+            print(f'Local feedback: {args.evidence}', flush=True)
         resume = args.profile == 'resume'
         if resume:
             frozen = read_json(args.evidence/'plan.json')['args']
