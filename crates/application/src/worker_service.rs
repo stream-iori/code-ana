@@ -1,7 +1,7 @@
 //! Owns worker policy and the healthy Java process pool. No task registry or graph store.
 use super::*;
 mod session;
-pub(super) use session::{SessionMode, WorkerSession};
+pub(super) use session::WorkerSession;
 pub(super) struct UnitLaunch<'a> {
     pub capture: &'a Capture,
     pub manifest: &'a Manifest,

@@ -10,6 +10,12 @@ pub(super) struct PlannedUnit {
     pub prepared_index: Option<usize>,
     pub previous: Option<UnitOwnership>,
 }
+/// The same immutable selection drives both admission and process launches.
+pub(super) struct ReadyUnits<'a> {
+    pub plan: &'a IndexPlan,
+    pub units: Vec<&'a PlannedUnit>,
+}
+
 pub(super) struct IndexPlan {
     pub baseline: RevisionId,
     pub fixture_sources: Vec<SourceUnit>,
@@ -66,6 +72,17 @@ impl IndexPlan {
             )
         );
         Ok(plan)
+    }
+
+    pub fn ready_units(&self) -> ReadyUnits<'_> {
+        ReadyUnits {
+            plan: self,
+            units: self
+                .units
+                .iter()
+                .filter(|unit| unit.availability == UnitAvailability::Ready)
+                .collect(),
+        }
     }
 
     pub fn previous_sources(&self, unit: &str) -> &[SourceUnit] {
@@ -237,6 +254,9 @@ pub(crate) mod tests {
             ]
         );
         assert_eq!(plan.removed().next(), Some(&old));
+        let ready = plan.ready_units();
+        assert_eq!(ready.units.len(), 1);
+        assert!(std::ptr::eq(ready.units[0], &plan.units[2]));
     }
 
     pub(crate) fn capture() -> Capture {
@@ -353,6 +373,7 @@ pub(crate) mod tests {
         assert!(!plan.executes(AnalysisBackend::Java));
         assert!(!plan.executes(AnalysisBackend::Rust));
         assert!(!plan.executes(AnalysisBackend::Python));
+        assert!(plan.ready_units().units.is_empty());
         assert!(plan.units.iter().all(|unit| unit.prepared_index.is_none()));
     }
 
@@ -409,5 +430,6 @@ pub(crate) mod tests {
         let plan = IndexPlan::build(&c).unwrap();
         assert_eq!(plan.units[0].availability, UnitAvailability::FilesOnly);
         assert!(!plan.executes(AnalysisBackend::Python));
+        assert!(plan.ready_units().units.is_empty());
     }
 }

@@ -20,7 +20,6 @@ impl TaskExecution {
         capture: Capture,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
-        let cancel = cancel.child_token();
         IndexTask {
             index: self
                 .index
@@ -31,7 +30,7 @@ impl TaskExecution {
             workers: self.workers.clone(),
             reports: self.reports.clone(),
         }
-        .index(req, capture, &cancel)
+        .index(req, capture, cancel)
         .await
     }
 }

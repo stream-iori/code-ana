@@ -10,7 +10,7 @@ use crate::{
     ports::{IndexRepository, IndexService, IndexWorktree, storage::IndexAdapter},
     reports,
     task_runner::TaskContext,
-    worker_service::{SessionMode, WorkerService},
+    worker_service::WorkerService,
 };
 use anyhow::{Result, ensure};
 use codeana_config::Capture;
@@ -317,42 +317,25 @@ impl IndexTask {
                 removed.sources.len()
             )))?;
         }
-        let required = if self.workers.is_mock() {
-            1
-        } else {
-            plan.units
-                .iter()
-                .filter(|u| u.availability == codeana_model::UnitAvailability::Ready)
-                .count()
-        };
+        let ready = plan.ready_units();
         self.task.phase("waiting_for_worker_processes");
-        let mut session = self
-            .workers
-            .session(
-                SessionMode::Index(self.task.control.publication.clone()),
-                required,
-                cancel,
-                self.task.control.deadline,
-            )
-            .await?;
-        let result = if self.workers.is_mock() {
-            self.index_fixture(req, c, &plan, &mut session).await
-        } else {
-            Box::pin(self.index_units(
-                req,
-                c,
-                &plan,
-                local_baseline,
-                checkpoint.as_ref(),
-                &mut session,
-            ))
+        self.workers
+            .run_index(&ready, &self.task.control, cancel, async |session| {
+                if self.workers.is_mock() {
+                    self.index_fixture(req, c, &plan, session).await
+                } else {
+                    Box::pin(self.index_units(
+                        req,
+                        c,
+                        &ready,
+                        local_baseline,
+                        checkpoint.as_ref(),
+                        session,
+                    ))
+                    .await
+                }
+            })
             .await
-        };
-        let budget = session.check_budget();
-        if !matches!(&result, Ok(done) if done.publication == PublicationState::Published) {
-            budget?;
-        }
-        result
     }
 }
 mod reporting;

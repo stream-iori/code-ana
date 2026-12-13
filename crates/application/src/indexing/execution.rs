@@ -14,7 +14,7 @@ use crate::worker_service::WorkerSession;
 use crate::{
     Event,
     analysis_unit::{PreparedInput, RunningUnit, RunningUnits, validate_java_context},
-    index_plan::IndexPlan,
+    index_plan::{IndexPlan, ReadyUnits},
     ports::{BaselineRequest, IndexService, RustBaselineReader, storage::IndexAdapter},
     timings::IndexTimings,
 };
@@ -94,7 +94,7 @@ impl IndexTask {
         &self,
         req: &IndexCommand,
         mut capture: Capture,
-        plan: &IndexPlan,
+        ready: &ReadyUnits<'_>,
         baseline: Option<&Revision>,
         checkpoint: Option<&Checkpoint>,
         workers: &mut WorkerSession<'_>,
@@ -114,7 +114,7 @@ impl IndexTask {
             scratch,
         };
         let result = async {
-            self.prepare_units(&capture, plan, &mut sessions, workers)
+            self.prepare_units(&capture, ready, &mut sessions, workers)
                 .await?;
             if checkpoint.is_some() {
                 ResumePlan::validate(
@@ -131,7 +131,7 @@ impl IndexTask {
             let Some(staged) = Box::pin(self.stage_units(
                 req,
                 &mut capture,
-                plan,
+                ready.plan,
                 baseline,
                 &mut sessions,
                 checkpoint,
@@ -191,18 +191,14 @@ impl IndexTask {
     async fn prepare_units(
         &self,
         capture: &Capture,
-        plan: &IndexPlan,
+        ready: &ReadyUnits<'_>,
         sessions: &mut RunningUnits,
         workers: &mut WorkerSession<'_>,
     ) -> Result<()> {
         use codeana_contracts::diagnostics::{self, Clock};
         let toolchains = crate::java::Toolchains::default();
-        for (index, unit) in plan
-            .units
-            .iter()
-            .filter(|u| u.availability == UnitAvailability::Ready)
-            .enumerate()
-        {
+        let plan = ready.plan;
+        for (index, unit) in ready.units.iter().enumerate() {
             let preparing = diagnostics::detailed().then(Clock::start);
             let child = capture.unit_capture(&unit.id)?;
             let directory = sessions.scratch.path().join(format!("u{index}"));

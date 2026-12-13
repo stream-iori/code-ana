@@ -1,7 +1,7 @@
 //! Per-operation worker resources. A session cannot be cloned or outlive the pool.
 use super::*;
 
-pub(crate) enum SessionMode {
+enum SessionMode {
     Index(Arc<PublicationFence>),
     Historical,
 }
@@ -16,16 +16,55 @@ pub(crate) struct WorkerSession<'a> {
 }
 
 impl WorkerService {
-    pub(crate) async fn session(
+    pub(crate) async fn run_index(
+        &self,
+        ready: &crate::index_plan::ReadyUnits<'_>,
+        control: &crate::task_runner::TaskControl,
+        cancel: &CancellationToken,
+        work: impl AsyncFnOnce(&mut WorkerSession<'_>) -> Result<TaskResult>,
+    ) -> Result<TaskResult> {
+        let count = if self.is_mock() { 1 } else { ready.units.len() };
+        let mut session = self
+            .session(
+                SessionMode::Index(control.publication.clone()),
+                count,
+                cancel,
+                control.deadline,
+            )
+            .await?;
+        let result = work(&mut session).await;
+        // A late sample cannot revoke an already durable commit.
+        let budget = session.check_budget();
+        if !matches!(&result, Ok(done) if done.publication == PublicationState::Published) {
+            budget?;
+        }
+        result
+    }
+
+    pub(crate) async fn run_historical<T>(
+        &self,
+        cancel: &CancellationToken,
+        deadline: Instant,
+        work: impl AsyncFnOnce(&mut WorkerSession<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut session = self
+            .session(SessionMode::Historical, 1, cancel, Some(deadline))
+            .await?;
+        let result = work(&mut session).await;
+        session.check_budget().and(result)
+    }
+
+    async fn session(
         &self,
         mode: SessionMode,
         count: usize,
         cancel: &CancellationToken,
         deadline: Option<Instant>,
     ) -> Result<WorkerSession<'_>> {
+        let cancel = cancel.child_token();
         let reserve = self
             .capacity
-            .reserve(count, cancel, || drop(self.take_java()));
+            .reserve(count, &cancel, || drop(self.take_java()));
         let remaining = match deadline {
             Some(end) => tokio::time::timeout_at(end.into(), reserve)
                 .await
@@ -45,7 +84,7 @@ impl WorkerService {
             .map(|limit| self.sampler.track(limit, cancel.clone(), publication));
         Ok(WorkerSession {
             service: self,
-            cancel: cancel.clone(),
+            cancel,
             deadline,
             budget,
             reuse_java,
@@ -65,7 +104,46 @@ impl WorkerSession<'_> {
             .context("worker reservation exhausted")
     }
 
-    pub(crate) fn check_budget(&self) -> Result<()> {
+    fn check_budget(&self) -> Result<()> {
         self.budget.as_ref().map_or(Ok(()), |budget| budget.check())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn historical_sessions_share_capacity_but_not_cancellation_or_reuse() -> Result<()> {
+        let mut user = codeana_config::UserConfig::default();
+        user.limits.max_worker_processes = Some(1);
+        let service = WorkerService::new(PathBuf::new(), None, user);
+        let parent = CancellationToken::new();
+        let index = service
+            .session(SessionMode::Index(Arc::default()), 1, &parent, None)
+            .await?;
+        assert!(index.reuse_java);
+        let err = service
+            .run_historical(&parent, Instant::now(), async |_| Ok(()))
+            .await
+            .unwrap_err();
+        assert_eq!(codeana_contracts::diagnostics::error_code(&err), "TIMEOUT");
+        drop(index);
+        service
+            .run_historical(
+                &parent,
+                Instant::now() + Duration::from_secs(1),
+                async |session| {
+                    assert!(session.budget.is_none());
+                    assert!(!session.reuse_java);
+                    let _slot = session.slot()?;
+                    assert!(session.slot().is_err());
+                    session.token().cancel();
+                    Ok(())
+                },
+            )
+            .await?;
+        assert!(!parent.is_cancelled());
+        Ok(())
     }
 }

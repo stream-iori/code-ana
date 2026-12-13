@@ -19,12 +19,7 @@ pub(super) struct EvidenceRequest<'a> {
 
 impl EvidenceRequest<'_> {
     pub async fn verify(&self, repo: &Repo, sha: &str, anchor: &Anchor) -> Check {
-        let cancel = self.cancel.child_token();
-        let request = EvidenceRequest {
-            cancel: &cancel,
-            ..*self
-        };
-        match request.run(repo, sha, anchor).await {
+        match self.run(repo, sha, anchor).await {
             Ok(evidence) => evidence,
             Err(error) => {
                 let code = codeana_contracts::diagnostics::error_code(&error);
@@ -115,30 +110,30 @@ impl EvidenceRequest<'_> {
         let directory = scratch.path().join("unit");
         std::fs::create_dir(&directory)?;
         let workers = self.workers;
-        let mut session = workers
-            .session(
-                worker_service::SessionMode::Historical,
-                1,
-                self.cancel,
-                Some(self.deadline),
-            )
-            .await?;
-        let mut unit = crate::analysis_unit::RunningUnit::prepare(
-            workers,
-            child,
-            &directory,
-            scratch.clone(),
-            self.home,
-            Default::default(),
-        )
-        .await?;
-        unit.start(&mut session, &[], "").await?;
-        let result = self.analyze(&mut unit, scratch, anchor, source).await;
-        let shutdown = unit.shutdown().await;
-        session.check_budget()?;
-        let evidence = result?;
-        shutdown?;
-        Ok(evidence)
+        workers
+            .run_historical(self.cancel, self.deadline, async |session| {
+                let mut unit = crate::analysis_unit::RunningUnit::prepare(
+                    workers,
+                    child,
+                    &directory,
+                    scratch.clone(),
+                    self.home,
+                    Default::default(),
+                )
+                .await?;
+                unit.start(session, &[], "").await?;
+                let cancel = session.token();
+                let request = EvidenceRequest {
+                    cancel: &cancel,
+                    ..*self
+                };
+                let result = request.analyze(&mut unit, scratch, anchor, source).await;
+                let shutdown = unit.shutdown().await;
+                let evidence = result?;
+                shutdown?;
+                Ok(evidence)
+            })
+            .await
     }
 
     async fn analyze(
