@@ -279,6 +279,27 @@ impl WorkerService {
 mod tests {
     use super::*;
     #[tokio::test]
+    async fn stability_zero_units_and_cancelled_wait_do_not_leak_slots() -> Result<()> {
+        let service = WorkerService::new(PathBuf::new(), None, Default::default());
+        let cancel = CancellationToken::new();
+        let all = service.scoped();
+        all.reserve(16, &cancel).await?;
+        let empty = service.scoped();
+        empty.reserve(0, &cancel).await?;
+        assert!(empty.slot().is_err());
+        let stopped = cancel.child_token();
+        stopped.cancel();
+        let err = service.isolated().reserve(1, &stopped).await.unwrap_err();
+        assert_eq!(
+            codeana_contracts::diagnostics::error_code(&err),
+            "CANCELLED"
+        );
+        drop(all);
+        assert_eq!(service.slots.available_permits(), 16);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn process_reservations_are_atomic_fifo_and_cancelable() -> Result<()> {
         let mut user = codeana_config::UserConfig::default();
         user.limits.max_worker_processes = Some(3);

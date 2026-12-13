@@ -139,3 +139,28 @@ impl<Q> TaskCommand<Q> {
         )
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stability_only_explicit_full_build_repairs() {
+        for (full, activate, resume, repair) in [
+            (true, false, false, true),
+            (false, false, false, false),
+            (false, true, false, false),
+            (true, true, false, false),
+            (true, false, true, false),
+            (false, false, true, false),
+        ] {
+            let command = IndexCommand::from(&TaskInput {
+                full,
+                activate,
+                resume,
+                ..Default::default()
+            });
+            assert_eq!(command.repair_blobs, repair);
+        }
+    }
+}

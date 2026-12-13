@@ -364,6 +364,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn stability_manual_recovery_only_selects_pending() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        for id in ["active", "uncertain"] {
+            store.register_task(
+                id,
+                &TaskInput {
+                    request_id: id.into(),
+                    command: OperationArgs {
+                        operation: Operation::Index,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            )?;
+        }
+        store.mark_pending("uncertain")?;
+        store.mark_pending("uncertain")?;
+        assert_eq!(store.task("uncertain")?.0, "recovery_pending");
+        assert!(store.task("uncertain")?.1.is_none());
+        assert_eq!(store.unfinished(true)?, vec![("uncertain".into(), None)]);
+        assert_eq!(store.unfinished(false)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
     fn registered_command_and_idempotency_survive_catalog_reopen() -> Result<()> {
         let home = tempfile::tempdir()?;
         let mut input = TaskInput {
