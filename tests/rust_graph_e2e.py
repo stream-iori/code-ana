@@ -404,12 +404,13 @@ exec "{shutil.which('git')}" "$@"
     @debug_fault_test
     def test_online_commit_lookup_failure_defers_terminal(self):
         self.stop()
-        self.start('pause:graph_committed')
+        self.start('pause_then_error:graph_committed')
         task = self.cli_record('index','build','--background')['task']
         self.wait_until((self.home/'test-fault-reached').exists,'commit before postprocessing')
         graph, = self.home.glob('projects/*/facts.db')
         saved = graph.rename(self.root/'held.db')
-        # Expiration of the pause interrupts postprocessing and forces a receipt lookup.
+        # Fail postprocessing only once the committed graph is unavailable for receipt lookup.
+        (self.home/'test-fault-release').touch()
         self.wait_until(lambda:self.task(task)['state']=='recovery_pending','uncertain receipt',timeout=16)
         self.assertIn('TASK_TERMINAL_UNAVAILABLE',self.cli('task','watch',task,code=1,raw=True))
         self.assertTrue(self.cli_record('storage','gc','--apply')['blob_gc_skipped'])

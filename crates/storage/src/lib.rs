@@ -186,30 +186,32 @@ pub fn test_fault(home: &Path, point: &str) -> Result<()> {
         if spec == format!("crash:{point}") {
             std::process::exit(75);
         }
-        if spec == format!("error:{point}") {
-            anyhow::bail!(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::TestFault,
-                point.to_string()
-            ));
+        let fail_after_pause = mock && spec == format!("pause_then_error:{point}");
+        if fail_after_pause || spec == format!("pause:{point}") {
+            wait_for_fault_release(home, point, Duration::from_secs(10))?;
         }
-        if spec == format!("pause:{point}") {
-            durable_write(&home.join("test-fault-reached"), point.as_bytes())?;
-            let until = std::time::Instant::now() + Duration::from_secs(10);
-            while !home.join("test-fault-release").exists() {
-                ensure!(
-                    std::time::Instant::now() < until,
-                    codeana_model::DomainError::new(
-                        codeana_model::ErrorCode::TestFaultTimeout,
-                        point.to_string()
-                    )
-                );
-                std::thread::sleep(Duration::from_millis(10));
-            }
+        if fail_after_pause || spec == format!("error:{point}") {
+            anyhow::bail!(DomainError::new(ErrorCode::TestFault, point.to_string()));
         }
     }
     let _ = (home, point);
     Ok(())
 }
+
+#[cfg(debug_assertions)]
+fn wait_for_fault_release(home: &Path, point: &str, timeout: Duration) -> Result<()> {
+    durable_write(&home.join("test-fault-reached"), point.as_bytes())?;
+    let until = std::time::Instant::now() + timeout;
+    while !home.join("test-fault-release").exists() {
+        ensure!(
+            std::time::Instant::now() < until,
+            DomainError::new(ErrorCode::TestFaultTimeout, point.to_string())
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
 impl Store {
     pub fn open(home: &Path) -> Result<Self> {
         std::fs::create_dir_all(home)?;
@@ -785,6 +787,17 @@ impl Store {
 }
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
+    #[test]
+    fn fault_pause_distinguishes_release_from_deadline() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let pause = || wait_for_fault_release(home.path(), "graph_committed", Duration::ZERO);
+        let error = pause().unwrap_err().downcast::<DomainError>()?;
+        assert_eq!(error.code, ErrorCode::TestFaultTimeout);
+        std::fs::write(home.path().join("test-fault-release"), [])?;
+        pause()
+    }
+
     #[test]
     fn worktree_lease_captures_freshness_with_the_fixed_head() {
         let directory = tempfile::tempdir().unwrap();
