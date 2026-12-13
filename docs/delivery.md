@@ -20,6 +20,8 @@
 | 本地入口 | 验证范围 |
 |---|---|
 | 定向开发测试 | Rust 用 `cargo test -p CRATE --locked FILTER`。CLI 和工作区用例先构建原路径产物，再运行对应 Python 文件和 `Class.test_method`。 |
+| `just test-preflight EVIDENCE` | 文档、架构、用例登记、门禁自测、DDL、格式检查。无需 JDK。 |
+| `just test-local [BASE] [EVIDENCE]` | 日常按改动选测。默认比较 HEAD，省略证据目录时写入 `target/local-时间戳`。无改动时显式指定较早的 BASE。 |
 | `just test-fast EVIDENCE` | 文档、架构、DDL、Rust 单测和集成、mock CLI 以及独立 Rust 后端。无需 JDK。 |
 | `just test-pr BASE EVIDENCE` | 日常 PR 门禁。纯文档跑文档检查，CLI 参数契约和呈现跑快速组与改动行覆盖，其余代码变更再按影响范围加真实后端冒烟。 |
 | `just test-cli-model-e2e --help` | [CLI 模型 E2E](#cli-模型-e2e) 独立运行。日常门禁只跑离线自测，显式加 `--codex` 才启动模型。 |
@@ -28,6 +30,18 @@
 | `just test-verify BASE EVIDENCE` | 一轮完成 PR 与完整门禁。快速门禁、相同冒烟用例和相同覆盖率采样各执行一次。 |
 | `just test-resume EVIDENCE` | 在同一证据目录继续中断或超时的门禁，复用已通过且摘要一致的结果。断言失败后使用新目录复验。 |
 | `just test-release EVIDENCE RUST_PACKAGE PYTHON_PACKAGE TS_PACKAGE JAVA_SDK` | 运行本轮 release 坐标对应的实际包。Java 使用原 Cargo 路径暂存并恢复，JS/TS 组合使用单独 Java SDK。`JAVA_SDK` 指安装后的 Java bundle 根目录。 |
+
+| Java Native 稳定性专项 | 运行策略 |
+|---|---|
+| `just test-stability EVIDENCE` | 135 秒，每 12 秒启动一轮，适合检查生命周期。 |
+| `just test-stress EVIDENCE` | 300 秒，轮次起点至少相隔 1 秒，给周期刷新预留空闲时间。 |
+| `just test-soak EVIDENCE` | 7200 秒，每 12 秒启动一轮。发布前或生命周期大改时按需执行。 |
+
+按场景选择入口。综合门禁已包含预检、PR 和完整回归，稳定性专项单独运行。预检枚举 application、storage、config、model 四个库的 Rust 用例，首次编译可能较慢。登记其他库的 Rust 必测项时同步扩展 `tests/gates/preflight.py` 的库列表。正式门禁仍核对每条必测项的执行结果。
+
+`test-local` 对纯文档只查文档。Worker、调度、任务、归档、图恢复、批量查询及 CLI 参数和呈现按 `tests/gates/local.py` 选择 Rust 单测和 mock 产品用例，跨模块取并集。未映射路径、公共协议或语言适配器改动自动扩大到 PR 门禁，需要对应的工具及 SDK。`receipt.json` 的 `selection` 记录路径、测试组和扩大范围的原因。局部结果用于开发反馈，提交前仍需 PR 或综合门禁。
+
+稳定性专项使用已安装的 Java Native SDK、Java 8 和 17 以及当前开发产物。源码变更后先执行 `cargo build --locked --bin codeana-cli --bin codeana-daemon --bin codeana-java-worker`。每轮使用独立 home 和自建 fixture，持有开发路径锁，核验二进制与 SDK 摘要。三种模式均检查发布、取消、检索、GC、复用、定时刷新、文件描述符和停机后数据库。证据包含 `samples.jsonl`、`receipt.json` 和日志。采样时长不含启动与收尾。原脚本 `--seconds` 仍可自定义时长，标记为 custom。
 
 `BASE` 是 Git commit，比较范围包括暂存、工作区和未跟踪文件。重命名按旧、新路径选择后端。纯文档范围是 `README.md` 和 `docs/` 下的 Markdown。CLI 快速范围是 `crates/cli/src/command_contract.rs` 和 `crates/application/src/presentation.rs`，可与文档一起改动。单后端路径加对应冒烟，公共和未识别路径跑五个后端及混合冒烟。回执的 `pr_selection` 记录每个路径的选择理由及后端。
 

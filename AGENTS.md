@@ -34,6 +34,8 @@
 | 场景 | 命令 / 约束 |
 |---|---|
 | Rust 回归，无 JDK | `just test-rust`；含架构依赖门禁、生成 DDL 检查、workspace、图/文本 E2E、clippy |
+| 快速反馈 | `just test-preflight EVIDENCE` 核对用例登记、架构、格式等。`just test-local [BASE] [EVIDENCE]` 按改动选测，默认 BASE 为 HEAD，未映射改动扩大到 PR。 |
+| Native 稳定性 | 使用当前开发产物和已安装 SDK。按需选 `just test-stability EVIDENCE`（135 秒）、`just test-stress EVIDENCE`（5 分钟）、`just test-soak EVIDENCE`（2 小时），独立于综合门禁。 |
 | 日常开发与 PR | 先跑改动对应的定向测试，再用 `just test-pr BASE EVIDENCE` 检查受影响的后端和改动行覆盖率。 |
 | 本地综合门禁 | `just test-verify` 同时执行 PR 和完整门禁，`just test-resume` 在同一证据目录续跑。独立入口仍为 `just test-fast`、`just test-pr`、`just test-full`、`just test-release`。见 [实施与验收](docs/delivery.md#2-验证入口与顺序) |
 | 测试并发 | Git worktree 冒烟固定单路，其余产品分片默认双路。 |
