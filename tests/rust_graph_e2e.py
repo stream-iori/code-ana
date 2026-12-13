@@ -353,6 +353,16 @@ exec "{shutil.which('git')}" "$@"
         self.assertEqual(self.cli('overview')[1]['revision'], revision)
         self.assertFalse(self.cli_record('storage', 'gc', '--apply')['blob_gc_skipped'])
 
+    @debug_fault_test
+    def test_confirmation_failure_preserves_success_and_blocks_new_writers(self):
+        self.stop()
+        self.start('error:before_catalog_confirmation')
+        revision = self.cli('index','build')[1]['revision']
+        self.assertIn('GRAPH_UNAVAILABLE',self.cli('index','build','--full',code=1,raw=True))
+        self.assertTrue(self.cli_record('storage','gc','--apply')['blob_gc_skipped'])
+        self.cli('storage','recover','--apply')
+        self.assertEqual(self.cli('overview')[1]['revision'],revision)
+
     def test_corrupt_graph_isolated(self):
         import shutil
         first = self.cli('index', 'build')[1]['revision']

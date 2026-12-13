@@ -4,6 +4,7 @@
 
 | 任务清单 | 工作范围 |
 |---|---|
+| [稳定性实施与验证](robustness-stability-plan.md) | 发布恢复、共享归档、取消、进程和内存上限 |
 | [性能优化](performance-optimization-plan.md) | 索引、查询、物理存储、五后端与任务内并发 |
 | [五后端重构](project-refactoring-plan.md) | 测试、输入、CLI、应用服务、存储与五后端逐阶段验收 |
 | [Go 接入](go-integration.md) | 模块选包、类型分析、组图、混合发布与验证边界 |

@@ -246,7 +246,12 @@ impl Store {
         if schema == 12 {
             let integrity: String = c.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
             ensure!(integrity == "ok", incompatible());
-            c.prepare("SELECT confirmed, intent, intent_revision FROM project_indexes")?;
+            c.prepare(
+                "SELECT confirmed,confirmed_task,intent,intent_revision FROM project_indexes",
+            )?;
+            let tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
+                ('project_paths','project_indexes','objects','tasks','events','cleanup_pending','retention_usage','periodic_refresh')",[],|row|row.get(0))?;
+            ensure!(tables == 8, incompatible());
         }
         c.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS project_paths(path TEXT PRIMARY KEY,project TEXT NOT NULL,checkout TEXT NOT NULL);

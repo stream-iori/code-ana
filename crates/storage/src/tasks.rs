@@ -304,9 +304,24 @@ impl Store {
                 return Ok(None);
             }
         }
-        let result = self
-            .open_live(&target)
-            .and_then(|db| crate::live::read_commit(&db, task));
+        let result = self.open_live(&target).and_then(|db| {
+            let receipt = crate::live::read_commit(&db, task)?;
+            if receipt.is_none() {
+                let confirmed: bool = self.catalog()?.query_row(
+                    "SELECT confirmed_task=? FROM project_indexes WHERE target=?",
+                    params![task, target],
+                    |row| row.get(0),
+                )?;
+                ensure!(
+                    !confirmed,
+                    DomainError::new(
+                        ErrorCode::GraphIdentityMismatch,
+                        "missing confirmed receipt"
+                    )
+                );
+            }
+            Ok(receipt)
+        });
         if let Err(error) = &result {
             self.quarantine(&target, error);
         }
@@ -333,7 +348,11 @@ impl Store {
         for id in ids {
             match self.committed(&id) {
                 Ok(verdict) => ready.push((id, verdict)),
-                Err(_) => self.mark_pending(&id)?,
+                Err(error) => {
+                    diagnostics::current().task(&id).event("publication_pending",Some("recovery"),Clock::start(),
+                        serde_json::json!({"code":diagnostics::safe_id(diagnostics::error_code(&error))}));
+                    self.mark_pending(&id)?;
+                }
             }
         }
         Ok(ready)

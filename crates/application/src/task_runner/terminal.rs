@@ -245,6 +245,18 @@ impl TerminalDelivery {
             ..
         } = submission;
         let result = self.result;
+        if result.code == ErrorCode::RecoveryPending {
+            job.trace.event(
+                "publication_pending",
+                Some("recovery"),
+                Clock::start(),
+                serde_json::json!({"task":id.as_str()}),
+            );
+            job.events.send_replace(true);
+            runtime.jobs.lock().unwrap().remove(id);
+            runtime.touch();
+            return;
+        }
         let trace = job
             .trace
             .clone()

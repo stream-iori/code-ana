@@ -65,7 +65,9 @@ impl Store {
         let dir = root.join(&key);
         let mut active = self.checkpoint_io.lock().unwrap();
         ensure_directory(&root)?;
-        let _ = sweep(&root, &active, true)?;
+        if !self.unresolved_publications()? {
+            sweep(&root, &active, true)?;
+        }
         ensure!(
             active.insert(key.clone()),
             DomainError::new(ErrorCode::IndexUpdating, "index checkpoint is in use")
@@ -553,6 +555,22 @@ fn checkpoint_budget_and_expiration_respect_active_lease() -> Result<()> {
     assert!(store.sweep_index_checkpoints(true)?.is_empty());
     let dir = checkpoint.dir.clone();
     drop(checkpoint);
+    store.register_task(
+        "pending",
+        &TaskInput {
+            request_id: "blocked".into(),
+            ..Default::default()
+        },
+    )?;
+    store.mark_pending("pending")?;
+    drop(store.index_checkpoint("other", "checkout")?);
+    assert!(store.sweep_index_checkpoints(true)?.is_empty());
+    assert!(dir.exists());
+    store.finish(
+        "pending",
+        &TaskResult::failure("DAEMON_RESTARTED", "interrupted", 1),
+        &"terminal",
+    )?;
     assert_eq!(store.sweep_index_checkpoints(true)?.len(), 1);
     assert!(!dir.exists());
     Ok(())

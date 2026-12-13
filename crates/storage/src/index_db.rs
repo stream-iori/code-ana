@@ -75,7 +75,7 @@ impl<'a> Scope<'a> {
     }
 }
 
-fn disk_error(error: anyhow::Error) -> anyhow::Error {
+pub(super) fn disk_error(error: anyhow::Error) -> anyhow::Error {
     let sqlite_full = matches!(
         error.downcast_ref::<rusqlite::Error>(),
         Some(rusqlite::Error::SqliteFailure(code, _)) if code.code == rusqlite::ErrorCode::DiskFull
@@ -137,6 +137,15 @@ pub(super) fn read_only_uri(path: &Path) -> String {
 mod tests {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn enospc_preserves_its_storage_failure_code() {
+        let error = disk_error(std::io::Error::from_raw_os_error(libc::ENOSPC).into());
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::DiskFull
+        );
+    }
 
     #[test]
     fn long_statement_stops_at_cancellation_checkpoint() -> Result<()> {

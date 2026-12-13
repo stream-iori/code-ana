@@ -321,7 +321,6 @@ impl Store {
                     }
                 }
             }
-            test_fault(&self.home, "before_catalog_confirmation")?;
             timing.commit = monotonic_ns();
             fence.committed();
             {
@@ -339,7 +338,9 @@ impl Store {
                     state.staged_blobs.remove(&file.hash);
                 }
             }
-            if let Err(error) = Self::resolve_intent(&catalog, &revision.target, true) {
+            if let Err(error) = test_fault(&self.home, "before_catalog_confirmation")
+                .and_then(|_| Self::resolve_intent(&catalog, &revision.target, true))
+            {
                 // COMMIT is durable. Keep the intent and prevent another writer.
                 self.quarantine(&revision.target, &error);
             }

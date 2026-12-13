@@ -217,6 +217,7 @@ impl Store {
         check: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<InstalledBlobs> {
         self.install_blob_files(blobs, true, check)
+            .map_err(crate::index_db::disk_error)
     }
 
     fn install_blob_files<T: AsRef<Path> + Sync>(

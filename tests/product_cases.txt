@@ -214,6 +214,7 @@ fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_cancel_before_commi
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_cancel_during_commit_reports_publication
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_commit_intent_crash
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_concurrent_idempotent_submit_registers_once
+fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_confirmation_failure_preserves_success_and_blocks_new_writers
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_corrupt_graph_isolated
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_duplicate_can_cancel_a_capture_before_first_submit_returns
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_foreground_terminal_failure_with_watcher
