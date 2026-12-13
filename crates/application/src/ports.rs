@@ -19,6 +19,7 @@ pub struct TaskSnapshot {
 pub enum TaskPhase {
     Queued,
     Running,
+    RecoveryPending,
     Terminal,
     Expired,
 }
@@ -26,6 +27,7 @@ impl TaskPhase {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Queued => "queued",
+            Self::RecoveryPending => "recovery_pending",
             Self::Running => "running",
             Self::Terminal => "terminal",
             Self::Expired => "expired",
@@ -34,6 +36,7 @@ impl TaskPhase {
     fn parse(value: &str) -> Result<Self> {
         Ok(match value {
             "queued" => Self::Queued,
+            "recovery_pending" => Self::RecoveryPending,
             "running" => Self::Running,
             "terminal" => Self::Terminal,
             "expired" => Self::Expired,
@@ -56,7 +59,8 @@ pub trait TaskRepository: TaskEventWriter {
         event: &Event,
     ) -> Result<()>;
     fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>>;
-    fn unfinished(&self) -> Result<Vec<(TaskId, Option<IndexCommit>)>>;
+    fn mark_pending(&self, id: &TaskId) -> Result<()>;
+    fn unfinished(&self, pending_only: bool) -> Result<Vec<(TaskId, Option<IndexCommit>)>>;
     fn get(&self, id: &TaskId) -> Result<TaskSnapshot>;
     fn events(&self, id: &TaskId, after: u64) -> Result<Vec<(u64, Event)>>;
 }
@@ -556,8 +560,11 @@ pub(super) mod storage {
         fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>> {
             Store::committed(self, id)
         }
-        fn unfinished(&self) -> Result<Vec<(TaskId, Option<IndexCommit>)>> {
-            Ok(Store::unfinished(self)?
+        fn mark_pending(&self, id: &TaskId) -> Result<()> {
+            Store::mark_pending(self, id)
+        }
+        fn unfinished(&self, pending_only: bool) -> Result<Vec<(TaskId, Option<IndexCommit>)>> {
+            Ok(Store::unfinished(self, pending_only)?
                 .into_iter()
                 .map(|(id, rev)| (id.into(), rev))
                 .collect())

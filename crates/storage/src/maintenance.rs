@@ -12,9 +12,7 @@ impl Store {
         let trace = diagnostics::current();
         let result = {
             let _sweep = self.reaper.lock().unwrap();
-            self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
-                self.gc_locked(guard, execute, project)
-            })
+            self.collect_garbage(execute, project, false)
         };
         let result = if execute {
             // General blob failures cannot prevent processing durable file removals.
@@ -40,6 +38,7 @@ impl Store {
                     "execute": execute, "outcome": "ok", "active_graphs": result.protected.len(),
                     "blobs": result.blobs.len(), "expired": result.expired_objects.len(),
                     "retained_graph_bytes": result.retained_graph_bytes,
+                    "blob_gc_skipped": result.blob_gc_skipped, "graph_issues": result.graph_issues,
                 }),
                 Err(error) => serde_json::json!({
                     "execute": execute, "outcome": "failed",
@@ -50,57 +49,121 @@ impl Store {
         result
     }
 
-    fn gc_locked(
+    fn collect_garbage(
         &self,
-        state: &mut Coordination,
         execute: bool,
         project: Option<&str>,
+        background: bool,
     ) -> Result<GcResult> {
-        // A graph transaction can hold an SQLite lock. Never wait for it while
-        // holding the coordination lock that the writer uses to publish its head.
-        ensure!(
-            state.updating.is_empty(),
-            DomainError::new(ErrorCode::IndexUpdating, "retry GC after indexing")
-        );
-        let mut catalog = self.catalog()?;
-        let expired = Self::expired_objects(&catalog, now(), project, i64::MAX as usize)?;
-        let mut roots = Self::pinned_blob_roots(state);
-        let mut retained_graph_bytes = 0;
-        let mut protected = BTreeSet::new();
-        for (target, head) in &state.heads {
-            let revision = self.revision_metered(target, &head.revision, None)?;
-            roots.extend(
-                revision
-                    .archive
-                    .files(&revision.manifest)
-                    .map(|source| source.hash.clone()),
+        let snapshot = self.coordinated("gc_coord_wait", "gc_coord_hold", |state| {
+            ensure!(
+                state.updating.is_empty(),
+                DomainError::new(ErrorCode::IndexUpdating, "retry GC after indexing")
             );
-            if project.is_some_and(|p| p != revision.project) {
-                continue;
+            let heads = state
+                .heads
+                .iter()
+                .map(|(target, h)| (target.clone(), h.revision.clone()))
+                .collect::<BTreeMap<_, _>>();
+            let pins = heads
+                .values()
+                .map(|id| self.add_pin(state, id))
+                .collect::<Vec<_>>();
+            Ok::<_, anyhow::Error>((
+                heads,
+                pins,
+                Self::pinned_blob_roots(state),
+                state.faults.is_empty(),
+            ))
+        })?;
+        let (heads, pins, mut roots, healthy) = snapshot;
+        let mut protected = BTreeSet::new();
+        let mut retained_graph_bytes = 0;
+        // Read pins prevent replacement while manifests are expanded outside the lock.
+        if healthy || !background {
+            for (target, id) in &heads {
+                let revision = match self.revision_metered(target, id, None) {
+                    Ok(rev) => rev,
+                    Err(error) => {
+                        self.quarantine(target, &error);
+                        continue;
+                    }
+                };
+                roots.extend(
+                    revision
+                        .archive
+                        .files(&revision.manifest)
+                        .map(|file| file.hash.clone()),
+                );
+                if !background && project.is_none_or(|p| p == revision.project) {
+                    retained_graph_bytes += self.graph_path(target).metadata()?.len();
+                    protected.insert(id.clone());
+                }
             }
-            let path = self.graph_path(target);
-            if execute && !state.readers.contains_key(&head.revision) {
-                self.evict_query_readers(Some(&head.revision));
-                let db = self.open_live_for_recovery(target)?;
-                db.execute_batch("PRAGMA synchronous=EXTRA; PRAGMA incremental_vacuum(1024);")?;
-            }
-            retained_graph_bytes += path.metadata()?.len();
-            protected.insert(head.revision.clone());
         }
-        let blobs = self.orphan_blobs(&roots, usize::MAX)?;
-        if execute {
-            Self::expire_objects(&mut catalog, &expired)?;
-            self.queue_orphan_pages(&catalog)?;
-            self.remove_blobs(&blobs)?;
+        drop(pins);
+        let mut blobs = if healthy && self.graph_issues().is_empty() {
+            self.orphan_blobs(
+                &roots,
+                if background {
+                    RETENTION_BATCH
+                } else {
+                    usize::MAX
+                },
+            )?
+        } else {
+            Vec::new()
+        };
+        let graph_issues = self.coordinated("gc_coord_wait", "gc_coord_hold", |state| {
+            if state.faults.is_empty() {
+                ensure!(
+                    state.updating.is_empty()
+                        && state.heads.len() == heads.len()
+                        && state
+                            .heads
+                            .iter()
+                            .all(|(t, h)| heads.get(t) == Some(&h.revision)),
+                    DomainError::new(ErrorCode::IndexUpdating, "head changed during GC")
+                );
+                blobs.retain(|hash| {
+                    !state.staged_blobs.contains_key(hash) && !state.active_blobs.contains_key(hash)
+                });
+                if execute {
+                    for (target, id) in &heads {
+                        if protected.contains(id) && !state.readers.contains_key(id) {
+                            self.evict_query_readers(Some(id));
+                            self.open_live_for_recovery(target)?.execute_batch(
+                                "PRAGMA synchronous=EXTRA; PRAGMA incremental_vacuum(1024);",
+                            )?;
+                        }
+                    }
+                    self.remove_blobs(&blobs)?;
+                }
+            } else {
+                blobs.clear();
+            }
+            Ok::<Vec<_>, anyhow::Error>(state.faults.values().cloned().collect())
+        })?;
+        let mut expired_objects = BTreeSet::new();
+        if !background {
+            let mut catalog = self.catalog()?;
+            let expired = Self::expired_objects(&catalog, now(), project, i64::MAX as usize)?;
+            if execute {
+                Self::expire_objects(&mut catalog, &expired)?;
+                self.queue_orphan_pages(&catalog)?;
+            }
+            expired_objects = expired
+                .into_iter()
+                .map(|(kind, id, _, _)| (kind, id))
+                .collect();
         }
         Ok(GcResult {
             execute,
+            blob_gc_skipped: !graph_issues.is_empty(),
+            graph_issues,
             protected,
             blobs,
-            expired_objects: expired
-                .into_iter()
-                .map(|(kind, id, _, _)| (kind, id))
-                .collect(),
+            expired_objects,
             retained_graph_bytes,
         })
     }
@@ -153,55 +216,13 @@ impl Store {
     pub fn sweep_blobs(&self) -> Result<()> {
         let clock = Clock::start();
         let _sweep = self.reaper.lock().unwrap();
-        let snapshot = self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
-            if !guard.updating.is_empty() {
-                return Ok(None);
-            }
-            let mut roots = Self::pinned_blob_roots(guard);
-            for (target, head) in &guard.heads {
-                let revision = self.revision_metered(target, &head.revision, None)?;
-                roots.extend(
-                    revision
-                        .archive
-                        .files(&revision.manifest)
-                        .map(|source| source.hash.clone()),
-                );
-            }
-            let heads = guard
-                .heads
-                .iter()
-                .map(|(target, head)| (target.clone(), head.revision.clone()))
-                .collect::<BTreeMap<_, _>>();
-            Ok::<_, anyhow::Error>(Some((heads, roots)))
-        });
-        let result = snapshot.and_then(|snapshot| {
-            let Some((heads, roots)) = snapshot else {
-                return Ok(0);
-            };
-            // Scanning the entire blob directory must not stall new query leases.
-            let mut blobs = self.orphan_blobs(&roots, RETENTION_BATCH)?;
-            if blobs.is_empty() {
-                return Ok(0);
-            }
-            self.coordinated("gc_coord_wait", "gc_coord_hold", |guard| {
-                if !guard.updating.is_empty()
-                    || heads.len() != guard.heads.len()
-                    || guard
-                        .heads
-                        .iter()
-                        .any(|(target, head)| heads.get(target) != Some(&head.revision))
-                {
-                    return Ok(0);
-                }
-                blobs.retain(|hash| {
-                    !guard.staged_blobs.contains_key(hash) && !guard.active_blobs.contains_key(hash)
-                });
-                self.remove_blobs(&blobs)?;
-                Ok(blobs.len())
-            })
-        });
+        let result = match self.collect_garbage(true, None, true) {
+            Ok(gc) => Ok(gc.blobs.len()),
+            Err(error) if diagnostics::error_code(&error) == "INDEX_UPDATING" => Ok(0),
+            Err(error) => Err(error),
+        };
         diagnostics::current().event("blob_sweep", None, clock, match &result {
-            Ok(removed) => serde_json::json!({"removed": removed}),
+            Ok(removed) => serde_json::json!({"removed": removed,"graph_issues": self.graph_issues()}),
             Err(error) => serde_json::json!({"code": diagnostics::safe_id(diagnostics::error_code(error))}),
         });
         result.map(|_| ())
@@ -323,8 +344,11 @@ impl Store {
     pub fn recover(&self, execute: bool) -> Result<RecoveryResult> {
         let mut result = {
             let _sweep = self.reaper.lock().unwrap();
-            let guard = self.coord.lock().unwrap();
             let catalog = self.catalog()?;
+            if execute {
+                self.recover_heads(&catalog, true)?;
+            }
+            let guard = self.coord.lock().unwrap();
             let mut orphan = Vec::new();
             let mut q = catalog.prepare("SELECT id FROM cleanup_pending ORDER BY id")?;
             let pending = q
@@ -351,6 +375,7 @@ impl Store {
                 self.queue_orphan_pages(&catalog)?;
             }
             RecoveryResult {
+                graph_issues: guard.faults.values().cloned().collect(),
                 execute,
                 orphans: orphan,
                 pending,

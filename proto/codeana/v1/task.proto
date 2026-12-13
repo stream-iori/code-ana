@@ -179,4 +179,5 @@ message QueryFrame {
 }
 message TaskStatus { string task_id = 1; string state = 2; Terminal terminal = 3; uint64 last_seq = 4; string operation = 5; }
 message ManageRequest { string action = 1; }
-message ManageReply { string state = 1; uint32 active_tasks = 2; }
+message GraphIssue { string target = 1; string state = 2; string reason = 3; string action = 4; }
+message ManageReply { string state = 1; uint32 active_tasks = 2; repeated GraphIssue graph_issues = 3; }

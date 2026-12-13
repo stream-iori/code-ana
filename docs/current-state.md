@@ -4,7 +4,7 @@
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
-| 协议 | daemon 18、worker 28、SDK 5、catalog 11、公开投影 9。使用空 home 建库。下文历史测量沿用测量时版本。 | [现行版本](contracts.md#现行版本) |
+| 协议 | daemon 19、worker 28、SDK 5、catalog 12、公开投影 9。使用空 home 建库。下文历史测量沿用测量时版本。 | [现行版本](contracts.md#现行版本) |
 | 服务 | Rust CLI → loopback gRPC → 每应用 home 一个常驻 Rust daemon | `crates/cli/`、`crates/daemon/`、`proto/codeana/v1/task.proto` |
 | Go | macOS ARM64，纯 Go 单模块、MAIN/TEST、跨包静态调用与声明差异。五后端混合发布和单元复用已用自建 fixture 验证。 | [接入边界](modules/go-worker.md) |
 | 分析 | Rust 独立 worker → C ABI → Java 25 Native Image → 目标 Java 8／17／25 javac 子进程 | `crates/java-worker/`、`lang-java-adaptor/` |

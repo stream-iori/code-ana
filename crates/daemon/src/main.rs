@@ -345,6 +345,17 @@ impl task_service_server::TaskService for Service {
             }
             .into(),
             active_tasks: self.0.active() as u32,
+            graph_issues: self
+                .0
+                .graph_issues()
+                .into_iter()
+                .map(|i| GraphIssue {
+                    target: i.target,
+                    state: i.state,
+                    reason: i.reason,
+                    action: i.action,
+                })
+                .collect(),
         }))
     }
 }

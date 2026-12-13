@@ -297,23 +297,46 @@ impl Store {
         let Some(target) = target else {
             return Ok(None);
         };
-        let state = self.coord.lock().unwrap();
-        Self::check_read(&state, &target)?;
-        if !self.graph_path(&target).try_exists()? {
-            return Ok(None);
+        {
+            let state = self.coord.lock().unwrap();
+            Self::check_read(&state, &target)?;
+            if !state.heads.contains_key(&target) {
+                return Ok(None);
+            }
         }
-        crate::live::read_commit(&self.open_live(&target)?, task)
+        let result = self
+            .open_live(&target)
+            .and_then(|db| crate::live::read_commit(&db, task));
+        if let Err(error) = &result {
+            self.quarantine(&target, error);
+        }
+        result
     }
 
-    pub fn unfinished(&self) -> Result<Vec<(String, Option<IndexCommit>)>> {
+    pub fn mark_pending(&self, task: &str) -> Result<()> {
+        self.catalog()?.execute(
+            "UPDATE tasks SET state='recovery_pending' WHERE id=? AND finished IS NULL",
+            [task],
+        )?;
+        Ok(())
+    }
+
+    pub fn unfinished(&self, pending_only: bool) -> Result<Vec<(String, Option<IndexCommit>)>> {
         let catalog = self.catalog()?;
-        let mut query = catalog.prepare("SELECT id FROM tasks WHERE finished IS NULL")?;
+        let mut query = catalog.prepare(
+            "SELECT id FROM tasks WHERE finished IS NULL AND (?=0 OR state='recovery_pending')",
+        )?;
         let ids = query
-            .query_map([], |row| row.get::<_, String>(0))?
+            .query_map([pending_only], |row| row.get::<_, String>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        ids.into_iter()
-            .map(|id| Ok((id.clone(), self.committed(&id)?)))
-            .collect()
+        let mut ready = Vec::new();
+        for id in ids {
+            match self.committed(&id) {
+                Ok(verdict) => ready.push((id, verdict)),
+                Err(_) => self.mark_pending(&id)?,
+            }
+        }
+        Ok(ready)
     }
 }
 

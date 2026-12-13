@@ -72,7 +72,14 @@ impl TaskRunner {
         // An interrupted report cannot revoke an already durable publication.
         if req.command.operation == Operation::Index
             && result.publication != PublicationState::Published
-            && let Ok(Some(receipt)) = runtime.tasks.committed(task)
+            && let Some(receipt) = match runtime.tasks.committed(task) {
+                Ok(verdict) => verdict,
+                Err(_) => {
+                    return TerminalDelivery::failure(
+                        DomainError::new(ErrorCode::RecoveryPending, task.as_str()).into(),
+                    );
+                }
+            }
         {
             job.trace.clone().revision(&receipt.revision).event(
                 "post_publication_interrupted",
@@ -170,6 +177,9 @@ impl TerminalDelivery {
         let Submission {
             id, worktree, job, ..
         } = submission;
+        if self.result.code == ErrorCode::RecoveryPending {
+            return runtime.tasks.mark_pending(id);
+        }
         job.control.after_receipt.persist(|_has_cleanup| {
             #[cfg(debug_assertions)]
             if _has_cleanup {

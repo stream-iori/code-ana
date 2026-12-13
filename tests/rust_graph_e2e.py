@@ -243,6 +243,60 @@ class GraphProduct(product_support.MockProductHarness):
         recovered = self.task(task)['terminal']
         self.assertEqual((recovered['publication'], recovered['revision']), ('published', revision))
 
+    @debug_fault_test
+    def test_missing_graph_preserves_commit_and_blobs(self):
+        self.stop()
+        self.start('crash:graph_committed')
+        request = ('index', 'build', '--background', '--request-id', 'recover-me')
+        task = self.cli_record(*request)['task']
+        self.assertEqual(self.daemon.wait(timeout=12), 75)
+        self.stop()
+        graph, = self.home.glob('projects/*/facts.db')
+        with contextlib.closing(sqlite3.connect(graph)) as db:
+            revision, manifest = db.execute('SELECT revision,manifest FROM index_commits WHERE task=?', (task,)).fetchone()
+        saved = graph.rename(self.root / 'saved')
+        blobs = list((self.home / 'blobs').iterdir())
+        self.assertTrue(blobs)
+        self.start()
+        self.assertEqual(self.task(task)['state'], 'recovery_pending')
+        self.assertEqual(self.cli_record(*request)['task'], task)
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            self.assertEqual(db.execute('SELECT result,finished FROM tasks WHERE id=?', (task,)).fetchone(), (None,None))
+        self.assertIn('GRAPH_UNAVAILABLE', self.cli('overview', code=1, raw=True))
+        result = self.cli_record('storage', 'gc', '--apply')
+        self.assertTrue(result['blob_gc_skipped'])
+        self.assertEqual(result['graph_issues'][0]['state'], 'missing')
+        self.assertTrue(all(path.exists() for path in blobs))
+        saved.rename(graph)
+        self.assertTrue(self.cli_record('storage', 'recover')['graph_issues'])
+        self.assertFalse(self.cli_record('storage', 'recover', '--apply')['graph_issues'])
+        self.cli('storage', 'recover', '--apply')
+        terminal = self.task(task)['terminal']
+        self.assertEqual((terminal['publication'],terminal['revision'],terminal['manifest']), ('published',revision,manifest))
+        self.assertEqual(self.cli('overview')[1]['revision'], revision)
+        self.assertFalse(self.cli_record('storage', 'gc', '--apply')['blob_gc_skipped'])
+
+    def test_corrupt_graph_isolated(self):
+        import shutil
+        first = self.cli('index', 'build')[1]['revision']
+        a = self.project
+        self.project = shutil.copytree(a, self.root / 'other')
+        second = self.cli('index', 'build')[1]['revision']
+        self.stop()
+        graph = active_graph(self.home, first)
+        original = graph.read_bytes()
+        graph.write_bytes(b'broken' * 100)
+        self.start()
+        self.assertIn('corrupt', self.cli('doctor', raw=True))
+        self.assertEqual(self.cli('overview')[1]['revision'], second)
+        self.assertTrue(self.cli_record('storage', 'gc', '--apply')['blob_gc_skipped'])
+        self.cli('index', 'build', '--full')
+        self.project = a
+        self.assertIn('GRAPH_UNAVAILABLE', self.cli('index', 'build', '--full', code=1, raw=True))
+        graph.write_bytes(original)
+        self.cli('storage', 'recover', '--apply')
+        self.assertEqual(self.cli('overview')[1]['revision'], first)
+
     def test_old_catalog_requires_new_home(self):
         self.cli('index', 'build')
         self.stop()
@@ -483,6 +537,10 @@ class GraphProduct(product_support.MockProductHarness):
     def test_graph_transaction_crash(self):
         self.assert_crash_boundary('before_graph_commit', False, kill=True)
 
+
+    @debug_fault_test
+    def test_commit_intent_crash(self):
+        self.assert_crash_boundary('before_catalog_confirmation', True)
 
     @debug_fault_test
     def test_graph_commit_crash(self):

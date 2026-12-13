@@ -138,3 +138,16 @@ CommentReader 将已有 `project_meta.inputs.unit.*` 和不可用输入 coverage
 ## JS/TS 声明词汇
 
 JS/TS 支持 21 种声明和 6 种可见性，Java 使用独立约束。真实 Go 语义经 Rust worker 转成 GRA1，走公共候选入库并提供静态调用和源码查询。现行逻辑及物理版本见 [公共契约](../contracts.md#现行版本)。
+
+## 图库恢复与正文保护
+
+| catalog 12 和图库证据 | 处理 |
+|---|---|
+| 首次写入尚无提交意图，文件缺失或 SQLite 回滚为空库 | 空项目，允许首次索引 |
+| 已确认版本或提交意图与活动版本、项目和提交回执吻合 | 加载该图，按任务回执恢复发布结果 |
+| 有已确认版本或意图但缺库、库损坏、版本不一致或不可读 | 隔离该项目，返回 `GRAPH_UNAVAILABLE`，未知任务保留为 `recovery_pending` |
+| catalog 不兼容、损坏或项目目录非空但 catalog 丢失 | 拒绝启动。保留原 home，另建空 home |
+
+提交前在 catalog 记录任务和待发布版本。图库事务原子写入活动版本与任务回执，成功后再确认 catalog。任一项目引用不明时，手动和后台 GC 都暂停删除共享正文，仍可清理无关临时文件。GC 固定读者，在协调锁外展开清单，删除前复核所有版本和在途引用。
+
+用 `doctor` 或 `storage recover` 查看 `graph_issues`。恢复匹配的原库和日志后，空闲时运行 `storage recover --apply` 或重启。重新核实后再查原任务。缺少匹配库时保留原 home，在新 home 重建。

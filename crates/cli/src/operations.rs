@@ -217,6 +217,7 @@ fn runtime_details(endpoint: &Endpoint, state: &str) -> Result<DoctorRuntime> {
         .map(|_| endpoint.pid);
     let build = endpoint.build.as_ref().filter(|_| pid.is_some());
     Ok(DoctorRuntime {
+        graph_issues: vec![],
         state: state.into(),
         generation: Some(endpoint.generation.clone()),
         mock: endpoint.mock,
@@ -236,7 +237,18 @@ pub(super) async fn doctor_runtime(home: &Path) -> DoctorRuntime {
             DaemonProbe::Starting => Ok(DoctorRuntime::new("starting")),
             DaemonProbe::Ready(mut connection) => {
                 let status = manage(&mut connection, "status").await?;
-                runtime_details(&connection.endpoint, &status.state)
+                let mut details = runtime_details(&connection.endpoint, &status.state)?;
+                details.graph_issues = status
+                    .graph_issues
+                    .into_iter()
+                    .map(|i| codeana_model::GraphIssue {
+                        target: i.target,
+                        state: i.state,
+                        reason: i.reason,
+                        action: i.action,
+                    })
+                    .collect();
+                Ok(details)
             }
         }
     }

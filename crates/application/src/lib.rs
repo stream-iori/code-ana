@@ -264,7 +264,7 @@ impl Engine {
         let workers = Arc::new(worker_service);
         let paging = paging::PagingService::new(store.clone());
         let reports = reports::ReportService::new(store.clone());
-        let maintenance = maintenance::MaintenanceService::new(store.clone());
+        let maintenance = maintenance::MaintenanceService::new(store.clone(), runtime.clone());
         let doctor = doctor::DoctorService::new(generation.clone(), workers.clone());
         let query = query_service::QueryService::new(store.clone(), paging.clone());
         let operations = operation_router::OperationRouter::new(
@@ -295,6 +295,9 @@ impl Engine {
     }
     pub fn generation(&self) -> &str {
         &self.generation
+    }
+    pub fn graph_issues(&self) -> Vec<GraphIssue> {
+        self.runtime.graph_issues()
     }
     pub fn is_mock(&self) -> bool {
         self.execution.workers.is_mock()

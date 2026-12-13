@@ -78,7 +78,19 @@ impl Store {
         })
     }
 
+    fn unresolved_publications(&self) -> Result<bool> {
+        Ok(!self.graph_issues().is_empty()
+            || self.catalog()?.query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE state='recovery_pending')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )?)
+    }
+
     pub(crate) fn sweep_index_checkpoints(&self, execute: bool) -> Result<Vec<String>> {
+        if self.unresolved_publications()? {
+            return Ok(Vec::new());
+        }
         let active = self.checkpoint_io.lock().unwrap();
         let root = self.home.join(DIRECTORY);
         match root.symlink_metadata() {
@@ -303,7 +315,9 @@ impl IndexCheckpoint {
 
         let active = self.store.checkpoint_io.lock().unwrap();
         check()?;
-        let _ = sweep(&self.root, &active, true)?;
+        if !self.store.unresolved_publications()? {
+            sweep(&self.root, &active, true)?;
+        }
         let needed = bytes.saturating_add(metadata_bytes);
         ensure!(
             bytes_below(&self.root, 3)?.saturating_add(needed) <= HOME_LIMIT,

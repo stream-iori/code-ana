@@ -40,6 +40,7 @@ use std::{
 pub use text_search::TextCandidates;
 #[derive(Default)]
 struct Coordination {
+    faults: BTreeMap<String, GraphIssue>,
     heads: BTreeMap<String, live::Head>,
     updating: BTreeSet<String>,
     readers: BTreeMap<String, usize>,
@@ -226,18 +227,30 @@ impl Store {
             replay_readers: Arc::default(),
             query_readers: None,
         };
+        let empty = std::fs::read_dir(home.join("projects"))?.next().is_none();
+        let incompatible = || {
+            DomainError::new(
+                ErrorCode::UnsupportedCatalogSchema,
+                "preserve this home and rebuild in a new home",
+            )
+        };
+        ensure!(
+            empty || home.join("catalog.db").try_exists()?,
+            incompatible()
+        );
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(
-            matches!(schema, 0 | 11),
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::UnsupportedCatalogSchema,
-                "rebuild the index in a new app home"
-            )
-        );
+        ensure!(schema == 12 || (schema == 0 && empty), incompatible());
+        if schema == 12 {
+            let integrity: String = c.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+            ensure!(integrity == "ok", incompatible());
+            c.prepare("SELECT confirmed, intent, intent_revision FROM project_indexes")?;
+        }
         c.execute_batch("PRAGMA journal_mode=WAL; BEGIN IMMEDIATE;
  CREATE TABLE IF NOT EXISTS project_paths(path TEXT PRIMARY KEY,project TEXT NOT NULL,checkout TEXT NOT NULL);
- CREATE TABLE IF NOT EXISTS project_indexes(target TEXT PRIMARY KEY,stale_revision TEXT NOT NULL DEFAULT '');
+ CREATE TABLE IF NOT EXISTS project_indexes(target TEXT PRIMARY KEY,stale_revision TEXT NOT NULL DEFAULT '',
+    confirmed TEXT NOT NULL DEFAULT '', confirmed_task TEXT NOT NULL DEFAULT '',
+    intent TEXT NOT NULL DEFAULT '', intent_revision TEXT NOT NULL DEFAULT '');
  CREATE TABLE IF NOT EXISTS objects(kind TEXT NOT NULL,id TEXT NOT NULL,project TEXT NOT NULL,body TEXT NOT NULL,
    expires INTEGER,retained_bytes INTEGER NOT NULL DEFAULT 0,PRIMARY KEY(kind,project,id));
  CREATE UNIQUE INDEX IF NOT EXISTS page_id ON objects(id) WHERE kind='page';
@@ -255,8 +268,8 @@ impl Store {
  INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
  CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
    revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
- PRAGMA user_version=11; COMMIT;")?;
-        s.recover_heads(&c)?;
+ PRAGMA user_version=12; COMMIT;")?;
+        s.recover_heads(&c, false)?;
         Ok(s)
     }
     pub fn with_query_readers(mut self, capacity: usize) -> Self {
@@ -336,10 +349,9 @@ impl Store {
     }
 
     pub fn head(&self, target: &str) -> Result<String> {
-        Ok(self
-            .coord
-            .lock()
-            .unwrap()
+        let state = self.coord.lock().unwrap();
+        Self::check_health(&state, target)?;
+        Ok(state
             .heads
             .get(target)
             .map_or_else(String::new, |head| head.revision.clone()))
@@ -1710,7 +1722,7 @@ mod tests {
         }
         drop(store);
         let store = Store::open(home.path())?;
-        let tasks = store.unfinished()?;
+        let tasks = store.unfinished(false)?;
         assert_eq!(tasks.len(), 2);
         for (checkout, receipt) in tasks {
             assert!(receipt.is_none());
@@ -1785,7 +1797,7 @@ mod tests {
     fn incompatible_catalogs_are_preserved() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
-        for schema in [10, 99] {
+        for schema in [10, 11, 99] {
             store
                 .catalog()?
                 .pragma_update(None, "user_version", schema)?;
@@ -1800,6 +1812,36 @@ mod tests {
         }
         Ok(())
     }
+    #[test]
+    fn missing_graph_blocks_background_cleanup_until_verified() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let rev = store.publish(revision(), &result(), "", "first")?;
+        let path = store.graph_path(&rev.target);
+        let saved = home.path().join("saved");
+        std::fs::rename(&path, &saved)?;
+        let orphan = home.path().join("blobs").join(hash("orphan"));
+        std::fs::write(&orphan, b"orphan")?;
+        let store = Store::open(home.path())?;
+        store.sweep_blobs()?;
+        assert!(orphan.exists());
+        assert!(store.gc(true)?.blob_gc_skipped);
+        std::fs::rename(saved, path)?;
+        assert!(store.recover(true)?.graph_issues.is_empty());
+        store.sweep_blobs()?;
+        assert!(!orphan.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn missing_catalog_does_not_create_empty_ledger() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        std::fs::create_dir_all(home.path().join("projects/orphan"))?;
+        assert!(Store::open(home.path()).is_err());
+        assert!(!home.path().join("catalog.db").exists());
+        Ok(())
+    }
+
     #[test]
     fn project_gc_preserves_active_graphs_in_other_projects() -> Result<()> {
         let home = tempfile::tempdir()?;

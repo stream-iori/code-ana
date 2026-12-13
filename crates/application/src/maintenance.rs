@@ -2,10 +2,15 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct MaintenanceService {
     store: Arc<dyn MaintenanceRepository>,
+    runtime: Arc<task_runner::TaskService>,
 }
 impl MaintenanceService {
-    pub(super) fn new(store: impl MaintenanceRepository + 'static) -> Self {
+    pub(super) fn new(
+        store: impl MaintenanceRepository + 'static,
+        runtime: Arc<task_runner::TaskService>,
+    ) -> Self {
         Self {
+            runtime,
             store: Arc::new(store),
         }
     }
@@ -26,7 +31,13 @@ impl MaintenanceService {
                     active_tasks <= 1,
                     DomainError::new(ErrorCode::RecoveryRequiresDrain, "")
                 );
-                Record::display(&self.store.recover(mode == MaintenanceMode::Apply)?)?
+                let apply = mode == MaintenanceMode::Apply;
+                let mut result = self.store.recover(apply)?;
+                if apply {
+                    self.runtime.reconcile(true)?;
+                    result.graph_issues = self.store.graph_issues();
+                }
+                Record::display(&result)?
             }
         };
         Ok(Output {

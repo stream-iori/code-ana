@@ -3,7 +3,16 @@ use crate::{Evidence, Fact, Revision};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphIssue {
+    pub target: String,
+    pub state: String,
+    pub reason: String,
+    pub action: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GcResult {
+    pub blob_gc_skipped: bool,
+    pub graph_issues: Vec<GraphIssue>,
     pub execute: bool,
     pub protected: BTreeSet<String>,
     pub blobs: Vec<String>,
@@ -12,6 +21,7 @@ pub struct GcResult {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RecoveryResult {
+    pub graph_issues: Vec<GraphIssue>,
     pub execute: bool,
     pub orphans: Vec<String>,
     pub pending: Vec<String>,

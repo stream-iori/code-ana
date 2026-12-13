@@ -3,6 +3,7 @@ use super::*;
 
 #[derive(Serialize)]
 pub struct DoctorRuntime {
+    pub graph_issues: Vec<GraphIssue>,
     pub state: String,
     pub generation: Option<String>,
     pub mock: bool,
@@ -17,6 +18,7 @@ pub struct DoctorRuntime {
 impl DoctorRuntime {
     pub fn new(state: &str) -> Self {
         Self {
+            graph_issues: Vec::new(),
             state: state.into(),
             generation: None,
             mock: false,

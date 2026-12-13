@@ -331,19 +331,38 @@ impl Store {
             )?;
             test_fault(&self.home, "before_graph_commit")?;
             check()?;
-            fence.begin_commit()?;
-            test_fault(&self.home, "graph_commit_admitted")?;
+            let catalog = self.catalog()?;
+            ensure!(catalog.execute(
+                "UPDATE project_indexes SET intent=?,intent_revision=? WHERE target=? AND confirmed=? AND intent=''",
+                params![task, revision.id, revision.target, previous])? == 1,
+                DomainError::new(ErrorCode::HeadConflict,"unresolved publication"));
+            if let Err(error) = check()
+                .and_then(|_| Ok(fence.begin_commit()?))
+                .and_then(|_| test_fault(&self.home, "graph_commit_admitted"))
+            {
+                Self::resolve_intent(&catalog, &revision.target, false)?;
+                return Err(error);
+            }
             let commit = diagnostics::measure("graph_commit", || tx.commit());
             drop(db);
             if let Err(error) = commit {
                 // An I/O error at COMMIT can occur after the durable commit point.
-                let recovered = self
+                match self
                     .open_live_for_recovery(&revision.target)
-                    .and_then(|db| crate::live::read_commit(&db, task));
-                if !matches!(recovered, Ok(Some(recovered)) if recovered == receipt) {
-                    return Err(error.into());
+                    .and_then(|db| crate::live::read_commit(&db, task))
+                {
+                    Ok(Some(recovered)) if recovered == receipt => {}
+                    Ok(None) => {
+                        Self::resolve_intent(&catalog, &revision.target, false)?;
+                        return Err(error.into());
+                    }
+                    _ => {
+                        self.quarantine(&revision.target, &error.into());
+                        return Err(DomainError::new(ErrorCode::RecoveryPending, task).into());
+                    }
                 }
             }
+            test_fault(&self.home, "before_catalog_confirmation")?;
             timing.commit = monotonic_ns();
             fence.committed();
             {
@@ -360,6 +379,10 @@ impl Store {
                 for file in archive() {
                     state.staged_blobs.remove(&file.hash);
                 }
+            }
+            if let Err(error) = Self::resolve_intent(&catalog, &revision.target, true) {
+                // COMMIT is durable. Keep the intent and prevent another writer.
+                self.quarantine(&revision.target, &error);
             }
             test_fault(&self.home, "graph_committed")?;
             summary.phase_ms = std::mem::take(&mut candidate.phase_ms);

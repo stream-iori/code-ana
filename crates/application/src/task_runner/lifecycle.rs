@@ -43,8 +43,8 @@ impl TaskService {
             },
         }))
     }
-    pub(crate) fn recover_unfinished(&self) -> Result<()> {
-        for (id, published) in self.tasks.unfinished()? {
+    pub(crate) fn reconcile(&self, pending_only: bool) -> Result<()> {
+        for (id, published) in self.tasks.unfinished(pending_only)? {
             let mut result = if let Some(rev) = published {
                 Trace::default()
                     .task(id.as_str())
@@ -68,6 +68,10 @@ impl TaskService {
             self.tasks
                 .finish(&id, &result, &[], &Event::result(&result))?;
         }
+        Ok(())
+    }
+    pub(crate) fn recover_unfinished(&self) -> Result<()> {
+        self.reconcile(false)?;
         if let Err(error) = self
             .store
             .recover(true)
@@ -81,6 +85,9 @@ impl TaskService {
             );
         }
         Ok(())
+    }
+    pub(crate) fn graph_issues(&self) -> Vec<GraphIssue> {
+        self.store.graph_issues()
     }
     pub fn is_draining(&self) -> bool {
         self.shutdown_reason().is_some()
