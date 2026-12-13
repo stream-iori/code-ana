@@ -21,25 +21,17 @@ impl TaskExecution {
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         let cancel = cancel.child_token();
-        let mut workers = self.workers.scoped();
-        workers.track(&cancel, Some(task.control.publication.clone()));
-        let workers = Arc::new(workers);
-        let result = IndexTask {
+        IndexTask {
             index: self
                 .index
                 .clone()
                 .with_blob_repair(req.repair_blobs.then(|| capture.project.clone())),
             worktree: self.index_worktree.clone(),
             task,
-            workers: workers.clone(),
+            workers: self.workers.clone(),
             reports: self.reports.clone(),
         }
         .index(req, capture, &cancel)
-        .await;
-        let budget = workers.check_budget();
-        if !matches!(&result, Ok(done) if done.publication==PublicationState::Published) {
-            budget?;
-        }
-        result
+        .await
     }
 }

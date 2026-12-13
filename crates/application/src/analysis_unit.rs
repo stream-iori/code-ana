@@ -3,7 +3,7 @@ use crate::worker::Worker;
 use anyhow::{Context, Result, ensure};
 use codeana_config::{Capture, CaptureScope};
 use codeana_model::{AnalysisBackend, AnalysisUnitId, DomainError, ErrorCode, Manifest};
-use tokio_util::sync::CancellationToken;
+
 pub(super) fn publication<'a>(
     capture: &Capture,
     backend: AnalysisBackend,
@@ -223,10 +223,7 @@ impl RunningUnit {
     }
     pub async fn start(
         &mut self,
-        service: &crate::worker_service::WorkerService,
-        cancel: &CancellationToken,
-
-        deadline: Option<std::time::Instant>,
+        session: &mut crate::worker_service::WorkerSession<'_>,
         previous: &[codeana_model::SourceUnit],
         baseline: &str,
     ) -> Result<()> {
@@ -234,15 +231,12 @@ impl RunningUnit {
             matches!(self.session, Session::Prepared),
             "ANALYSIS_UNIT_ALREADY_STARTED"
         );
-        let started = service
+        let started = session
             .launch(crate::worker_service::UnitLaunch {
                 capture: &self.capture,
                 manifest: self.manifest(),
                 input: &self.input,
-                cancel,
-
                 unit: &self.unit,
-                deadline,
                 previous,
                 baseline,
             })

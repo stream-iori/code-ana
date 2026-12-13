@@ -10,6 +10,7 @@ use super::{
     unit_plan::{DeliveryPlan, ResumePlan, UnitOutcome, UnitStagingPlan},
 };
 use crate::ports::Checkpoint;
+use crate::worker_service::WorkerSession;
 use crate::{
     Event,
     analysis_unit::{PreparedInput, RunningUnit, RunningUnits, validate_java_context},
@@ -96,8 +97,10 @@ impl IndexTask {
         plan: &IndexPlan,
         baseline: Option<&Revision>,
         checkpoint: Option<&Checkpoint>,
-        cancel: &CancellationToken,
+        workers: &mut WorkerSession<'_>,
     ) -> Result<TaskResult> {
+        let token = workers.token();
+        let cancel = &token;
         self.task.phase("preparing_workers");
         let started = Instant::now();
         let mut timings = IndexTimings::start();
@@ -111,7 +114,7 @@ impl IndexTask {
             scratch,
         };
         let result = async {
-            self.prepare_units(&capture, plan, &mut sessions, cancel)
+            self.prepare_units(&capture, plan, &mut sessions, workers)
                 .await?;
             if checkpoint.is_some() {
                 ResumePlan::validate(
@@ -190,7 +193,7 @@ impl IndexTask {
         capture: &Capture,
         plan: &IndexPlan,
         sessions: &mut RunningUnits,
-        cancel: &CancellationToken,
+        workers: &mut WorkerSession<'_>,
     ) -> Result<()> {
         use codeana_contracts::diagnostics::{self, Clock};
         let toolchains = crate::java::Toolchains::default();
@@ -217,9 +220,7 @@ impl IndexTask {
             let running = sessions.units.last_mut().context("ANALYSIS_UNIT_MISSING")?;
             running
                 .start(
-                    &self.workers,
-                    cancel,
-                    self.task.control.deadline,
+                    workers,
                     plan.previous_sources(&unit.id),
                     plan.baseline.as_str(),
                 )

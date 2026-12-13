@@ -8,8 +8,10 @@ impl IndexTask {
         req: &IndexCommand,
         mut capture: Capture,
         plan: &IndexPlan,
-        cancel: &CancellationToken,
+        workers: &mut WorkerSession<'_>,
     ) -> Result<TaskResult> {
+        let token = workers.token();
+        let cancel = &token;
         ensure!(self.workers.is_mock(), "MOCK_FIXTURES_REQUIRED");
         let started = Instant::now();
         let selected = capture.backend_capture(AnalysisBackend::Java)?;
@@ -21,14 +23,8 @@ impl IndexTask {
         );
         let mut unit = RunningUnit::prepared(input, selected)?;
         let result: Result<TaskResult> = async {
-            unit.start(
-                &self.workers,
-                cancel,
-                None,
-                plan.previous_sources("java"),
-                &plan.baseline,
-            )
-            .await?;
+            unit.start(workers, plan.previous_sources("java"), &plan.baseline)
+                .await?;
             validate_java_context(&unit, true)?;
             let context = unit.worker()?.context.clone();
             let profile = digest(&(

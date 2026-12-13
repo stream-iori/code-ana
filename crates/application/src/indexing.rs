@@ -10,7 +10,7 @@ use crate::{
     ports::{IndexRepository, IndexService, IndexWorktree, storage::IndexAdapter},
     reports,
     task_runner::TaskContext,
-    worker_service::WorkerService,
+    worker_service::{SessionMode, WorkerService},
 };
 use anyhow::{Result, ensure};
 use codeana_config::Capture;
@@ -326,12 +326,33 @@ impl IndexTask {
                 .count()
         };
         self.task.phase("waiting_for_worker_processes");
-        self.workers.reserve(required, cancel).await?;
-        if self.workers.is_mock() {
-            return self.index_fixture(req, c, &plan, cancel).await;
+        let mut session = self
+            .workers
+            .session(
+                SessionMode::Index(self.task.control.publication.clone()),
+                required,
+                cancel,
+                self.task.control.deadline,
+            )
+            .await?;
+        let result = if self.workers.is_mock() {
+            self.index_fixture(req, c, &plan, &mut session).await
+        } else {
+            Box::pin(self.index_units(
+                req,
+                c,
+                &plan,
+                local_baseline,
+                checkpoint.as_ref(),
+                &mut session,
+            ))
+            .await
+        };
+        let budget = session.check_budget();
+        if !matches!(&result, Ok(done) if done.publication == PublicationState::Published) {
+            budget?;
         }
-        // Keep the archive/stream futures out of the enclosing task and timeout frames.
-        Box::pin(self.index_units(req, c, &plan, local_baseline, checkpoint.as_ref(), cancel)).await
+        result
     }
 }
 mod reporting;

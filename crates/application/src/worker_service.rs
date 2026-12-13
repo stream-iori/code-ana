@@ -1,12 +1,12 @@
 //! Owns worker policy and the healthy Java process pool. No task registry or graph store.
 use super::*;
+mod session;
+pub(super) use session::{SessionMode, WorkerSession};
 pub(super) struct UnitLaunch<'a> {
     pub capture: &'a Capture,
     pub manifest: &'a Manifest,
     pub input: &'a crate::analysis_unit::PreparedInput,
-    pub cancel: &'a CancellationToken,
     pub unit: &'a AnalysisUnitId,
-    pub deadline: Option<Instant>,
     pub previous: &'a [SourceUnit],
     pub baseline: &'a str,
 }
@@ -20,13 +20,9 @@ pub(super) struct IdleJava {
     id: String,
     pub worker: worker::Worker,
 }
-#[derive(Clone)]
 pub(super) struct WorkerService {
     sampler: Arc<worker_budget::Sampler>,
-    budget: Option<Arc<worker_budget::Budget>>,
-    capacity: Arc<worker_capacity::WorkerCapacity>,
-    reservation: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
-    isolated: bool,
+    capacity: worker_capacity::WorkerCapacity,
     home: PathBuf,
     mock: Option<PathBuf>,
     user: codeana_config::UserConfig,
@@ -41,12 +37,7 @@ impl WorkerService {
     ) -> Self {
         Self {
             sampler: Arc::default(),
-            budget: None,
-            capacity: Arc::new(worker_capacity::WorkerCapacity::new(
-                user.limits.max_worker_processes,
-            )),
-            reservation: Arc::default(),
-            isolated: false,
+            capacity: worker_capacity::WorkerCapacity::new(user.limits.max_worker_processes),
             home,
             mock,
             user,
@@ -54,62 +45,21 @@ impl WorkerService {
             diagnostics: None,
         }
     }
-    pub(super) fn track(
-        &mut self,
-        cancel: &CancellationToken,
-        fence: Option<Arc<PublicationFence>>,
-    ) {
-        self.budget = self
-            .user
-            .limits
-            .max_task_rss_bytes
-            .map(|limit| self.sampler.track(limit, cancel.clone(), fence));
-    }
-    pub(super) fn check_budget(&self) -> Result<()> {
-        if let Some(budget) = &self.budget {
-            budget.check()?;
-        }
-        Ok(())
-    }
-    pub(super) fn scoped(&self) -> Self {
-        Self {
-            reservation: Arc::default(),
-            ..self.clone()
-        }
-    }
+}
 
-    pub(super) async fn reserve(&self, count: usize, cancel: &CancellationToken) -> Result<()> {
-        let permits = self
-            .capacity
-            .reserve(count, cancel, || drop(self.take_java()))
-            .await?;
-        *self.reservation.lock().unwrap() = Some(permits);
-        Ok(())
-    }
-
-    fn slot(&self) -> Result<OwnedSemaphorePermit> {
-        self.reservation
-            .lock()
-            .unwrap()
-            .as_mut()
-            .and_then(|p| p.split(1))
-            .context("worker reservation exhausted")
-    }
-
+impl WorkerSession<'_> {
     /// Launch a fresh worker or rebind the Java worker for this project and baseline.
-    pub(super) async fn launch(&self, request: UnitLaunch<'_>) -> Result<StartedUnit> {
+    pub(super) async fn launch(&mut self, request: UnitLaunch<'_>) -> Result<StartedUnit> {
         let UnitLaunch {
             capture,
             manifest,
             input,
-            cancel,
             unit,
-            deadline,
             previous,
             baseline,
         } = request;
         ensure!(
-            input.fixtures() == self.mock_fixtures(),
+            input.fixtures() == self.service.mock_fixtures(),
             "WORKER_FIXTURE_POLICY_MISMATCH"
         );
         let pool_key = input.java().map(|p| {
@@ -131,11 +81,13 @@ impl WorkerService {
             manifest,
             inputs: crate::supervisor::InputLease::new(capture, input.directories()),
             publication: crate::analysis_unit::publication(capture, input.backend(), previous),
-            diagnostics: self.diagnostics.as_ref(),
+            diagnostics: self.service.diagnostics.as_ref(),
         };
+        let cancel = &self.cancel;
+        let deadline = self.deadline;
         if let Some(key) = pool_key.as_ref()
-            && self.can_keep_java()
-            && let Some(mut idle) = self.take_java()
+            && self.reuse_java
+            && let Some(mut idle) = self.service.take_java()
         {
             if idle.key == *key && idle.revision == baseline && idle.worker.alive().unwrap_or(false)
             {
@@ -160,14 +112,11 @@ impl WorkerService {
         let worker = worker::Worker::start_language(launch, cancel, unit, deadline).await?;
         Ok(StartedUnit { worker, pool_key })
     }
+}
+
+impl WorkerService {
     pub(super) fn is_mock(&self) -> bool {
         self.mock.is_some()
-    }
-    pub(super) fn isolated(&self) -> Self {
-        Self {
-            isolated: true,
-            ..self.scoped()
-        }
     }
     pub(super) fn mock_fixtures(&self) -> Option<&Path> {
         self.mock.as_deref()
@@ -182,7 +131,7 @@ impl WorkerService {
         java::installed_library().is_ok()
     }
     pub(super) fn can_keep_java(&self) -> bool {
-        !self.isolated && !self.is_mock() && self.user.daemon.java_warm_workers.unwrap_or(true)
+        !self.is_mock() && self.user.daemon.java_warm_workers.unwrap_or(true)
     }
     fn take_java(&self) -> Option<IdleJava> {
         self.idle_java.lock().unwrap().take()
