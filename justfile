@@ -34,6 +34,15 @@ test-preflight evidence:
 test-local base="HEAD" evidence="":
   python3 tests/local_test_gate.py local {{quote(base)}} {{quote(evidence)}}
 
+test-stability evidence:
+  python3 tests/stability_soak.py {{quote(evidence)}} --mode stability
+
+test-stress evidence:
+  python3 tests/stability_soak.py {{quote(evidence)}} --mode stress
+
+test-soak evidence:
+  python3 tests/stability_soak.py {{quote(evidence)}} --mode soak
+
 test-fast evidence:
   python3 tests/local_test_gate.py fast {{quote(evidence)}}
 

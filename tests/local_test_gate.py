@@ -4,7 +4,6 @@
 import argparse
 from collections import Counter
 from contextlib import contextmanager, nullcontext
-import fcntl
 import hashlib
 import importlib
 import json
@@ -23,6 +22,7 @@ import unittest
 from acceptance_support import atomic_json, identities, read_surefire, sha256, iter_tests
 from gates import local
 from gates.preflight import check_products, check_rust_names, rust_list_command
+from gates.runtime import STAGE_JOURNAL, TARGET, require_inactive_runtime, sdk_files, stable_path_lock
 from gates.selection import (needs_maven_export_tests, CLI_CONTRACT_PATHS, backend_scope, backend_scope_for_path,
                              docs_only, needs_checkpoint_tests, selected_suite)
 from coverage_support import (JAVA_MODULES, ROOT, changes, coverage_summary,
@@ -37,14 +37,14 @@ from scenario_support import (BACKENDS, PLATFORM, TS_COMPONENT_GROUPS, group_cas
 
 
 CARGO = ['cargo', 'test', '--workspace', '--locked']
-TARGET = ROOT/'target'
 RUST_COVERAGE = TARGET/'coverage-build/rust'
 RUNTIME_NAMES = tuple(f'codeana-{name}' for name in
                       ('cli', 'daemon', 'mock-worker', 'go-worker', 'java-worker', 'rust-worker', 'typescript-worker',
                        'export-java-inputs'))
 LOCAL_BINARIES = ('codeana-cli', 'codeana-daemon', 'codeana-mock-worker')
 JAVA_FIXTURE_JOBS = 2
-STAGE_JOURNAL = TARGET/'.local-gate-staged.json'
+
+
 def source_inputs():
     files = subprocess.check_output(['git', 'ls-files', '-co', '--exclude-standard', '-z'], cwd=ROOT)
     return [ROOT/os.fsdecode(name) for name in files.split(b'\0') if name]
@@ -165,38 +165,6 @@ def export_rust_coverage(manifest, report):
     finally:
         for path in prescribed:
             path.unlink(missing_ok=True)
-
-
-@contextmanager
-def stable_path_lock():
-    TARGET.mkdir(exist_ok=True)
-    with (TARGET/'.local-test-gate.lock').open('a') as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise GateFailure('another local gate holds the development binary paths') from error
-        yield
-
-
-def require_inactive_runtime():
-    prefixes = tuple(str(TARGET/profile) + '/codeana-' for profile in ('debug', 'release'))
-    listing = subprocess.check_output(['ps', '-axo', 'pid=,comm='], text=True)
-    active = [pid for pid, command in (line.strip().split(None, 1) for line in listing.splitlines())
-              if command.startswith(prefixes)]
-    require(not active, 'stop runtimes using the development binaries before the gate: ' + ','.join(active))
-
-
-def sdk_files(directory):
-    manifest = directory/'manifest.json'
-    require(manifest.is_file(), f'missing SDK manifest {manifest}')
-    files = [manifest]
-    data = read_json(manifest)
-    parent = directory.parent if data['backend']['kind'] == 'java' else directory
-    for key in data['files']:
-        file = parent/key
-        require(file.is_file(), f'incomplete SDK: {file}')
-        files.append(file)
-    return files
 
 
 def cargo_cases(path):

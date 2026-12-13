@@ -11,6 +11,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+import stability_soak
 from acceptance_support import atomic_json
 from coverage_support import (ROOT, changes, coverage_summary, read_go, read_jacoco, read_lcov,
                               rust_test_lines, source_scope)
@@ -278,6 +279,48 @@ class SelectionTests(unittest.TestCase):
         self.assertEqual([(s['cases'], s['weight']) for s in plan], [
             (ids, 2000), (['long'], 3000), (['short', 'shared', 'other'], 3000),
         ])
+
+
+class StabilityTests(unittest.TestCase):
+    def test_modes_use_the_same_checks_and_detect_runtime_replacement(self):
+        self.assertEqual(stability_soak.DURATIONS, {'stability': 135, 'stress': 300, 'soak': 7200})
+        for mode, seconds in stability_soak.DURATIONS.items():
+            with (self.subTest(mode=mode), TemporaryDirectory() as directory,
+                  patch('stability_soak.stable_path_lock'),
+                  patch('stability_soak.require_inactive_runtime'),
+                  patch('stability_soak.JavaProductHarness', spec_set=True),
+                  patch('stability_soak.sample') as sample,
+                  patch('stability_soak.runtime_hashes', side_effect=[{'sdk': 'old'}, {'sdk': 'new'}]),
+                  patch.dict(os.environ, CODEANA_JAVA_BACKEND='native')):
+                output = Path(directory)/'attempt'
+                with self.assertRaisesRegex(GateFailure, 'SDK changed'):
+                    stability_soak.run(output, seconds, mode)
+                sample.assert_called_once()
+                result = read_json(output/'receipt.json')
+                self.assertEqual(result['status'], 'failed')
+                self.assertEqual(result['mode'], mode)
+                self.assertEqual(result['interval_seconds'], 1 if mode == 'stress' else 12)
+
+    def test_shutdown_rejects_missing_graph_and_unfinished_tasks(self):
+        import sqlite3
+        from contextlib import closing
+        with TemporaryDirectory() as directory:
+            home = Path(directory)
+            with self.assertRaisesRegex(GateFailure, 'missing graph'):
+                stability_soak.check_databases(home)
+            graph = home/'projects'/'example'/'facts.db'
+            graph.parent.mkdir(parents=True)
+            with closing(sqlite3.connect(graph)) as db:
+                db.execute('CREATE TABLE facts (id INTEGER)')
+            with closing(sqlite3.connect(home/'catalog.db')) as db:
+                db.execute('CREATE TABLE tasks (finished INTEGER)')
+                db.execute('INSERT INTO tasks VALUES (NULL)')
+                db.commit()
+                with self.assertRaisesRegex(GateFailure, 'unfinished tasks'):
+                    stability_soak.check_databases(home)
+                db.execute('UPDATE tasks SET finished=1')
+                db.commit()
+            stability_soak.check_databases(home)
 
 
 class EvidenceTests(unittest.TestCase):
