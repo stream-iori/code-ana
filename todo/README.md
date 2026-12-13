@@ -4,6 +4,7 @@
 
 | 任务清单 | 工作范围 |
 |---|---|
+| [性能优化](performance-optimization-plan.md) | 索引、查询、物理存储、五后端与任务内并发 |
 | [五后端重构](project-refactoring-plan.md) | 测试、输入、CLI、应用服务、存储与五后端逐阶段验收 |
 | [Go 接入](go-integration.md) | 模块选包、类型分析、组图、混合发布与验证边界 |
 | [主流程简化与职责收敛](main-flow-refactor-plan.md) | 已实施，四后端综合检查通过。见[实施记录](main-flow-refactor-plan.md#14-实施记录)。[Java](main-flow-refactor-plan.md#h1-java-调用事实) · [Rust](main-flow-refactor-plan.md#h2-rust-来源筛选与增量) · [Python](main-flow-refactor-plan.md#h3-python-目标分类与覆盖) · [JS/TS](main-flow-refactor-plan.md#h4-javascript-与-typescript-的绑定和组图) · [混合验收](main-flow-refactor-plan.md#h5-四后端混合验收) |
