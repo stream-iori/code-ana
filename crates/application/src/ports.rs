@@ -60,7 +60,7 @@ pub trait TaskRepository: TaskEventWriter {
     ) -> Result<()>;
     fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>>;
     fn mark_pending(&self, id: &TaskId) -> Result<()>;
-    fn unfinished(&self, pending_only: bool) -> Result<Vec<(TaskId, Option<IndexCommit>)>>;
+    fn unfinished(&self, scope: RecoveryScope) -> Result<Vec<(TaskId, Option<IndexCommit>)>>;
     fn get(&self, id: &TaskId) -> Result<TaskSnapshot>;
     fn events(&self, id: &TaskId, after: u64) -> Result<Vec<(u64, Event)>>;
 }
@@ -569,8 +569,8 @@ pub(super) mod storage {
         fn mark_pending(&self, id: &TaskId) -> Result<()> {
             Store::mark_pending(self, id)
         }
-        fn unfinished(&self, pending_only: bool) -> Result<Vec<(TaskId, Option<IndexCommit>)>> {
-            Ok(Store::unfinished(self, pending_only)?
+        fn unfinished(&self, scope: RecoveryScope) -> Result<Vec<(TaskId, Option<IndexCommit>)>> {
+            Ok(Store::unfinished(self, scope)?
                 .into_iter()
                 .map(|(id, rev)| (id.into(), rev))
                 .collect())

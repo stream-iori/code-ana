@@ -1729,7 +1729,7 @@ mod tests {
         }
         drop(store);
         let store = Store::open(home.path())?;
-        let tasks = store.unfinished(false)?;
+        let tasks = store.unfinished(RecoveryScope::AllUnfinished)?;
         assert_eq!(tasks.len(), 2);
         for (checkout, receipt) in tasks {
             assert!(receipt.is_none());

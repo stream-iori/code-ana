@@ -2,6 +2,13 @@
 use crate::{Evidence, Fact, Revision};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+/// Startup owns all unfinished jobs. Online repair may revisit only deferred ones.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RecoveryScope {
+    AllUnfinished,
+    PendingOnly,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphIssue {
     pub target: String,

@@ -2,6 +2,8 @@
 mod admission;
 mod capture;
 mod lifecycle;
+mod recovery;
+pub(crate) use recovery::TaskReconciler;
 mod terminal;
 
 use super::*;

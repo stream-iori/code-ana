@@ -336,13 +336,15 @@ impl Store {
         Ok(())
     }
 
-    pub fn unfinished(&self, pending_only: bool) -> Result<Vec<(String, Option<IndexCommit>)>> {
+    pub fn unfinished(&self, scope: RecoveryScope) -> Result<Vec<(String, Option<IndexCommit>)>> {
         let catalog = self.catalog()?;
         let mut query = catalog.prepare(
             "SELECT id FROM tasks WHERE finished IS NULL AND (?=0 OR state='recovery_pending')",
         )?;
         let ids = query
-            .query_map([pending_only], |row| row.get::<_, String>(0))?
+            .query_map([scope == RecoveryScope::PendingOnly], |row| {
+                row.get::<_, String>(0)
+            })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         let mut ready = Vec::new();
         for id in ids {
@@ -384,8 +386,11 @@ mod tests {
         store.mark_pending("uncertain")?;
         assert_eq!(store.task("uncertain")?.0, "recovery_pending");
         assert!(store.task("uncertain")?.1.is_none());
-        assert_eq!(store.unfinished(true)?, vec![("uncertain".into(), None)]);
-        assert_eq!(store.unfinished(false)?.len(), 2);
+        assert_eq!(
+            store.unfinished(RecoveryScope::PendingOnly)?,
+            vec![("uncertain".into(), None)]
+        );
+        assert_eq!(store.unfinished(RecoveryScope::AllUnfinished)?.len(), 2);
         Ok(())
     }
 

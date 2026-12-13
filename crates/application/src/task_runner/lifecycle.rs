@@ -43,35 +43,12 @@ impl TaskService {
             },
         }))
     }
-    pub(crate) fn reconcile(&self, pending_only: bool) -> Result<()> {
-        for (id, published) in self.tasks.unfinished(pending_only)? {
-            let mut result = if let Some(rev) = published {
-                Trace::default()
-                    .task(id.as_str())
-                    .revision(&rev.revision)
-                    .event(
-                        "post_publication_interrupted",
-                        Some("recovery"),
-                        Clock::start(),
-                        serde_json::json!({"cause": ErrorCode::DaemonRestarted.as_str()}),
-                    );
-                terminal::recovered_publication(
-                    &rev,
-                    ErrorCode::DaemonRestarted,
-                    "Recovered durable publication; output was not delivered",
-                )
-            } else {
-                TaskResult::failure("DAEMON_RESTARTED", "Task interrupted before publication", 1)
-            };
-            result.gate = GateState::Unknown;
-            result.report = ReportState::Unknown;
-            self.tasks
-                .finish(&id, &result, &[], &Event::result(&result))?;
-        }
-        Ok(())
+    pub(crate) fn reconciler(&self) -> TaskReconciler {
+        TaskReconciler::new(self.tasks.clone())
     }
+
     pub(crate) fn recover_unfinished(&self) -> Result<()> {
-        self.reconcile(false)?;
+        self.reconciler().reconcile(RecoveryScope::AllUnfinished)?;
         if let Err(error) = self
             .store
             .recover(true)

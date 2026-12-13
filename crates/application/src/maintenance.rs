@@ -2,15 +2,15 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct MaintenanceService {
     store: Arc<dyn MaintenanceRepository>,
-    runtime: Arc<task_runner::TaskService>,
+    reconciler: task_runner::TaskReconciler,
 }
 impl MaintenanceService {
     pub(super) fn new(
         store: impl MaintenanceRepository + 'static,
-        runtime: Arc<task_runner::TaskService>,
+        reconciler: task_runner::TaskReconciler,
     ) -> Self {
         Self {
-            runtime,
+            reconciler,
             store: Arc::new(store),
         }
     }
@@ -34,7 +34,7 @@ impl MaintenanceService {
                 let apply = mode == MaintenanceMode::Apply;
                 let mut result = self.store.recover(apply)?;
                 if apply {
-                    self.runtime.reconcile(true)?;
+                    self.reconciler.reconcile_pending()?;
                     result.graph_issues = self.store.graph_issues();
                 }
                 Record::display(&result)?

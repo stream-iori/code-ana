@@ -266,7 +266,7 @@ impl Engine {
         let workers = Arc::new(worker_service);
         let paging = paging::PagingService::new(store.clone());
         let reports = reports::ReportService::new(store.clone());
-        let maintenance = maintenance::MaintenanceService::new(store.clone(), runtime.clone());
+        let maintenance = maintenance::MaintenanceService::new(store.clone(), runtime.reconciler());
         let doctor = doctor::DoctorService::new(generation.clone(), workers.clone());
         let query = query_service::QueryService::new(store.clone(), paging.clone());
         let operations = operation_router::OperationRouter::new(
