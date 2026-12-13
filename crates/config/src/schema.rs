@@ -309,6 +309,8 @@ pub struct IndexRefresh {
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
     pub max_workers: Option<usize>,
+    pub max_worker_processes: Option<usize>,
+    pub max_task_rss_bytes: Option<u64>,
     pub max_parallel_units: Option<usize>,
     pub max_query_tasks: Option<usize>,
 }

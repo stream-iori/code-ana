@@ -306,12 +306,6 @@ impl Store {
             let mut started = std::time::Instant::now();
             let stage_path = directory.path().join("stage.db");
             let stage = scope.open(&stage_path)?;
-            let usable = super::check_disk_space(directory.path(), 0)?;
-            stage.pragma_update(
-                None,
-                "max_page_count",
-                (usable / graph_store::PAGE_SIZE as u64).clamp(1, 4_294_967_294) as i64,
-            )?;
             graph_store::initialize_stage(&stage)?;
             let unit_pks = graph_store::unit_metadata::setup(
                 baseline.as_ref().map(|reader| &*reader.connection),

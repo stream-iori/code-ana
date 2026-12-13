@@ -28,6 +28,20 @@ pub fn load_user(home: &Path) -> Result<UserConfig> {
             "max_parallel_units must be 1 or 2"
         )
     );
+    ensure!(
+        (1..=256).contains(u.limits.max_worker_processes.get_or_insert(16)),
+        DomainError::new(
+            ErrorCode::InvalidWorkerLimit,
+            "max_worker_processes must be 1..256"
+        )
+    );
+    ensure!(
+        u.limits.max_task_rss_bytes != Some(0),
+        DomainError::new(
+            ErrorCode::InvalidWorkerLimit,
+            "max_task_rss_bytes must be positive or omitted"
+        )
+    );
     let workers = u.limits.max_workers.get_or_insert(1);
     ensure!(
         (1..=8).contains(workers),

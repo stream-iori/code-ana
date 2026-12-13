@@ -317,6 +317,16 @@ impl IndexTask {
                 removed.sources.len()
             )))?;
         }
+        let required = if self.workers.is_mock() {
+            1
+        } else {
+            plan.units
+                .iter()
+                .filter(|u| u.availability == codeana_model::UnitAvailability::Ready)
+                .count()
+        };
+        self.task.phase("waiting_for_worker_processes");
+        self.workers.reserve(required, cancel).await?;
         if self.workers.is_mock() {
             return self.index_fixture(req, c, &plan, cancel).await;
         }

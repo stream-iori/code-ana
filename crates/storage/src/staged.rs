@@ -116,39 +116,6 @@ fn prepare_statistics(
     summary.elapsed_ms = started.elapsed().as_millis() as u64;
     Ok(summary)
 }
-/// Leave room for preimages of existing pages, journal headers, and recovery.
-fn check_disk_space(path: &Path, existing_bytes: u64) -> Result<u64> {
-    let usable = available_bytes(path)?;
-    let reserve = existing_bytes.saturating_mul(2).saturating_add(8 << 20);
-    ensure!(
-        usable >= reserve,
-        DomainError::new(
-            ErrorCode::DiskFull,
-            "insufficient space to update and roll back the index"
-        )
-    );
-    Ok(usable - reserve)
-}
-
-#[cfg(unix)]
-pub(crate) fn available_bytes(path: &Path) -> Result<u64> {
-    let name = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())?;
-    let mut stats = std::mem::MaybeUninit::<libc::statvfs>::uninit();
-    // SAFETY: name is NUL terminated and stats points to writable storage.
-    if unsafe { libc::statvfs(name.as_ptr(), stats.as_mut_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error().into());
-    }
-    // SAFETY: a successful statvfs initialized the structure.
-    let stats = unsafe { stats.assume_init() };
-    let bytes = u128::from(stats.f_bavail) * u128::from(stats.f_frsize);
-    Ok(u64::try_from(bytes).unwrap_or(u64::MAX))
-}
-
-#[cfg(not(unix))]
-pub(crate) fn available_bytes(_path: &Path) -> Result<u64> {
-    Ok(u64::MAX)
-}
-
 impl Store {
     pub fn publish_staged(&self, candidate: StagedCandidate, task: &str) -> Result<Revision> {
         match self.apply_staged(
@@ -217,12 +184,6 @@ impl Store {
 
         let path = self.graph_path(&revision.target);
         let parent = path.parent().expect("graph directory");
-        let prior = if path.try_exists()? {
-            path.metadata()?.len()
-        } else {
-            0
-        };
-        let writable = check_disk_space(&self.home.join("projects"), prior)?;
         let pending = self.record_task_target(task, &revision.target)?;
         test_fault(&self.home, "before_apply")?;
         let mut timing = PublicationTiming {
@@ -258,12 +219,10 @@ impl Store {
                 db.pragma_update(None, "page_size", graph_store::PAGE_SIZE)?;
                 db.pragma_update(None, "auto_vacuum", "INCREMENTAL")?;
             }
-            let pages: i64 = db.pragma_query_value(None, "page_count", |row| row.get(0))?;
-            let limit = (pages as u64).saturating_add(writable / graph_store::PAGE_SIZE as u64);
-            let limit = limit.clamp(1, 4_294_967_294) as i64;
             #[cfg(test)]
-            let limit = candidate.page_limit.unwrap_or(limit);
-            db.pragma_update(None, "max_page_count", limit)?;
+            if let Some(limit) = candidate.page_limit {
+                db.pragma_update(None, "max_page_count", limit)?;
+            }
             db.execute(
                 "ATTACH DATABASE ? AS staged",
                 [crate::index_db::read_only_uri(

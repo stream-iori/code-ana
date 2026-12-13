@@ -59,6 +59,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `storage.blob_compression` | `auto`（默认）或 `off`。重启 daemon 后决定新归档正文的编码。已有正文按原始 SHA-256 复用。 |
 | `limits.max_query_tasks` | 1–8，默认 2。控制查询执行槽和只读图库连接池的总容量，至少有两槽时留一槽给短查询。设为 3 时可同时运行两个批次分支并保留短查槽。 |
 | `limits.max_workers` | 1–8，默认 1；全部项目合计的分析任务槽位。同一任务可持有多个语言单元的独立 worker |
+| `limits.max_worker_processes` | 1–256，默认 16。每个 daemon 的存活 worker 上限，含空闲 Java、历史核验、重放和等待回收的进程。任务按先到先得一次申请全部就绪单元，单任务需求超过上限返回 `WORKER_PROCESS_LIMIT` |
 | `limits.max_parallel_units` | 1–2，默认 1。设为 2 时，同一任务内可并行分析两个待归档单元。有并发查询时，新批次按单路启动。跨项目槽位、语言内存预算和查询并发保持原配置 |
 | `toolchains.<alias>.language` | 已知语言 ID，别名匹配时检查语言一致 |
 | `toolchains.<alias>.home` | 已安装工具链的绝对根目录；解析后记录实际版本/产物身份，而不只记录路径 |

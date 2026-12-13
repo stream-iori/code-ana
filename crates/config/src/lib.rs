@@ -949,6 +949,23 @@ source_roots=[{path="src",scope="MAIN",label="api"},{path="bridge",scope="MAIN",
         }
     }
     #[test]
+    fn worker_process_and_rss_limits() {
+        let dir = tempfile::tempdir().unwrap();
+        let limits = load_user(dir.path()).unwrap().limits;
+        assert_eq!(limits.max_worker_processes, Some(16));
+        assert_eq!(limits.max_task_rss_bytes, None);
+        for (n, bytes, valid) in [
+            (0, 1, false),
+            (257, 1, false),
+            (1, 0, false),
+            (1, 1, true),
+            (256, 1000000, true),
+        ] {
+            std::fs::write(dir.path().join("config.toml"),format!("schema_version=1\nkind=\"user\"\n[limits]\nmax_worker_processes={n}\nmax_task_rss_bytes={bytes}\n")).unwrap();
+            assert_eq!(load_user(dir.path()).is_ok(), valid);
+        }
+    }
+    #[test]
     fn parallel_units_are_opt_in_and_independent() {
         let dir = tempfile::tempdir().unwrap();
         assert_eq!(

@@ -27,7 +27,7 @@ impl TaskExecution {
                 .with_blob_repair(req.repair_blobs.then(|| capture.project.clone())),
             worktree: self.index_worktree.clone(),
             task,
-            workers: self.workers.clone(),
+            workers: Arc::new(self.workers.scoped()),
             reports: self.reports.clone(),
         }
         .index(req, capture, cancel)

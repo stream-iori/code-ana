@@ -326,13 +326,6 @@ impl IndexCheckpoint {
                 "index checkpoints exceed the 2 GiB home limit"
             )
         );
-        ensure!(
-            crate::staged::available_bytes(&self.root)? >= needed,
-            DomainError::new(
-                ErrorCode::DiskFull,
-                "insufficient space for index checkpoint"
-            )
-        );
         let destination = self.dir.join(name);
         ensure!(
             !destination.exists(),

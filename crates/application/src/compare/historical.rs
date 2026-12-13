@@ -110,6 +110,9 @@ impl EvidenceRequest<'_> {
         let directory = scratch.path().join("unit");
         std::fs::create_dir(&directory)?;
         let workers = self.workers.isolated();
+        tokio::time::timeout_at(self.deadline.into(), workers.reserve(1, self.cancel))
+            .await
+            .map_err(|_| DomainError::new(ErrorCode::Timeout, "waiting for worker processes"))??;
         let mut unit = crate::analysis_unit::RunningUnit::prepare(
             &workers,
             child,

@@ -20,7 +20,12 @@ pub(super) struct IdleJava {
     id: String,
     pub worker: worker::Worker,
 }
+#[derive(Clone)]
 pub(super) struct WorkerService {
+    slots: Arc<Semaphore>,
+    waiting: Arc<AtomicUsize>,
+    reservation: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
+    isolated: bool,
     home: PathBuf,
     mock: Option<PathBuf>,
     user: codeana_config::UserConfig,
@@ -34,6 +39,12 @@ impl WorkerService {
         user: codeana_config::UserConfig,
     ) -> Self {
         Self {
+            slots: Arc::new(Semaphore::new(
+                user.limits.max_worker_processes.unwrap_or(16),
+            )),
+            waiting: Arc::default(),
+            reservation: Arc::default(),
+            isolated: false,
             home,
             mock,
             user,
@@ -41,6 +52,66 @@ impl WorkerService {
             diagnostics: None,
         }
     }
+    pub(super) fn scoped(&self) -> Self {
+        Self {
+            reservation: Arc::default(),
+            ..self.clone()
+        }
+    }
+
+    // Tokio queues acquire_many in FIFO order. A waiter never holds a partial
+    // set of running units while waiting for the remainder of its reservation.
+    pub(super) async fn reserve(&self, count: usize, cancel: &CancellationToken) -> Result<()> {
+        use codeana_contracts::diagnostics::{self, Clock};
+        let limit = self.user.limits.max_worker_processes.unwrap_or(16);
+        let clock = Clock::start();
+        if count > limit {
+            diagnostics::current().event(
+                "worker_process_limit",
+                Some("admission"),
+                clock,
+                serde_json::json!({"requested":count,"limit":limit}),
+            );
+            bail!(DomainError::new(
+                ErrorCode::WorkerProcessLimit,
+                format!("requested={count} limit={limit}")
+            ));
+        }
+        struct Wait<'a>(&'a AtomicUsize);
+        impl Drop for Wait<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::SeqCst);
+            }
+        }
+        self.waiting.fetch_add(1, Ordering::SeqCst);
+        let _waiting = Wait(&self.waiting);
+        if self.slots.available_permits() < count || self.waiting.load(Ordering::SeqCst) > 1 {
+            drop(self.take_java());
+        }
+        let permits = tokio::select! {
+            biased;
+            _=cancel.cancelled()=>bail!(DomainError::new(ErrorCode::Cancelled,"waiting for worker processes")),
+            result=self.slots.clone().acquire_many_owned(count as u32)=>result?,
+        };
+        diagnostics::current().event(
+            "worker_reservation",
+            Some("admission"),
+            clock,
+            serde_json::json!({"requested":count,"limit":limit,"available":self.slots.available_permits()}),
+        );
+        *self.reservation.lock().unwrap() = Some(permits);
+        Ok(())
+    }
+
+    fn slot(&self) -> Result<OwnedSemaphorePermit> {
+        self.reservation
+            .lock()
+            .unwrap()
+            .as_mut()
+            .and_then(|p| p.split(1))
+            .context("worker reservation exhausted")
+    }
+
     /// Launch a fresh worker or rebind the Java worker for this project and baseline.
     pub(super) async fn launch(&self, request: UnitLaunch<'_>) -> Result<StartedUnit> {
         let UnitLaunch {
@@ -68,6 +139,7 @@ impl WorkerService {
             ))
         });
         let launch = worker::LaunchSpec {
+            slot: self.slot()?,
             fixtures: input.fixtures(),
             language: input.language(),
             checkout: &capture.root,
@@ -107,9 +179,10 @@ impl WorkerService {
         self.mock.is_some()
     }
     pub(super) fn isolated(&self) -> Self {
-        let mut service = Self::new(self.home.clone(), self.mock.clone(), self.user.clone());
-        service.diagnostics = self.diagnostics.clone();
-        service
+        Self {
+            isolated: true,
+            ..self.scoped()
+        }
     }
     pub(super) fn mock_fixtures(&self) -> Option<&Path> {
         self.mock.as_deref()
@@ -124,7 +197,7 @@ impl WorkerService {
         java::installed_library().is_ok()
     }
     pub(super) fn can_keep_java(&self) -> bool {
-        !self.is_mock() && self.user.daemon.java_warm_workers.unwrap_or(true)
+        !self.isolated && !self.is_mock() && self.user.daemon.java_warm_workers.unwrap_or(true)
     }
     fn take_java(&self) -> Option<IdleJava> {
         self.idle_java.lock().unwrap().take()
@@ -142,12 +215,17 @@ impl WorkerService {
 
     pub(super) fn keep_java(&self, key: String, revision: String, worker: worker::Worker) {
         let id = new_id("idle-java");
-        *self.idle_java.lock().unwrap() = Some(IdleJava {
+        let mut idle = self.idle_java.lock().unwrap();
+        if self.waiting.load(Ordering::SeqCst) > 0 {
+            return;
+        }
+        *idle = Some(IdleJava {
             key,
             revision,
             id: id.clone(),
             worker,
         });
+        drop(idle);
         let pool = self.idle_java.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(60)).await;
@@ -172,5 +250,54 @@ impl WorkerService {
             trace.sync(|| java::prepare(&captured, &user, &home, &cache))
         })
         .await?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[tokio::test]
+    async fn process_reservations_are_atomic_fifo_and_cancelable() -> Result<()> {
+        let mut user = codeana_config::UserConfig::default();
+        user.limits.max_worker_processes = Some(3);
+        let service = WorkerService::new(PathBuf::new(), None, user);
+        let cancel = CancellationToken::new();
+        assert!(
+            service
+                .reserve(4, &cancel)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("WORKER_PROCESS_LIMIT")
+        );
+        let first = service.scoped();
+        first.reserve(2, &cancel).await?;
+        let slot = first.slot()?;
+        let second = service.scoped();
+        let stopped = cancel.child_token();
+        let future = second.reserve(2, &stopped);
+        tokio::pin!(future);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut future)
+                .await
+                .is_err()
+        );
+        let last = service.isolated();
+        let next = last.reserve(1, &cancel);
+        tokio::pin!(next);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), &mut next)
+                .await
+                .is_err()
+        );
+        stopped.cancel();
+        assert!(future.await.is_err());
+        next.await?;
+        assert_eq!(service.slots.available_permits(), 0);
+        drop(first);
+        assert_eq!(service.slots.available_permits(), 1);
+        drop(slot);
+        assert_eq!(service.slots.available_permits(), 2);
+        Ok(())
     }
 }

@@ -51,6 +51,7 @@ pub(super) fn backend_spec(backend: AnalysisBackend) -> BackendSpec {
     }
 }
 pub(super) struct LaunchSpec<'a> {
+    pub slot: tokio::sync::OwnedSemaphorePermit,
     pub fixtures: Option<&'a Path>,
     pub language: Language<'a>,
     pub checkout: &'a Path,
@@ -268,6 +269,7 @@ impl Worker {
         deadline: Option<std::time::Instant>,
     ) -> Result<Self> {
         let LaunchSpec {
+            slot,
             fixtures,
             language,
             checkout,
@@ -406,7 +408,8 @@ impl Worker {
         });
         let inputs = std::sync::Arc::new(inputs);
         let stderr = child.stderr.take();
-        let child = crate::supervisor::Process::new(child, pid, inputs.clone());
+        let mut child = crate::supervisor::Process::new(child, pid, inputs.clone());
+        child.hold_slot(slot);
         let memory = std::sync::Arc::new(std::sync::Mutex::new(WorkerProgress {
             stage: "starting".into(),
             phase_ms: Default::default(),

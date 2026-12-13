@@ -65,6 +65,7 @@ impl Completion {
     }
 }
 struct Pending {
+    _slot: Option<tokio::sync::OwnedSemaphorePermit>,
     child: Child,
     group: u32,
     _inputs: Arc<InputLease>,
@@ -234,6 +235,7 @@ fn reap_loop() {
 }
 
 pub(super) struct Process {
+    slot: Option<tokio::sync::OwnedSemaphorePermit>,
     child: Option<Child>,
     group: u32,
     inputs: Option<Arc<InputLease>>,
@@ -244,6 +246,7 @@ pub(super) struct Process {
 impl Process {
     pub fn new(child: Child, group: u32, inputs: Arc<InputLease>) -> Self {
         Self {
+            slot: None,
             child: Some(child),
             group,
             inputs: Some(inputs),
@@ -251,6 +254,9 @@ impl Process {
             #[cfg(test)]
             fault: None,
         }
+    }
+    pub fn hold_slot(&mut self, slot: tokio::sync::OwnedSemaphorePermit) {
+        self.slot = Some(slot);
     }
     pub fn id(&self) -> Option<u32> {
         self.child.as_ref().and_then(Child::id).or_else(|| {
@@ -280,6 +286,7 @@ impl Process {
             .wait()
             .await?;
         self.release_inputs();
+        self.slot.take();
         Ok(status)
     }
     fn retire(&mut self) {
@@ -302,6 +309,7 @@ impl Process {
             }
         }
         let pending = Pending {
+            _slot: self.slot.take(),
             child,
             group: self.group,
             _inputs: self.inputs.take().unwrap_or_default(),
@@ -409,6 +417,8 @@ mod tests {
         let fault = fault(true, true);
         let _release = Release(fault.clone());
         let mut process = sleeping(InputLease::directory(directory.clone()), fault.clone())?;
+        let slots = Arc::new(tokio::sync::Semaphore::new(1));
+        process.hold_slot(slots.clone().acquire_owned().await?);
         let pid = process.id().unwrap();
         drop(directory);
         assert!(
@@ -420,6 +430,7 @@ mod tests {
                 .contains("UNCONFIRMED")
         );
         assert!(path.join("input").is_file());
+        assert_eq!(slots.available_permits(), 0);
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0);
         let completion = process.completion.as_ref().unwrap().clone();
         drop(process);
@@ -427,6 +438,7 @@ mod tests {
         fault.allow.store(true, Ordering::SeqCst);
         reaper().wake.notify_one();
         stopped(&completion).await?;
+        assert_eq!(slots.available_permits(), 1);
         assert!(!path.exists());
         Ok(())
     }
