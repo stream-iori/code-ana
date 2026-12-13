@@ -215,6 +215,8 @@ fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_commit_i
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_concurrent_idempotent_submit_registers_once
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_corrupt_graph_isolated
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_duplicate_can_cancel_a_capture_before_first_submit_returns
+fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_foreground_terminal_failure_with_watcher
+fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_git_deadline_returns_capture_slot
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_graph_commit_crash
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_graph_transaction_crash
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_missing_graph_preserves_commit_and_blobs

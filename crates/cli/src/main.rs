@@ -29,6 +29,16 @@ struct WatchOptions<'a> {
     requested: &'a TaskInput,
     observing: bool,
 }
+fn rpc_deadline(seconds: u64) -> Duration {
+    Duration::from_secs(
+        if seconds == 0 {
+            120
+        } else {
+            seconds.min(codeana_model::MAX_TASK_DEADLINE_SECONDS)
+        } + 2,
+    )
+}
+
 async fn watch(
     client: &mut TaskServiceClient<Channel>,
     endpoint: &Endpoint,
@@ -70,7 +80,12 @@ async fn watch_inner(
     let mut observation = watch_output::WatchOutput::new(requested, id, after_seq);
     loop {
         let next = tokio::select! {
-            message = stream.message() => message.context(codeana_model::DomainError::new(codeana_model::ErrorCode::EventStreamInterrupted, format!("task={id}; last_seq={last_seq}")))?,
+            message = stream.message() => message.map_err(|status| {
+                let code = if status.message().starts_with("TASK_TERMINAL_UNAVAILABLE") {
+                    codeana_model::ErrorCode::TaskTerminalUnavailable
+                } else {codeana_model::ErrorCode::EventStreamInterrupted};
+                codeana_model::DomainError::new(code,format!("task={id}; last_seq={last_seq}"))
+            })?,
             _ = tokio::time::sleep(Duration::from_millis(100)), if export.is_none() => {
                 if let Err(error) = output_io::ensure_open() {
                     if !observing { let _ = client.cancel_task(authenticated(p::TaskId { task_id: id.into() }, e)?).await; }
@@ -199,7 +214,10 @@ async fn main() {
         Ok(code) => std::process::exit(code),
         Err(e) => {
             eprintln!("{e:#}");
-            std::process::exit(1);
+            let timed_out = e.downcast_ref::<tonic::Status>().is_some_and(|s| {
+                s.code() == tonic::Code::DeadlineExceeded || s.message().starts_with("TIMEOUT")
+            });
+            std::process::exit(if timed_out { 124 } else { 1 });
         }
     }
 }
@@ -538,12 +556,11 @@ async fn run() -> Result<i32> {
         )
         .await;
     }
-    let accepted = connection::client_phase(
-        "cli_submit",
-        client.submit_task(authenticated(request, &e)?),
-    )
-    .await?
-    .into_inner();
+    let mut request = authenticated(request, &e)?;
+    request.set_timeout(rpc_deadline(req.deadline_seconds));
+    let accepted = connection::client_phase("cli_submit", client.submit_task(request))
+        .await?
+        .into_inner();
     if req.background {
         let output = LocalOutputArgs {
             json: args.delivery.json,

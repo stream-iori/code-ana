@@ -14,6 +14,7 @@ macro_rules! codes {
     }
 }
 codes! {
+    TaskTerminalUnavailable = "TASK_TERMINAL_UNAVAILABLE",
     EventStreamInterrupted = "EVENT_STREAM_INTERRUPTED",
     InvalidOutputFormat = "INVALID_OUTPUT_FORMAT",
     InvalidArgument = "INVALID_ARGUMENT",

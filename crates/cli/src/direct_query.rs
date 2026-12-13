@@ -10,7 +10,8 @@ pub(super) async fn execute(
     requested: &codeana_model::TaskInput,
     export: Option<&Path>,
 ) -> Result<i32> {
-    let request = authenticated(request, endpoint)?;
+    let mut request = authenticated(request, endpoint)?;
+    request.set_timeout(rpc_deadline(requested.deadline_seconds));
     let response = async {
         let mut stream = client.query(request).await?.into_inner();
         let mut bytes = Vec::new();

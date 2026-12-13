@@ -571,7 +571,13 @@ mod lifecycle_tests {
             },
             ..Default::default()
         };
-        let (_, project, _) = bind_request(&runtime, &mut request).unwrap();
+        let (_, project, _) = bind_request(
+            &runtime,
+            &mut request,
+            Instant::now() + Duration::from_secs(10),
+            &runtime.work_cancel,
+        )
+        .unwrap();
         assert_eq!(project, "published-project");
         assert_eq!(
             store.project_path(&request.project).unwrap().1,

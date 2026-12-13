@@ -344,6 +344,9 @@ impl CaptureReader {
         }
         Ok(())
     }
+    pub(super) fn interrupted(&self) -> bool {
+        self.started.elapsed() >= self.deadline || self.cancelled.as_ref().is_some_and(|c| c())
+    }
     fn checkpoint(&self) -> Result<()> {
         ensure!(!self.links.failed, "CAPTURE_LINK_PROOF_FAILED");
         if let Some(cancelled) = &self.cancelled {

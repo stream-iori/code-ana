@@ -153,6 +153,7 @@ impl ReportService {
         id: &str,
         req: &TaskInput,
         capture: Option<&Capture>,
+        project: &str,
         result: &mut TaskResult,
     ) -> Result<()> {
         if req.command.operation != Operation::Index
@@ -161,7 +162,6 @@ impl ReportService {
         {
             return Ok(());
         }
-        let (project, _) = codeana_config::identity(Path::new(&req.project));
         let global = capture
             .map(|c| GlobalReport::from_capture(c, false))
             .unwrap_or_default();
@@ -224,7 +224,7 @@ impl ReportService {
             serde_json::to_vec(&report)?.len() <= 4 << 20,
             "REPORT_BUDGET"
         );
-        self.store.save_report(id, &project, &report)?;
+        self.store.save_report(id, project, &report)?;
         result.report = id.into();
         Ok(())
     }

@@ -38,6 +38,7 @@ pub(super) async fn direct_query(
     let prepare = runtime.clone();
     let paging = execution.paging.clone();
     let binding_trace = trace.clone();
+    let binding_cancel = cancel.clone();
     let (request, root, project, command) = tokio::task::spawn_blocking(move || {
         binding_trace.sync(|| {
             let mut request = if req.command.operation == Operation::Compare {
@@ -49,7 +50,8 @@ pub(super) async fn direct_query(
             };
             request.command.max_output_bytes =
                 request.command.max_output_bytes.min(MAX_RESULT as u64);
-            let (root, project, command) = bind_request(&prepare, &mut request)?;
+            let (root, project, command) =
+                bind_request(&prepare, &mut request, deadline.into_std(), &binding_cancel)?;
             Ok::<_, anyhow::Error>((request, root, project, command))
         })
     })

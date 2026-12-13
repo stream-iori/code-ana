@@ -35,7 +35,8 @@ impl TaskRunner {
             !req.request_id.is_empty(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdRequired, "")
         );
-        let (root, project, command) = bind_request(runtime, &mut req)?;
+        let (root, project, command) =
+            bind_request(runtime, &mut req, deadline, &runtime.work_cancel)?;
         let worktree =
             (req.command.operation == Operation::Index).then(|| project_target(&project));
         let admission = runtime.submissions.lock().unwrap();
@@ -139,6 +140,8 @@ impl TaskRunner {
 pub(crate) fn bind_request(
     runtime: &TaskService,
     req: &mut TaskInput,
+    deadline: Instant,
+    cancel: &CancellationToken,
 ) -> Result<(PathBuf, String, BoundCommand)> {
     ensure!(
         req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
@@ -160,9 +163,19 @@ pub(crate) fn bind_request(
     let path = root
         .to_str()
         .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
+    let identity = || {
+        let value = codeana_config::identity(&root, &|| {
+            cancel.is_cancelled() || Instant::now() >= deadline
+        });
+        ensure!(
+            Instant::now() < deadline,
+            DomainError::new(ErrorCode::Timeout, "Git identity")
+        );
+        value
+    };
     if req.command.operation == Operation::Compare {
         req.project = path.into();
-        return Ok((root.clone(), codeana_config::identity(&root).0, command));
+        return Ok((root.clone(), identity()?.0, command));
     }
     // Registered queries bind to the same worktree identity as the published
     // graph. Index submissions revalidate the identity against the filesystem.
@@ -171,7 +184,7 @@ pub(crate) fn bind_request(
     let (project, _) = match registered {
         Some(identity) if query || !root.exists() => identity,
         previous if root.exists() => {
-            let identity = codeana_config::identity(&root);
+            let identity = identity()?;
             if previous.as_ref() != Some(&identity) {
                 runtime
                     .store

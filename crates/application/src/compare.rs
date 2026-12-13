@@ -479,7 +479,7 @@ fn byte_limit(req: &TaskInput) -> usize {
 
 pub fn source_only(root: &Path, req: &TaskInput, cancel: &CancellationToken) -> Result<TaskResult> {
     let command = validate(req)?;
-    let project = codeana_config::identity(root).0;
+    let project = codeana_config::identity(root, &|| cancel.is_cancelled())?.0;
     let (comparison, _) = Comparison::open(root, &command, req, project, None, cancel)?;
     if let Some(verify) = command.options.verify.as_ref() {
         let (before, after, correspondence) = comparison.anchors(verify, &|| cancel.is_cancelled());

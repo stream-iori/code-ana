@@ -18,17 +18,16 @@ pub use views::{FrozenUnitView, ObservationSet};
 
 const PRUNED_DIRECTORIES: &[&str] = &[".git", "target", "node_modules", ".code-ana"];
 
-fn git(root: &Path, args: &[&str]) -> Option<String> {
-    let bytes = crate::git::output(root, args, MAX_RESULT, &|| false).ok()?;
-    Some(
-        String::from_utf8(bytes)
-            .ok()?
-            .trim_end_matches('\n')
-            .to_owned(),
-    )
+fn git(root: &Path, args: &[&str], cancelled: &dyn Fn() -> bool) -> Result<Option<String>> {
+    let output = crate::git::output(root, args, MAX_RESULT, cancelled);
+    crate::git::check(cancelled)?;
+    Ok(output
+        .ok()
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .map(|s| s.trim_end_matches('\n').to_owned()))
 }
 
-fn ignored_workspace_paths(root: &Path) -> Result<BTreeSet<String>> {
+fn ignored_workspace_paths(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<BTreeSet<String>> {
     // Enumerate only paths the workspace walk can see. Large ignored build
     // trees must not consume the bounded Git output before the walk starts.
     let exclusions = PRUNED_DIRECTORIES
@@ -50,8 +49,9 @@ fn ignored_workspace_paths(root: &Path) -> Result<BTreeSet<String>> {
         ".",
     ];
     args.extend(exclusions.iter().map(String::as_str));
-    let output = git(root, &args);
-    let in_git = git(root, &["rev-parse", "--is-inside-work-tree"]).as_deref() == Some("true");
+    let output = git(root, &args, cancelled)?;
+    let in_git =
+        git(root, &["rev-parse", "--is-inside-work-tree"], cancelled)?.as_deref() == Some("true");
     ensure!(
         !in_git || output.is_some(),
         DomainError::new(ErrorCode::GitIgnoredEnumerationFailed, "")
@@ -62,20 +62,28 @@ fn ignored_workspace_paths(root: &Path) -> Result<BTreeSet<String>> {
         .map(str::to_owned)
         .collect())
 }
-pub fn identity(root: &Path) -> (String, String) {
+pub fn identity(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<(String, String)> {
     let checkout = key("checkout", &[&root.to_string_lossy()]);
     let project = if let (Some(common), Some(prefix)) = (
         git(
             root,
             &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-        ),
-        git(root, &["rev-parse", "--show-prefix"]),
+            cancelled,
+        )?,
+        git(root, &["rev-parse", "--show-prefix"], cancelled)?,
     ) {
         key("project", &[&common, &prefix])
     } else {
+        ensure!(
+            !root.ancestors().any(|p| p.join(".git").exists()),
+            DomainError::new(
+                ErrorCode::GitIgnoredEnumerationFailed,
+                "Git identity unavailable"
+            )
+        );
         key("project", &[&root.to_string_lossy()])
     };
-    (project, checkout)
+    Ok((project, checkout))
 }
 /// Longest source root chooses a publication label; compiler ownership stays physical.
 pub(super) fn source_ownership(
@@ -204,7 +212,7 @@ fn capture_workspace(policy: &CaptureSelection<'_>, manifest: &mut CaptureManife
     let text_include = &policy.text_include;
     let text_search = policy.text_search;
     let files_only = policy.files_only;
-    let ignored = ignored_workspace_paths(root)?;
+    let ignored = ignored_workspace_paths(root, &|| policy.reader.borrow().interrupted())?;
     let include_ignored = glob(&c.versions.capture.include_ignored)?;
     walk_captured(
         policy.reader,
@@ -609,7 +617,7 @@ fn capture_metered(
         );
     }
     let observations = observation_index.all();
-    let (project, checkout) = identity(&root);
+    let (project, checkout) = identity(&root, &cancelled_capture)?;
     let target = codeana_model::project_target(&project);
     let mut index_source = codeana_model::IndexSource {
         capture_policy: effective.capture_digest.clone(),
@@ -621,7 +629,11 @@ fn capture_metered(
         ..Default::default()
     };
     if let Some((repo, before)) = git_before {
-        index_source.git_ref = git(&root, &["symbolic-ref", "--quiet", "--short", "HEAD"]);
+        index_source.git_ref = git(
+            &root,
+            &["symbolic-ref", "--quiet", "--short", "HEAD"],
+            &cancelled_capture,
+        )?;
         index_source.git_commit = repo.pin("HEAD", &cancelled_capture).ok();
         if index_source.git_commit.as_ref() == Some(&before)
             && revision_proof::matches(
@@ -709,7 +721,7 @@ mod workspace_ignores_tests {
             fs::create_dir_all(path.parent().unwrap())?;
             fs::write(path, "")?;
         }
-        let listed = ignored_workspace_paths(root)?;
+        let listed = ignored_workspace_paths(root, &|| false)?;
         assert_eq!(
             listed,
             BTreeSet::from([

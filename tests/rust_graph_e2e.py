@@ -228,6 +228,71 @@ class GraphProduct(product_support.MockProductHarness):
         with contextlib.closing(sqlite3.connect(active_graph(self.home, watched['revision']))) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM index_commits WHERE task=?', (task,)).fetchone(), (1,))
 
+    def test_git_deadline_returns_capture_slot(self):
+        import shutil
+        from unittest.mock import patch
+        self.stop()
+        git = self.root / 'git'
+        marker = self.root / 'git-entered'
+        git.write_text(f"""#!/bin/sh
+case "$*" in
+ *"/project --no-pager"*"ls-files"*) echo $$ > "{marker}"; /bin/sleep 30 ;;
+esac
+exec "{shutil.which('git')}" "$@"
+""")
+        git.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH']):
+            self.start()
+        start = time.monotonic()
+        self.cli('index', 'build', '--timeout', '1', code=124, timeout=4)
+        self.assertTrue(marker.exists())
+        self.assertLess(time.monotonic()-start, 3)
+        with self.assertRaises(ProcessLookupError):
+            os.kill(int(marker.read_text()), 0)
+        first = self.project
+        self.project = shutil.copytree(first, self.root / 'other')
+        self.cli('search', 'text', 'greet', '--timeout', '1')
+        self.project = first
+        marker.unlink()
+        for action in ('cancel','stop'):
+            request = ['index','build','--background','--request-id',f'blocked-{action}']
+            with subprocess.Popen([BIN/'codeana-cli','--home',self.home,'--project',first,*request,'--json','--detail'],
+                                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as client:
+                self.wait_until(marker.exists, 'Git capture')
+                if action == 'cancel':
+                    task = self.cli_record(*request)['task']
+                    self.cli('task', 'cancel', task)
+                    self.assertEqual(self.wait_task(task, 'terminal')['terminal']['exit_code'], 130)
+                else:
+                    self.daemon.terminate()
+                    self.daemon.wait(timeout=6)
+                client.communicate(timeout=5)
+            marker.unlink()
+
+    def test_foreground_terminal_failure_with_watcher(self):
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            db.execute("""CREATE TRIGGER fail_terminal BEFORE UPDATE OF state ON tasks
+                          WHEN NEW.state='terminal' BEGIN SELECT RAISE(ABORT,'persistent'); END""")
+            cmd = [BIN/'codeana-cli','--home',self.home]
+            with subprocess.Popen([*cmd,'--project',self.project,'index','build','--json'],
+                                  stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as foreground:
+                self.wait_until(lambda: 'task persistence failed' in self.daemon_log(), 'terminal retry')
+                task, = db.execute("SELECT id FROM tasks WHERE state='running'").fetchone()
+                with subprocess.Popen([*cmd,'task','watch',task,'--json'],
+                                      stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as watch:
+                    time.sleep(0.35)
+                    self.assertIsNone(watch.poll())
+                    self.daemon.terminate()
+                    self.daemon.wait(timeout=8)
+                    for process in [foreground,watch]:
+                        output = process.communicate(timeout=3)[0]
+                        self.assertIn(b'TASK_TERMINAL_UNAVAILABLE',output)
+                        self.assertIn(task.encode(),output)
+            db.execute('DROP TRIGGER fail_terminal')
+        self.stop()
+        self.start()
+        self.assertEqual(self.task(task)['terminal']['publication'],'published')
+
     def test_persistent_terminal_failure_can_stop_and_recover(self):
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
             db.execute("""CREATE TRIGGER fail_terminal BEFORE UPDATE OF state ON tasks

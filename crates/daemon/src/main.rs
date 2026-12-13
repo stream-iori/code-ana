@@ -259,8 +259,21 @@ impl task_service_server::TaskService for Service {
         }
         let (tx, rx) = tokio::sync::mpsc::channel(8);
         tokio::spawn(async move {
+            let shutdown = engine.shutdown_token();
             let mut observation = observation;
             let mut seq = r.after_seq;
+            let unavailable = |seq| {
+                Status::failed_precondition(format!(
+                    "TASK_TERMINAL_UNAVAILABLE task={} last_seq={seq}",
+                    r.task_id
+                ))
+            };
+            let send = |event| async {
+                tokio::select! {
+                    sent=tokio::time::timeout(std::time::Duration::from_secs(10),tx.send(event)) => matches!(sent,Ok(Ok(()))),
+                    _=shutdown.cancelled()=>false,
+                }
+            };
             loop {
                 if tx.is_closed() {
                     break;
@@ -272,11 +285,11 @@ impl task_service_server::TaskService for Service {
                     match tokio::task::spawn_blocking(move || reader.task_events(&id, seq)).await {
                         Ok(Ok(events)) => events,
                         Ok(Err(error)) => {
-                            let _ = tx.send(Err(failure(error))).await;
+                            let _ = send(Err(failure(error))).await;
                             break;
                         }
                         Err(error) => {
-                            let _ = tx.send(Err(failure(error))).await;
+                            let _ = send(Err(failure(error))).await;
                             break;
                         }
                     };
@@ -284,11 +297,8 @@ impl task_service_server::TaskService for Service {
                 for (number, event) in events {
                     seq = number;
                     let terminal = matches!(event, Event::Result(_));
-                    if tx
-                        .send(Ok(event.wire(r.task_id.clone(), number)))
-                        .await
-                        .is_err()
-                    {
+                    if !send(Ok(event.wire(r.task_id.clone(), number))).await {
+                        let _ = tx.try_send(Err(unavailable(number.saturating_sub(1))));
                         return;
                     }
                     if terminal {
@@ -302,16 +312,16 @@ impl task_service_server::TaskService for Service {
                 }
                 if finished {
                     if !replay.was_terminal() || seq != replay.last_seq() {
-                        let _ = tx
-                            .send(Err(Status::failed_precondition(
-                                "TASK_TERMINAL_UNAVAILABLE",
-                            )))
-                            .await;
+                        let _ = tx.try_send(Err(unavailable(seq)));
                     }
                     break;
                 }
                 if let Some(watch) = &mut watch {
-                    tokio::select! { _ = tx.closed() => break, _ = watch.changed() => {} }
+                    tokio::select! {
+                        _ = tx.closed() => break,
+                        _ = watch.changed() => {},
+                        _ = shutdown.cancelled() => { let _ = tx.try_send(Err(unavailable(seq))); break; }
+                    }
                 }
             }
         });
@@ -504,8 +514,13 @@ async fn main() -> Result<()> {
     let served = Server::builder()
         .add_service(service)
         .add_service(hello_service_server::HelloServiceServer::new(Hello))
-        .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown.cancelled())
-        .await;
+        .serve_with_incoming_shutdown(TcpListenerStream::new(listener), shutdown.cancelled());
+    tokio::pin!(served);
+    // Shutdown is signalled only after active work, including COMMIT, has drained.
+    let served = tokio::select! {
+        result = &mut served => result,
+        _ = shutdown.cancelled() => tokio::time::timeout(std::time::Duration::from_secs(2),served).await.unwrap_or(Ok(())),
+    };
     if !shutdown.is_cancelled() {
         engine.cancel_all();
         shutdown.cancelled().await;

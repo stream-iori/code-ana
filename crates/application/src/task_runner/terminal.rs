@@ -19,6 +19,9 @@ impl TaskRunner {
         .await;
         let mut delivery = prepared.unwrap_or_else(|err| TerminalDelivery::failure(err.into()));
         let mut delay = Duration::from_millis(50);
+        let mut attempts = 0u64;
+        let mut first = None;
+
         loop {
             let owner = submission.clone();
             let service = runtime.clone();
@@ -36,17 +39,31 @@ impl TaskRunner {
                     receipt.notify(&runtime, &submission);
                     return;
                 }
-                Ok((receipt, Err(error))) => {
-                    eprintln!("task persistence failed: {}: {error}", submission.id);
-                    delivery = receipt;
-                }
-                Err(error) => {
-                    eprintln!("task persistence failed: {}: {error}", submission.id);
-                    delivery = TerminalDelivery::failure(error.into());
+                other => {
+                    let error = match other {
+                        Ok((retry, Err(error))) => {
+                            delivery = retry;
+                            error
+                        }
+                        Err(error) => {
+                            delivery =
+                                TerminalDelivery::failure(anyhow::anyhow!(error.to_string()));
+                            error.into()
+                        }
+                        _ => unreachable!(),
+                    };
+                    attempts += 1;
+                    let first = first.get_or_insert_with(now);
+                    if attempts.is_power_of_two() || runtime.is_draining() {
+                        eprintln!("task persistence failed: {}: {error}", submission.id);
+                        submission.job.trace.event("terminal_retry",Some("persist_events"),Clock::start(),
+                            serde_json::json!({"attempts":attempts,"first_failure":first,"code":diagnostics::safe_id(diagnostics::error_code(&error))}));
+                    }
                 }
             }
-            // On shutdown an unfinished catalog task is owned by startup recovery.
             if runtime.is_draining() {
+                submission.job.events.send_replace(true);
+                runtime.jobs.lock().unwrap().remove(&submission.id);
                 return;
             }
             tokio::time::sleep(delay).await;
@@ -100,6 +117,7 @@ impl TaskRunner {
                 task,
                 req,
                 report_capture.as_ref(),
+                &submission.project,
                 &mut result,
             )
         {
