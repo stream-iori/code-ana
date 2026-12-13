@@ -2,6 +2,16 @@
 use crate::{Evidence, Fact, Revision};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+/// How to handle a damaged copy of a captured source with the same digest.
+#[derive(Default)]
+pub enum BlobInstallPolicy {
+    #[default]
+    Preserve,
+    RepairMatching {
+        project: String,
+    },
+}
+
 /// Startup owns all unfinished jobs. Online repair may revisit only deferred ones.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecoveryScope {

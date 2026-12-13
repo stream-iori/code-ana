@@ -201,35 +201,55 @@ impl Store {
         }
         Ok(())
     }
-    pub fn with_blob_repair(mut self, project: Option<String>) -> Self {
-        self.repair_project = project;
-        self
-    }
-
     pub fn put_blob_files<T: AsRef<Path> + Sync>(&self, blobs: &BTreeMap<String, T>) -> Result<()> {
-        self.install_blob_files(blobs, false, &|| Ok(())).map(drop)
+        BlobInstaller {
+            store: self,
+            captured: None,
+        }
+        .install(blobs, &|| Ok(()))
+        .map(drop)
     }
 
     /// Paths must be task-owned, read-only capture files named by their verified SHA-256.
     pub fn install_captured_blobs<T: AsRef<Path> + Sync>(
         &self,
         blobs: &BTreeMap<String, T>,
+        policy: &BlobInstallPolicy,
         check: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<InstalledBlobs> {
-        self.install_blob_files(blobs, true, check)
-            .map_err(crate::index_db::disk_error)
+        BlobInstaller {
+            store: self,
+            captured: Some(policy),
+        }
+        .install(blobs, check)
+        .map_err(crate::index_db::disk_error)
+    }
+}
+
+/// Only verified, frozen captures may supply a repair policy.
+struct BlobInstaller<'a> {
+    store: &'a Store,
+    captured: Option<&'a BlobInstallPolicy>,
+}
+
+impl BlobInstaller<'_> {
+    fn repair_project(&self) -> Option<&str> {
+        match self.captured? {
+            BlobInstallPolicy::Preserve => None,
+            BlobInstallPolicy::RepairMatching { project } => Some(project),
+        }
     }
 
-    fn install_blob_files<T: AsRef<Path> + Sync>(
+    fn install<T: AsRef<Path> + Sync>(
         &self,
         blobs: &BTreeMap<String, T>,
-        captured: bool,
         check: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<InstalledBlobs> {
         check()?;
-        let pins = self.pin_blobs(blobs.keys());
-        if !captured {
-            self.coord
+        let pins = self.store.pin_blobs(blobs.keys());
+        if self.captured.is_none() {
+            self.store
+                .coord
                 .lock()
                 .unwrap()
                 .staged_blobs
@@ -253,15 +273,15 @@ impl Store {
                                 else {
                                     break;
                                 };
-                                let _io = self.blob_io.acquire();
+                                let _io = self.store.blob_io.acquire();
                                 if failed.load(Ordering::Relaxed) {
                                     break;
                                 }
                                 check()?;
-                                if self.put_blob_file(hash, source.as_ref(), captured, check)? {
+                                if self.put_blob_file(hash, source.as_ref(), check)? {
                                     repaired.fetch_add(1,Ordering::Relaxed);
                                     trace.event("blob_repaired",Some("archive"),Clock::start(),
-                                        serde_json::json!({"project":self.repair_project,"hash":hash}));
+                                        serde_json::json!({"project":self.repair_project(),"hash":hash}));
                                 }
                             }
                             Ok(())
@@ -292,9 +312,9 @@ impl Store {
         })?;
         check()?;
         if !blobs.is_empty() {
-            sync_dir(&self.home.join("blobs"))?;
+            sync_dir(&self.store.home.join("blobs"))?;
         }
-        if let Some(project) = &self.repair_project {
+        if let Some(project) = self.repair_project() {
             trace.event(
                 "blob_repair_summary",
                 Some("archive"),
@@ -308,18 +328,19 @@ impl Store {
         &self,
         expected: &str,
         source: &Path,
-        captured: bool,
         check: &dyn Fn() -> Result<()>,
     ) -> Result<bool> {
+        let captured = self.captured.is_some();
         use codeana_contracts::performance::{Metric, measure};
         ensure!(
             expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
             DomainError::new(ErrorCode::InvalidBlobId, "")
         );
-        let stripe = u8::from_str_radix(&expected[..2], 16)? as usize % self.blob_io.writers.len();
-        let _writer = self.blob_io.writers[stripe].lock().unwrap();
+        let stripe =
+            u8::from_str_radix(&expected[..2], 16)? as usize % self.store.blob_io.writers.len();
+        let _writer = self.store.blob_io.writers[stripe].lock().unwrap();
         check()?;
-        let [destination, compressed] = self.blob_paths(expected);
+        let [destination, compressed] = self.store.blob_paths(expected);
         let metadata = std::fs::symlink_metadata(source)?;
         let size = metadata.len();
         if captured {
@@ -335,13 +356,13 @@ impl Store {
         }
         let verify_existing = || -> Result<()> {
             measure(Metric::BlobHash, size, false, || {
-                self.verify_archived_blob(expected, size, check)
+                self.store.verify_archived_blob(expected, size, check)
             })
         };
-        if let Some((path, encoded)) = self.archived_path(expected)? {
+        if let Some((path, encoded)) = self.store.archived_path(expected)? {
             if let Err(error) = verify_existing() {
                 if captured
-                    && self.repair_project.is_some()
+                    && self.repair_project().is_some()
                     && matches!(
                         error.downcast_ref::<DomainError>().map(|e| &e.code),
                         Some(ErrorCode::CorruptBlob | ErrorCode::SourceHashMismatch)
@@ -360,7 +381,7 @@ impl Store {
             }
             return Ok(false);
         }
-        if self.blob_compression && size > 4096 && size <= MAX_TEXT_BLOB {
+        if self.store.blob_compression && size > 4096 && size <= MAX_TEXT_BLOB {
             let mut bytes = Vec::new();
             std::fs::File::open(source)?
                 .take(size + 1)
@@ -435,6 +456,9 @@ impl Store {
         let _ = std::fs::remove_file(&temporary);
         result.map(|_| false)
     }
+}
+
+impl Store {
     pub fn blob(&self, h: &str) -> Result<Vec<u8>> {
         self.blob_bounded(h, u64::MAX - 1)
     }
@@ -548,7 +572,9 @@ mod codec_tests {
             let (path, compressed) = store.archived_path(&id)?.unwrap();
             assert_eq!(compressed, data.len() > 4096);
             std::fs::write(&path, b"bad")?;
-            let repair = store.clone().with_blob_repair(Some("project".into()));
+            let repair = BlobInstallPolicy::RepairMatching {
+                project: "project".into(),
+            };
             for valid in [false, true] {
                 if source.exists() {
                     std::fs::remove_file(&source)?;
@@ -558,15 +584,23 @@ mod codec_tests {
                 let mut permissions = source.metadata()?.permissions();
                 permissions.set_readonly(true);
                 std::fs::set_permissions(&source, permissions)?;
-                assert!(store.install_captured_blobs(&input, &|| Ok(())).is_err());
+                assert!(
+                    store
+                        .install_captured_blobs(&input, &BlobInstallPolicy::Preserve, &|| Ok(()))
+                        .is_err()
+                );
                 if !valid {
-                    assert!(repair.install_captured_blobs(&input, &|| Ok(())).is_err());
+                    assert!(
+                        store
+                            .install_captured_blobs(&input, &repair, &|| Ok(()))
+                            .is_err()
+                    );
                     assert_eq!(std::fs::read(&path)?, b"bad");
                 }
             }
             std::thread::scope(|scope| -> Result<()> {
-                let a = scope.spawn(|| repair.install_captured_blobs(&input, &|| Ok(())));
-                let b = scope.spawn(|| repair.install_captured_blobs(&input, &|| Ok(())));
+                let a = scope.spawn(|| store.install_captured_blobs(&input, &repair, &|| Ok(())));
+                let b = scope.spawn(|| store.install_captured_blobs(&input, &repair, &|| Ok(())));
                 let _pins = (a.join().unwrap()?, b.join().unwrap()?);
                 store.gc(true)?;
                 assert_eq!(store.blob(&id)?, data);
@@ -669,6 +703,7 @@ mod codec_tests {
             store.put_blob_files(&BTreeMap::from([(file_hash.clone(), &path)]))?;
             store.install_captured_blobs(
                 &BTreeMap::from([(captured_hash.clone(), &captured_path)]),
+                &BlobInstallPolicy::Preserve,
                 &|| Ok(()),
             )?;
             for (digest, original) in &inputs {

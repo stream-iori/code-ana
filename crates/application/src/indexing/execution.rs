@@ -317,14 +317,14 @@ impl IndexTask {
         // A selective archive needs the verified candidate's source references
         // before installation. Full archives can still install during analysis.
         let blobs = (!req.strict && revision.archive.is_full()).then(|| {
-            let mut blobs = std::mem::take(&mut capture.blobs);
+            let mut blobs = crate::ports::BlobInstall::for_index(req, capture);
             let hashes = revision
                 .manifest
                 .files
                 .iter()
                 .map(|file| &file.hash)
                 .collect::<BTreeSet<_>>();
-            blobs.retain(|hash, _| hashes.contains(hash));
+            blobs.files.retain(|hash, _| hashes.contains(hash));
             blobs
         });
         let child = cancel.child_token();

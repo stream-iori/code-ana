@@ -202,8 +202,10 @@ impl IndexTask {
         let installed_blobs = match publication.installed_blobs {
             Some(blobs) => blobs,
             None => {
-                let mut blobs = std::mem::take(&mut capture.blobs);
-                publication.candidate.retain_archived_blobs(&mut blobs);
+                let mut blobs = crate::ports::BlobInstall::for_index(req, capture);
+                publication
+                    .candidate
+                    .retain_archived_blobs(&mut blobs.files);
                 self.index
                     .install_blobs(blobs, cancel.clone(), self.task.control.publication.clone())
                     .await?

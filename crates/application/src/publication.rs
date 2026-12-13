@@ -1,16 +1,15 @@
 //! Joins durable publication before the task can save its terminal or release permits.
-use crate::ports::{IndexPublication, IndexRepository};
+use crate::ports::{BlobInstall, IndexPublication, IndexRepository};
 use anyhow::{Result, ensure};
-use codeana_config::CapturedBlob;
 use codeana_contracts::diagnostics::{self, Clock};
 use codeana_model::*;
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 pub(super) struct PublicationCoordinator;
 impl PublicationCoordinator {
     pub(super) async fn install_blobs<R: IndexRepository>(
         repository: R,
-        blobs: BTreeMap<String, CapturedBlob>,
+        blobs: BlobInstall,
         cancel: CancellationToken,
         fence: Arc<PublicationFence>,
     ) -> Result<R::InstalledBlobs> {
@@ -20,7 +19,7 @@ impl PublicationCoordinator {
         tokio::task::spawn_blocking(move || {
             trace.clone().sync(|| {
                 let started = Clock::start();
-                let files = blobs.len();
+                let files = blobs.files.len();
                 let metrics = codeana_contracts::performance::Report::new("blob-install-detail");
                 let result = metrics.capture.sync(|| {
                     repository.install_blobs(blobs, &|| {

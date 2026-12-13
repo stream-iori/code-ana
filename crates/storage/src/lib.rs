@@ -7,6 +7,7 @@ mod graph_calls;
 mod graph_comments;
 mod graph_compact;
 mod graph_query;
+mod graph_recovery;
 pub mod graph_store;
 mod index_checkpoint;
 pub use index_checkpoint::IndexCheckpoint;
@@ -55,7 +56,6 @@ pub struct Store {
     readers_drained: Arc<Condvar>,
     blob_io: Arc<blobs::IoLimit>,
     blob_compression: bool,
-    repair_project: Option<String>,
     reaper: Arc<Mutex<()>>,
     file_reaper: Arc<Mutex<()>>,
     checkpoint_io: Arc<Mutex<BTreeSet<String>>>,
@@ -222,7 +222,6 @@ impl Store {
             readers_drained: Arc::default(),
             blob_io: Arc::default(),
             blob_compression: true,
-            repair_project: None,
             reaper: Arc::default(),
             file_reaper: Arc::default(),
             checkpoint_io: Arc::default(),

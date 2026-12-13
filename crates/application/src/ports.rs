@@ -80,6 +80,29 @@ pub(super) trait IndexWorktree: Send + Sync {
     fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence>;
     fn verified_commit(&self, target: &str) -> Option<String>;
 }
+/// Permissions belong to this set of immutable source files, never to a store.
+#[derive(Default)]
+pub struct BlobInstall {
+    pub files: BTreeMap<String, CapturedBlob>,
+    pub policy: BlobInstallPolicy,
+}
+
+impl BlobInstall {
+    pub(crate) fn for_index(cmd: &IndexCommand, capture: &mut codeana_config::Capture) -> Self {
+        let policy = if cmd.repair_blobs {
+            BlobInstallPolicy::RepairMatching {
+                project: capture.project.clone(),
+            }
+        } else {
+            BlobInstallPolicy::Preserve
+        };
+        Self {
+            files: std::mem::take(&mut capture.blobs),
+            policy,
+        }
+    }
+}
+
 pub struct IndexPublication {
     pub source: IndexSource,
     pub strict: bool,
@@ -106,7 +129,7 @@ pub trait IndexRepository: Clone + Send + Sync + 'static {
     ) -> Result<Self::Candidate>;
     fn install_blobs(
         &self,
-        blobs: BTreeMap<String, CapturedBlob>,
+        blobs: BlobInstall,
         check: &(dyn Fn() -> Result<()> + Sync),
     ) -> Result<Self::InstalledBlobs>;
     fn publish(
@@ -212,7 +235,7 @@ impl<R: IndexRepository> IndexService<R> {
     }
     pub async fn install_blobs(
         &self,
-        blobs: BTreeMap<String, CapturedBlob>,
+        blobs: BlobInstall,
         cancel: CancellationToken,
         fence: std::sync::Arc<PublicationFence>,
     ) -> Result<R::InstalledBlobs> {
@@ -227,7 +250,7 @@ impl<R: IndexRepository> IndexService<R> {
     pub async fn stage_with_blobs<T>(
         &self,
         stage: impl std::future::Future<Output = Result<T>>,
-        blobs: BTreeMap<String, CapturedBlob>,
+        blobs: BlobInstall,
         cancel: &CancellationToken,
         fence: std::sync::Arc<PublicationFence>,
     ) -> Result<(T, R::InstalledBlobs)> {
@@ -328,12 +351,6 @@ pub(super) mod storage {
     use codeana_storage::{InstalledBlobs, ReadContext, StagedCandidate, Store};
     #[derive(Clone)]
     pub struct IndexAdapter(pub Store);
-    impl IndexService<IndexAdapter> {
-        pub(crate) fn with_blob_repair(mut self, project: Option<String>) -> Self {
-            self.repository.0 = self.repository.0.with_blob_repair(project);
-            self
-        }
-    }
     impl CheckpointPort for codeana_storage::IndexCheckpoint {
         fn committed_request(&self, identity: &str) -> Result<Option<IndexCommit>> {
             match self.publication()? {
@@ -476,10 +493,11 @@ pub(super) mod storage {
         }
         fn install_blobs(
             &self,
-            blobs: BTreeMap<String, CapturedBlob>,
+            blobs: BlobInstall,
             check: &(dyn Fn() -> Result<()> + Sync),
         ) -> Result<InstalledBlobs> {
-            self.0.install_captured_blobs(&blobs, check)
+            self.0
+                .install_captured_blobs(&blobs.files, &blobs.policy, check)
         }
         fn publish(
             &self,
@@ -660,7 +678,7 @@ mod tests {
         }
         fn install_blobs(
             &self,
-            _: BTreeMap<String, CapturedBlob>,
+            _: BlobInstall,
             check: &(dyn Fn() -> Result<()> + Sync),
         ) -> Result<()> {
             if let Some(gate) = &self.install_gate {
@@ -768,7 +786,7 @@ mod tests {
             })
         };
         let (candidate, ()) = service
-            .stage_with_blobs(stage, BTreeMap::new(), &cancel, fence.clone())
+            .stage_with_blobs(stage, BlobInstall::default(), &cancel, fence.clone())
             .await?;
         service
             .publish(
@@ -811,7 +829,7 @@ mod tests {
         let error = service
             .stage_with_blobs(
                 stage,
-                BTreeMap::new(),
+                BlobInstall::default(),
                 &branches,
                 Arc::new(PublicationFence::default()),
             )
