@@ -43,7 +43,7 @@ D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf。有�
 
 CLI 在建连时验证 daemon generation 并取得该连接的能力列表。命令和 pipeline 阶段通过该列表统一检查，重连后以新握手结果为准。daemon 的连接生命周期与任务生命周期独立。RPC 定义、protobuf presence、业务状态与传输状态分离详见 [公共契约的进程协议](../contracts.md#3-cli-daemon-与-worker)。
 
-Java 分析进程内部为 `Rust host -> C ABI/FFI -> GraalVM Java shared library`；daemon 不装载该库。host 负责 isolate/线程和缓冲生命周期，supervisor 负责进程级取消兜底与崩溃恢复。host 与库的内存共同计入一个进程 RSS。D17 已接入目标 Java 8／17／25 javac 子进程。host/原生库拥有内部协议与上下文，supervisor 登记进程启动身份、归属及退出状态。顶层 worker 退出时必须回收所属子进程。整个进程树计入该 worker 预算，`-Xmx` 约束 Java 堆。
+Java 分析进程内部为 `Rust host -> C ABI/FFI -> GraalVM Java shared library`；daemon 不装载该库。host 负责 isolate/线程和缓冲生命周期，supervisor 负责进程级取消兜底与崩溃恢复。host 与库的内存共同计入一个进程 RSS。D17 已接入目标 Java 8／17／25 javac 子进程。host/原生库拥有内部协议与上下文，supervisor 登记进程启动身份、归属及退出状态。顶层 worker 退出时必须回收所属子进程。启用 RSS 上限时同组子进程计入任务预算，`-Xmx` 约束 Java 堆。
 默认使用 Native/G1；显式 JVM 用于开发/诊断：`Rust host -> JVM runner -> 目标 JDK javac`。JVM runner 单独验证 bundle manifest 与各文件 SHA；任务请求、结果及取消标记放在私有目录，Java 消费同一捕获输入/bridge。JVM host 与 javac 的 RSS 均计入 worker 进程树；JVM 堆上限复用 java_native_heap_bytes。后端显式选择，无 JVM/native 自动回退。显式 JVM 的宿主 JDK 25 由 daemon 与 worker 共用路径选择，bin/lib/release 内容摘要进入语义身份，发布前重新验证；路径搬迁不改变内容身份，宿主字节变化阻止旧基线复用。
 
 用户配置管理 daemon 生命周期、worker 总资源上限和本机工具链别名；项目配置管理语言/module/world。首版用户配置经 drain/restart 切换 generation，任务固定生效值；项目无权改变单用户 daemon 的服务设置。具体字段与优先级见 [configuration](../configuration.md)。
@@ -132,11 +132,11 @@ JVM 回放阶段使用 `jvm_started/jvm_finished`，独立探针超时为 `JVM_T
 
 ## G1 的恢复边界
 
-Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复用；teardown 后也不进程内重建。终态通过非阻塞 socket 异步等待，不周期 poll；取消/致命失败退出 worker，由 supervisor 启动新进程。缺失/未知 GC manifest 拒绝加载。RSS 按同时刻 worker 整个进程树采样，超额终止；这是应用级预算执行，不是内核硬隔离。
+Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复用；teardown 后也不进程内重建。终态通过非阻塞 socket 异步等待，不周期 poll；取消/致命失败退出 worker，由 supervisor 启动新进程。缺失/未知 GC manifest 拒绝加载。配置 `limits.max_task_rss_bytes` 后，daemon 每 250 ms 通过一次有界的 `/bin/ps` 快照按任务汇总已登记的活跃进程组 RSS。超限或连续三次测量失败仅取消所属任务。采样可能错过短峰值，已获准的 COMMIT 仍可完成。默认关闭。
 
 ## 任务所有权与调度隔离（2026-10-16）
 
-`Engine` 装配 TaskService 与操作入口。分析、只读与维护写入的在途额度各为 8。查询槽由 `max_query_tasks` 设置，至少有两槽时保留一槽给短查询。宽搜、深图遍历、较大的交付和后台读任务合计最多 4 个在途。批量请求占一个读准入名额，只有分支领取执行槽。候选库工作在有短查询时定期让出执行，图库原地提交保持原子。
+`Engine` 装配 TaskService 与操作入口。分析、只读与维护写入的在途额度各为 8。查询槽由 `max_query_tasks` 设置，至少有两槽时保留一槽给短查询。宽搜、深图遍历、较大的交付和后台读任务合计最多 4 个在途。批量请求占一个读准入名额，只有分支领取执行槽。短查、重查和批次分支在等待及持有执行槽时都计入读压力，新的归档分析批次降为单路。候选库工作在有短查询时定期让出执行，图库原地提交保持原子。
 
 `WatchTask` 从 catalog 补读已提交事件，通过任务通知等待后续提交。结果和终态在同一事务落盘，慢消费者通过有界通道背压。断线后用 `after_seq` 续接。
 

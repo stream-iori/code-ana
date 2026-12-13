@@ -60,6 +60,7 @@ Java 原生适配器固定使用 Java 25 + GraalVM；目标 JDK 编译器桥单�
 | `limits.max_query_tasks` | 1–8，默认 2。控制查询执行槽和只读图库连接池的总容量，至少有两槽时留一槽给短查询。设为 3 时可同时运行两个批次分支并保留短查槽。 |
 | `limits.max_workers` | 1–8，默认 1；全部项目合计的分析任务槽位。同一任务可持有多个语言单元的独立 worker |
 | `limits.max_worker_processes` | 1–256，默认 16。每个 daemon 的存活 worker 上限，含空闲 Java、历史核验、重放和等待回收的进程。任务按先到先得一次申请全部就绪单元，单任务需求超过上限返回 `WORKER_PROCESS_LIMIT` |
+| `limits.max_task_rss_bytes` | 可选正整数，单位字节，默认不采样。按任务汇总活跃 worker 进程组，包含 javac，排除 daemon 和空闲 Java。超限返回 `TASK_RSS_LIMIT`，连续 3 次无法测量返回 `RSS_MEASUREMENT_FAILED` |
 | `limits.max_parallel_units` | 1–2，默认 1。设为 2 时，同一任务内可并行分析两个待归档单元。有并发查询时，新批次按单路启动。跨项目槽位、语言内存预算和查询并发保持原配置 |
 | `toolchains.<alias>.language` | 已知语言 ID，别名匹配时检查语言一致 |
 | `toolchains.<alias>.home` | 已安装工具链的绝对根目录；解析后记录实际版本/产物身份，而不只记录路径 |
@@ -178,7 +179,7 @@ enabled = true
 
 ### 本仓 dogfood
 
-使用[项目配置示例](examples/codeana-dogfood.toml)作为本仓 `.code-ana/config.toml`，为当前包创建独立的应用 home。用户配置登记 `toolchains.java25`，`home` 填目标 JDK 25 的绝对路径。示例申请 4 GiB worker 内存和 16 GiB host 临时磁盘，用户配置需允许 4 GiB 的单 worker 和总 worker 内存。Maven 用 Java 8 读取离线模型，Java 25 javac 分析源码。
+使用[项目配置示例](examples/codeana-dogfood.toml)作为本仓 `.code-ana/config.toml`，为当前包创建独立的应用 home。用户配置登记 `toolchains.java25`，`home` 填目标 JDK 25 的绝对路径。需要限制 worker 内存时，在用户配置中按任务设置 `limits.max_task_rss_bytes`。Maven 用 Java 8 读取离线模型，Java 25 javac 分析源码。
 
 ```sh
 codeana-cli --home "$CODEANA_DOGFOOD_HOME" doctor

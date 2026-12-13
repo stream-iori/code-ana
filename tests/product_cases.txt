@@ -164,6 +164,7 @@ full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_multiple
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_native_unit_views_and_old_catalog_rejection
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_new_semantic_index_still_requires_an_explicit_language
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_prepared_config_bytes_remain_strict_and_comments_have_no_window
+full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_process_limit_rejects_whole_multi_unit_request
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_python_isolation_explicit_dependency_reuse_and_global_report
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_repeat_preparation_keeps_semantics_and_reuses_across_generations
 full | exclusive | shared-maven | prepared_inputs_e2e.PreparedInputs.test_same_maven_root_in_independent_contexts_keeps_both_owners
@@ -229,6 +230,7 @@ fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_queue_limit
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_queued_refresh_captures_when_admitted_and_auth_is_checked
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_regex_case_path_context_and_frozen_pages
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_report_write_failure_after_publication
+fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_rss_limit_keeps_previous_graph
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_staging_crash
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_strict_commit_accepts_only_complete_evidence
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_terminal_commit_lost_ack_is_idempotent

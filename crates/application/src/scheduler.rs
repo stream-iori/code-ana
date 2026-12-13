@@ -94,7 +94,7 @@ pub(super) struct ExecutionPermits {
 
 pub(super) struct QueryPermits {
     _slot: QuerySlot,
-    _short: Option<ReadPressure>,
+    _pressure: ReadPressure,
 }
 
 struct QuerySlots {
@@ -338,7 +338,7 @@ impl Scheduler {
         class: QueryClass,
         cancel: &CancellationToken,
     ) -> Result<QueryPermits> {
-        let short = (class == QueryClass::Short).then(|| ReadPressure::enter(&self.read_pressure));
+        let pressure = ReadPressure::enter(&self.read_pressure);
         let queued = diagnostics::detailed().then(Clock::start);
         let slot = self.query_slots.acquire(class, cancel).await?;
         if let Some(queued) = queued {
@@ -357,7 +357,7 @@ impl Scheduler {
         }
         Ok(QueryPermits {
             _slot: slot,
-            _short: short,
+            _pressure: pressure,
         })
     }
 
@@ -406,7 +406,7 @@ mod tests {
     async fn heavy_work_leaves_one_read_slot_and_has_a_cancelable_queue() -> Result<()> {
         let scheduler = Scheduler::new(1, 2);
         let token = CancellationToken::new();
-        let _heavy = scheduler.query(QueryClass::Heavy, &token).await?;
+        let heavy = scheduler.query(QueryClass::Heavy, &token).await?;
         let stopped = token.child_token();
         let pending = scheduler.query(QueryClass::Heavy, &stopped);
         tokio::pin!(pending);
@@ -420,10 +420,12 @@ mod tests {
             scheduler.query(QueryClass::Short, &token),
         )
         .await??;
-        assert_eq!(scheduler.read_pressure().load(Ordering::Relaxed), 1);
+        assert_eq!(scheduler.read_pressure().load(Ordering::Relaxed), 3);
         stopped.cancel();
         assert!(pending.await.is_err());
         drop(short);
+        assert_eq!(scheduler.read_pressure().load(Ordering::Relaxed), 1);
+        drop(heavy);
         assert_eq!(scheduler.read_pressure().load(Ordering::Relaxed), 0);
         Ok(())
     }

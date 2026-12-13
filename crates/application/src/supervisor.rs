@@ -65,6 +65,7 @@ impl Completion {
     }
 }
 struct Pending {
+    _rss: Option<crate::worker_budget::Registration>,
     _slot: Option<tokio::sync::OwnedSemaphorePermit>,
     child: Child,
     group: u32,
@@ -110,10 +111,17 @@ pub(super) fn admit_launch() -> Result<()> {
 
 /// One bounded OS snapshot serves every pending process. Keep zombie leaders
 /// waitable until all non-zombie members of their exclusive group have stopped.
-async fn live_groups() -> Result<std::collections::BTreeSet<u32>> {
+pub(super) async fn group_snapshot(rss: bool) -> Result<BTreeMap<u32, u64>> {
     tokio::time::timeout(Duration::from_secs(1), async {
         let mut child = Command::new("/bin/ps")
-            .args(["-axo", "pgid=,stat="])
+            .args([
+                "-axo",
+                if rss {
+                    "pgid=,stat=,rss="
+                } else {
+                    "pgid=,stat="
+                },
+            ])
             .stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::piped())
             .stderr(std::process::Stdio::null())
@@ -132,7 +140,7 @@ async fn live_groups() -> Result<std::collections::BTreeSet<u32>> {
             child.wait().await?.success(),
             "WORKER_PROCESS_SNAPSHOT_FAILED"
         );
-        let mut groups = std::collections::BTreeSet::new();
+        let mut groups = BTreeMap::<u32, u64>::new();
         for row in std::str::from_utf8(&output)?.lines() {
             let mut columns = row.split_whitespace();
             let group = columns
@@ -141,7 +149,17 @@ async fn live_groups() -> Result<std::collections::BTreeSet<u32>> {
                 .parse::<u32>()?;
             let state = columns.next().context("WORKER_PROCESS_SNAPSHOT_ROW")?;
             if !state.starts_with('Z') {
-                groups.insert(group);
+                let bytes = if rss {
+                    columns
+                        .next()
+                        .context("WORKER_PROCESS_SNAPSHOT_RSS")?
+                        .parse::<u64>()?
+                        .saturating_mul(1024)
+                } else {
+                    0
+                };
+                let total = groups.entry(group).or_default();
+                *total = total.saturating_add(bytes);
             }
         }
         Ok(groups)
@@ -191,7 +209,7 @@ fn reap_loop() {
         }
         let snapshot_cutoff = registry.next;
         drop(registry);
-        let groups = runtime.block_on(live_groups());
+        let groups = runtime.block_on(group_snapshot(false));
         let mut registry = reaper.registry.lock().unwrap();
         let mut done = Vec::new();
         // Registrations made during the snapshot need the next stop and inspection cycle.
@@ -205,15 +223,17 @@ fn reap_loop() {
                 continue;
             }
             match &groups {
-                Ok(groups) if !groups.contains(&pending.group) => match pending.child.try_wait() {
-                    Ok(Some(status)) => {
-                        done.push((*id, status));
+                Ok(groups) if !groups.contains_key(&pending.group) => {
+                    match pending.child.try_wait() {
+                        Ok(Some(status)) => {
+                            done.push((*id, status));
+                        }
+                        Ok(None) => (),
+                        Err(error) => pending
+                            .completion
+                            .set(Err(format!("WORKER_STOP_UNCONFIRMED: {error}"))),
                     }
-                    Ok(None) => (),
-                    Err(error) => pending
-                        .completion
-                        .set(Err(format!("WORKER_STOP_UNCONFIRMED: {error}"))),
-                },
+                }
                 Err(error) => pending
                     .completion
                     .set(Err(format!("WORKER_STOP_UNCONFIRMED: {error:#}"))),
@@ -235,6 +255,7 @@ fn reap_loop() {
 }
 
 pub(super) struct Process {
+    rss: Option<crate::worker_budget::Registration>,
     slot: Option<tokio::sync::OwnedSemaphorePermit>,
     child: Option<Child>,
     group: u32,
@@ -246,6 +267,7 @@ pub(super) struct Process {
 impl Process {
     pub fn new(child: Child, group: u32, inputs: Arc<InputLease>) -> Self {
         Self {
+            rss: None,
             slot: None,
             child: Some(child),
             group,
@@ -254,6 +276,9 @@ impl Process {
             #[cfg(test)]
             fault: None,
         }
+    }
+    pub fn monitor(&mut self, budget: Option<Arc<crate::worker_budget::Budget>>, backend: &str) {
+        self.rss = budget.map(|b| b.register(self.group, backend));
     }
     pub fn hold_slot(&mut self, slot: tokio::sync::OwnedSemaphorePermit) {
         self.slot = Some(slot);
@@ -270,6 +295,7 @@ impl Process {
         self.inputs.is_some()
     }
     pub fn release_inputs(&mut self) {
+        self.rss.take();
         self.inputs.take();
     }
     pub fn replace_inputs(&mut self, inputs: Arc<InputLease>) -> Result<()> {
@@ -309,6 +335,7 @@ impl Process {
             }
         }
         let pending = Pending {
+            _rss: self.rss.take(),
             _slot: self.slot.take(),
             child,
             group: self.group,

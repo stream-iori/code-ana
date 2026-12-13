@@ -382,6 +382,22 @@ exec "{shutil.which('git')}" "$@"
         with self.assertRaisesRegex(RuntimeError, 'UNSUPPORTED_CATALOG_SCHEMA'):
             self.start()
 
+    def test_rss_limit_keeps_previous_graph(self):
+        first = self.cli('index','build')[1]['revision']
+        self.stop()
+        (self.home/'config.toml').write_text('schema_version=1\nkind="user"\n[limits]\nmax_worker_processes=1\nmax_task_rss_bytes=1\n')
+        self.start()
+        self.state('hang')
+        _, failure = self.cli('index','build','--full','--timeout','10',code=1,timeout=12)
+        self.assertIn('TASK_RSS_LIMIT', str(failure))
+        self.assertIn('peak_bytes=', failure['message'])
+        self.assertEqual(self.cli('overview')[1]['revision'],first)
+        self.stop()
+        (self.home/'config.toml').unlink()
+        self.start()
+        self.state('base')
+        self.cli('index','build','--full')
+
     def test_regex_case_path_context_and_frozen_pages(self):
         source = self.project / 'src/Case.java'
         original = 'before\r\nHello 中文😀\r\nafter\r\nHELLO second\r\nend\r\n'.encode()

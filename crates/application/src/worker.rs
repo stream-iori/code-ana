@@ -51,6 +51,7 @@ pub(super) fn backend_spec(backend: AnalysisBackend) -> BackendSpec {
     }
 }
 pub(super) struct LaunchSpec<'a> {
+    pub budget: Option<std::sync::Arc<crate::worker_budget::Budget>>,
     pub slot: tokio::sync::OwnedSemaphorePermit,
     pub fixtures: Option<&'a Path>,
     pub language: Language<'a>,
@@ -269,6 +270,7 @@ impl Worker {
         deadline: Option<std::time::Instant>,
     ) -> Result<Self> {
         let LaunchSpec {
+            budget,
             slot,
             fixtures,
             language,
@@ -410,6 +412,7 @@ impl Worker {
         let stderr = child.stderr.take();
         let mut child = crate::supervisor::Process::new(child, pid, inputs.clone());
         child.hold_slot(slot);
+        child.monitor(budget, backend.as_str());
         let memory = std::sync::Arc::new(std::sync::Mutex::new(WorkerProgress {
             stage: "starting".into(),
             phase_ms: Default::default(),
@@ -767,6 +770,7 @@ impl Worker {
         deadline: Option<std::time::Instant>,
     ) -> Result<()> {
         let LaunchSpec {
+            budget,
             language: Language::Java(Some(java)),
             manifest,
             inputs,
@@ -784,6 +788,7 @@ impl Worker {
         let producer = backend_spec(AnalysisBackend::Java).producer;
         let inputs = std::sync::Arc::new(inputs);
         self.child.replace_inputs(inputs)?;
+        self.child.monitor(budget, "java");
         self.attempt = new_id("attempt");
         self.previous_sources = publication.previous.to_vec();
         self.publication_modules = publication.modules;

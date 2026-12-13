@@ -22,6 +22,8 @@ pub(super) struct IdleJava {
 }
 #[derive(Clone)]
 pub(super) struct WorkerService {
+    sampler: Arc<worker_budget::Sampler>,
+    budget: Option<Arc<worker_budget::Budget>>,
     slots: Arc<Semaphore>,
     waiting: Arc<AtomicUsize>,
     reservation: Arc<Mutex<Option<OwnedSemaphorePermit>>>,
@@ -39,6 +41,8 @@ impl WorkerService {
         user: codeana_config::UserConfig,
     ) -> Self {
         Self {
+            sampler: Arc::default(),
+            budget: None,
             slots: Arc::new(Semaphore::new(
                 user.limits.max_worker_processes.unwrap_or(16),
             )),
@@ -51,6 +55,23 @@ impl WorkerService {
             idle_java: Arc::new(Mutex::new(None)),
             diagnostics: None,
         }
+    }
+    pub(super) fn track(
+        &mut self,
+        cancel: &CancellationToken,
+        fence: Option<Arc<PublicationFence>>,
+    ) {
+        self.budget = self
+            .user
+            .limits
+            .max_task_rss_bytes
+            .map(|limit| self.sampler.track(limit, cancel.clone(), fence));
+    }
+    pub(super) fn check_budget(&self) -> Result<()> {
+        if let Some(budget) = &self.budget {
+            budget.check()?;
+        }
+        Ok(())
     }
     pub(super) fn scoped(&self) -> Self {
         Self {
@@ -139,6 +160,7 @@ impl WorkerService {
             ))
         });
         let launch = worker::LaunchSpec {
+            budget: self.budget.clone(),
             slot: self.slot()?,
             fixtures: input.fixtures(),
             language: input.language(),

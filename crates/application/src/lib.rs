@@ -46,6 +46,7 @@ pub use task_runner::ShutdownReason;
 mod maintenance;
 mod timings;
 mod worker;
+mod worker_budget;
 pub mod worker_diagnostics;
 mod worker_service;
 use anyhow::{Context, Result, bail, ensure};

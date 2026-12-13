@@ -238,6 +238,30 @@ source_roots=[{path=".",scope="MAIN"}]
         self.cli('index', 'build', '--prepare', timeout=120)
         self.assertTrue(self.cli('resolve', 'from_b')[0])
 
+    @requires_backends('rust')
+    def test_process_limit_rejects_whole_multi_unit_request(self):
+        self.config = 'schema_version=1\nkind="project"\n[languages.rust]\nenabled=true\n[inputs]\n'
+        for index in range(5):
+            name=f'rust-{index}'
+            path=self.project/name
+            (path/'src').mkdir(parents=True)
+            (path/'Cargo.toml').write_text('[workspace]\n[package]\nname="same"\nversion="0.1.0"\nedition="2024"\n')
+            (path/'src/lib.rs').write_text(f'pub fn rust_{index}() -> u32 {{ 1 }}\n')
+            subprocess.run(['cargo','generate-lockfile','--offline'],cwd=path,check=True,capture_output=True)
+            self.config += f'[[inputs.entries]]\nid="{name}"\nlanguage="rust"\nroot="{name}"\n'
+        self.write_config()
+        settings = self.home/'config.toml'
+        settings.write_text('schema_version=1\nkind="user"\n[limits]\nmax_workers=1\nmax_parallel_units=1\nmax_worker_processes=5\n')
+        self.cli('index','prepare')
+        revision = self.cli('index','build','--full',timeout=120)[1]['revision']
+        self.stop()
+        settings.write_text(settings.read_text().replace('processes=5','processes=2'))
+        for flags in (['build','--full'],['resume']):
+            _, failure=self.cli('index',*flags,code=1)
+            self.assertIn('WORKER_PROCESS_LIMIT',str(failure))
+            self.assertIn('requested=5 limit=2',failure['message'])
+            self.assertEqual(self.cli('overview')[1]['revision'],revision)
+
     def test_multiple_cargo_workspaces_and_unavailable_dependency_graph(self):
         for name in ('rust-a', 'rust-b'):
             path = self.project/name

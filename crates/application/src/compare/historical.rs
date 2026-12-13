@@ -19,7 +19,16 @@ pub(super) struct EvidenceRequest<'a> {
 
 impl EvidenceRequest<'_> {
     pub async fn verify(&self, repo: &Repo, sha: &str, anchor: &Anchor) -> Check {
-        match self.run(repo, sha, anchor).await {
+        let cancel = self.cancel.child_token();
+        let mut workers = self.workers.isolated();
+        workers.track(&cancel, None);
+        let request = EvidenceRequest {
+            cancel: &cancel,
+            workers: &workers,
+            ..*self
+        };
+        let result = request.run(repo, sha, anchor).await;
+        match workers.check_budget().and(result) {
             Ok(evidence) => evidence,
             Err(error) => {
                 let code = codeana_contracts::diagnostics::error_code(&error);
@@ -109,12 +118,12 @@ impl EvidenceRequest<'_> {
         let child = capture.unit_capture(id)?;
         let directory = scratch.path().join("unit");
         std::fs::create_dir(&directory)?;
-        let workers = self.workers.isolated();
+        let workers = self.workers;
         tokio::time::timeout_at(self.deadline.into(), workers.reserve(1, self.cancel))
             .await
             .map_err(|_| DomainError::new(ErrorCode::Timeout, "waiting for worker processes"))??;
         let mut unit = crate::analysis_unit::RunningUnit::prepare(
-            &workers,
+            workers,
             child,
             &directory,
             scratch.clone(),
@@ -122,7 +131,7 @@ impl EvidenceRequest<'_> {
             Default::default(),
         )
         .await?;
-        unit.start(&workers, self.cancel, Some(self.deadline), &[], "")
+        unit.start(workers, self.cancel, Some(self.deadline), &[], "")
             .await?;
         let result = self.analyze(&mut unit, scratch, anchor, source).await;
         let shutdown = unit.shutdown().await;
