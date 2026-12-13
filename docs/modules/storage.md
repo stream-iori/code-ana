@@ -148,10 +148,14 @@ JS/TS 支持 21 种声明和 6 种可见性，Java 使用独立约束。真实 G
 | 有已确认版本或意图但缺库、库损坏、版本不一致或不可读 | 隔离该项目，返回 `GRAPH_UNAVAILABLE`，未知任务保留为 `recovery_pending` |
 | catalog 不兼容、损坏或项目目录非空但 catalog 丢失 | 拒绝启动。保留原 home，另建空 home |
 
+[图库恢复](../../crates/storage/src/graph_recovery.rs)负责探测、隔离和重新核对，活动图连接入口和读写协调留在 `live.rs`。存储诊断中的 `GraphFault` 保留目标、状态和原因。[展示层](../../crates/application/src/presentation/recovery.rs)为 doctor、GC 和恢复回执补充 `GraphIssue.action`，统一生成命令建议。
+
 提交前在 catalog 记录任务和待发布版本。图库事务原子写入活动版本与任务回执，成功后再确认 catalog。任一项目引用不明时，手动和后台 GC 都暂停删除共享正文，仍可清理无关临时文件。GC 固定读者，在协调锁外展开清单，删除前复核所有版本和在途引用。
 
 用 `doctor` 或 `storage recover` 查看 `graph_issues`。恢复匹配的原库和日志后，空闲时运行 `storage recover --apply` 或重启。重新核实后再查原任务。缺少匹配库时保留原 home，在新 home 重建。
 
 ### 归档正文修复
+
+`BlobInstallPolicy` 只绑定单次冻结输入安装。并行暂存安装和发布前安装共用同一策略。共享 Store 不持有修复权限。
 
 普通查询继续校验内容，`unchanged` 只说明输入未变。`storage recover --apply` 不改正文。显式 `index build --full` 可修复本次冻结输入包含的损坏副本，包括原文和 zstd。按摘要串行安装并固定 GC 引用，校验临时文件解码后的长度与 SHA-256，落盘后原子替换并同步目录。摘要不符时保留旧副本。日志 `blob_repaired` 记录项目和摘要，`blob_repair_summary` 记录数量。

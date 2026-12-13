@@ -15,10 +15,15 @@ def scrub(source):
     return re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/', ' ', source)
 
 
-def production(source):
+def production(source, *, keep_strings=False):
     # Blank only the test module itself. Production code placed after it must still be checked.
-    masked = re.sub(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/', lambda match: ' '*len(match.group()), source)
+    tokens = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\])*"|//[^\n]*|/\*[\s\S]*?\*/')
+    masked = tokens.sub(lambda match: ' '*len(match.group()), source)
     output = list(masked)
+    if keep_strings:
+        for token in tokens.finditer(source):
+            if token.group().startswith('"'):
+                output[token.start():token.end()] = token.group()
     pattern = r'#\[\s*cfg\s*\(\s*test\s*\)\s*\]\s*(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+\w+\s*([;{])'
     for match in re.finditer(pattern, masked):
         end = match.end()
@@ -81,9 +86,43 @@ def dependency_graph(root):
     return graph, len(manifests)
 
 
+def runtime_boundaries(path, source, code):
+    """Keep task policy behind the service APIs even after moving a module."""
+    failures = []
+    path = pathlib.Path(path).as_posix()
+    app = 'crates/application/src/'
+    storage = 'crates/storage/src/'
+    if path.startswith(app):
+        name = path[len(app):]
+        module = name.split('/')[0].removesuffix('.rs')
+        if module in {'indexing', 'compare', 'task_execution', 'index_plan'} and re.search(
+                r'\b(?:worker_budget|worker_capacity|WorkerCapacity|Semaphore|OwnedSemaphorePermit|'
+                r'max_worker_processes|max_task_rss_bytes|check_budget)\b|\b(?:workers|capacity)\s*\.\s*reserve\b', code):
+            failures.append('resource admission and RSS accounting belong to worker sessions')
+        if module == 'maintenance' and re.search(r'\b(?:TaskService|Engine)\b', code):
+            failures.append('maintenance receives only the pending-task reconciler')
+        fields = re.search(r'\bstruct\s+WorkerService\s*\{([^}]*)\}', code)
+        if fields and re.search(r'\b(?:Budget|WorkerSession|OwnedSemaphorePermit|reservation|isolated)\b', fields[1]):
+            failures.append('the daemon worker factory cannot hold per-session state')
+        if name.startswith('task_runner/terminal'):
+            for function in re.split(r'\bfn\s+', code)[1:]:
+                if not function.startswith('prepare_terminal(') and re.search(r'\bErrorCode\s*::\s*RecoveryPending\b', function):
+                    failures.append('only terminal preparation decides whether publication is pending')
+    if path.startswith(storage):
+        fields = re.search(r'\bstruct\s+Store\s*\{([^}]*)\}', code)
+        if fields and re.search(r'\b(?:repair_project|repair_blobs|BlobInstallPolicy|BlobInstaller)\b', fields[1]):
+            failures.append('archive repair authority must be local to the installation')
+    if (path.startswith(app+'query_service') or
+            any(path.startswith(storage+module) for module in ('live', 'blobs', 'graph_recovery'))):
+        if re.search(r'\b(?:storage\s+recover\s+--apply|index\s+build\s+--full)\b',
+                     production(source, keep_strings=True)):
+            failures.append('recovery commands belong in application presentation')
+    return failures
+
+
 def rust_violations(path, source):
     code = scrub(production(source))
-    failures = []
+    failures = runtime_boundaries(path, source, code)
     filename = pathlib.Path(path).name
     factory = pathlib.Path(path).as_posix() == 'crates/application/src/worker_service.rs'
     owner = pathlib.Path(path).as_posix() == 'crates/application/src/analysis_unit.rs'
@@ -235,15 +274,16 @@ def storage_rust_violations(path, source):
     path = pathlib.Path(path).as_posix()
     allowed = {'crates/storage/src/'+name for name in
                ('lib.rs', 'live.rs', 'pages.rs', 'text_search.rs', 'index_db.rs')}
-    if path in allowed or path.endswith('_tests.rs'):
-        return []
     code = scrub(production(source))
+    failures = runtime_boundaries(path, source, code)
+    if path in allowed or path.endswith('_tests.rs'):
+        return failures
     aliases = ['Connection']
     aliases += re.findall(r'use\s+rusqlite\s*::[^;]*?\bConnection\s+as\s+(\w+)', code)
     aliases += re.findall(r'type\s+(\w+)\s*=\s*(?:rusqlite\s*::\s*)?Connection\b', code)
     if any(re.search(r'\b'+re.escape(alias)+r'\s*::\s*open(?:_\w+)?\b', code) for alias in aliases):
-        return ['candidate SQL files must use the task-owned cancellation scope']
-    return []
+        failures.append('candidate SQL files must use the task-owned cancellation scope')
+    return failures
 
 
 def check_rust_sources(root, graph):

@@ -9,6 +9,49 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_execution_uses_worker_sessions_without_owning_capacity(self):
+        for name in ('indexing.rs', 'indexing/execution.rs', 'compare/historical.rs',
+                     'index_plan.rs', 'task_execution.rs'):
+            path = 'crates/application/src/' + name
+            for bad in ('workers.reserve(2, token)', 'use tokio::sync::Semaphore as Slots;',
+                        'worker_budget::Sampler::default()', 'workers.check_budget()',
+                        'limits.max_task_rss_bytes', 'limits.max_worker_processes'):
+                self.assertTrue(architecture.rust_violations(path, bad), (name, bad))
+            self.assertFalse(architecture.rust_violations(path, 'workers.run_index(&ready, control, cancel, work)'))
+
+    def test_daemon_factory_and_store_cannot_keep_per_operation_authority(self):
+        path = 'crates/application/src/worker_service.rs'
+        for field in ('reservation: Arc<Mutex<Option<OwnedSemaphorePermit>>>',
+                      'rss: Option<Arc<worker_budget::Budget>>', 'isolated: bool'):
+            self.assertTrue(architecture.rust_violations(path, 'struct WorkerService {'+field+'}'))
+        self.assertFalse(architecture.rust_violations(path, 'struct WorkerService { capacity: WorkerCapacity }'))
+        path = 'crates/storage/src/lib.rs'
+        for field in ('policy: BlobInstallPolicy', 'repair_project: Option<String>'):
+            self.assertTrue(architecture.storage_rust_violations(path, 'struct Store {'+field+'}'))
+        self.assertFalse(architecture.storage_rust_violations(path, 'struct Store { coord: Coordination }'))
+
+    def test_pending_recovery_has_a_narrow_owner(self):
+        path = 'crates/application/src/maintenance.rs'
+        for service in ('Engine', 'task_runner::TaskService'):
+            self.assertTrue(architecture.rust_violations(path, 'struct Maintenance { runtime: Arc<'+service+'> }'))
+        self.assertFalse(architecture.rust_violations(path, 'struct Maintenance { recovery: TaskReconciler }'))
+        path = 'crates/application/src/task_runner/terminal.rs'
+        for name in ('persist', 'notify', 'record_outcome'):
+            self.assertTrue(architecture.rust_violations(path, 'fn '+name+'() { code == ErrorCode::RecoveryPending }'))
+        self.assertFalse(architecture.rust_violations(path,
+            'fn prepare_terminal() { code == ErrorCode::RecoveryPending } fn persist() { TerminalDecision::RecoveryPending }'))
+
+    def test_recovery_commands_only_appear_in_presentation(self):
+        for path, check in [('crates/application/src/query_service.rs', architecture.rust_violations),
+                            ('crates/storage/src/live.rs', architecture.storage_rust_violations),
+                            ('crates/storage/src/graph_recovery.rs', architecture.storage_rust_violations),
+                            ('crates/storage/src/blobs.rs', architecture.storage_rust_violations)]:
+            for command in ('storage recover --apply', 'index build --full'):
+                message = 'format!("run '+command+'")'
+                self.assertTrue(check(path, message))
+                self.assertFalse(check(path, '// '+command+'\n#[cfg(test)] mod tests { '+message+' }'))
+                self.assertFalse(architecture.rust_violations('crates/application/src/presentation/recovery.rs', message))
+
     def test_configuration_and_runtime_cannot_import_dispatch_responsibilities(self):
         for field in ('TaskInput', 'OperationArgs'):
             self.assertTrue(architecture.rust_violations(

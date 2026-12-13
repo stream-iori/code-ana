@@ -34,7 +34,10 @@ D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf。有�
 | ConfigResolver | 用户配置 generation、项目配置、明确 CLI overrides | 校验并冻结任务配置和字段来源；语言实际环境解析交给发现阶段 |
 | TaskRegistry | 请求 ID、任务阶段 | 可重连任务状态，写操作的提交记录 |
 | Scheduler | 项目、任务种类、预算 | 有界队列、执行许可、等待/拒绝原因 |
-| WorkerSupervisor | 分析计划、worker 描述 | 启动、握手、取消、退出状态、资源计量；Java 场景启动装载共享库的 Rust host |
+| WorkerService | 工具链、用户配置 | 创建 Worker，复用健康 Java 进程 |
+| WorkerCapacity | 全局进程上限、请求数量 | 每个 daemon 一条 FIFO 队列，整组申请名额 |
+| WorkerSession | 就绪单元、取消信号、截止时间 | 每次操作独占剩余名额，绑定任务 RSS，结束时检查预算。历史核验独立运行，共享全局容量 |
+| Supervisor | 进程组、启动许可 | 持有已用进程名额，确认回收后释放。空闲 Java 仍占进程名额，解除原任务的 RSS 登记 |
 | ResourceManager | 读者、连接、缓存、任务引用 | 预算执行、缓存淘汰、关闭与回收 |
 
 同一应用 home 内以 ProjectKey/CheckoutKey/IndexTarget 隔离。各项目共享调度器和总查询容量，每个请求独占自己的查询状态、连接事务和预算。
@@ -134,7 +137,11 @@ JVM 回放阶段使用 `jvm_started/jvm_finished`，独立探针超时为 `JVM_T
 
 Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复用；teardown 后也不进程内重建。终态通过非阻塞 socket 异步等待，不周期 poll；取消/致命失败退出 worker，由 supervisor 启动新进程。缺失/未知 GC manifest 拒绝加载。配置 `limits.max_task_rss_bytes` 后，daemon 每 250 ms 通过一次有界的 `/bin/ps` 快照按任务汇总已登记的活跃进程组 RSS。超限或连续三次测量失败仅取消所属任务。采样可能错过短峰值，已获准的 COMMIT 仍可完成。默认关闭。
 
-## 任务所有权与调度隔离（2026-10-16）
+## 任务所有权与调度隔离
+
+[会话入口](../../crates/application/src/worker_service/session.rs)统一处理资源准入和结果优先级。采样器供所有会话共享。单任务超限只取消该会话，已提交的发布结果保持有效。
+
+[终态裁决](../../crates/application/src/task_runner/terminal.rs)只执行一次。已完成任务持久化回执后清理，待核实任务登记 `recovery_pending` 并保留检查点。两种状态共用写入重试和观察者唤醒。[任务恢复](../../crates/application/src/task_runner/recovery.rs)只通过任务仓储核对回执。启动时检查全部未完成任务，手动恢复只核对待恢复任务。
 
 `Engine` 装配 TaskService 与操作入口。分析、只读与维护写入的在途额度各为 8。查询槽由 `max_query_tasks` 设置，至少有两槽时保留一槽给短查询。宽搜、深图遍历、较大的交付和后台读任务合计最多 4 个在途。批量请求占一个读准入名额，只有分支领取执行槽。短查、重查和批次分支在等待及持有执行槽时都计入读压力，新的归档分析批次降为单路。候选库工作在有短查询时定期让出执行，图库原地提交保持原子。
 

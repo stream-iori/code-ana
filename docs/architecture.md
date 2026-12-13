@@ -35,6 +35,17 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
 
 同一应用 home 内，每个 Git 项目有一份活动图。手动索引和定时刷新按项目串行。活动目录输入变化时标记旧图 `stale`。提交时暂停本项目图读取。若从另一目录执行 `index activate`，全量提交同时登记新的活动目录。Git 对比可从项目内任一 worktree 读取已核对端点的活动图。见 [版本与源码](modules/versioning.md)。
 
+## 运行保障与业务分工
+
+| 决策 | 责任归属 |
+|---|---|
+| 选择执行单元、增量与发布 | [索引编排](modules/indexing.md) |
+| 全局进程配额、会话资源和终态恢复 | [运行时](modules/runtime.md#任务所有权与调度隔离) |
+| 原子提交、图库恢复、冻结正文安装 | [存储](modules/storage.md#图库恢复与正文保护) |
+| 故障操作建议 | 应用展示层，CLI 和 JSON 使用同一份建议 |
+
+`just check-architecture` 检查以上依赖边界。进程回收时机、提交裁决和资源隔离由单元及产品测试核对。
+
 ## 1. 模块与真实目录
 
 | 目录 | 职责 | 边界 |
