@@ -582,7 +582,25 @@ selector = "blobs::codec_tests::repair_is_explicit_atomic_and_rejects_different_
 id = "worker-fifo"
 group = "rust"
 level = "integration"
-selector = "worker_service::tests::process_reservations_are_atomic_fifo_and_cancelable"
+selector = "worker_capacity::tests::process_reservations_are_atomic_fifo_and_cancelable"
+
+[[scenario]]
+id = "worker-session-isolation"
+group = "rust"
+level = "integration"
+selector = "worker_service::session::tests::historical_sessions_share_capacity_but_not_cancellation_or_reuse"
+
+[[scenario]]
+id = "pending-recovery-scope"
+group = "rust"
+level = "integration"
+selector = "tasks::tests::stability_manual_recovery_only_selects_pending"
+
+[[scenario]]
+id = "explicit-full-repair"
+group = "rust"
+level = "integration"
+selector = "commands::tests::stability_only_explicit_full_build_repairs"
 
 [[scenario]]
 id = "rss-task-scope"
