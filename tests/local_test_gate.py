@@ -21,6 +21,7 @@ import time
 import unittest
 
 from acceptance_support import atomic_json, identities, read_surefire, sha256, iter_tests
+from gates.preflight import check_products, check_rust_names, rust_list_command
 from gates.selection import (needs_maven_export_tests, CLI_CONTRACT_PATHS, backend_scope, backend_scope_for_path,
                              docs_only, needs_checkpoint_tests, selected_suite)
 from coverage_support import (JAVA_MODULES, ROOT, changes, coverage_summary,
@@ -627,6 +628,9 @@ class LocalGate:
     def preflight(self):
         self.step('check-docs', ['just', 'check-docs'])
         self.step('check-architecture', ['just', 'check-architecture'])
+        self.result['product_inventory'] = check_products()
+        listing = self.step('rust-test-list', rust_list_command())
+        self.result['rust_registration'] = check_rust_names(self.rows, listing.read_text())
         self.python('gate-self-tests', 'tests/local_test_gate_tests.py')
         if self.args.profile in ('full', 'verify'):
             self.python('java-source-ledger', 'scripts/check-java-migration.py')
@@ -953,7 +957,7 @@ class LocalGate:
                     require_inactive_runtime()
                 self.plan(scopes, backends)
                 self.save()
-                if not self.doc_pr and self.args.profile in ('pr','fast','full','verify'):
+                if not self.doc_pr and self.args.profile in ('pr','fast','full','verify','preflight'):
                     self.preflight()
                 if self.doc_pr:
                     self.step('check-docs', ['just', 'check-docs'])
@@ -965,7 +969,7 @@ class LocalGate:
                 elif self.args.profile == 'suite':
                     with self.product_runtime(backends):
                         self.suites(self.args.group, backends)
-                else:
+                elif self.args.profile != 'preflight':
                     self.fast(backends, coverage_runtime='rust' in scopes)
                 self.plan(scopes, backends, verify=True)
             self.result['status'] = 'passed'
@@ -984,7 +988,7 @@ class LocalGate:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='profile', required=True)
-    for profile in ('fast', 'pr', 'full', 'verify', 'release'):
+    for profile in ('preflight', 'fast', 'pr', 'full', 'verify', 'release'):
         command = sub.add_parser(profile)
         if profile in ('pr', 'verify'):
             command.add_argument('base')

@@ -17,6 +17,7 @@ from coverage_support import (ROOT, changes, coverage_summary, read_go, read_jac
 from e2e.cli_model import offline_tests
 from contract.graph_snapshot_tests import GraphSnapshot
 from product_plan import check_inventory, freeze, plan_stages, verify_stage
+from gates.preflight import check_rust_names
 from gate_processes import Command, Ownership, Process, process_table
 from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,
                          read_json, recover_attempts, run_shards, shard_plan)
@@ -71,6 +72,15 @@ class Cases(unittest.TestCase):
 
 
 class SelectionTests(unittest.TestCase):
+    def test_rust_registration_requires_exactly_one_current_name(self):
+        rows = [Scenario('fifo', 'rust', 'unit', 'capacity::fifo')]
+        valid = 'capacity::fifo: test\n'
+        self.assertEqual(check_rust_names(rows, valid), {'fifo': 'capacity::fifo'})
+        for listing in ['', 'session::fifo: test', valid * 2, 'capacity::fifo: benchmark']:
+            with self.subTest(listing=listing), self.assertRaisesRegex(GateFailure, 'capacity::fifo'):
+                check_rust_names(rows, listing)
+
+
     def test_release_retains_database_failures_and_excludes_debug_faults(self):
         from release_fixture_gate import select_release_cases
         from rust_graph_e2e import GraphProduct
