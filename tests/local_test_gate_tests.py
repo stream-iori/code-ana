@@ -2,6 +2,7 @@
 """Regression tests for gate selection, process ownership and reusable evidence."""
 
 import os
+from argparse import Namespace
 from pathlib import Path
 import subprocess
 import sys
@@ -19,11 +20,11 @@ from e2e.cli_model import offline_tests
 from contract.graph_snapshot_tests import GraphSnapshot
 from product_plan import check_inventory, freeze, plan_stages, verify_stage
 from gates import local
-from gates.preflight import check_rust_names
+from gates.preflight import check_products, check_registration
 from gate_processes import Command, Ownership, Process, process_table
 from gate_shards import (GateFailure, available_shard, balanced_shard_plan, plan_for, product_jobs,
                          read_json, recover_attempts, run_shards, shard_plan)
-from local_test_gate import (BACKENDS, CLI_CONTRACT_PATHS, PRODUCT_LANES, backend_scope,
+from local_test_gate import (BACKENDS, CLI_CONTRACT_PATHS, PRODUCT_LANES, LocalGate, backend_scope,
                              backend_scope_for_path, configure_profile_counters, docs_only,
                              run_python_suite, selected_suite, needs_checkpoint_tests, needs_maven_export_tests)
 from scenario_support import Scenario, group_cases, one_case, scenarios, verify_required
@@ -91,6 +92,24 @@ class SelectionTests(unittest.TestCase):
             for module in focus.modules:
                 self.assertEqual(local.focus_for('crates/' + module + '.rs'), name)
 
+    def test_unmapped_local_change_preserves_pr_coverage_and_backend_scope(self):
+        paths = ['crates/storage/src/lib.rs', 'crates/application/src/worker_service.rs']
+        with (TemporaryDirectory(dir=ROOT/'target') as directory,
+              patch('local_test_gate.changes', return_value=('base', paths, {paths[0]: {42}})),
+              patch.object(LocalGate, 'java_tools')):
+            args = Namespace(profile='local', base='HEAD', evidence=Path(directory)/'evidence')
+            gate = LocalGate(args)
+            self.assertEqual(gate.configure(), ({'rust'}, BACKENDS))
+            self.assertFalse(gate.targeted)
+            self.assertEqual(gate.result['selection']['reasons'][paths[0]], 'pr')
+            before, _ = gate.product_stages(BACKENDS)
+            self.assertEqual(before['smoke'], ('smoke', BACKENDS))
+
+    def test_preflight_rejects_conflicting_isolation(self):
+        case = next(row.selector for row in scenarios() if row.group == 'fast' and row.exclusive)
+        with patch.dict(PRODUCT_LANES, {case: 'normal'}), self.assertRaisesRegex(GateFailure, 'exclusive'):
+            check_products()
+
     def test_no_empty_or_invalid_local_result(self):
         with self.assertRaisesRegex(GateFailure, 'BASE'):
             local.select([])
@@ -102,15 +121,16 @@ class SelectionTests(unittest.TestCase):
             with self.assertRaises(GateFailure):
                 local.check_filters(['tasks::'], cases)
 
-    @patch('gates.local.check_mapping')
-    def test_rust_registration_requires_exactly_one_current_name(self, check_mapping):
+    def test_rust_registration_requires_exactly_one_current_name(self):
         rows = [Scenario('fifo', 'rust', 'unit', 'capacity::fifo')]
-        valid = 'capacity::fifo: test\n'
-        self.assertEqual(check_rust_names(rows, valid), {'fifo': 'capacity::fifo'})
-        for listing in ['', 'session::fifo: test', valid * 2, 'capacity::fifo: benchmark']:
+        entry = 'capacity::fifo: test\n'
+        other = ''.join(value + 'case: test\n' for focus in local.FOCUS.values() for value in focus.filters)
+        self.assertEqual(check_registration(rows, other + entry), {'fifo': 'capacity::fifo'})
+        for listing in ['', 'session::fifo: test', entry * 2, 'capacity::fifo: benchmark']:
             with self.subTest(listing=listing), self.assertRaisesRegex(GateFailure, 'capacity::fifo'):
-                check_rust_names(rows, listing)
-
+                check_registration(rows, other + listing)
+        with self.assertRaisesRegex(GateFailure, 'no Rust test'):
+            check_registration(rows, entry)
 
     def test_release_retains_database_failures_and_excludes_debug_faults(self):
         from release_fixture_gate import select_release_cases
@@ -184,6 +204,7 @@ class SelectionTests(unittest.TestCase):
             _, paths, changed = changes(root, 'HEAD')
             self.assertEqual(set(paths), {old, new})
             self.assertEqual(backend_scope(paths), {'java', 'typescript'})
+            self.assertEqual(local.select(paths)['reasons'], {old: 'pr', new: 'pr'})
             self.assertEqual(changed, {new: set()})
             (root/'untracked.py').write_text('pass\n')
             _, paths, _ = changes(root, 'HEAD')
@@ -607,6 +628,7 @@ class GateTests(unittest.TestCase):
             (src/'gone.rs').unlink()
             _, paths, diff = changes(root, 'HEAD')
             self.assertIn('crates/application/src/gone.rs', paths)
+            self.assertEqual(local.select(paths)['reasons']['crates/application/src/gone.rs'], 'pr')
             self.assertEqual(diff, {'crates/application/src/lib.rs':{2},
                                     'crates/application/src/new.rs':{1}})
 

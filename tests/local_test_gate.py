@@ -21,7 +21,7 @@ import unittest
 
 from acceptance_support import atomic_json, identities, read_surefire, sha256, iter_tests
 from gates import local
-from gates.preflight import check_products, check_rust_names, rust_list_command
+from gates.preflight import check_products, check_registration, rust_list_command
 from gates.runtime import STAGE_JOURNAL, TARGET, require_inactive_runtime, sdk_files, stable_path_lock
 from gates.selection import (needs_maven_export_tests, CLI_CONTRACT_PATHS, backend_scope, backend_scope_for_path,
                              docs_only, needs_checkpoint_tests, selected_suite)
@@ -603,7 +603,7 @@ class LocalGate:
         self.step('check-architecture', ['just', 'check-architecture'])
         self.result['product_inventory'] = check_products()
         listing = self.step('rust-test-list', rust_list_command())
-        self.result['rust_registration'] = check_rust_names(self.rows, listing.read_text())
+        self.result['rust_registration'] = check_registration(self.rows, listing.read_text())
         self.python('gate-self-tests', 'tests/local_test_gate_tests.py')
         if self.args.profile in ('full', 'verify'):
             self.python('java-source-ledger', 'scripts/check-java-migration.py')
