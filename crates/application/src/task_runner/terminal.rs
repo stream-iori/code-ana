@@ -1,5 +1,6 @@
 //! Prepare once, persist with retries, release resources and notify observers.
 use super::*;
+mod retry;
 impl TaskRunner {
     pub(super) async fn finish(
         runtime: Arc<TaskService>,
@@ -17,58 +18,14 @@ impl TaskRunner {
             })
         })
         .await;
-        let mut delivery = prepared.unwrap_or_else(|err| TerminalDelivery::failure(err.into()));
-        let mut delay = Duration::from_millis(50);
-        let mut attempts = 0u64;
-        let mut first = None;
-
-        loop {
-            let owner = submission.clone();
-            let service = runtime.clone();
-            match tokio::task::spawn_blocking(move || {
-                let result = owner
-                    .job
-                    .trace
-                    .clone()
-                    .sync(|| delivery.persist(&service, &owner));
-                (delivery, result)
-            })
-            .await
-            {
-                Ok((receipt, Ok(()))) => {
-                    receipt.notify(&runtime, &submission);
-                    return;
-                }
-                other => {
-                    let error = match other {
-                        Ok((retry, Err(error))) => {
-                            delivery = retry;
-                            error
-                        }
-                        Err(error) => {
-                            delivery =
-                                TerminalDelivery::failure(anyhow::anyhow!(error.to_string()));
-                            error.into()
-                        }
-                        _ => unreachable!(),
-                    };
-                    attempts += 1;
-                    let first = first.get_or_insert_with(now);
-                    if attempts.is_power_of_two() || runtime.is_draining() {
-                        eprintln!("task persistence failed: {}: {error}", submission.id);
-                        submission.job.trace.event("terminal_retry",Some("persist_events"),Clock::start(),
-                            serde_json::json!({"attempts":attempts,"first_failure":first,"code":diagnostics::safe_id(diagnostics::error_code(&error))}));
-                    }
-                }
-            }
-            if runtime.is_draining() {
-                submission.job.events.send_replace(true);
-                runtime.jobs.lock().unwrap().remove(&submission.id);
-                return;
-            }
-            tokio::time::sleep(delay).await;
-            delay = (delay * 2).min(Duration::from_secs(2));
+        let decision = prepared.unwrap_or_else(|err| TerminalDecision::failure(err.into()));
+        if let Some(saved) = retry::persist(decision, &runtime, &submission).await {
+            saved.record_outcome(&submission);
+            runtime.touch();
         }
+        // Also wake watchers on drain, when startup recovery takes ownership.
+        submission.job.events.send_replace(true);
+        runtime.jobs.lock().unwrap().remove(&submission.id);
     }
 
     fn prepare_terminal(
@@ -77,7 +34,7 @@ impl TaskRunner {
         submission: &Submission,
         result: Result<TaskResult>,
         report_capture: Option<Capture>,
-    ) -> TerminalDelivery {
+    ) -> TerminalDecision {
         let Submission {
             id: task,
             request: req,
@@ -90,12 +47,11 @@ impl TaskRunner {
         if req.command.operation == Operation::Index
             && result.publication != PublicationState::Published
             && let Some(receipt) = match runtime.tasks.committed(task) {
-                Ok(verdict) => verdict,
-                Err(_) => {
-                    return TerminalDelivery::failure(
-                        DomainError::new(ErrorCode::RecoveryPending, task.as_str()).into(),
-                    );
+                Ok(None) if result.code == ErrorCode::RecoveryPending => {
+                    return TerminalDecision::RecoveryPending;
                 }
+                Ok(verdict) => verdict,
+                Err(_) => return TerminalDecision::RecoveryPending,
             }
         {
             job.trace.clone().revision(&receipt.revision).event(
@@ -145,11 +101,11 @@ impl TaskRunner {
         };
         job.trace.phase("delivery_encode", started);
         result.output.records.clear();
-        TerminalDelivery {
+        TerminalDecision::Completed(Box::new(TerminalDelivery {
             result,
             records,
             coalesce,
-        }
+        }))
     }
 }
 pub(crate) fn task_failure(e: anyhow::Error) -> TaskResult {
@@ -181,23 +137,46 @@ struct TerminalDelivery {
     coalesce: bool,
 }
 
-impl TerminalDelivery {
-    fn failure(error: anyhow::Error) -> Self {
-        Self {
-            result: task_failure(error),
-            records: Vec::new(),
-            coalesce: false,
+enum TerminalDecision {
+    Completed(Box<TerminalDelivery>),
+    RecoveryPending,
+}
+
+impl TerminalDecision {
+    fn persist(&mut self, runtime: &TaskService, submission: &Submission) -> Result<()> {
+        match self {
+            Self::Completed(delivery) => delivery.persist(runtime, submission),
+            Self::RecoveryPending => runtime.tasks.mark_pending(&submission.id),
         }
     }
 
+    fn record_outcome(self, submission: &Submission) {
+        match self {
+            Self::Completed(delivery) => delivery.record_outcome(submission),
+            Self::RecoveryPending => submission.job.trace.event(
+                "publication_pending",
+                Some("recovery"),
+                Clock::start(),
+                serde_json::json!({"task":submission.id.as_str()}),
+            ),
+        }
+    }
+
+    fn failure(error: anyhow::Error) -> Self {
+        Self::Completed(Box::new(TerminalDelivery {
+            result: task_failure(error),
+            records: Vec::new(),
+            coalesce: false,
+        }))
+    }
+}
+
+impl TerminalDelivery {
     fn persist(&mut self, runtime: &TaskService, submission: &Submission) -> Result<()> {
         let started = Clock::sync();
         let Submission {
             id, worktree, job, ..
         } = submission;
-        if self.result.code == ErrorCode::RecoveryPending {
-            return runtime.tasks.mark_pending(id);
-        }
         job.control.after_receipt.persist(|_has_cleanup| {
             #[cfg(debug_assertions)]
             if _has_cleanup {
@@ -235,9 +214,8 @@ impl TerminalDelivery {
         })
     }
 
-    fn notify(self, runtime: &TaskService, submission: &Submission) {
+    fn record_outcome(self, submission: &Submission) {
         let Submission {
-            id,
             job,
             request,
             worktree,
@@ -245,18 +223,6 @@ impl TerminalDelivery {
             ..
         } = submission;
         let result = self.result;
-        if result.code == ErrorCode::RecoveryPending {
-            job.trace.event(
-                "publication_pending",
-                Some("recovery"),
-                Clock::start(),
-                serde_json::json!({"task":id.as_str()}),
-            );
-            job.events.send_replace(true);
-            runtime.jobs.lock().unwrap().remove(id);
-            runtime.touch();
-            return;
-        }
         let trace = job
             .trace
             .clone()
@@ -279,9 +245,6 @@ impl TerminalDelivery {
             diagnostics["manifest"] = manifest.as_str().into();
         }
         trace.terminal(job.started, outcome, result.code.as_str(), diagnostics);
-        job.events.send_replace(true);
-        runtime.jobs.lock().unwrap().remove(id);
-        runtime.touch();
     }
 }
 
