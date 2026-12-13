@@ -76,10 +76,7 @@ pub fn identity(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<(String, St
     } else {
         ensure!(
             !root.ancestors().any(|p| p.join(".git").exists()),
-            DomainError::new(
-                ErrorCode::GitIgnoredEnumerationFailed,
-                "Git identity unavailable"
-            )
+            DomainError::new(ErrorCode::GitIdentityFailed, "Git identity unavailable")
         );
         key("project", &[&root.to_string_lossy()])
     };
@@ -695,6 +692,26 @@ pub fn require_java(c: &Capture) -> Result<()> {
 mod workspace_ignores_tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn git_identity_does_not_downgrade_cancellation_or_damaged_checkouts() -> Result<()> {
+        let checkout = tempfile::tempdir()?;
+        let root = checkout.path();
+        let expected = key("project", &[&root.to_string_lossy()]);
+        assert_eq!(identity(root, &|| false)?.0, expected);
+        let cancelled = identity(root, &|| true).unwrap_err();
+        assert_eq!(
+            cancelled.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::Cancelled
+        );
+        fs::write(root.join(".git"), "gitdir: missing-directory")?;
+        let broken = identity(root, &|| false).unwrap_err();
+        assert_eq!(
+            broken.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::GitIdentityFailed
+        );
+        Ok(())
+    }
 
     #[test]
     fn git_ignored_listing_excludes_pruned_paths_and_retains_other_ignores() -> Result<()> {

@@ -183,6 +183,7 @@ codes! {
     GeneratedInputStale = "GENERATED_INPUT_STALE",
     GeneratedScopeRequiresMetadata = "GENERATED_SCOPE_REQUIRES_METADATA",
     GitCaptureBudget = "GIT_CAPTURE_BUDGET",
+    GitIdentityFailed = "GIT_IDENTITY_FAILED",
     GitIgnoredEnumerationFailed = "GIT_IGNORED_ENUMERATION_FAILED",
     GitOutputBudget = "GIT_OUTPUT_BUDGET",
     GitPathParent = "GIT_PATH_PARENT",

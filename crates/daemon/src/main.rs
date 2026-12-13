@@ -44,6 +44,25 @@ fn request_trace<T>(request: &Request<T>, operation: &str, request_id: &str) -> 
     )
 }
 
+// A single producer leaves one channel slot available for a resumable error,
+// including when a peer stops consuming progress or records.
+async fn send_watch(
+    tx: &tokio::sync::mpsc::Sender<Result<TaskEvent, Status>>,
+    shutdown: &tokio_util::sync::CancellationToken,
+    event: TaskEvent,
+    timeout: std::time::Duration,
+) -> bool {
+    tokio::select! {
+        biased;
+        _=shutdown.cancelled()=>false,
+        result=tokio::time::timeout(timeout,tx.reserve_many(2))=>{
+            let Ok(Ok(mut slots))=result else {return false;};
+            slots.next().expect("two permits reserved").send(Ok(event));
+            true
+        }
+    }
+}
+
 struct Observation {
     trace: Trace,
     clock: Clock,
@@ -257,7 +276,7 @@ impl task_service_server::TaskService for Service {
         if r.after_seq > replay.last_seq() {
             return Err(Status::invalid_argument("EVENT_CURSOR_AHEAD"));
         }
-        let (tx, rx) = tokio::sync::mpsc::channel(8);
+        let (tx, rx) = tokio::sync::mpsc::channel(9);
         tokio::spawn(async move {
             let shutdown = engine.shutdown_token();
             let mut observation = observation;
@@ -267,12 +286,6 @@ impl task_service_server::TaskService for Service {
                     "TASK_TERMINAL_UNAVAILABLE task={} last_seq={seq}",
                     r.task_id
                 ))
-            };
-            let send = |event| async {
-                tokio::select! {
-                    sent=tokio::time::timeout(std::time::Duration::from_secs(10),tx.send(event)) => matches!(sent,Ok(Ok(()))),
-                    _=shutdown.cancelled()=>false,
-                }
             };
             loop {
                 if tx.is_closed() {
@@ -285,11 +298,11 @@ impl task_service_server::TaskService for Service {
                     match tokio::task::spawn_blocking(move || reader.task_events(&id, seq)).await {
                         Ok(Ok(events)) => events,
                         Ok(Err(error)) => {
-                            let _ = send(Err(failure(error))).await;
+                            let _ = tx.try_send(Err(failure(error)));
                             break;
                         }
                         Err(error) => {
-                            let _ = send(Err(failure(error))).await;
+                            let _ = tx.try_send(Err(failure(error)));
                             break;
                         }
                     };
@@ -297,7 +310,14 @@ impl task_service_server::TaskService for Service {
                 for (number, event) in events {
                     seq = number;
                     let terminal = matches!(event, Event::Result(_));
-                    if !send(Ok(event.wire(r.task_id.clone(), number))).await {
+                    if !send_watch(
+                        &tx,
+                        &shutdown,
+                        event.wire(r.task_id.clone(), number),
+                        std::time::Duration::from_secs(10),
+                    )
+                    .await
+                    {
                         let _ = tx.try_send(Err(unavailable(number.saturating_sub(1))));
                         return;
                     }
@@ -546,4 +566,33 @@ async fn main() -> Result<()> {
     ))?;
     drop(lock);
     Ok(())
+}
+
+#[cfg(test)]
+mod watch_tests {
+    use super::*;
+    use std::time::Duration;
+    #[tokio::test]
+    async fn slow_watcher_leaves_room_for_terminal_error() {
+        let (tx, mut rx) = tokio::sync::mpsc::channel(2);
+        let shutdown = tokio_util::sync::CancellationToken::new();
+        let send = || {
+            send_watch(
+                &tx,
+                &shutdown,
+                TaskEvent::default(),
+                Duration::from_millis(5),
+            )
+        };
+        assert!(send().await);
+        assert!(!send().await);
+        tx.try_send(Err(Status::failed_precondition(
+            "TASK_TERMINAL_UNAVAILABLE",
+        )))
+        .unwrap();
+        assert!(rx.recv().await.unwrap().is_ok());
+        assert!(rx.recv().await.unwrap().is_err());
+        shutdown.cancel();
+        assert!(!send().await);
+    }
 }

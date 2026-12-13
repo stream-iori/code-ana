@@ -237,6 +237,9 @@ class GraphProduct(product_support.MockProductHarness):
         self.assertNotEqual(archive.read_bytes(), data)
         self.cli('storage','recover','--apply')
         self.assertNotEqual(archive.read_bytes(),data)
+        damaged = self.cli('search','text','class','--source-mode','archive',raw=True,code=1)
+        self.assertIn(archive.name,damaged)
+        self.assertIn('index build --full',damaged)
         self.cli('index','build','--full')
         self.assertEqual(archive.read_bytes(), data)
 
@@ -383,6 +386,24 @@ exec "{shutil.which('git')}" "$@"
         graph.write_bytes(original)
         self.cli('storage', 'recover', '--apply')
         self.assertEqual(self.cli('overview')[1]['revision'], first)
+
+    @debug_fault_test
+    def test_online_commit_lookup_failure_defers_terminal(self):
+        self.stop()
+        self.start('pause:graph_committed')
+        task = self.cli_record('index','build','--background')['task']
+        self.wait_until((self.home/'test-fault-reached').exists,'commit before postprocessing')
+        graph, = self.home.glob('projects/*/facts.db')
+        saved = graph.rename(self.root/'held.db')
+        # Expiration of the pause interrupts postprocessing and forces a receipt lookup.
+        self.wait_until(lambda:self.task(task)['state']=='recovery_pending','uncertain receipt',timeout=16)
+        self.assertIn('TASK_TERMINAL_UNAVAILABLE',self.cli('task','watch',task,code=1,raw=True))
+        self.assertTrue(self.cli_record('storage','gc','--apply')['blob_gc_skipped'])
+        saved.rename(graph)
+        self.cli('storage','recover','--apply')
+        terminal = self.task(task)['terminal']
+        self.assertEqual(terminal['publication'],'published')
+        self.assertEqual(terminal['revision'], self.cli('overview')[1]['revision'])
 
     def test_old_catalog_requires_new_home(self):
         self.cli('index', 'build')

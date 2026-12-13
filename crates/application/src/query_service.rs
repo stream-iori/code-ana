@@ -447,7 +447,23 @@ pub(super) fn read_source(
         DomainError::new(ErrorCode::Cancelled, "")
     );
     timings::query_phase("source_read_verify", || match location {
-        SourceLocation::Frozen => store.verified_blob_bounded(&unit.hash, unit.size),
+        SourceLocation::Frozen => store
+            .verified_blob_bounded(&unit.hash, unit.size)
+            .map_err(|e| {
+                if matches!(
+                    e.downcast_ref::<DomainError>().map(|e| &e.code),
+                    Some(ErrorCode::CorruptBlob | ErrorCode::SourceHashMismatch)
+                ) {
+                    return e.context(DomainError::new(
+                        ErrorCode::CorruptBlob,
+                        format!(
+                            "path={} hash={} restore matching source and run index build --full",
+                            unit.path, unit.hash
+                        ),
+                    ));
+                }
+                e
+            }),
         SourceLocation::Worktree(path) => {
             ensure!(
                 path.metadata()?.len() == unit.size,
