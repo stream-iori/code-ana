@@ -228,6 +228,18 @@ class GraphProduct(product_support.MockProductHarness):
         with contextlib.closing(sqlite3.connect(active_graph(self.home, watched['revision']))) as db:
             self.assertEqual(db.execute('SELECT COUNT(*) FROM index_commits WHERE task=?', (task,)).fetchone(), (1,))
 
+    def test_full_build_repairs_archived_body(self):
+        self.cli('index','build')
+        archive = next(path for path in (self.home/'blobs').iterdir() if path.suffix != '.zst')
+        data = archive.read_bytes()
+        archive.unlink()
+        archive.write_bytes(b'!' + data[1:])
+        self.assertNotEqual(archive.read_bytes(), data)
+        self.cli('storage','recover','--apply')
+        self.assertNotEqual(archive.read_bytes(),data)
+        self.cli('index','build','--full')
+        self.assertEqual(archive.read_bytes(), data)
+
     def test_git_deadline_returns_capture_slot(self):
         import shutil
         from unittest.mock import patch

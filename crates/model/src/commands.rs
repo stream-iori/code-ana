@@ -51,6 +51,7 @@ impl From<&OperationArgs> for OperationArgs {
 }
 #[derive(Debug, Clone)]
 pub struct IndexCommand {
+    pub repair_blobs: bool,
     pub full: bool,
     pub resume: bool,
     pub strict: bool,
@@ -59,6 +60,7 @@ pub struct IndexCommand {
 impl From<&TaskInput> for IndexCommand {
     fn from(r: &TaskInput) -> Self {
         Self {
+            repair_blobs: r.full && !r.activate && !r.resume,
             full: r.full || r.activate,
             resume: r.resume,
             strict: r.strict,

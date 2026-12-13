@@ -328,6 +328,12 @@ pub(super) mod storage {
     use codeana_storage::{InstalledBlobs, ReadContext, StagedCandidate, Store};
     #[derive(Clone)]
     pub struct IndexAdapter(pub Store);
+    impl IndexService<IndexAdapter> {
+        pub(crate) fn with_blob_repair(mut self, project: Option<String>) -> Self {
+            self.repository.0 = self.repository.0.with_blob_repair(project);
+            self
+        }
+    }
     impl CheckpointPort for codeana_storage::IndexCheckpoint {
         fn committed_request(&self, identity: &str) -> Result<Option<IndexCommit>> {
             match self.publication()? {

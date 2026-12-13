@@ -25,9 +25,80 @@ fn compress_text(bytes: &[u8]) -> Result<Option<Vec<u8>>> {
     let compressed = zstd::bulk::compress(bytes, 3)?;
     Ok((compressed.len().div_ceil(4096) < bytes.len().div_ceil(4096)).then_some(compressed))
 }
+// Preserve the existing encoding and validate the actual temporary file before rename.
+fn repair_archive(
+    path: &Path,
+    compressed: bool,
+    source: &Path,
+    expected: &str,
+    size: u64,
+    check: &dyn Fn() -> Result<()>,
+) -> Result<()> {
+    ensure!(
+        path.symlink_metadata()?.is_file(),
+        DomainError::new(ErrorCode::CorruptBlob, expected)
+    );
+    let parent = path.parent().context("archive directory")?;
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
+    let mut input = std::fs::File::open(source)?.take(size.saturating_add(1));
+    let mut copy = |out: &mut dyn Write| -> Result<()> {
+        let mut buf = [0u8; 65536];
+        loop {
+            check()?;
+            let count = input.read(&mut buf)?;
+            if count == 0 {
+                break;
+            }
+            out.write_all(&buf[..count])?;
+        }
+        Ok(())
+    };
+    if compressed {
+        ensure!(
+            size <= MAX_TEXT_BLOB,
+            DomainError::new(ErrorCode::BlobHashMismatch, expected)
+        );
+        let mut encoder = zstd::stream::write::Encoder::new(tmp.as_file_mut(), 3)?;
+        copy(&mut encoder)?;
+        encoder.finish()?;
+    } else {
+        copy(tmp.as_file_mut())?;
+    }
+    let file = tmp.reopen()?;
+    let mut reader: Box<dyn Read> = if compressed {
+        let mut decoder = zstd::stream::read::Decoder::new(file)?;
+        decoder.window_log_max(25)?;
+        Box::new(decoder)
+    } else {
+        Box::new(file)
+    };
+    let mut digest = Sha256::new();
+    let mut total = 0u64;
+    let mut buf = [0u8; 65536];
+    loop {
+        check()?;
+        let count = reader.read(&mut buf)?;
+        if count == 0 {
+            break;
+        }
+        total += count as u64;
+        digest.update(&buf[..count]);
+    }
+    ensure!(
+        total == size && format!("{:x}", digest.finalize()) == expected,
+        DomainError::new(ErrorCode::BlobHashMismatch, expected)
+    );
+    tmp.as_file().sync_all()?;
+    check()?;
+    tmp.persist(path)?;
+    sync_dir(parent)?;
+    Ok(())
+}
+
 #[derive(Default)]
 pub(super) struct IoLimit {
     active: Mutex<usize>,
+    writers: [Mutex<()>; 32],
     ready: Condvar,
 }
 struct IoPermit<'a>(&'a IoLimit);
@@ -130,6 +201,11 @@ impl Store {
         }
         Ok(())
     }
+    pub fn with_blob_repair(mut self, project: Option<String>) -> Self {
+        self.repair_project = project;
+        self
+    }
+
     pub fn put_blob_files<T: AsRef<Path> + Sync>(&self, blobs: &BTreeMap<String, T>) -> Result<()> {
         self.install_blob_files(blobs, false, &|| Ok(())).map(drop)
     }
@@ -158,6 +234,8 @@ impl Store {
                 .staged_blobs
                 .extend(blobs.keys().cloned().map(|h| (h, now())));
         }
+        let repaired = AtomicUsize::new(0);
+        let trace = diagnostics::current();
         let entries = blobs.iter().collect::<Vec<_>>();
         let next = AtomicUsize::new(0);
         let failed = AtomicBool::new(false);
@@ -179,7 +257,11 @@ impl Store {
                                     break;
                                 }
                                 check()?;
-                                self.put_blob_file(hash, source.as_ref(), captured, check)?;
+                                if self.put_blob_file(hash, source.as_ref(), captured, check)? {
+                                    repaired.fetch_add(1,Ordering::Relaxed);
+                                    trace.event("blob_repaired",Some("archive"),Clock::start(),
+                                        serde_json::json!({"project":self.repair_project,"hash":hash}));
+                                }
                             }
                             Ok(())
                         });
@@ -211,6 +293,14 @@ impl Store {
         if !blobs.is_empty() {
             sync_dir(&self.home.join("blobs"))?;
         }
+        if let Some(project) = &self.repair_project {
+            trace.event(
+                "blob_repair_summary",
+                Some("archive"),
+                Clock::start(),
+                serde_json::json!({"project":project,"repaired":repaired.load(Ordering::Relaxed)}),
+            );
+        }
         Ok(InstalledBlobs(pins))
     }
     fn put_blob_file(
@@ -219,12 +309,15 @@ impl Store {
         source: &Path,
         captured: bool,
         check: &dyn Fn() -> Result<()>,
-    ) -> Result<()> {
+    ) -> Result<bool> {
         use codeana_contracts::performance::{Metric, measure};
         ensure!(
             expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
             DomainError::new(ErrorCode::InvalidBlobId, "")
         );
+        let stripe = u8::from_str_radix(&expected[..2], 16)? as usize % self.blob_io.writers.len();
+        let _writer = self.blob_io.writers[stripe].lock().unwrap();
+        check()?;
         let [destination, compressed] = self.blob_paths(expected);
         let metadata = std::fs::symlink_metadata(source)?;
         let size = metadata.len();
@@ -244,15 +337,27 @@ impl Store {
                 self.verify_archived_blob(expected, size, check)
             })
         };
-        if self.archived_path(expected)?.is_some() {
-            verify_existing()?;
+        if let Some((path, encoded)) = self.archived_path(expected)? {
+            if let Err(error) = verify_existing() {
+                if captured
+                    && self.repair_project.is_some()
+                    && matches!(
+                        error.downcast_ref::<DomainError>().map(|e| &e.code),
+                        Some(ErrorCode::CorruptBlob | ErrorCode::SourceHashMismatch)
+                    )
+                {
+                    repair_archive(&path, encoded, source, expected, size, check)?;
+                    return Ok(true);
+                }
+                return Err(error.context(format!("archive hash={expected}")));
+            }
             if !captured {
                 ensure!(
                     hash_file(source)? == expected,
                     DomainError::new(ErrorCode::BlobHashMismatch, "")
                 );
             }
-            return Ok(());
+            return Ok(false);
         }
         if self.blob_compression && size > 4096 && size <= MAX_TEXT_BLOB {
             let mut bytes = Vec::new();
@@ -268,7 +373,7 @@ impl Store {
                 measure(Metric::BlobFileSync, encoded.len() as u64, false, || {
                     durable_write(&compressed, &encoded)
                 })?;
-                return Ok(());
+                return Ok(false);
             }
         }
         if captured {
@@ -279,9 +384,9 @@ impl Store {
                 || std::fs::File::open(source)?.sync_all(),
             )?;
             match std::fs::hard_link(source, &destination) {
-                Ok(()) => return Ok(()),
+                Ok(()) => return Ok(false),
                 Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    return verify_existing();
+                    return verify_existing().map(|_| false);
                 }
                 Err(_) => {} // Same-filesystem links are preferred; copy on unsupported filesystems.
             }
@@ -327,7 +432,7 @@ impl Store {
             Ok(())
         })();
         let _ = std::fs::remove_file(&temporary);
-        result
+        result.map(|_| false)
     }
     pub fn blob(&self, h: &str) -> Result<Vec<u8>> {
         self.blob_bounded(h, u64::MAX - 1)
@@ -426,6 +531,49 @@ impl Store {
 #[cfg(test)]
 mod codec_tests {
     use super::*;
+
+    #[test]
+    fn repair_is_explicit_atomic_and_rejects_different_frozen_bytes() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        for data in [
+            b"short text".to_vec(),
+            "text line\n".repeat(4096).into_bytes(),
+        ] {
+            let id = hash(&data);
+            let source = home.path().join(&id);
+            let input = BTreeMap::from([(id.clone(), source.clone())]);
+            store.put_blobs(&BTreeMap::from([(id.clone(), data.clone())]))?;
+            let (path, compressed) = store.archived_path(&id)?.unwrap();
+            assert_eq!(compressed, data.len() > 4096);
+            std::fs::write(&path, b"bad")?;
+            let repair = store.clone().with_blob_repair(Some("project".into()));
+            for valid in [false, true] {
+                if source.exists() {
+                    std::fs::remove_file(&source)?;
+                }
+                let bad = vec![42; data.len()];
+                std::fs::write(&source, if valid { &data } else { &bad })?;
+                let mut permissions = source.metadata()?.permissions();
+                permissions.set_readonly(true);
+                std::fs::set_permissions(&source, permissions)?;
+                assert!(store.install_captured_blobs(&input, &|| Ok(())).is_err());
+                if !valid {
+                    assert!(repair.install_captured_blobs(&input, &|| Ok(())).is_err());
+                    assert_eq!(std::fs::read(&path)?, b"bad");
+                }
+            }
+            std::thread::scope(|scope| -> Result<()> {
+                let a = scope.spawn(|| repair.install_captured_blobs(&input, &|| Ok(())));
+                let b = scope.spawn(|| repair.install_captured_blobs(&input, &|| Ok(())));
+                let _pins = (a.join().unwrap()?, b.join().unwrap()?);
+                store.gc(true)?;
+                assert_eq!(store.blob(&id)?, data);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
 
     #[test]
     fn raw_and_compressed_blobs_use_the_original_identity_and_read_limit() -> Result<()> {

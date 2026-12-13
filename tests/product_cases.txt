@@ -216,6 +216,7 @@ fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_concurrent_idem
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_corrupt_graph_isolated
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_duplicate_can_cancel_a_capture_before_first_submit_returns
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_foreground_terminal_failure_with_watcher
+fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_full_build_repairs_archived_body
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_git_deadline_returns_capture_slot
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_graph_commit_crash
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_graph_transaction_crash

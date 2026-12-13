@@ -21,7 +21,10 @@ impl TaskExecution {
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         IndexTask {
-            index: self.index.clone(),
+            index: self
+                .index
+                .clone()
+                .with_blob_repair(req.repair_blobs.then(|| capture.project.clone())),
             worktree: self.index_worktree.clone(),
             task,
             workers: self.workers.clone(),
