@@ -514,7 +514,7 @@ impl Finished {
             .map_or("FAILED", |err| err.code.as_str());
         let mut result = TaskResult::failure(
             code,
-            error.to_string(),
+            presentation::recovery::describe(&error, error.to_string()),
             match code {
                 "CANCELLED" => 130,
                 "TIMEOUT" => 124,

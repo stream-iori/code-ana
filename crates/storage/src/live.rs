@@ -39,14 +39,18 @@ impl Store {
         )?)
     }
 
+    pub(super) fn open_live_for_recovery(&self, target: &str) -> Result<Connection> {
+        Ok(Connection::open_with_flags(
+            self.graph_path(target),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
+        )?)
+    }
+
     pub(super) fn check_health(state: &Coordination, target: &str) -> Result<()> {
         if let Some(issue) = state.faults.get(target) {
             return Err(DomainError::new(
                 ErrorCode::GraphUnavailable,
-                format!(
-                    "{} {} {}. {}",
-                    target, issue.state, issue.reason, issue.action
-                ),
+                format!("{} {} {}", target, issue.state, issue.reason),
             )
             .into());
         }

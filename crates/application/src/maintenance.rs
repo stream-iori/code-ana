@@ -21,11 +21,12 @@ impl MaintenanceService {
         active_tasks: usize,
     ) -> Result<Output> {
         let record = match command {
-            MaintenanceCommand::Gc(mode) => Record::display(
-                &self
+            MaintenanceCommand::Gc(mode) => {
+                let result = self
                     .store
-                    .gc_project(mode == MaintenanceMode::Apply, Some(project))?,
-            )?,
+                    .gc_project(mode == MaintenanceMode::Apply, Some(project))?;
+                Record::display(&presentation::recovery::gc(result))?
+            }
             MaintenanceCommand::Recover(mode) => {
                 ensure!(
                     active_tasks <= 1,
@@ -37,7 +38,7 @@ impl MaintenanceService {
                     self.reconciler.reconcile_pending()?;
                     result.graph_issues = self.store.graph_issues();
                 }
-                Record::display(&result)?
+                Record::display(&presentation::recovery::recovery_result(result))?
             }
         };
         Ok(Output {

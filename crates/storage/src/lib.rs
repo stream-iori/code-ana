@@ -41,7 +41,7 @@ use std::{
 pub use text_search::TextCandidates;
 #[derive(Default)]
 struct Coordination {
-    faults: BTreeMap<String, GraphIssue>,
+    faults: BTreeMap<String, GraphFault>,
     heads: BTreeMap<String, live::Head>,
     updating: BTreeSet<String>,
     readers: BTreeMap<String, usize>,

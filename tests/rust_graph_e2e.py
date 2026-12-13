@@ -351,7 +351,9 @@ exec "{shutil.which('git')}" "$@"
         self.assertEqual(self.cli_record(*request)['task'], task)
         with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
             self.assertEqual(db.execute('SELECT result,finished FROM tasks WHERE id=?', (task,)).fetchone(), (None,None))
-        self.assertIn('GRAPH_UNAVAILABLE', self.cli('overview', code=1, raw=True))
+        unavailable = self.cli('overview', code=1, raw=True)
+        self.assertIn('GRAPH_UNAVAILABLE', unavailable)
+        self.assertIn('storage recover --apply', unavailable)
         result = self.cli_record('storage', 'gc', '--apply')
         self.assertTrue(result['blob_gc_skipped'])
         issue = result['graph_issues'][0]

@@ -63,7 +63,7 @@ impl TaskService {
         }
         Ok(())
     }
-    pub(crate) fn graph_issues(&self) -> Vec<GraphIssue> {
+    pub(crate) fn graph_issues(&self) -> Vec<GraphFault> {
         self.store.graph_issues()
     }
     pub fn is_draining(&self) -> bool {

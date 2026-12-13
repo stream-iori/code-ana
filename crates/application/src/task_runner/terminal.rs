@@ -109,7 +109,7 @@ impl TaskRunner {
     }
 }
 pub(crate) fn task_failure(e: anyhow::Error) -> TaskResult {
-    let message = format!("{e:#}");
+    let message = presentation::recovery::describe(&e, format!("{e:#}"));
     let domain = e.downcast_ref::<DomainError>();
     let code = domain.map(|e| e.code.as_str()).unwrap_or("FAILED");
     let mut result = TaskResult::failure(

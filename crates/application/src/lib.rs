@@ -299,7 +299,7 @@ impl Engine {
         &self.generation
     }
     pub fn graph_issues(&self) -> Vec<GraphIssue> {
-        self.runtime.graph_issues()
+        presentation::recovery::issues(self.runtime.graph_issues())
     }
     pub fn is_mock(&self) -> bool {
         self.execution.workers.is_mock()

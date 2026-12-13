@@ -20,6 +20,13 @@ pub enum RecoveryScope {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphFault {
+    pub target: String,
+    pub state: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GraphIssue {
     pub target: String,
     pub state: String,
@@ -27,9 +34,9 @@ pub struct GraphIssue {
     pub action: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GcResult {
+pub struct GcResult<Issue = GraphIssue> {
     pub blob_gc_skipped: bool,
-    pub graph_issues: Vec<GraphIssue>,
+    pub graph_issues: Vec<Issue>,
     pub execute: bool,
     pub protected: BTreeSet<String>,
     pub blobs: Vec<String>,
@@ -37,8 +44,8 @@ pub struct GcResult {
     pub retained_graph_bytes: u64,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct RecoveryResult {
-    pub graph_issues: Vec<GraphIssue>,
+pub struct RecoveryResult<Issue = GraphIssue> {
+    pub graph_issues: Vec<Issue>,
     pub execute: bool,
     pub orphans: Vec<String>,
     pub pending: Vec<String>,

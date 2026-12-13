@@ -56,9 +56,9 @@ pub(crate) trait ReportRepository: Send + Sync {
     fn load_report(&self, id: &str, project: &str) -> Result<ReportDocument>;
 }
 pub(crate) trait MaintenanceRepository: Send + Sync {
-    fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult>;
-    fn graph_issues(&self) -> Vec<GraphIssue>;
-    fn recover(&self, execute: bool) -> Result<RecoveryResult>;
+    fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult<GraphFault>>;
+    fn graph_issues(&self) -> Vec<GraphFault>;
+    fn recover(&self, execute: bool) -> Result<RecoveryResult<GraphFault>>;
 }
 pub(crate) trait PageRepository: Home {
     fn page_project(&self, id: &str) -> Result<String>;
@@ -184,13 +184,13 @@ mod storage {
         }
     }
     impl MaintenanceRepository for Store {
-        fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult> {
+        fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult<GraphFault>> {
             Store::gc_project(self, execute, project)
         }
-        fn graph_issues(&self) -> Vec<GraphIssue> {
+        fn graph_issues(&self) -> Vec<GraphFault> {
             Store::graph_issues(self)
         }
-        fn recover(&self, execute: bool) -> Result<RecoveryResult> {
+        fn recover(&self, execute: bool) -> Result<RecoveryResult<GraphFault>> {
             Store::recover(self, execute)
         }
     }

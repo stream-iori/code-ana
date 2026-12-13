@@ -12,14 +12,7 @@ struct PublishedHead {
 }
 
 impl Store {
-    pub(super) fn open_live_for_recovery(&self, target: &str) -> Result<Connection> {
-        Ok(Connection::open_with_flags(
-            self.graph_path(target),
-            rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE,
-        )?)
-    }
-
-    pub fn graph_issues(&self) -> Vec<GraphIssue> {
+    pub fn graph_issues(&self) -> Vec<GraphFault> {
         self.coord
             .lock()
             .unwrap()
@@ -51,9 +44,10 @@ impl Store {
             }
             _ => "unavailable",
         };
-        let issue = GraphIssue {
-            target: target.into(), state: state.into(), reason,
-            action: "Restore the matching facts.db and journal, then run storage recover --apply while idle or restart. Otherwise rebuild in a new home.".into(),
+        let issue = GraphFault {
+            target: target.into(),
+            state: state.into(),
+            reason,
         };
         diagnostics::current().event(
             "graph_recovery_failed",

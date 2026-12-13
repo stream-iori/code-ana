@@ -7,6 +7,7 @@ use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fmt::Write};
 
 mod compact;
+pub(crate) mod recovery;
 mod text;
 use text::text_body;
 

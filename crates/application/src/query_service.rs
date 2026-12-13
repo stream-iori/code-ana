@@ -454,12 +454,8 @@ pub(super) fn read_source(
                     e.downcast_ref::<DomainError>().map(|e| &e.code),
                     Some(ErrorCode::CorruptBlob | ErrorCode::SourceHashMismatch)
                 ) {
-                    return e.context(DomainError::new(
-                        ErrorCode::CorruptBlob,
-                        format!(
-                            "path={} hash={} restore matching source and run index build --full",
-                            unit.path, unit.hash
-                        ),
+                    return e.context(presentation::recovery::archive_error(
+                        &unit.path, &unit.hash,
                     ));
                 }
                 e

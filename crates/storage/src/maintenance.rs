@@ -3,11 +3,11 @@ use super::*;
 use crate::retention::{RETENTION_BATCH, Retained};
 
 impl Store {
-    pub fn gc(&self, execute: bool) -> Result<GcResult> {
+    pub fn gc(&self, execute: bool) -> Result<GcResult<GraphFault>> {
         self.gc_project(execute, None)
     }
 
-    pub fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult> {
+    pub fn gc_project(&self, execute: bool, project: Option<&str>) -> Result<GcResult<GraphFault>> {
         let clock = Clock::start();
         let trace = diagnostics::current();
         let result = {
@@ -54,7 +54,7 @@ impl Store {
         execute: bool,
         project: Option<&str>,
         background: bool,
-    ) -> Result<GcResult> {
+    ) -> Result<GcResult<GraphFault>> {
         let snapshot = self.coordinated("gc_coord_wait", "gc_coord_hold", |state| {
             ensure!(
                 state.updating.is_empty(),
@@ -341,7 +341,7 @@ impl Store {
         sync_dir(&self.home)
     }
 
-    pub fn recover(&self, execute: bool) -> Result<RecoveryResult> {
+    pub fn recover(&self, execute: bool) -> Result<RecoveryResult<GraphFault>> {
         let mut result = {
             let _sweep = self.reaper.lock().unwrap();
             let catalog = self.catalog()?;
