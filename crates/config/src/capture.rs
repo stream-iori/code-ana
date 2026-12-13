@@ -64,21 +64,40 @@ fn ignored_workspace_paths(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<
 }
 pub fn identity(root: &Path, cancelled: &dyn Fn() -> bool) -> Result<(String, String)> {
     let checkout = key("checkout", &[&root.to_string_lossy()]);
-    let project = if let (Some(common), Some(prefix)) = (
-        git(
-            root,
-            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
-            cancelled,
-        )?,
-        git(root, &["rev-parse", "--show-prefix"], cancelled)?,
-    ) {
-        key("project", &[&common, &prefix])
-    } else {
-        ensure!(
-            !root.ancestors().any(|p| p.join(".git").exists()),
-            DomainError::new(ErrorCode::GitIdentityFailed, "Git identity unavailable")
-        );
-        key("project", &[&root.to_string_lossy()])
+    let common = crate::git::output(
+        root,
+        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        MAX_RESULT,
+        cancelled,
+    );
+    crate::git::check(cancelled)?;
+    let fallback = || key("project", &[&root.to_string_lossy()]);
+    let invalid = || DomainError::new(ErrorCode::GitIdentityFailed, "Git identity unavailable");
+    let project = match common {
+        Ok(bytes) => {
+            let common = std::str::from_utf8(&bytes)
+                .map_err(|_| invalid())?
+                .trim_end_matches('\n');
+            let prefix =
+                git(root, &["rev-parse", "--show-prefix"], cancelled)?.context(invalid())?;
+            key("project", &[common, &prefix])
+        }
+        // Git is optional. A failed executable lookup is distinct from a Git
+        // process that started but could not identify an existing checkout.
+        Err(error)
+            if error
+                .downcast_ref::<std::io::Error>()
+                .is_some_and(|io| io.kind() == std::io::ErrorKind::NotFound) =>
+        {
+            fallback()
+        }
+        Err(_) => {
+            ensure!(
+                !root.ancestors().any(|p| p.join(".git").exists()),
+                invalid()
+            );
+            fallback()
+        }
     };
     Ok((project, checkout))
 }

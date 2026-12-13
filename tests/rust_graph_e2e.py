@@ -243,6 +243,14 @@ class GraphProduct(product_support.MockProductHarness):
         self.cli('index','build','--full')
         self.assertEqual(archive.read_bytes(), data)
 
+    def test_git_executable_optional_inside_parent_worktree(self):
+        from unittest.mock import patch
+        self.stop()
+        subprocess.run(['git','init','--quiet',str(self.root)],check=True)
+        with patch.dict(os.environ,PATH=''):
+            self.start()
+        self.assertTrue(self.cli('search','text','class')[0])
+
     def test_git_deadline_returns_capture_slot(self):
         import shutil
         from unittest.mock import patch

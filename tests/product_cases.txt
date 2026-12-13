@@ -220,6 +220,7 @@ fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_duplicate_can_cance
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_foreground_terminal_failure_with_watcher
 fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_full_build_repairs_archived_body
 fast | exclusive | timing | rust_graph_e2e.GraphProduct.test_git_deadline_returns_capture_slot
+fast | normal | isolated-home | rust_graph_e2e.GraphProduct.test_git_executable_optional_inside_parent_worktree
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_graph_commit_crash
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_graph_transaction_crash
 fast | exclusive | process-lifecycle | rust_graph_e2e.GraphProduct.test_missing_graph_preserves_commit_and_blobs
