@@ -134,8 +134,12 @@ pub fn emit_with_context(
     let lookups = (analysis.texts.len() + analysis.declarations.len()) as u64;
     charge(lookups, lookups.saturating_mul(128))?;
     let states = &prepared.states;
-    let wanted =
-        |file: &str, world: &str| prepared.replacements.contains(&(file.into(), world.into()));
+    let replacements: BTreeSet<_> = prepared
+        .replacements
+        .iter()
+        .map(|(path, world)| (path.as_str(), world.as_str()))
+        .collect();
+    let wanted = |file: &str, world: &str| replacements.contains(&(file, world));
     let lines = analysis
         .texts
         .iter()

@@ -103,7 +103,7 @@ impl<'a> FrozenSources<'a> {
 }
 
 fn read_verified(file: &FrozenFile, source_bytes: u64) -> Result<String> {
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(source_bytes as usize + 1);
     measure(Metric::RustSourceRead, source_bytes, false, || {
         fs::File::open(&file.input)?
             .take(source_bytes + 1)

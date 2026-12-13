@@ -82,31 +82,44 @@ async fn descriptor(value: w::TypeScriptConfig) -> Result<typescript::AnalysisCo
 
 fn verify_manifest(config: &typescript::AnalysisConfig, manifest: &Manifest) -> Result<()> {
     let context = &config.snapshot.inputs.contexts[0];
+    let mut originals = std::collections::BTreeMap::new();
+    for file in &context.files {
+        originals.entry(&file.path).or_insert(file);
+    }
+    let mut published = std::collections::BTreeMap::new();
+    for file in &manifest.files {
+        if !file.auxiliary {
+            published
+                .entry(file.path.as_str())
+                .or_insert_with(Vec::new)
+                .push(file);
+        }
+    }
     for reference in &config.snapshot.files {
         if !reference.publish {
             continue;
         }
-        let original = context
-            .files
-            .iter()
-            .find(|f| f.path == reference.source)
+        let original = originals
+            .get(&reference.source)
             .context("TYPESCRIPT_PUBLISH_FILE")?;
         let relative = Path::new(&reference.source)
             .strip_prefix(&config.snapshot.publication_root)?
             .to_str()
             .context("TYPESCRIPT_PATH_UTF8")?;
         ensure!(
-            manifest.files.iter().any(|s| s.path == relative
-                && !s.auxiliary
-                && s.hash == original.sha256
-                && s.size == original.bytes
-                && Some(s.module.as_str()) == original.module.as_deref()
-                && Some(s.scope.as_str()) == original.scope.as_deref()
-                && original
-                    .world
-                    .as_ref()
-                    .is_some_and(|w| w.as_str() == s.world)
-                && original.language.is_some_and(|l| l.as_str() == s.language)),
+            published
+                .get(relative)
+                .into_iter()
+                .flatten()
+                .any(|s| s.hash == original.sha256
+                    && s.size == original.bytes
+                    && Some(s.module.as_str()) == original.module.as_deref()
+                    && Some(s.scope.as_str()) == original.scope.as_deref()
+                    && original
+                        .world
+                        .as_ref()
+                        .is_some_and(|w| w.as_str() == s.world)
+                    && original.language.is_some_and(|l| l.as_str() == s.language)),
             "TYPESCRIPT_PUBLISH_MANIFEST_MISMATCH"
         );
     }

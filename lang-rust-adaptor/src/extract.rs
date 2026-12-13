@@ -93,7 +93,7 @@ pub struct Analysis {
     pub declarations: Vec<Declaration>,
     pub relations: Vec<Relation>,
     pub gaps: BTreeMap<(String, String), BTreeSet<String>>,
-    pub texts: BTreeMap<String, String>,
+    pub texts: BTreeMap<String, triomphe::Arc<str>>,
     /// Lookup keys include unresolved names, so later declarations invalidate their users.
     pub lookups: BTreeMap<(String, String), BTreeSet<String>>,
 }
@@ -559,10 +559,11 @@ impl Extraction<'_> {
                         .saturating_add(128),
                 )?;
             }
-            output
-                .texts
-                .entry(source.path.clone())
-                .or_insert_with(|| tree.syntax().text().to_string());
+            output.texts.entry(source.path.clone()).or_insert_with(|| {
+                use ra_ap_base_db::SourceDatabase;
+                // Retain the frozen source, without rebuilding it from syntax tokens.
+                analyzer.db.file_text(*file).text(&analyzer.db).clone()
+            });
             if config.mode == "semantic" && sema.file_to_module_def(*file).is_none() {
                 continue;
             }

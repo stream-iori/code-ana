@@ -27,6 +27,7 @@ pub(super) fn visit(
     digest.update(head);
     let mut remaining = size - 4;
     let mut buffer = vec![];
+    let mut encoded = Vec::new();
     for _ in 0..count {
         check()?;
         reader.read_exact(&mut head)?;
@@ -41,7 +42,9 @@ pub(super) fn visit(
         digest.update(head);
         digest.update(&buffer);
         let fact = p::Fact::decode(buffer.as_slice())?;
-        ensure!(fact.encode_to_vec() == buffer, "GO_FACT_WIRE");
+        encoded.clear();
+        fact.encode(&mut encoded)?;
+        ensure!(encoded == buffer, "GO_FACT_WIRE");
         visit(fact)?;
     }
     ensure!(

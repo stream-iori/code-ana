@@ -93,8 +93,12 @@ pub fn visit_worlds(
     );
     let mut remap = BTreeMap::new();
     let mut sources = BTreeMap::new();
+    let mut directories = BTreeSet::new();
     let frozen_inputs = Timer::start(Metric::PythonFrozenInputs, 0, false);
     for root in &config.inputs.roots {
+        let directory = scratch.path().join(&root.id);
+        std::fs::create_dir_all(&directory)?;
+        directories.insert(directory);
         for file in &root.files {
             check()?;
             let input = descriptors
@@ -113,7 +117,7 @@ pub fn visit_worlds(
                     (file.path.len() + root.id.len() + input.source.len() + 512) as u64,
                 ),
             )?;
-            let mut contents = Vec::new();
+            let mut contents = Vec::with_capacity(file.bytes.min(1 << 20) as usize + 1);
             std::fs::File::open(&input.input)?
                 .take(file.bytes + 1)
                 .read_to_end(&mut contents)?;
@@ -122,7 +126,11 @@ pub fn visit_worlds(
                 "PYTHON_FROZEN_INPUT_CHANGED"
             );
             let target = scratch.path().join(&root.id).join(&file.path);
-            std::fs::create_dir_all(target.parent().context("PYTHON_INPUT_PARENT")?)?;
+            let parent = target.parent().context("PYTHON_INPUT_PARENT")?;
+            if !directories.contains(parent) {
+                std::fs::create_dir_all(parent)?;
+                directories.insert(parent.to_owned());
+            }
             // A daemon-owned capture is already immutable; component fixtures may supply writable sources.
             let immutable = std::fs::symlink_metadata(&input.input)?
                 .permissions()
@@ -133,7 +141,7 @@ pub fn visit_worlds(
             remap.insert(target.to_string_lossy().into_owned(), input.source.clone());
             if file.path.ends_with(".py") || file.path.ends_with(".pyi") {
                 let text = decode_source(contents)?;
-                sources.insert((root.id.clone(), file.path.clone()), text);
+                sources.insert((root.id.as_str(), file.path.as_str()), text);
             }
         }
     }
@@ -194,7 +202,6 @@ pub fn visit_worlds(
                 let root = config.inputs.roots.iter().find(|r| &r.id == id).unwrap();
                 budget.charge(1, 1, (id.len() + 256) as u64)?;
                 let directory = scratch.path().join(id);
-                std::fs::create_dir_all(&directory)?;
                 if root.publish {
                     roots.push(directory.clone());
                 } else {
@@ -204,7 +211,7 @@ pub fn visit_worlds(
                 if context.publishes(root) {
                     for file in &root.files {
                         budget.charge(1, 0, (id.len() + file.path.len() + 128) as u64)?;
-                        let Some(text) = sources.get(&(id.clone(), file.path.clone())) else {
+                        let Some(text) = sources.get(&(id.as_str(), file.path.as_str())) else {
                             continue;
                         };
                         budget.charge(

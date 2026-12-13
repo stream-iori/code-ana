@@ -483,9 +483,13 @@ impl<'a> Projection<'a> {
             self.declaration(&r.caller)?;
         }
         let span = r.span.as_ref().context("TYPESCRIPT_FACT_RANGE_REQUIRED")?;
-        let details = json!({"ts_reference_id": r.id, "role": r.role, "export_name": r.name,
+        let mut details = json!({"ts_reference_id": r.id, "role": r.role, "export_name": r.name,
             "byte_start": span.start, "byte_end": span.end, "enclosing_callable": r.caller});
-        let metadata = details.to_string();
+        let metadata = if r.targets.is_empty() && !r.external.is_empty() {
+            String::new()
+        } else {
+            details.to_string()
+        };
         let relation = match r.role.as_str() {
             "write" => "WRITES",
             "read_write" => "READS_WRITES",
@@ -544,7 +548,6 @@ impl<'a> Projection<'a> {
         for (ordinal, (external, evidence)) in
             r.external.iter().zip(&r.external_evidence).enumerate()
         {
-            let mut details = details.clone();
             details["external_target_evidence"] =
                 json!(external_evidence(external, Some(evidence))?);
             self.edge(
