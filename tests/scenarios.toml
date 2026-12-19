@@ -656,3 +656,15 @@ group = "full"
 level = "e2e"
 selector = "prepared_inputs_e2e.PreparedInputs.test_process_limit_rejects_whole_multi_unit_request"
 backends = ["rust"]
+
+[[scenario]]
+id = "cancel-without-catalog"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_cancel_without_catalog"
+
+[[scenario]]
+id = "retry-before-git"
+group = "fast"
+level = "integration"
+selector = "rust_graph_e2e.GraphProduct.test_retry_before_git"

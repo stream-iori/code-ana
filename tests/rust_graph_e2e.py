@@ -629,6 +629,51 @@ exec "{shutil.which('git')}" "$@"
             if process.poll() is None:
                 process.kill(); process.communicate()
 
+    def test_cancel_without_catalog(self):
+        self.state('hang')
+        task = self.cli_record('index', 'build', '--background')['task']
+        self.wait_task(task)
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            db.execute('PRAGMA locking_mode=EXCLUSIVE')
+            db.execute('BEGIN EXCLUSIVE')
+            # Keep the catalog locked until the RPC returns. No status read is possible.
+            receipt = self.cli_record('task', 'cancel', task, timeout=4)
+            self.assertEqual(receipt, {'task_id': task, 'disposition': 'signal_sent'})
+        self.assertEqual(self.wait_task(task, 'terminal')['terminal']['code'], 'CANCELLED')
+        repeat = self.cli_record('task', 'cancel', task)
+        self.assertEqual(repeat['disposition'], 'not_active')
+        self.assertEqual(repeat['status']['state'], 'terminal')
+        self.assertIn('TASK_NOT_FOUND', self.cli('task', 'cancel', 'missing', code=1, raw=True))
+
+    def test_retry_before_git(self):
+        import shutil
+        from unittest.mock import patch
+        self.stop()
+        subprocess.run(['git', 'init', '--quiet', self.project], check=True)
+        reject = self.root / 'reject'
+        marker = self.root / 'identity'
+        git = self.root / 'git'
+        git.write_text(f"""#!/bin/sh
+case "$*" in
+ *--git-common-dir*) if [ -e "{reject}" ]; then touch "{marker}"; exit 1; fi ;;
+esac
+exec "{shutil.which('git')}" "$@"
+""")
+        git.chmod(0o700)
+        with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH']):
+            self.start()
+        request = ['index', 'build', '--background', '--request-id', 'retry-before-git']
+        task = self.cli_record(*request)['task']
+        self.wait_task(task, 'terminal')
+        reject.touch()
+        self.assertEqual(self.cli_record(*request)['task'], task)
+        self.assertIn('REQUEST_ID_CONFLICT', self.cli(*request, '--full', raw=True, code=1))
+        self.assertFalse(marker.exists())
+        self.assertIn('GIT_IDENTITY_FAILED', self.cli('index', 'build', raw=True, code=1))
+        self.assertTrue(marker.exists())
+        with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
+            self.assertEqual(db.execute('SELECT count(*) FROM tasks').fetchone(), (1,))
+
     def test_concurrent_idempotent_submit_registers_once(self):
         from concurrent.futures import ThreadPoolExecutor
         self.state('hang')

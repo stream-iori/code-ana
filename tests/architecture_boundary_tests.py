@@ -9,6 +9,35 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_source_scan_dispatches_configuration_and_all_backends(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = pathlib.Path(temp)
+            (root/'Cargo.toml').write_text('[workspace]\nmembers=["crates/*"]\n')
+            graph = {}
+            for name in ('config', 'application'):
+                package = 'codeana-' + name
+                folder = root/'crates'/name
+                (folder/'src').mkdir(parents=True)
+                (folder/'Cargo.toml').write_text(f'[package]\nname="{package}"\n')
+                graph[package] = set()
+            config = root/'crates/config/src/capture.rs'
+            config.write_text('fn capture(_: &codeana_model::TaskInput) {}')
+            modules = ('java', 'rust_inputs', 'python_inputs', 'go_inputs', 'typescript_inputs')
+            files = []
+            for index, name in enumerate(modules):
+                other = modules[(index + 1) % len(modules)]
+                file = root/'crates/application/src'/name/'nested.rs'
+                file.parent.mkdir()
+                file.write_text(f'fn bad() {{ crate::{other}::prepare(); }}')
+                files.append(file)
+            errors = architecture.check_rust_sources(root, graph)
+            for file in [config, *files]:
+                self.assertTrue(any(str(file.relative_to(root)) in e for e in errors), errors)
+            config.write_text('fn capture(_: &CaptureOptions) {}')
+            for file in files:
+                file.write_text('fn ok() { crate::inputs::prepare(); }')
+            self.assertEqual(architecture.check_rust_sources(root, graph), [])
+
     def test_execution_uses_worker_sessions_without_owning_capacity(self):
         for name in ('indexing.rs', 'indexing/execution.rs', 'compare/historical.rs',
                      'index_plan.rs', 'task_execution.rs'):

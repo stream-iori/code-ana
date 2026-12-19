@@ -29,7 +29,8 @@ FOCUS = {
          BATCH+'test_short_reads_survive_batch_admission_and_execution_saturation')),
     'tasks': Focus(
         ('application/src/task_runner', 'storage/src/tasks'), ('task_runner::', 'tasks::'),
-        (GRAPH+'test_terminal_commit_lost_ack_is_idempotent',
+        (GRAPH+'test_cancel_without_catalog', GRAPH+'test_retry_before_git',
+         GRAPH+'test_terminal_commit_lost_ack_is_idempotent',
          GRAPH+'test_persistent_terminal_failure_can_stop_and_recover',
          GRAPH+'test_cancel_before_commit_retains_head', GRAPH+'test_cancel_after_commit_reports_publication')),
     'blobs': Focus(
