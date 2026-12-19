@@ -173,6 +173,7 @@ fn open_relative(root: &File, path: &Path, directory: bool) -> io::Result<File> 
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
+        // SAFETY: openat returned a new descriptor and the negative case returned above.
         current = unsafe { File::from_raw_fd(fd) };
     }
     Ok(current)
@@ -181,61 +182,16 @@ fn directory_entries(
     directory: &File,
     mut check: impl FnMut(u64, u64) -> Result<()>,
 ) -> Result<Vec<(String, String)>> {
-    // fdopendir owns its descriptor. Dup leaves the anchored root owned by the caller.
-    let fd = unsafe { libc::fcntl(directory.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    ensure!(fd >= 0, io::Error::last_os_error());
-    let stream = unsafe { libc::fdopendir(fd) };
-    if stream.is_null() {
-        let error = io::Error::last_os_error();
-        unsafe { libc::close(fd) };
-        return Err(error.into());
-    }
-    struct Directory(*mut libc::DIR);
-    impl Drop for Directory {
-        fn drop(&mut self) {
-            unsafe {
-                libc::closedir(self.0);
-            }
-        }
-    }
-    let stream = Directory(stream);
-    unsafe {
-        libc::rewinddir(stream.0);
-    }
+    let mut stream = codeana_input_io::Directory::open(directory)?;
     let mut entries = Vec::new();
-    loop {
-        #[cfg(target_os = "macos")]
-        unsafe {
-            *libc::__error() = 0;
-        }
-        #[cfg(target_os = "linux")]
-        unsafe {
-            *libc::__errno_location() = 0;
-        }
-        let entry = unsafe { libc::readdir(stream.0) };
-        if entry.is_null() {
-            let error = io::Error::last_os_error();
-            ensure!(error.raw_os_error() == Some(0), error);
-            break;
-        }
-        let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
+    while let Some(name) = stream.read_name()? {
         if matches!(name.to_bytes(), b"." | b"..") {
             continue;
         }
         let bytes = name.to_bytes().len() + 128;
         check(2, bytes as u64)?;
         let text = name.to_str().context("NON_UTF8_CAPTURE_PATH")?.to_owned();
-        let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
-        let result = unsafe {
-            libc::fstatat(
-                directory.as_raw_fd(),
-                name.as_ptr(),
-                metadata.as_mut_ptr(),
-                libc::AT_SYMLINK_NOFOLLOW,
-            )
-        };
-        ensure!(result == 0, io::Error::last_os_error());
-        let metadata = unsafe { metadata.assume_init() };
+        let metadata = codeana_input_io::symlink_metadata_at(directory, name)?;
         let kind = match metadata.st_mode & libc::S_IFMT {
             libc::S_IFREG => "file",
             libc::S_IFDIR => "directory",

@@ -46,11 +46,13 @@ impl Drop for Session {
 /// The supervisor transfers the diagnostic endpoint exclusively to this process.
 ///
 /// # Safety
-/// `fd` must be an owned Unix socket descriptor distinct from the business IPC.
-pub unsafe fn start(fd: Option<RawFd>) -> Option<Session> {
-    let fd = fd.filter(|fd| *fd == 4)?;
+/// If fd is 4 and distinct from ipc, the caller must transfer an owned Unix socket.
+pub unsafe fn start(fd: Option<RawFd>, ipc: Option<RawFd>) -> Option<Session> {
+    let fd = fd.filter(|fd| *fd == 4 && Some(*fd) != ipc)?;
     // Set close-on-exec before the language runtime launches any child process.
+    // SAFETY: the caller transfers sole ownership of the distinct diagnostic endpoint.
     let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
+    // SAFETY: socket owns fd and F_SETFD takes a single integer flag word.
     if unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
         return None;
     }
@@ -195,6 +197,12 @@ fn enqueue(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn business_socket_cannot_also_be_a_diagnostics_socket() {
+        // SAFETY: both inputs designate the same slot, so no ownership is transferred.
+        assert!(unsafe { start(Some(4), Some(4)) }.is_none());
+    }
 
     #[test]
     fn a_full_queue_reports_the_loss_on_the_next_event() {

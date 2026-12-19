@@ -33,25 +33,11 @@ pub(super) fn anchored_kind(root: &Root, relative: &Path) -> Result<Option<Entry
         Err(error) => return Err(error),
     };
     let name = std::ffi::CString::new(name.as_bytes()).context("CAPTURE_PATH_NUL")?;
-    let mut metadata = std::mem::MaybeUninit::<libc::stat>::uninit();
-    // SAFETY: live anchored parent FD, valid name and writable stat storage.
-    if unsafe {
-        libc::fstatat(
-            parent.as_raw_fd(),
-            name.as_ptr(),
-            metadata.as_mut_ptr(),
-            libc::AT_SYMLINK_NOFOLLOW,
-        )
-    } != 0
-    {
-        let error = io::Error::last_os_error();
-        return if absent(&error) {
-            Ok(None)
-        } else {
-            Err(error.into())
-        };
-    }
-    let metadata = unsafe { metadata.assume_init() };
+    let metadata = match codeana_input_io::symlink_metadata_at(&parent, &name) {
+        Ok(metadata) => metadata,
+        Err(error) if absent(&error) => return Ok(None),
+        Err(error) => return Err(error.into()),
+    };
     Ok(Some(match metadata.st_mode & libc::S_IFMT {
         libc::S_IFREG => EntryKind::File,
         libc::S_IFDIR => EntryKind::Directory,

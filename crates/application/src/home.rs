@@ -22,6 +22,7 @@ pub fn inspect_home(path: &Path) -> Result<Option<PathBuf>> {
         DomainError::new(ErrorCode::HomeMustBeDirectory, "")
     );
     ensure!(
+        // SAFETY: geteuid takes no pointers or arguments and has no caller preconditions.
         metadata.uid() == unsafe { libc::geteuid() },
         DomainError::new(ErrorCode::HomeOwnerMismatch, "")
     );

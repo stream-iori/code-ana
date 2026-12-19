@@ -194,6 +194,8 @@ fn reap_loop() {
                 }
             }
             // The leader has not been reaped, so this numeric group cannot be reused.
+            // SAFETY: the reaper owns the unreaped leader and its group ID. The negative PID
+            // selects the whole group.
             let signal = unsafe { libc::kill(-(pending.group as i32), libc::SIGKILL) };
             if signal != 0 {
                 let error = std::io::Error::last_os_error();
@@ -330,6 +332,8 @@ impl Process {
         #[cfg(not(test))]
         let signal_now = true;
         if signal_now {
+            // SAFETY: child still owns its PID. The negative group ID signals the supervised
+            // group before ownership transfers.
             unsafe {
                 libc::kill(-(self.group as i32), libc::SIGKILL);
             }
@@ -458,6 +462,7 @@ mod tests {
         );
         assert!(path.join("input").is_file());
         assert_eq!(slots.available_permits(), 0);
+        // SAFETY: signal 0 checks the fixture PID without delivering a signal.
         assert_eq!(unsafe { libc::kill(pid as i32, 0) }, 0);
         let completion = process.completion.as_ref().unwrap().clone();
         drop(process);
@@ -545,6 +550,7 @@ mod tests {
                 .is_err()
         );
         assert!(path.exists());
+        // SAFETY: signal 0 only probes the test group leader's PID.
         assert_eq!(unsafe { libc::kill(group as i32, 0) }, 0);
         let completion = pending(group);
         drop(process);

@@ -1,5 +1,20 @@
 use super::*;
 
+fn nonblocking(pipe: &impl AsRawFd, code: codeana_model::ErrorCode) -> Result<()> {
+    let fd = pipe.as_raw_fd();
+    // SAFETY: the pipe stays open for both calls. F_GETFL has no third argument
+    // and F_SETFL takes the integer flags returned by the first call.
+    let updated = unsafe {
+        let flags = libc::fcntl(fd, libc::F_GETFL);
+        flags >= 0 && libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) >= 0
+    };
+    ensure!(
+        updated,
+        codeana_model::DomainError::new(code, std::io::Error::last_os_error().to_string())
+    );
+    Ok(())
+}
+
 struct Logs {
     tail: Mutex<VecDeque<u8>>,
     total: AtomicUsize,
@@ -16,15 +31,7 @@ impl Logs {
         mut stream: impl Read + AsRawFd + Send + 'static,
         nonce: String,
     ) -> Result<thread::JoinHandle<()>> {
-        let fd = stream.as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        ensure!(
-            flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenLogPipe,
-                format!("{}", std::io::Error::last_os_error())
-            )
-        );
+        nonblocking(&stream, codeana_model::ErrorCode::MavenLogPipe)?;
         Ok(thread::spawn(move || {
             let mut buffer = [0; 4096];
             let mut pending = Vec::new();
@@ -129,15 +136,7 @@ impl Session {
                 codeana_model::ErrorCode::MavenStdin,
                 "",
             ))?;
-        let fd = input.as_raw_fd();
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
-        ensure!(
-            flags >= 0 && unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } >= 0,
-            codeana_model::DomainError::new(
-                codeana_model::ErrorCode::MavenSelectionPipe,
-                format!("{}", std::io::Error::last_os_error())
-            )
-        );
+        nonblocking(&input, codeana_model::ErrorCode::MavenSelectionPipe)?;
         let mut written = 0;
         while written < bytes.len() {
             self.check(cancel)?;
@@ -302,6 +301,8 @@ impl Session {
         }
         if self.readers.iter().any(|r| !r.is_finished()) {
             // A descendant may still hold a log FD after Maven exits. Reap the owned group.
+            // SAFETY: the negative child PID addresses the Maven process group. Only integer
+            // arguments cross the ABI.
             unsafe {
                 libc::kill(-(self.child.id() as i32), libc::SIGKILL);
             }
@@ -317,6 +318,8 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
+            // SAFETY: the unreaped Maven leader owns this process group and SIGTERM is a valid
+            // signal.
             unsafe {
                 libc::kill(-(self.child.id() as i32), libc::SIGTERM);
             }
@@ -325,6 +328,8 @@ impl Drop for Session {
                 thread::sleep(Duration::from_millis(25));
             }
             if self.child.try_wait().ok().flatten().is_none() {
+                // SAFETY: the leader is still unreaped. SIGKILL addresses the same group before
+                // wait releases its PID.
                 unsafe {
                     libc::kill(-(self.child.id() as i32), libc::SIGKILL);
                 }

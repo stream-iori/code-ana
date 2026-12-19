@@ -60,7 +60,8 @@ fn source(name: &str, content: Vec<u8>, publish: bool) -> p::FrozenFile {
 async fn main() -> Result<()> {
     let args = Args::parse();
     // SAFETY: the daemon exclusively transfers the optional diagnostic descriptor.
-    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
+    let _diagnostics =
+        unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd, args.fd) };
     let sdk = args.sdk.clone();
     let allow_fixture = args.dev_abi_fixture;
     let mut owner = Owner::spawn(move || Native::load_with_fixture(&sdk, allow_fixture)).await?;

@@ -148,8 +148,9 @@ impl OwnedFile {
             current.is_file() && current.dev() == original.dev() && current.ino() == original.ino(),
             DomainError::new(ErrorCode::GraphArchiveRelease, "owned file changed")
         );
-        // SAFETY: unlinkat is restricted to the anchored parent and checked final name.
         ensure!(
+            // SAFETY: the anchored parent remains open and name is a live NUL-terminated
+            // component.
             unsafe { libc::unlinkat(self.parent.as_raw_fd(), self.name.as_ptr(), 0) } == 0,
             DomainError::new(
                 ErrorCode::GraphArchiveRelease,

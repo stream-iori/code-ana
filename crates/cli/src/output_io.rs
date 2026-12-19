@@ -77,6 +77,8 @@ pub fn ensure_open() -> Result<()> {
         events: libc::POLLOUT,
         revents: 0,
     };
+    // SAFETY: fd is one initialized writable pollfd. The zero timeout keeps no pointer after this
+    // call.
     let status = unsafe { libc::poll(&mut fd, 1, 0) };
     anyhow::ensure!(status >= 0, "stdout availability check failed");
     anyhow::ensure!(

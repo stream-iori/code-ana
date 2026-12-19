@@ -106,7 +106,10 @@ async fn main() -> Result<()> {
     let args = Args::parse();
     ensure!(args.fd >= 3, "DEDICATED_FD_REQUIRED");
     // SAFETY: supervisor exclusively transfers the worker IPC and diagnostic descriptors.
-    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
+    let _diagnostics =
+        unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd, Some(args.fd)) };
+    // SAFETY: the supervisor transfers this dedicated IPC socket once, separately from
+    // diagnostics.
     let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(args.fd) };
     socket.set_nonblocking(true)?;
     let sdk = args.sdk.canonicalize()?;

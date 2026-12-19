@@ -11,12 +11,9 @@ use std::{
     fs::{File, OpenOptions},
     io::{self, Read},
     net::SocketAddrV4,
-    os::{
-        fd::AsRawFd,
-        unix::{
-            fs::{MetadataExt, OpenOptionsExt},
-            process::CommandExt,
-        },
+    os::unix::{
+        fs::{MetadataExt, OpenOptionsExt},
+        process::CommandExt,
     },
     path::Path,
     time::Duration,
@@ -192,6 +189,7 @@ fn open_runtime_file(path: &Path) -> io::Result<File> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
         .open(path)?;
     let metadata = file.metadata()?;
+    // SAFETY: geteuid takes no pointers or arguments and has no caller preconditions.
     if !metadata.is_file() || metadata.uid() != unsafe { libc::geteuid() } {
         return Err(io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -314,14 +312,10 @@ fn daemon_lock_held(home: &Path) -> Result<bool> {
         Err(error) => return Err(error).context("inspect daemon.lock"),
     };
     // The file owns the descriptor and dropping it releases the shared probe lock.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_SH | libc::LOCK_NB) } == 0 {
-        return Ok(false);
-    }
-    let error = io::Error::last_os_error();
-    if error.kind() == io::ErrorKind::WouldBlock {
-        Ok(true)
-    } else {
-        Err(error).context("probe daemon.lock")
+    match lock.try_lock_shared() {
+        Ok(()) => Ok(false),
+        Err(std::fs::TryLockError::WouldBlock) => Ok(true),
+        Err(std::fs::TryLockError::Error(error)) => Err(error).context("probe daemon.lock"),
     }
 }
 

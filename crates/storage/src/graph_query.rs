@@ -832,6 +832,8 @@ impl ReadContext {
         let mut current = 0;
         let mut highest = 0;
         // Read a counter on this request's exclusively borrowed SQLite handle.
+        // SAFETY: the SQLite connection is exclusively borrowed. Both counters are writable for
+        // the call and the handle stays live.
         let status = unsafe {
             rusqlite::ffi::sqlite3_db_status(
                 self.connection.handle(),

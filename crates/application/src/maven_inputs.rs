@@ -907,6 +907,7 @@ mod tests {
                     .contains(if cancelled { "CANCELLED" } else { "TIMEOUT" })
             );
             drop(session);
+            // SAFETY: signal 0 checks the fixture PID without delivering a signal.
             assert_eq!(unsafe { libc::kill(pid as i32, 0) }, -1);
             assert_eq!(
                 std::io::Error::last_os_error().raw_os_error(),
@@ -920,6 +921,8 @@ mod tests {
         struct FixtureChild(i32);
         impl Drop for FixtureChild {
             fn drop(&mut self) {
+                // SAFETY: the PID is the dedicated fixture descendant recorded by the test. kill
+                // takes only integer arguments.
                 unsafe {
                     libc::kill(self.0, libc::SIGKILL);
                 }

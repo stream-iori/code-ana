@@ -11,7 +11,7 @@ use codeana_contracts::{
 };
 use diagnostic_log::LogWriter;
 use serde_json::json;
-use std::{os::fd::AsRawFd, path::PathBuf, sync::Arc};
+use std::{path::PathBuf, sync::Arc};
 use tokio_stream::wrappers::{ReceiverStream, TcpListenerStream};
 use tonic::{Request, Response, Status, transport::Server};
 #[derive(Parser)]
@@ -425,9 +425,8 @@ async fn main() -> Result<()> {
         .read(true)
         .write(true)
         .open(home.join("daemon.lock"))?;
-    // SAFETY: the live File owns this descriptor for the daemon lifetime; flock is nonblocking.
     ensure!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
+        lock.try_lock().is_ok(),
         codeana_model::DomainError::new(codeana_model::ErrorCode::DaemonAlreadyRunning, "")
     );
     let fixture = args

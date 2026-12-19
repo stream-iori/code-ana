@@ -73,22 +73,7 @@ fn link_at(
             .context("CAPTURE_LINK_NAME")?
             .as_bytes(),
     )?;
-    let stat = || -> Result<libc::stat> {
-        let mut value = std::mem::MaybeUninit::<libc::stat>::uninit();
-        // SAFETY: a live parent FD, valid C string and writable stat storage.
-        ensure!(
-            unsafe {
-                libc::fstatat(
-                    parent.as_raw_fd(),
-                    name.as_ptr(),
-                    value.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
-            } == 0,
-            io::Error::last_os_error()
-        );
-        Ok(unsafe { value.assume_init() })
-    };
+    let stat = || codeana_input_io::symlink_metadata_at(&parent, &name);
     let before = stat()?;
     ensure!(
         before.st_mode & libc::S_IFMT == libc::S_IFLNK,
@@ -276,23 +261,11 @@ impl CaptureReader {
                 Err(error) => return Err(error),
             };
             let leaf = std::ffi::CString::new(name.as_bytes())?;
-            let mut stat = std::mem::MaybeUninit::<libc::stat>::uninit();
-            let code = unsafe {
-                libc::fstatat(
-                    parent.as_raw_fd(),
-                    leaf.as_ptr(),
-                    stat.as_mut_ptr(),
-                    libc::AT_SYMLINK_NOFOLLOW,
-                )
+            let stat = match codeana_input_io::symlink_metadata_at(&parent, &leaf) {
+                Ok(stat) => stat,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
             };
-            if code != 0 {
-                let error = io::Error::last_os_error();
-                if error.kind() == io::ErrorKind::NotFound {
-                    continue;
-                }
-                return Err(error.into());
-            }
-            let stat = unsafe { stat.assume_init() };
             if stat.st_mode & libc::S_IFMT != libc::S_IFLNK {
                 continue;
             }

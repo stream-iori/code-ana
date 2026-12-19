@@ -41,7 +41,8 @@ struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
     // SAFETY: the daemon exclusively transfers the optional diagnostic descriptor.
-    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
+    let _diagnostics =
+        unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd, args.fd) };
     if args.runtime_info {
         backend::verify_bundle(&args.library, args.backend)?;
         let manifest: codeana_contracts::bundle::BundleManifest =

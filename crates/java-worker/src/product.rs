@@ -71,6 +71,8 @@ pub async fn serve(library: &Path, fd: i32, backend: Backend) -> Result<()> {
             })?
             .canonicalize()?
     };
+    // SAFETY: the supervisor transfers this dedicated IPC socket once, separately from
+    // diagnostics.
     let socket = unsafe { std::os::unix::net::UnixStream::from_raw_fd(fd) };
     socket.set_nonblocking(true)?;
     WorkerSession {

@@ -178,6 +178,8 @@ impl Native {
         }
     }
     pub fn heap_bytes(&self) -> Result<u64> {
+        // SAFETY: the typed symbol is from the live library and thread is attached to its isolate
+        // on this OS thread.
         unsafe {
             Ok(self.library.get::<HeapBytes>(b"codeana_java_heap_bytes")?(
                 self.thread,
@@ -199,6 +201,8 @@ impl Native {
             self.task == 0 && request.len() <= codeana_model::MAX_RESULT,
             codeana_model::DomainError::new(codeana_model::ErrorCode::NativeInputBudget, "")
         );
+        // SAFETY: the current thread owns the isolate and new task. The ABI copies request chunks
+        // synchronously and borrows the optional completion descriptor during registration.
         unsafe {
             self.task =
                 self.library
@@ -265,6 +269,8 @@ impl Native {
         let mut buffer = vec![0u8; 64 * 1024];
         let mut offset = 0usize;
         loop {
+            // SAFETY: the attached thread owns this task. The ABI writes at most the supplied
+            // length into this live, exclusive 64 KiB buffer.
             let n = unsafe {
                 self.library
                     .get::<Read>(b"codeana_java_read_result_chunk")?(
@@ -316,6 +322,8 @@ impl Native {
         Ok(())
     }
     pub fn hello(&self) -> Result<i32> {
+        // SAFETY: hello uses the version function signature and runs on the attached isolate
+        // thread.
         unsafe {
             Ok(self.library.get::<Version>(b"codeana_java_hello")?(
                 self.thread,
@@ -329,6 +337,8 @@ impl Drop for Native {
             // Never unload code while a native analysis thread can still execute it.
             std::process::exit(70);
         }
+        // SAFETY: all sessions are closed. This owner tears down its attached isolate once before
+        // unloading the library.
         unsafe {
             if let Ok(teardown) = self.library.get::<TearDown>(b"graal_tear_down_isolate") {
                 let _ = teardown(self.thread);

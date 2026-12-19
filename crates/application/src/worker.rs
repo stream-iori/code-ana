@@ -180,6 +180,8 @@ pub(super) fn exited_without_reaping(pid: u32) -> std::io::Result<bool> {
     // WNOWAIT leaves the owned child waitable by Tokio after its group is terminated.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
     loop {
+        // SAFETY: waitid receives the owned child PID and exclusive, initialized siginfo storage.
+        // WNOWAIT preserves the child for the reaper.
         let result = unsafe {
             libc::waitid(
                 libc::P_PID,
@@ -189,6 +191,8 @@ pub(super) fn exited_without_reaping(pid: u32) -> std::io::Result<bool> {
             )
         };
         if result == 0 {
+            // SAFETY: on success waitid supplies child status or leaves the zero-initialized PID
+            // for WNOHANG.
             return Ok(unsafe { info.si_pid() } != 0);
         }
         let error = std::io::Error::last_os_error();
@@ -290,10 +294,14 @@ impl Worker {
                 let (parent, child) = std::os::unix::net::UnixStream::pair()?;
                 parent.set_nonblocking(true)?;
                 // Keep the source clear of both destination slots during exec setup.
+                // SAFETY: child owns the socket. F_DUPFD_CLOEXEC takes an integer lower bound
+                // above the two IPC slots.
                 let duplicate = unsafe { libc::fcntl(child.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 5) };
                 if duplicate < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // SAFETY: fcntl returned a fresh nonnegative descriptor. This is its only
+                // ownership transfer.
                 Ok((parent, unsafe { OwnedFd::from_raw_fd(duplicate) }))
             })();
             result

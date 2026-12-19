@@ -18,6 +18,8 @@ struct ChildGroup(std::process::Child);
 impl Drop for ChildGroup {
     fn drop(&mut self) {
         // Retire descendants too, including inherited log descriptors.
+        // SAFETY: the child was spawned as a process group leader. The negative PID selects that
+        // group and kill takes only integers.
         unsafe {
             libc::kill(-(self.0.id() as i32), libc::SIGKILL);
         }
@@ -214,6 +216,7 @@ mod tests {
         let failure = run(&mut command, &log, &cancel, 20).unwrap_err();
         let pid = signal.join().unwrap();
         assert!(failure.to_string().contains("CANCELLED"), "{failure:#}");
+        // SAFETY: signal 0 checks the fixture PID without delivering a signal.
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1);
     }
     #[test]

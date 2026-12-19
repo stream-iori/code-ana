@@ -14,6 +14,7 @@ pub fn monotonic_ns() -> Option<u64> {
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, value.as_mut_ptr()) } != 0 {
         return None;
     }
+    // SAFETY: clock_gettime succeeded and initialized the entire timespec above.
     let value = unsafe { value.assume_init() };
     Some(value.tv_sec as u64 * 1_000_000_000 + value.tv_nsec as u64)
 }
@@ -208,10 +209,11 @@ impl Capture {
     pub fn record_checkpoint(&self, name: &str, monotonic_ns: u64, counts: [usize; 2]) {
         if let Some(counters) = &self.0
             && let Ok(mut counters) = counters.lock()
+            && counters.checkpoints.len() < 1024
         {
-            if counters.checkpoints.len() < 1024 {
-                counters.checkpoints.push(serde_json::json!({"name": name, "monotonic_ns": monotonic_ns, "counts": counts}));
-            }
+            counters.checkpoints.push(
+                serde_json::json!({"name": name, "monotonic_ns": monotonic_ns, "counts": counts}),
+            );
         }
     }
     pub async fn scope<F: Future>(&self, future: F) -> F::Output {
@@ -333,6 +335,7 @@ pub(crate) fn thread_cpu() -> Option<u64> {
     if unsafe { libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, value.as_mut_ptr()) } != 0 {
         return None;
     }
+    // SAFETY: clock_gettime succeeded and initialized the entire timespec above.
     let value = unsafe { value.assume_init() };
     if value.tv_sec < 0 || value.tv_nsec < 0 {
         return None;

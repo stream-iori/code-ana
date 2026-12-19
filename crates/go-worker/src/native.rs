@@ -45,9 +45,10 @@ impl Native {
         } else {
             ms
         };
-        // SAFETY: a newly allocated opaque handle belongs to the returned task.
         Arc::new(Task {
             native: self.clone(),
+            // SAFETY: start is from the pinned Go library. The task retains the library and owns
+            // the new handle.
             handle: unsafe { (self.start)(ms) },
         })
     }

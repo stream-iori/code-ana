@@ -23,6 +23,8 @@ struct ProbeSession {
 impl Drop for ProbeSession {
     fn drop(&mut self) {
         if self.handle != 0 {
+            // SAFETY: the probe owns the nonzero handle and the pinned library outlives this
+            // guard.
             unsafe {
                 (self.close)(self.handle, 2000);
             }
@@ -95,6 +97,8 @@ impl Native {
         };
         checked!(!self.used, "TYPESCRIPT_WORKER_RESTART_REQUIRED");
         self.used = true;
+        // SAFETY: ABI 1 validates null pointers and invalid handles before access. Writable
+        // canary regions, output counters and sockets remain live for their calls.
         unsafe {
             let identity = *self
                 ._library
@@ -131,8 +135,9 @@ impl Native {
                 (self.feed)(handle, std::ptr::null_mut(), 1) == -2,
                 "TYPESCRIPT_ABI_NULL_INPUT"
             );
+            let mut oversized = vec![0u8; (4 << 20) + 1];
             checked!(
-                (self.feed)(handle, canary.as_mut_ptr(), (4 << 20) + 1) == -2,
+                (self.feed)(handle, oversized.as_mut_ptr(), oversized.len() as u32) == -2,
                 "TYPESCRIPT_ABI_CHUNK_BOUND"
             );
             let mut data = [1, 2, 3, 4, 5];
@@ -243,9 +248,13 @@ impl Native {
         let sdk = Sdk::load_with_fixture(root, allow_fixture)?;
         // Pin immediately, including error paths after initialization. Go must
         // never be reset by dlclose; the worker process owns its final lifetime.
+        // SAFETY: the SDK selects the trusted worker library. Pin it for the process lifetime,
+        // including failures after Go initialization.
         let library = ManuallyDrop::new(unsafe {
             Library::new(sdk.root.join("libcodeana_typescript.dylib"))
         }?);
+        // SAFETY: the typed symbols match the SDK's C ABI. The identity callback only writes to
+        // the borrowed buffer and count during each call.
         unsafe {
             let abi = *library.get::<Abi>(b"codeana_ts_abi_version")?;
             ensure!(abi() == 1, "TYPESCRIPT_ABI_VERSION");
@@ -284,6 +293,8 @@ impl Native {
     pub fn prepare(&mut self, mut input: Vec<u8>, fd: i32) -> Result<()> {
         ensure!(!self.used, "TYPESCRIPT_WORKER_RESTART_REQUIRED");
         self.used = true;
+        // SAFETY: this thread owns the session. The ABI duplicates the completion fd and copies
+        // each bounded chunk before the vector is reused.
         unsafe {
             status((self.create)(
                 input.len().max(1) as u64,
@@ -307,15 +318,20 @@ impl Native {
     }
     pub fn run(&mut self) -> Result<()> {
         ensure!(self.handle != 0, "TYPESCRIPT_SESSION_REQUIRED");
+        // SAFETY: the pinned start function takes only the session ID owned by this worker.
         unsafe { status((self.start)(self.handle)) }
     }
     pub fn fixture_phase(&mut self) -> Result<u32> {
+        // SAFETY: the fixture exports a no-argument C function returning a u32 in the pinned
+        // library.
         unsafe {
             let phase = *self._library.get::<Abi>(b"codeana_ts_fixture_phase")?;
             Ok(phase())
         }
     }
     pub fn fixture_release(&mut self) -> Result<()> {
+        // SAFETY: the pinned fixture release symbol has C signature void(void) and takes no
+        // borrowed data.
         unsafe {
             let release = *self
                 ._library
@@ -326,16 +342,21 @@ impl Native {
     }
     pub fn try_close(&mut self) -> Result<i32> {
         ensure!(self.handle != 0, "TYPESCRIPT_SESSION_REQUIRED");
+        // SAFETY: the session ID belongs to this worker. Timeout zero requests a nonblocking
+        // close.
         Ok(unsafe { (self.close)(self.handle, 0) })
     }
     pub fn state(&mut self) -> Result<u32> {
         ensure!(self.handle != 0, "TYPESCRIPT_SESSION_REQUIRED");
         let mut state = 0;
+        // SAFETY: the session is thread-confined and state points to a writable u32 for the call.
         unsafe { status((self.poll)(self.handle, &mut state))? };
         Ok(state)
     }
     pub fn result(&mut self) -> Result<Vec<u8>> {
         ensure!(matches!(self.state()?, 5..=8), "TYPESCRIPT_RESULT_PENDING");
+        // SAFETY: the session has a terminal result. Each call borrows an exclusive buffer of the
+        // advertised length and a writable count.
         unsafe {
             chunks(
                 |offset, buffer, written| {
@@ -353,14 +374,19 @@ impl Native {
     }
     pub fn cancel(&mut self) -> Result<()> {
         ensure!(self.handle != 0, "TYPESCRIPT_SESSION_REQUIRED");
+        // SAFETY: the pinned cancel entry point takes this session ID by value.
         unsafe { status((self.cancel)(self.handle)) }
     }
     pub fn published(&mut self) -> Result<()> {
         ensure!(self.handle != 0, "TYPESCRIPT_SESSION_REQUIRED");
+        // SAFETY: the pinned acknowledgment function validates the state of this worker's session
+        // ID.
         unsafe { status((self.ack)(self.handle)) }
     }
     pub fn close(&mut self) -> Result<()> {
         if self.handle != 0 {
+            // SAFETY: only the owning thread closes this ID. Successful close clears it before
+            // any further cleanup.
             unsafe { status((self.close)(self.handle, 2000)) }
                 .context("TYPESCRIPT_CLOSE_INCOMPLETE")?;
             self.handle = 0;

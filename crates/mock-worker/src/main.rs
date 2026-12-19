@@ -19,7 +19,8 @@ struct Args {
 async fn main() -> Result<()> {
     let args = Args::parse();
     // SAFETY: the daemon exclusively transfers the optional diagnostic descriptor.
-    let _diagnostics = unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd) };
+    let _diagnostics =
+        unsafe { codeana_worker_runtime::diagnostics::start(args.diagnostics_fd, Some(args.fd)) };
     ensure!(
         args.fd >= 3,
         codeana_model::DomainError::new(codeana_model::ErrorCode::DedicatedFdRequired, "")

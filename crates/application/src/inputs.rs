@@ -12,7 +12,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs::{self, File, OpenOptions},
     io::Write,
-    os::fd::AsRawFd,
     path::{Path, PathBuf},
     process::Command,
     sync::atomic::{AtomicBool, Ordering},
@@ -128,10 +127,7 @@ pub fn prepare(project: &Path, cancel: &AtomicBool) -> Result<PreparationSummary
         .read(true)
         .write(true)
         .open(lock_path)?;
-    ensure!(
-        unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0,
-        "INPUT_PREPARATION_BUSY"
-    );
+    ensure!(lock.try_lock().is_ok(), "INPUT_PREPARATION_BUSY");
     let generation = state.join(codeana_model::new_id("generation"));
     fs::create_dir(&generation)?;
     let mut catalog = InputCatalog {

@@ -7,7 +7,8 @@ use std::{
     os::{fd::AsRawFd, unix::ffi::OsStrExt},
 };
 
-fn stat(parent: &File, name: &CStr) -> io::Result<libc::stat> {
+/// Read entry metadata relative to an open parent without following the final symlink.
+pub fn symlink_metadata_at(parent: &File, name: &CStr) -> io::Result<libc::stat> {
     let mut value = std::mem::MaybeUninit::<libc::stat>::uninit();
     // SAFETY: borrowed live directory, valid C string, writable stat storage.
     if unsafe {
@@ -21,8 +22,70 @@ fn stat(parent: &File, name: &CStr) -> io::Result<libc::stat> {
     {
         return Err(io::Error::last_os_error());
     }
+    // SAFETY: fstatat returned success and initialized the output struct.
     Ok(unsafe { value.assume_init() })
 }
+/// An independent directory cursor. Duplicating a descriptor would share offsets.
+pub struct Directory(*mut libc::DIR);
+
+impl Directory {
+    pub fn open(parent: &File) -> io::Result<Self> {
+        // SAFETY: the parent is borrowed, "." is NUL terminated and no creation mode is needed.
+        let fd = unsafe {
+            libc::openat(
+                parent.as_raw_fd(),
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
+        if fd < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // SAFETY: fd is a fresh directory descriptor. Only success transfers it to DIR.
+        let stream = unsafe { libc::fdopendir(fd) };
+        if stream.is_null() {
+            let error = io::Error::last_os_error();
+            // SAFETY: fdopendir failed, leaving the unshared descriptor owned here.
+            unsafe { libc::close(fd) };
+            return Err(error);
+        }
+        Ok(Self(stream))
+    }
+
+    /// The returned name borrows this cursor until the next read, including "." and "..".
+    pub fn read_name(&mut self) -> io::Result<Option<&CStr>> {
+        #[cfg(target_os = "macos")]
+        // SAFETY: __error points to this thread's writable errno slot.
+        unsafe {
+            *libc::__error() = 0
+        };
+        #[cfg(target_os = "linux")]
+        // SAFETY: __errno_location points to this thread's writable errno slot.
+        unsafe {
+            *libc::__errno_location() = 0
+        };
+        // SAFETY: the stream stays open and this mutable borrow excludes other reads.
+        let entry = unsafe { libc::readdir(self.0) };
+        if entry.is_null() {
+            let error = io::Error::last_os_error();
+            return if error.raw_os_error() == Some(0) {
+                Ok(None)
+            } else {
+                Err(error)
+            };
+        }
+        // SAFETY: d_name is NUL terminated and valid until another read or closedir.
+        Ok(Some(unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) }))
+    }
+}
+
+impl Drop for Directory {
+    fn drop(&mut self) {
+        // SAFETY: this cursor uniquely owns a successful fdopendir result.
+        unsafe { libc::closedir(self.0) };
+    }
+}
+
 fn same(a: &libc::stat, b: &libc::stat) -> bool {
     a.st_dev == b.st_dev && a.st_ino == b.st_ino
 }
@@ -42,7 +105,7 @@ pub fn case_sensitive(
     );
     charge(1, bytes.len() as u64 * 4 + 512)?;
     let original = CString::new(bytes)?;
-    let first = stat(parent, &original)?;
+    let first = symlink_metadata_at(parent, &original)?;
     let Some(offset) = bytes.iter().position(u8::is_ascii_alphabetic) else {
         anyhow::bail!("INPUT_CASE_PROBE_ASCII_ENTRY_REQUIRED")
     };
@@ -50,7 +113,7 @@ pub fn case_sensitive(
     swapped[offset] ^= 32;
     let swapped = CString::new(swapped)?;
     charge(1, 0)?;
-    let candidate = match stat(parent, &swapped) {
+    let candidate = match symlink_metadata_at(parent, &swapped) {
         Ok(other) => other,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
         Err(error) => return Err(error.into()),
@@ -59,54 +122,22 @@ pub fn case_sensitive(
         return Ok(true);
     }
     charge(1, 8192)?;
-    // fdopendir owns only the duplicate; openat users retain the anchor.
-    let duplicate = unsafe { libc::fcntl(parent.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
-    ensure!(duplicate >= 0, io::Error::last_os_error());
-    let stream = unsafe { libc::fdopendir(duplicate) };
-    if stream.is_null() {
-        let error = io::Error::last_os_error();
-        unsafe { libc::close(duplicate) };
-        return Err(error.into());
-    }
-    struct Stream(*mut libc::DIR);
-    impl Drop for Stream {
-        fn drop(&mut self) {
-            unsafe {
-                libc::closedir(self.0);
-            }
-        }
-    }
-    let stream = Stream(stream);
-    unsafe {
-        libc::rewinddir(stream.0);
-    }
+    let mut stream = Directory::open(parent)?;
     let mut original_seen = false;
     let mut swapped_seen = false;
     for _ in 0..100_000 {
         // Fund the next bounded OS entry before inspecting/allocating its name.
         charge(1, 512)?;
-        #[cfg(target_os = "macos")]
-        unsafe {
-            *libc::__error() = 0;
-        }
-        #[cfg(target_os = "linux")]
-        unsafe {
-            *libc::__errno_location() = 0;
-        }
-        let entry = unsafe { libc::readdir(stream.0) };
-        if entry.is_null() {
-            let error = io::Error::last_os_error();
-            ensure!(error.raw_os_error() == Some(0), error);
+        let Some(entry) = stream.read_name()? else {
             ensure!(original_seen, "INPUT_CASE_PROBE_CHANGED");
             charge(2, 0)?;
             ensure!(
-                same(&first, &stat(parent, &original)?)
-                    && same(&candidate, &stat(parent, &swapped)?),
+                same(&first, &symlink_metadata_at(parent, &original)?)
+                    && same(&candidate, &symlink_metadata_at(parent, &swapped)?),
                 "INPUT_CASE_PROBE_CHANGED"
             );
             return Ok(swapped_seen);
-        }
-        let entry = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        };
         original_seen |= entry == original.as_c_str();
         swapped_seen |= entry == swapped.as_c_str();
     }
@@ -133,6 +164,23 @@ pub fn case_sensitive_path(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn cursors_on_one_anchor_do_not_share_offsets() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        std::fs::write(root.path().join("entry"), b"x")?;
+        let parent = File::open(root.path())?;
+        let mut first = Directory::open(&parent)?;
+        let mut second = Directory::open(&parent)?;
+        let mut found = false;
+        while let Some(name) = first.read_name()? {
+            assert_eq!(second.read_name()?, Some(name));
+            found |= name == c"entry";
+        }
+        assert!(found && second.read_name()?.is_none());
+        assert!(Directory::open(&File::open(root.path().join("entry"))?).is_err());
+        Ok(())
+    }
+
     #[test]
     fn probe_uses_target_volume_and_never_mistakes_two_hardlinks_for_case_folding() -> Result<()> {
         let root = tempfile::tempdir()?;
