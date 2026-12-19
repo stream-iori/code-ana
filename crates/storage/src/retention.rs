@@ -333,7 +333,7 @@ mod tests {
                 .unwrap(),
             1
         );
-        assert_eq!(store.task("task").unwrap().0, "expired");
+        assert_eq!(store.task("task").unwrap().state, "expired");
         assert!(usage(&store, "task") < saved);
         assert!(store.pin_replay("task").is_err());
         assert_eq!(

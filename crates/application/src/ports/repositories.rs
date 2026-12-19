@@ -2,9 +2,7 @@
 use crate::{paging::Page, reports::ReportDocument};
 use anyhow::Result;
 use codeana_model::*;
-use codeana_storage::{
-    CancellationCheck, PageSpool, ReadContext, ReplayLease, RevisionLease, TextCandidates,
-};
+use codeana_storage::{CancellationCheck, PageSpool, ReadContext, RevisionLease, TextCandidates};
 use serde_json::value::RawValue;
 use std::{path::Path, sync::Arc};
 pub(crate) trait Home: Send + Sync {
@@ -85,7 +83,6 @@ pub(crate) trait PageRepository: Home {
 }
 pub(crate) trait LifecycleRepository: Home {
     fn reclaim_abandoned_index_scratch(&self) -> Result<()>;
-    fn pin_replay(&self, task: &str) -> Result<ReplayLease>;
     fn close_query_readers(&self);
     fn reclaim_ready(&self) -> Result<()>;
     fn maintain_retention(&self) -> Result<()>;
@@ -245,9 +242,6 @@ mod storage {
     impl LifecycleRepository for Store {
         fn reclaim_abandoned_index_scratch(&self) -> Result<()> {
             Store::reclaim_abandoned_index_scratch(self)
-        }
-        fn pin_replay(&self, task: &str) -> Result<ReplayLease> {
-            Store::pin_replay(self, task)
         }
         fn close_query_readers(&self) {
             Store::close_query_readers(self)

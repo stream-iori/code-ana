@@ -152,7 +152,7 @@ def rust_violations(path, source):
         failures.append('worker launch and rediscovery belong in the unit factory')
     if not owner and re.search(r'(?:::|\.)\s*launch\b', code):
         failures.append('the running unit must own factory launches')
-    if filename != 'lib.rs' and re.search(r'\bimpl\s+Engine\s*\{', code):
+    if pathlib.Path(path).as_posix() != 'crates/application/src/engine.rs' and re.search(r'\bimpl\s+Engine\s*\{', code):
         failures.append('service implementation cannot depend on Engine')
     if application and re.search(r'\b(?:ExecutionPolicy|index_rust|index_python|index_prepared|JavaAttempt|RustAttempt)\b', code):
         failures.append('language combinations cannot select a separate index executor')
@@ -161,21 +161,24 @@ def rust_violations(path, source):
     if path in index_sources or path.startswith('crates/application/src/indexing/'):
         if re.search(r'\bIndexCheckpoint\b', code):
             failures.append('index checkpoint I/O belongs in the storage adapter')
-        if re.search(r'\b(?:Engine|Store|TaskRepository)\b|\.\s*jobs\b', code):
+        if re.search(r'\b(?:Engine|Store|TaskRepository|TaskReader|TaskCompletion|TaskRegistration|TaskRecovery|TaskFinalizer)\b|\.\s*jobs\b', code):
             failures.append('index receives task context and index ports, not the global runtime/store')
-    if filename in ('paging.rs', 'reports.rs', 'worker_service.rs', 'query_service.rs'):
+    if filename in ('paging.rs', 'reports.rs', 'worker_service.rs', 'query_service.rs', 'query_batch.rs', 'index_refresh.rs'):
         if re.search(r'\bEngine\b|\.\s*jobs\b', code):
             failures.append('service cannot access the Engine or global jobs')
     if re.search(r'Target\s*=\s*Engine\b', code):
         failures.append('Deref to Engine bypasses ownership')
-    if filename == 'lib.rs':
+    if filename in ('lib.rs', 'engine.rs'):
         match = re.search(r'pub\s+struct\s+Engine\s*\{([^}]+)\}', code)
         if match and re.search(r'\b(?:Store|Mutex|BTreeMap|HashMap|Semaphore|AtomicBool|TaskRepository|ResourceBudget)\b', match[1]):
             failures.append('Engine must assemble services, not own runtime state')
     if filename == 'task_runner.rs' or '/task_runner/' in path:
         context = re.search(r'struct\s+TaskContext\s*\{([^}]+)\}', code)
-        if context and 'TaskRepository' in context[1]:
+        if context and re.search(r'\b(?:TaskRepository|TaskReader|TaskCompletion|TaskRegistration|TaskRecovery|TaskFinalizer|TaskService)\b', context[1]):
             failures.append('TaskContext depends on the progress event writer')
+        if path.endswith('/task_runner/recovery.rs') and re.search(
+                r'\b(?:TaskService|TaskReader|TaskRegistration|TaskRepository|TaskCompletion|TaskEventWriter|Store|Job)\b', code):
+            failures.append('recovery receives only TaskRecovery')
     if filename == 'ports.rs':
         match = re.search(r'trait\s+IndexBaselineReader\b[^\{]*\{([^}]+)\}', code)
         if match and 'rust_' in match[1]:

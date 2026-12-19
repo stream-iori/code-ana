@@ -5,12 +5,29 @@ mod lifecycle;
 mod recovery;
 pub(crate) use recovery::TaskReconciler;
 mod terminal;
+mod watch;
+pub use watch::{Event, TaskReplay, TaskWatch};
+
+struct Job {
+    refresh_target: Option<String>,
+    query_budget: Option<ResourceBudget>,
+    trace: codeana_contracts::diagnostics::Trace,
+    started: codeana_contracts::diagnostics::Clock,
+    events: tokio::sync::watch::Sender<bool>,
+    pub control: Arc<task_runner::TaskControl>,
+    accepting_cancel: AtomicBool,
+    pub submitting: AtomicBool,
+    pub watchers: AtomicUsize,
+    pub detached: bool,
+    pub disconnected: Mutex<Instant>,
+}
 
 use super::*;
 pub(super) use admission::bind_request;
 use codeana_contracts::diagnostics::{self, Clock, Trace};
 pub use lifecycle::ShutdownReason;
 pub(super) use lifecycle::{Activity, TaskService};
+use ports::{TaskCompletion, TaskEventWriter, TaskReader, TaskRecovery, TaskRegistration};
 use scheduler::{Admission, QueryClass};
 pub(super) use terminal::task_failure;
 /// Keep the cleanup and its resources alive across terminal write retries.
@@ -303,7 +320,12 @@ impl TaskRunner {
             job,
             ..
         } = submission;
-        runtime.tasks.event(id, &Event::Progress("queued".into()))?;
+        let writer = runtime.events.clone();
+        let queued_id = id.clone();
+        tokio::task::spawn_blocking(move || {
+            writer.event(&queued_id, &Event::Progress("queued".into()))
+        })
+        .await??;
         job.events.send_replace(false);
         let lock_key = if command.requires_analysis() {
             capture
@@ -334,15 +356,18 @@ impl TaskRunner {
                 .await?;
             job.control.check()?;
             job.trace.phase("queue", queued);
-            runtime
-                .tasks
-                .running(id, &Event::Progress("running".into()))?;
+            let completion = runtime.completion.clone();
+            let running_id = id.clone();
+            tokio::task::spawn_blocking(move || {
+                completion.running(&running_id, &Event::Progress("running".into()))
+            })
+            .await??;
             job.events.send_replace(false);
             let mut result = match (command, capture.transpose()?) {
                 (TaskCommand::Index(command), Some(CapturedWork::Index(capture))) => {
                     execution
                         .index(
-                            TaskContext::new(id.clone(), job, runtime.tasks.clone()),
+                            TaskContext::new(id.clone(), job, runtime.events.clone()),
                             command,
                             capture,
                             &job.control.token,
@@ -454,7 +479,7 @@ impl TaskContext {
     pub(super) fn diagnostic(&self, event: &'static str, data: serde_json::Value) {
         self.trace.event(event, None, Clock::start(), data);
     }
-    pub(super) fn new(id: TaskId, job: &Job, events: Arc<dyn ports::TaskEventWriter>) -> Self {
+    fn new(id: TaskId, job: &Job, events: Arc<dyn ports::TaskEventWriter>) -> Self {
         Self {
             id,
             control: job.control.clone(),

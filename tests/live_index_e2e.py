@@ -276,8 +276,8 @@ class WorktreeIndex(MockProductHarness):
         self.wait_until(lambda: self.refresh_skipped('inactive_checkout'), 'old checkout timer skipped')
         def timer_projects():
             with contextlib.closing(sqlite3.connect(self.home/'catalog.db')) as db:
-                return {json.loads(body)['project'] for (body,) in db.execute(
-                    "SELECT request FROM tasks WHERE request_id LIKE 'periodic-index_%'"
+                return {path for (path,) in db.execute(
+                    "SELECT project_path FROM tasks WHERE request_id LIKE 'periodic-index_%'"
                 )}
         self.wait_until(lambda: bool(timer_projects()), 'active checkout refreshed')
         self.assertEqual(timer_projects(), {str(other.resolve())})
@@ -299,8 +299,8 @@ class WorktreeIndex(MockProductHarness):
 
         def jobs():
             with contextlib.closing(sqlite3.connect(self.home / 'catalog.db')) as db:
-                return [json.loads(row[0]) for row in db.execute(
-                    "SELECT request FROM tasks WHERE request_id LIKE 'periodic-index_%'"
+                return [row[0] for row in db.execute(
+                    "SELECT project_path FROM tasks WHERE request_id LIKE 'periodic-index_%'"
                 )]
 
         paused = self.home / 'test-fault-reached'

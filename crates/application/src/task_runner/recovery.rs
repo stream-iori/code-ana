@@ -3,11 +3,11 @@ use super::*;
 
 #[derive(Clone)]
 pub(crate) struct TaskReconciler {
-    tasks: Arc<dyn TaskRepository>,
+    tasks: Arc<dyn TaskRecovery>,
 }
 
 impl TaskReconciler {
-    pub(super) fn new(tasks: Arc<dyn TaskRepository>) -> Self {
+    pub(super) fn new(tasks: Arc<dyn TaskRecovery>) -> Self {
         Self { tasks }
     }
 

@@ -3,7 +3,11 @@ use super::*;
 use tokio::sync::Notify;
 pub(crate) struct TaskService {
     pub(super) store: Arc<dyn RuntimeRepository>,
-    pub(super) tasks: Arc<dyn TaskRepository>,
+    pub(super) registration: Arc<dyn TaskRegistration>,
+    reader: Arc<dyn TaskReader>,
+    pub(super) events: Arc<dyn TaskEventWriter>,
+    pub(super) completion: Arc<dyn TaskCompletion>,
+    recovery: TaskReconciler,
     pub(super) jobs: Mutex<BTreeMap<TaskId, Arc<Job>>>,
     pub(super) submissions: Mutex<()>,
     pub(crate) scheduler: scheduler::Scheduler,
@@ -15,12 +19,22 @@ pub(crate) struct TaskService {
 }
 impl TaskService {
     pub(crate) fn new(
-        store: impl RuntimeRepository + TaskRepository + 'static,
+        store: impl RuntimeRepository
+        + TaskRegistration
+        + TaskReader
+        + TaskEventWriter
+        + TaskCompletion
+        + TaskRecovery
+        + 'static,
         user: &codeana_config::UserConfig,
     ) -> Result<Arc<Self>> {
         let store = Arc::new(store);
         Ok(Arc::new(Self {
-            tasks: store.clone(),
+            registration: store.clone(),
+            reader: store.clone(),
+            events: store.clone(),
+            completion: store.clone(),
+            recovery: TaskReconciler::new(store.clone()),
             store,
             jobs: Mutex::default(),
             submissions: Mutex::default(),
@@ -46,7 +60,7 @@ impl TaskService {
         }))
     }
     pub(crate) fn reconciler(&self) -> TaskReconciler {
-        TaskReconciler::new(self.tasks.clone())
+        self.recovery.clone()
     }
 
     pub(crate) fn recover_unfinished(&self) -> Result<()> {
@@ -142,7 +156,7 @@ impl TaskService {
             .clone()
             .try_acquire_owned()
             .map_err(|_| DomainError::new(ErrorCode::QueueBudget, "task status"))?;
-        let tasks = self.tasks.clone();
+        let tasks = self.reader.clone();
         let id = TaskId::from(id);
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
@@ -151,10 +165,10 @@ impl TaskService {
         .await?
     }
     pub fn task_events(&self, id: &str, after: u64) -> Result<Vec<(u64, Event)>> {
-        self.tasks.events(&TaskId::from(id), after)
+        self.reader.events(&TaskId::from(id), after)
     }
     pub fn pin_task_replay(&self, id: &str) -> Result<codeana_storage::ReplayLease> {
-        self.store.pin_replay(id)
+        self.reader.pin_replay(id)
     }
     pub fn watch_task(&self, id: &str) -> Option<TaskWatch> {
         let job = self.jobs.lock().unwrap().get(id).cloned()?;

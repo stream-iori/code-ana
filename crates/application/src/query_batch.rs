@@ -157,7 +157,8 @@ impl Plan {
 }
 
 pub(super) async fn run(
-    engine: &Engine,
+    runtime: Arc<task_runner::TaskService>,
+    store: Arc<dyn QueryRepository>,
     mut input: BatchInput,
     token: CancellationToken,
 ) -> Result<DirectQuery> {
@@ -172,13 +173,11 @@ pub(super) async fn run(
     };
     let started = Clock::start();
     let plan = Plan::parse(&input)?;
-    let admission = engine.runtime.begin_batch()?;
+    let admission = runtime.begin_batch()?;
     trace.phase("admission", started);
     if diagnostics::detailed() {
         trace.event("request_start", None, started, serde_json::Value::Null);
     }
-    let runtime = engine.runtime.clone();
-    let store = engine.execution.queries.clone();
     let deadline = Instant::now()
         + Duration::from_secs(if input.deadline_seconds == 0 {
             120

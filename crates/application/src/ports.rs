@@ -47,10 +47,7 @@ impl TaskPhase {
 pub trait TaskEventWriter: Send + Sync {
     fn event(&self, id: &TaskId, event: &Event) -> Result<u64>;
 }
-pub trait TaskRepository: TaskEventWriter {
-    fn find(&self, request: &TaskInput) -> Result<Option<TaskId>>;
-    fn register(&self, id: &TaskId, request: &TaskInput) -> Result<(TaskId, bool)>;
-    fn running(&self, id: &TaskId, event: &Event) -> Result<()>;
+pub trait TaskFinalizer: Send + Sync {
     fn finish(
         &self,
         id: &TaskId,
@@ -58,9 +55,21 @@ pub trait TaskRepository: TaskEventWriter {
         records: &[Event],
         event: &Event,
     ) -> Result<()>;
+}
+pub trait TaskRegistration: Send + Sync {
+    fn find(&self, request: &TaskInput) -> Result<Option<TaskId>>;
+    fn register(&self, id: &TaskId, request: &TaskInput) -> Result<(TaskId, bool)>;
+}
+pub trait TaskCompletion: TaskFinalizer {
+    fn running(&self, id: &TaskId, event: &Event) -> Result<()>;
     fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>>;
     fn mark_pending(&self, id: &TaskId) -> Result<()>;
+}
+pub trait TaskRecovery: TaskFinalizer {
     fn unfinished(&self, scope: RecoveryScope) -> Result<Vec<(TaskId, Option<IndexCommit>)>>;
+}
+pub trait TaskReader: Send + Sync {
+    fn pin_replay(&self, task: &str) -> Result<codeana_storage::ReplayLease>;
     fn get(&self, id: &TaskId) -> Result<TaskSnapshot>;
     fn events(&self, id: &TaskId, after: u64) -> Result<Vec<(u64, Event)>>;
 }
@@ -549,29 +558,44 @@ pub(super) mod storage {
             Store::event(self, id, event)
         }
     }
-    impl TaskRepository for Store {
+    impl TaskRegistration for Store {
         fn find(&self, request: &TaskInput) -> Result<Option<TaskId>> {
             Ok(self.find_task(request)?.map(Into::into))
-        }
-        fn get(&self, id: &TaskId) -> Result<TaskSnapshot> {
-            let (state, result, last_seq) = Store::task(self, id)?;
-            Ok(TaskSnapshot {
-                operation: self.task_operation(id)?,
-                state: TaskPhase::parse(&state)?,
-                result,
-                last_seq,
-            })
-        }
-        fn events(&self, id: &TaskId, after: u64) -> Result<Vec<(u64, Event)>> {
-            Store::events(self, id, after)
         }
         fn register(&self, id: &TaskId, request: &TaskInput) -> Result<(TaskId, bool)> {
             let (id, new) = self.register_task(id, request)?;
             Ok((id.into(), new))
         }
+    }
+    impl TaskReader for Store {
+        fn pin_replay(&self, task: &str) -> Result<codeana_storage::ReplayLease> {
+            Store::pin_replay(self, task)
+        }
+        fn get(&self, id: &TaskId) -> Result<TaskSnapshot> {
+            let task = Store::task(self, id)?;
+            Ok(TaskSnapshot {
+                operation: task.operation,
+                state: TaskPhase::parse(&task.state)?,
+                result: task.result,
+                last_seq: task.last_seq,
+            })
+        }
+        fn events(&self, id: &TaskId, after: u64) -> Result<Vec<(u64, Event)>> {
+            Store::events(self, id, after)
+        }
+    }
+    impl TaskCompletion for Store {
         fn running(&self, id: &TaskId, event: &Event) -> Result<()> {
             Store::running(self, id, event)
         }
+        fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>> {
+            Store::committed(self, id)
+        }
+        fn mark_pending(&self, id: &TaskId) -> Result<()> {
+            Store::mark_pending(self, id)
+        }
+    }
+    impl TaskFinalizer for Store {
         fn finish(
             &self,
             id: &TaskId,
@@ -581,12 +605,8 @@ pub(super) mod storage {
         ) -> Result<()> {
             Store::finish_with_events(self, id, result, records, event)
         }
-        fn committed(&self, id: &TaskId) -> Result<Option<IndexCommit>> {
-            Store::committed(self, id)
-        }
-        fn mark_pending(&self, id: &TaskId) -> Result<()> {
-            Store::mark_pending(self, id)
-        }
+    }
+    impl TaskRecovery for Store {
         fn unfinished(&self, scope: RecoveryScope) -> Result<Vec<(TaskId, Option<IndexCommit>)>> {
             Ok(Store::unfinished(self, scope)?
                 .into_iter()

@@ -50,7 +50,7 @@ impl TaskRunner {
         // An interrupted report cannot revoke an already durable publication.
         if req.command.operation == Operation::Index
             && result.publication != PublicationState::Published
-            && let Some(receipt) = match runtime.tasks.committed(task) {
+            && let Some(receipt) = match runtime.completion.committed(task) {
                 Ok(None) if result.code == ErrorCode::RecoveryPending => {
                     return TerminalDecision::RecoveryPending;
                 }
@@ -150,7 +150,7 @@ impl TerminalDecision {
     fn persist(&mut self, runtime: &TaskService, submission: &Submission) -> Result<()> {
         match self {
             Self::Completed(delivery) => delivery.persist(runtime, submission),
-            Self::RecoveryPending => runtime.tasks.mark_pending(&submission.id),
+            Self::RecoveryPending => runtime.completion.mark_pending(&submission.id),
         }
     }
 
@@ -206,7 +206,7 @@ impl TerminalDelivery {
                 );
             } else {
                 finish_retained_task(
-                    runtime.tasks.as_ref(),
+                    runtime.completion.as_ref(),
                     id,
                     &mut self.result,
                     &mut self.records,
@@ -253,7 +253,7 @@ impl TerminalDelivery {
 }
 
 fn finish_retained_task(
-    tasks: &dyn TaskRepository,
+    tasks: &dyn TaskCompletion,
     task: &TaskId,
     result: &mut TaskResult,
     records: &mut Vec<Event>,

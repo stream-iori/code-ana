@@ -2,6 +2,15 @@
 use super::*;
 use crate::retention::{RECEIPT_TTL, REPLAY_TTL, Retained, TASK_RESERVE, TERMINAL_RESERVE};
 
+/// One catalog snapshot, including the last event visible with this result.
+#[derive(Debug)]
+pub struct StoredTask {
+    pub operation: Operation,
+    pub state: String,
+    pub result: Option<TaskResult>,
+    pub last_seq: u64,
+}
+
 fn request_hash(request: &TaskInput) -> String {
     let mut normalized = request.clone();
     normalized.request_id.clear();
@@ -47,7 +56,7 @@ impl Store {
     }
 
     pub fn register_task(&self, id: &str, request: &TaskInput) -> Result<(String, bool)> {
-        let body = json(request)?;
+        let operation = request.command.operation.as_str();
         let hash = request_hash(request);
         let readers = self.replay_readers.lock().unwrap();
         let mut catalog = self.catalog()?;
@@ -73,8 +82,9 @@ impl Store {
             );
             Self::remove_task(&tx, &existing)?;
         }
-        // Account for the request and a small receipt/commit slot at admission.
-        let bytes = (body.len()
+        // Account for the retained identity and a small receipt/commit slot at admission.
+        let bytes = (operation.len()
+            + request.project.len()
             + id.len()
             + hash.len()
             + request.request_id.as_str().len()
@@ -82,9 +92,9 @@ impl Store {
             + 256) as i64;
         Retained::Task.charge(&tx, 0, bytes)?;
         tx.execute(
-            "INSERT INTO tasks(id,request_id,request_hash,request,state,created,retained_bytes,reserved)
-             VALUES(?,?,?,?,'queued',?,?,?)",
-            params![id, request.request_id.as_str(), hash, body, now() as i64, bytes, TASK_RESERVE as i64],
+            "INSERT INTO tasks(id,request_id,request_hash,operation,project_path,state,created,retained_bytes,reserved)
+             VALUES(?,?,?,?,?,'queued',?,?,?)",
+            params![id, request.request_id.as_str(), hash, operation, request.project, now() as i64, bytes, TASK_RESERVE as i64],
         )?;
         tx.commit()?;
         Ok((id.into(), true))
@@ -110,34 +120,24 @@ impl Store {
         Ok((state == "terminal", seq as u64))
     }
 
-    pub fn task(&self, id: &str) -> Result<(String, Option<TaskResult>, u64)> {
+    pub fn task(&self, id: &str) -> Result<StoredTask> {
         let catalog = self.catalog()?;
         // A single statement sees either side of the terminal and expiration commits.
-        let (state, result, finished, seq): (String, Option<String>, Option<i64>, i64) =
+        let (state, result, finished, seq, operation) =
             catalog.query_row(
                 "SELECT t.state,t.result,t.finished,
-                 (SELECT COALESCE(MAX(seq),0) FROM events WHERE task=t.id) FROM tasks t WHERE t.id=?",
+                 (SELECT COALESCE(MAX(seq),0) FROM events WHERE task=t.id), t.operation FROM tasks t WHERE t.id=?",
                 [id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+                |row| Ok((row.get(0)?, row.get::<_, Option<String>>(1)?, row.get(2)?, row.get::<_, i64>(3)?, row.get::<_, String>(4)?)),
             ).optional()?.context(DomainError::new(ErrorCode::TaskNotFound, ""))?;
         let state = observed_state(state, finished)?;
         let seq = if state == "expired" { 0 } else { seq as u64 };
-        Ok((
+        Ok(StoredTask {
+            operation: operation.parse()?,
             state,
-            result.map(|body| serde_json::from_str(&body)).transpose()?,
-            seq,
-        ))
-    }
-
-    pub fn task_operation(&self, id: &str) -> Result<Operation> {
-        let body: String = self
-            .catalog()?
-            .query_row("SELECT request FROM tasks WHERE id=?", [id], |row| {
-                row.get(0)
-            })
-            .optional()?
-            .context(DomainError::new(ErrorCode::TaskNotFound, ""))?;
-        Ok(serde_json::from_str::<TaskInput>(&body)?.command.operation)
+            result: result.map(|body| serde_json::from_str(&body)).transpose()?,
+            last_seq: seq,
+        })
     }
 
     pub fn running<T: Serialize>(&self, id: &str, event: &T) -> Result<()> {
@@ -384,8 +384,8 @@ mod tests {
         }
         store.mark_pending("uncertain")?;
         store.mark_pending("uncertain")?;
-        assert_eq!(store.task("uncertain")?.0, "recovery_pending");
-        assert!(store.task("uncertain")?.1.is_none());
+        assert_eq!(store.task("uncertain")?.state, "recovery_pending");
+        assert!(store.task("uncertain")?.result.is_none());
         assert_eq!(
             store.unfinished(RecoveryScope::PendingOnly)?,
             vec![("uncertain".into(), None)]
@@ -408,7 +408,7 @@ mod tests {
         };
         Store::open(home.path())?.register_task("original", &input)?;
         let reopened = Store::open(home.path())?;
-        assert_eq!(reopened.task_operation("original")?, Operation::Calls);
+        assert_eq!(reopened.task("original")?.operation, Operation::Calls);
         assert_eq!(reopened.find_task(&input)?.as_deref(), Some("original"));
         input.command.selector = "other".into();
         let error = reopened.find_task(&input).unwrap_err();

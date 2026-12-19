@@ -166,6 +166,14 @@ class Boundaries(unittest.TestCase):
         self.assertIsNone(architecture.dependency_path({'query':{'model'}},'query',{'storage'}))
 
     def test_engine_cannot_reacquire_runtime_state_or_be_reexported_by_deref(self):
+        app = 'crates/application/src/'
+        self.assertTrue(architecture.rust_violations(app+'lib.rs', 'impl Engine {}'))
+        self.assertFalse(architecture.rust_violations(app+'engine.rs', 'impl Engine {}'))
+        for capability in ('TaskReader', 'TaskRegistration', 'TaskCompletion', 'TaskService'):
+            self.assertTrue(architecture.rust_violations(
+                app+'task_runner.rs', 'struct TaskContext { repo: Arc<dyn '+capability+'> }'))
+            self.assertTrue(architecture.rust_violations(
+                app+'task_runner/recovery.rs', 'struct TaskReconciler { tasks: Arc<dyn '+capability+'> }'))
         self.assertTrue(architecture.rust_violations('lib.rs','pub struct Engine { jobs: Mutex<BTreeMap<TaskId, Job>> }'))
         self.assertFalse(architecture.rust_violations('lib.rs','pub struct Engine { tasks: Arc<TaskService>, execution: TaskExecution, generation: String }'))
         self.assertTrue(architecture.rust_violations('paging.rs','impl Deref for PagingService { type Target = Engine; }'))

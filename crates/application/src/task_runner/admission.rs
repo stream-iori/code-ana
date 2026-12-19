@@ -52,7 +52,7 @@ impl TaskRunner {
                     .expect("periodic refresh targets a worktree"),
             ));
         }
-        if let Some(id) = runtime.tasks.find(&req)? {
+        if let Some(id) = runtime.registration.find(&req)? {
             return Ok(Registration::Existing(id));
         }
         let activity = if periodic {
@@ -75,7 +75,7 @@ impl TaskRunner {
             Instant::now() < deadline,
             DomainError::new(ErrorCode::Timeout, "admission")
         );
-        let (id, new) = runtime.tasks.register(&id, &req)?;
+        let (id, new) = runtime.registration.register(&id, &req)?;
         if !new {
             return Ok(Registration::Existing(id));
         }
@@ -166,7 +166,7 @@ pub(super) fn replay(runtime: &TaskService, req: &TaskInput) -> Result<Option<Ta
     );
     // Registration installs the cancellation handle before exposing a new task to retries.
     let _admission = runtime.submissions.lock().unwrap();
-    runtime.tasks.find(req)
+    runtime.registration.find(req)
 }
 
 fn bind_project(

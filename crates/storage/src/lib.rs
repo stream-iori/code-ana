@@ -21,6 +21,7 @@ mod retention;
 mod source_positions;
 mod staged;
 mod tasks;
+pub use tasks::StoredTask;
 mod text_search;
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::diagnostics::{self, Clock};
@@ -243,13 +244,14 @@ impl Store {
         );
         let c = s.catalog()?;
         let schema: i64 = c.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-        ensure!(schema == 12 || (schema == 0 && empty), incompatible());
-        if schema == 12 {
+        ensure!(schema == 13 || (schema == 0 && empty), incompatible());
+        if schema == 13 {
             let integrity: String = c.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
             ensure!(integrity == "ok", incompatible());
             c.prepare(
                 "SELECT confirmed,confirmed_task,intent,intent_revision FROM project_indexes",
             )?;
+            c.prepare("SELECT operation,project_path,request_hash FROM tasks")?;
             let tables:i64=c.query_row("SELECT count(*) FROM sqlite_schema WHERE type='table' AND name IN
                 ('project_paths','project_indexes','objects','tasks','events','cleanup_pending','retention_usage','periodic_refresh')",[],|row|row.get(0))?;
             ensure!(tables == 8, incompatible());
@@ -264,7 +266,7 @@ impl Store {
  CREATE UNIQUE INDEX IF NOT EXISTS page_id ON objects(id) WHERE kind='page';
  CREATE UNIQUE INDEX IF NOT EXISTS verification_id ON objects(id) WHERE kind='verification';
  CREATE INDEX IF NOT EXISTS object_expiration ON objects(expires) WHERE expires IS NOT NULL;
- CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,request_hash TEXT NOT NULL,request TEXT NOT NULL,
+ CREATE TABLE IF NOT EXISTS tasks(id TEXT PRIMARY KEY,request_id TEXT UNIQUE NOT NULL,request_hash TEXT NOT NULL,operation TEXT NOT NULL,project_path TEXT NOT NULL,
    state TEXT NOT NULL,result TEXT,created INTEGER NOT NULL,finished INTEGER,retained_bytes INTEGER NOT NULL,reserved INTEGER NOT NULL,index_target TEXT);
  CREATE INDEX IF NOT EXISTS task_expiration ON tasks(finished) WHERE finished IS NOT NULL;
  CREATE TABLE IF NOT EXISTS events(task TEXT NOT NULL,seq INTEGER NOT NULL,body TEXT NOT NULL,PRIMARY KEY(task,seq));
@@ -276,7 +278,7 @@ impl Store {
  INSERT OR IGNORE INTO retention_usage VALUES('task',0),('report',0),('page',0);
  CREATE TABLE IF NOT EXISTS periodic_refresh(target TEXT PRIMARY KEY,checked INTEGER NOT NULL,
    revision TEXT NOT NULL,manifest TEXT NOT NULL,unchanged_count INTEGER NOT NULL);
- PRAGMA user_version=12; COMMIT;")?;
+ PRAGMA user_version=13; COMMIT;")?;
         s.recover_heads(&c, false)?;
         Ok(s)
     }
@@ -1816,7 +1818,7 @@ mod tests {
     fn incompatible_catalogs_are_preserved() -> Result<()> {
         let directory = tempfile::tempdir()?;
         let store = Store::open(directory.path())?;
-        for schema in [10, 11, 99] {
+        for schema in [10, 11, 12, 99] {
             store
                 .catalog()?
                 .pragma_update(None, "user_version", schema)?;

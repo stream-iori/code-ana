@@ -21,7 +21,7 @@ selector = "capture::freshness::tests::structural_witnesses_distinguish_changes_
 id = "refresh-first-tick-and-backlog"
 group = "rust"
 level = "unit"
-selector = "refresh_tests::timer_waits_one_interval_and_skips_missed_checks"
+selector = "index_refresh::refresh_tests::timer_waits_one_interval_and_skips_missed_checks"
 
 [[scenario]]
 id = "process-cancellation-reaps"
