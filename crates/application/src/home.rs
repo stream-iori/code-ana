@@ -72,3 +72,23 @@ pub fn project_path(path: &Path) -> Result<PathBuf> {
     }
     Ok(resolved)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn deleted_checkout_keeps_its_canonical_identity_across_aliases() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let project = root.path().join("original/worktree");
+        std::fs::create_dir_all(&project)?;
+        let alias = root.path().join("alias");
+        std::os::unix::fs::symlink(root.path(), &alias)?;
+        let expected = project_path(&project)?;
+        std::fs::remove_dir_all(root.path().join("original"))?;
+        assert_eq!(project_path(&alias.join("original/worktree"))?, expected);
+        assert!(inspect_home(&project)?.is_none());
+        assert!(inspect_home(&alias).is_err());
+        Ok(())
+    }
+}

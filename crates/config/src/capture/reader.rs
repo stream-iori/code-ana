@@ -809,6 +809,21 @@ mod tests {
         Ok((root, reader))
     }
     #[test]
+    fn a_name_over_the_filesystem_limit_is_not_a_missing_input() -> Result<()> {
+        let (directory, mut reader) = fixture()?;
+        let error = reader
+            .entry_kind(&directory.path().join("x".repeat(4096)))
+            .unwrap_err();
+        assert_eq!(
+            error
+                .downcast_ref::<io::Error>()
+                .and_then(io::Error::raw_os_error),
+            Some(libc::ENAMETOOLONG)
+        );
+        Ok(())
+    }
+
+    #[test]
     fn configuration_resolution_and_workspace_capture_share_the_live_read_transaction() -> Result<()>
     {
         let directory = tempfile::tempdir()?;

@@ -322,6 +322,37 @@ mod reader_tests {
         }
     }
     #[test]
+    fn cancelled_reads_reject_annotations_groups_and_inflight_results() {
+        let cancel = CancellationToken::new();
+        let reader = CancelableReader {
+            inner: &IndexedReader,
+            cancel: &cancel,
+        };
+        let fact: Fact = serde_json::from_value(serde_json::json!({
+            "id":"f","kind":"declaration",
+            "owner":{"world":"main","producer":"test","kind":"file","id":"source"}
+        }))
+        .unwrap();
+        let interrupted = reader.checked(|| {
+            cancel.cancel();
+            Ok(42)
+        });
+        assert_eq!(interrupted.unwrap_err(), "CANCELLED");
+        let filter = FactFilter::default();
+        assert_eq!(reader.scan(&filter, "", 1).unwrap_err(), "CANCELLED");
+        assert_eq!(reader.search_symbols("name").unwrap_err(), "CANCELLED");
+        assert_eq!(reader.annotation_context(&fact).unwrap_err(), "CANCELLED");
+        assert_eq!(
+            reader.annotation_meta_edges(&[], &fact).unwrap_err(),
+            "CANCELLED"
+        );
+        assert_eq!(
+            reader.overview_groups(&filter, "", "", &[]).unwrap_err(),
+            "CANCELLED"
+        );
+    }
+
+    #[test]
     fn cancellation_wrapper_preserves_sql_aggregate_and_filtered_search() {
         let cancel = CancellationToken::new();
         let reader = CancelableReader {

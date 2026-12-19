@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual native product semantics, history and conservative unit updates."""
-from product_support import active_graph
+from product_support import BIN, active_graph
+import subprocess
 import argparse
 import hashlib
 import json
@@ -14,6 +15,15 @@ from backend_test_support import run_cases, select_cases
 
 
 class TypeScriptProduct(TypeScriptHarness):
+    def test_installed_worker_checks_abi_input_bounds(self):
+        sdk = BIN.parent / 'lib/typescript/current'
+        probe = subprocess.run([BIN / 'codeana-typescript-worker', '--sdk', sdk, '--abi-check'],
+                               text=True, capture_output=True, timeout=45, check=True)
+        report = json.loads(probe.stdout)
+        self.assertEqual(report['status'], 'passed')
+        self.assertIn('TYPESCRIPT_ABI_CHUNK_BOUND', report['case_ids'])
+        self.assertIn('TYPESCRIPT_ABI_IDENTITY_CANARY', report['case_ids'])
+
     def test_declaration_visibility_filters(self):
         with self.a.open('a') as source:
             source.write('\nexport namespace Zone { function insideZone() {} }\n')

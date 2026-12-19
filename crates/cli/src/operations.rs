@@ -377,3 +377,35 @@ fn compact_status(status: &p::TaskStatus) -> Result<serde_json::Value> {
     }
     Ok(view)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn compact_status_preserves_terminal_failure_and_uncertain_publication() -> Result<()> {
+        let mut status = p::TaskStatus {
+            state: "running".into(),
+            last_seq: 3,
+            ..Default::default()
+        };
+        assert_eq!(
+            compact_status(&status)?,
+            serde_json::json!({"state":"running","last-seq":3})
+        );
+        let mut failed = TaskResult::failure("DAEMON_RESTARTED", "interrupted", 1);
+        failed.gate = codeana_model::GateState::Unknown;
+        failed.report = codeana_model::ReportState::Unknown;
+        status.state = "terminal".into();
+        status.terminal = Some(codeana_contracts::terminal(&failed));
+        let view = compact_status(&status)?;
+        assert_eq!(view["task-error"], "DAEMON_RESTARTED");
+        assert_eq!(view["gate"], "unknown");
+        assert_eq!(view["report"], "unknown");
+        assert_eq!(view["reason"], "interrupted");
+        assert_eq!(
+            view["publication"],
+            serde_json::to_value(failed.publication)?
+        );
+        Ok(())
+    }
+}

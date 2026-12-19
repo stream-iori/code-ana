@@ -4,7 +4,10 @@ use std::{
     ffi::{CStr, CString, OsStr},
     fs::File,
     io,
-    os::{fd::AsRawFd, unix::ffi::OsStrExt},
+    os::{
+        fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd},
+        unix::ffi::OsStrExt,
+    },
 };
 
 /// Read entry metadata relative to an open parent without following the final symlink.
@@ -41,14 +44,18 @@ impl Directory {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        // SAFETY: fd is a fresh directory descriptor. Only success transfers it to DIR.
-        let stream = unsafe { libc::fdopendir(fd) };
+        // SAFETY: openat returned a fresh descriptor. The error case returned above.
+        Self::from_fd(unsafe { OwnedFd::from_raw_fd(fd) })
+    }
+
+    fn from_fd(fd: OwnedFd) -> io::Result<Self> {
+        // SAFETY: the valid descriptor is solely owned here. On failure fd is
+        // still owned here and drops normally. Success transfers it to closedir.
+        let stream = unsafe { libc::fdopendir(fd.as_raw_fd()) };
         if stream.is_null() {
-            let error = io::Error::last_os_error();
-            // SAFETY: fdopendir failed, leaving the unshared descriptor owned here.
-            unsafe { libc::close(fd) };
-            return Err(error);
+            return Err(io::Error::last_os_error());
         }
+        let _ = fd.into_raw_fd();
         Ok(Self(stream))
     }
 
@@ -177,7 +184,11 @@ mod tests {
             found |= name == c"entry";
         }
         assert!(found && second.read_name()?.is_none());
-        assert!(Directory::open(&File::open(root.path().join("entry"))?).is_err());
+        let file = File::open(root.path().join("entry"))?;
+        assert!(Directory::open(&file).is_err());
+        assert!(
+            matches!(Directory::from_fd(file.into()), Err(err) if err.kind()==io::ErrorKind::NotADirectory)
+        );
         Ok(())
     }
 

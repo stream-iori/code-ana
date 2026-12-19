@@ -493,6 +493,18 @@ fn codeana_query_operation(operation: Operation) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn shared_lock_probe_distinguishes_an_idle_home_and_the_daemon_owner() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        assert!(!daemon_lock_held(home.path())?);
+        let lock = File::create(home.path().join("daemon.lock"))?;
+        lock.try_lock()?;
+        assert!(daemon_lock_held(home.path())?);
+        drop(lock);
+        assert!(!daemon_lock_held(home.path())?);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn legacy_daemon_needs_upgrade_only_for_extended_visibility() -> Result<()> {
         let mut conn = Connection {

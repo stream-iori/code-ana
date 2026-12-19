@@ -326,6 +326,13 @@ selector = "python_language_e2e.PythonLanguage.test_analysis_only_stub_has_bindi
 backends = ["python"]
 
 [[scenario]]
+id = "typescript-abi-input-bounds"
+group = "smoke"
+level = "e2e"
+selector = "typescript_product_e2e.TypeScriptProduct.test_installed_worker_checks_abi_input_bounds"
+backends = ["typescript"]
+
+[[scenario]]
 id = "archive-typescript-package"
 group = "smoke"
 level = "e2e"

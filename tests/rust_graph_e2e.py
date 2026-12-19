@@ -266,6 +266,9 @@ exec "{shutil.which('git')}" "$@"
 """)
         git.chmod(0o700)
         with patch.dict(os.environ, PATH=str(self.root) + os.pathsep + os.environ['PATH']):
+            # Check the newly written executable before starting the one-second product clock.
+            self.assertEqual(shutil.which('git'), str(git))
+            subprocess.run(['git', '--version'], check=True, capture_output=True, timeout=10)
             self.start()
         start = time.monotonic()
         self.cli('index', 'build', '--timeout', '1', code=124, timeout=4)
@@ -643,6 +646,10 @@ exec "{shutil.which('git')}" "$@"
         repeat = self.cli_record('task', 'cancel', task)
         self.assertEqual(repeat['disposition'], 'not_active')
         self.assertEqual(repeat['status']['state'], 'terminal')
+        for action in ('status', 'cancel'):
+            response = subprocess.run([BIN/'codeana-cli', '--home', self.home, 'task', action, task],
+                                      capture_output=True, text=True, check=True, timeout=5)
+            self.assertIn('task-error: CANCELLED', response.stdout)
         self.assertIn('TASK_NOT_FOUND', self.cli('task', 'cancel', 'missing', code=1, raw=True))
 
     def test_retry_before_git(self):

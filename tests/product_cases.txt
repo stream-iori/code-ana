@@ -274,6 +274,7 @@ full | exclusive | timing | typescript_faults_e2e.TypeScriptFaults.test_stalled_
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_batch_binds_one_of_multiple_real_analysis_worlds
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_declaration_visibility_filters
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_frozen_large_source_uses_checkpoints_and_detects_corruption
+smoke,full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_installed_worker_checks_abi_input_bounds
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_nested_program_cross_tag_calls_source_comments_and_history
 smoke,full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_package_declaration_is_bound_without_archiving_its_body
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_reprepare_and_ordinary_input_reuse_equal_full_and_delete_to_zero
