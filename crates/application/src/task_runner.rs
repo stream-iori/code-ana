@@ -171,16 +171,22 @@ impl TaskRunner {
         } else {
             runtime.begin_activity()
         };
-        let registration = runtime.scheduler.admit_submission()?;
+        let lookup = runtime.scheduler.admit_lookup()?;
         let submit = runtime.clone();
         let paging = execution.paging.clone();
         let binding = trace.clone();
         let registered = tokio::task::spawn_blocking(move || {
-            let _registration = registration;
             binding.clone().sync(|| {
+                let mut request = paging.restore_request(&req)?;
+                let (root, command) = admission::normalize(&mut request)?;
+                if let Some(id) = admission::replay(&submit, &request)? {
+                    return Ok(Registration::Existing(id));
+                }
+                let _registration = submit.scheduler.admit_submission()?;
+                drop(lookup);
                 Self::register(
                     &submit,
-                    paging.restore_request(&req)?,
+                    (request, root, command),
                     binding,
                     started,
                     activity,
@@ -546,6 +552,36 @@ mod lifecycle_tests {
         };
         assert_eq!(context.event(&Event::Progress("ready".into()))?, 12);
         assert!(!*observed.borrow());
+        Ok(())
+    }
+
+    #[test]
+    fn replay_precedes_new_submission_capacity() -> Result<()> {
+        let home = tempfile::tempdir()?;
+        let store = Store::open(home.path())?;
+        let runtime = TaskService::new(store.clone(), &Default::default())?;
+        let mut req = TaskInput {
+            request_id: "same".into(),
+            project: home.path().display().to_string(),
+            command: OperationArgs {
+                operation: Operation::Index,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        admission::normalize(&mut req)?;
+        store.register_task("known", &req)?;
+        let _full = (0..16)
+            .map(|_| runtime.scheduler.admit_submission())
+            .collect::<Result<Vec<_>>>()?;
+        assert!(runtime.scheduler.admit_submission().is_err());
+        let _lookup = runtime.scheduler.admit_lookup()?;
+        assert_eq!(
+            admission::replay(&runtime, &req)?.unwrap().as_str(),
+            "known"
+        );
+        req.full = true;
+        assert!(admission::replay(&runtime, &req).is_err());
         Ok(())
     }
 

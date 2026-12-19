@@ -69,6 +69,7 @@ pub(super) struct Scheduler {
     heavy_queue: Arc<Semaphore>,
     query_slots: Arc<QuerySlots>,
     capture: Arc<Semaphore>,
+    lookups: Arc<Semaphore>,
     submissions: Arc<Semaphore>,
     read_pressure: Arc<AtomicUsize>,
     worktrees: Mutex<BTreeMap<String, Weak<Semaphore>>>,
@@ -220,6 +221,7 @@ impl Scheduler {
                 state: Mutex::default(),
             }),
             capture: Arc::new(Semaphore::new(1)),
+            lookups: Arc::new(Semaphore::new(16)),
             submissions: Arc::new(Semaphore::new(16)),
             read_pressure: Arc::default(),
             worktrees: Mutex::default(),
@@ -271,6 +273,10 @@ impl Scheduler {
 
     pub(super) fn admit_query(&self, class: QueryClass) -> Result<Admission> {
         self.admit_lane(Lane::Query, class)
+    }
+
+    pub(super) fn admit_lookup(&self) -> Result<OwnedSemaphorePermit> {
+        Self::admit_slot(&self.lookups)
     }
 
     pub(super) fn admit_submission(&self) -> Result<OwnedSemaphorePermit> {

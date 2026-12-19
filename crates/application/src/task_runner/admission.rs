@@ -3,7 +3,7 @@ use super::*;
 impl TaskRunner {
     pub(super) fn register(
         runtime: &Arc<TaskService>,
-        mut req: TaskInput,
+        (req, root, command): (TaskInput, PathBuf, BoundCommand),
         trace: Trace,
         started: Clock,
         activity: Option<Activity>,
@@ -11,10 +11,7 @@ impl TaskRunner {
         deadline: Instant,
     ) -> Result<Registration> {
         if periodic {
-            let path = project_path(Path::new(&req.project))?;
-            let normalized = path
-                .to_str()
-                .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
+            let normalized = req.project.as_str();
             let Some((project, checkout)) = runtime.store.known_project_path(normalized)? else {
                 return Ok(Registration::Skipped(
                     "unindexed",
@@ -30,13 +27,7 @@ impl TaskRunner {
                 _ => {}
             }
         }
-        runtime.touch();
-        ensure!(
-            !req.request_id.is_empty(),
-            codeana_model::DomainError::new(codeana_model::ErrorCode::RequestIdRequired, "")
-        );
-        let (root, project, command) =
-            bind_request(runtime, &mut req, deadline, &runtime.work_cancel)?;
+        let project = bind_project(runtime, &req, &root, deadline, &runtime.work_cancel)?;
         let worktree =
             (req.command.operation == Operation::Index).then(|| project_target(&project));
         let admission = runtime.submissions.lock().unwrap();
@@ -70,15 +61,7 @@ impl TaskRunner {
             activity
         };
         let activity = activity.ok_or_else(|| DomainError::new(ErrorCode::DaemonDraining, ""))?;
-        let queue_permit = match runtime.scheduler.admit(&command, QueryClass::of(&req)) {
-            Ok(permit) => permit,
-            Err(error) => {
-                if let Some(id) = runtime.tasks.find(&req)? {
-                    return Ok(Registration::Existing(id));
-                }
-                return Err(error);
-            }
-        };
+        let queue_permit = runtime.scheduler.admit(&command, QueryClass::of(&req))?;
         let query_budget = if query_service::live_text(&command).is_some() {
             Some(ResourceBudget::new(codeana_config::query_limits(
                 &root,
@@ -144,6 +127,13 @@ pub(crate) fn bind_request(
     deadline: Instant,
     cancel: &CancellationToken,
 ) -> Result<(PathBuf, String, BoundCommand)> {
+    let (root, command) = normalize(req)?;
+    let project = bind_project(runtime, req, &root, deadline, cancel)?;
+    Ok((root, project, command))
+}
+
+/// Canonical request identity depends on the path, never on a live Git invocation.
+pub(super) fn normalize(req: &mut TaskInput) -> Result<(PathBuf, BoundCommand)> {
     ensure!(
         req.deadline_seconds <= MAX_TASK_DEADLINE_SECONDS,
         codeana_model::DomainError::new(codeana_model::ErrorCode::DeadlineBudget, "")
@@ -161,11 +151,34 @@ pub(crate) fn bind_request(
         codeana_query::preflight(req)?;
     }
     let root = project_path(Path::new(&req.project))?;
-    let path = root
+    req.project = root
         .to_str()
-        .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?;
+        .context(DomainError::new(ErrorCode::NonUtf8Project, ""))?
+        .to_owned();
+    Ok((root, command))
+}
+
+pub(super) fn replay(runtime: &TaskService, req: &TaskInput) -> Result<Option<TaskId>> {
+    runtime.touch();
+    ensure!(
+        !req.request_id.is_empty(),
+        DomainError::new(ErrorCode::RequestIdRequired, "")
+    );
+    // Registration installs the cancellation handle before exposing a new task to retries.
+    let _admission = runtime.submissions.lock().unwrap();
+    runtime.tasks.find(req)
+}
+
+fn bind_project(
+    runtime: &TaskService,
+    req: &TaskInput,
+    root: &Path,
+    deadline: Instant,
+    cancel: &CancellationToken,
+) -> Result<String> {
+    let path = req.project.as_str();
     let identity = || {
-        let value = codeana_config::identity(&root, &|| {
+        let value = codeana_config::identity(root, &|| {
             cancel.is_cancelled() || Instant::now() >= deadline
         });
         ensure!(
@@ -175,8 +188,7 @@ pub(crate) fn bind_request(
         value
     };
     if req.command.operation == Operation::Compare {
-        req.project = path.into();
-        return Ok((root.clone(), identity()?.0, command));
+        return Ok(identity()?.0);
     }
     // Registered queries bind to the same worktree identity as the published
     // graph. Index submissions revalidate the identity against the filesystem.
@@ -195,6 +207,5 @@ pub(crate) fn bind_request(
         }
         _ => return Err(DomainError::new(ErrorCode::ProjectNotRegistered, "").into()),
     };
-    req.project = path.into();
-    Ok((root, project, command))
+    Ok(project)
 }
