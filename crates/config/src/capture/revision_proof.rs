@@ -1,8 +1,12 @@
 //! Prove that frozen workspace inputs and observed inventory agree with a Git tree.
-use super::*;
+use super::{ObservationSet, PRUNED_DIRECTORIES, ResolutionObservation, freshness};
 use crate::git::{self, Entry, Repo};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{InputWitness, Manifest, digest};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
+use std::path::Path;
 
 fn kind(mode: &str) -> &'static str {
     match mode {

@@ -1,4 +1,5 @@
-use super::*;
+use super::{Scan, glob};
+use anyhow::Result;
 pub(crate) struct Selection {
     include: globset::GlobSet,
     exclude: globset::GlobSet,

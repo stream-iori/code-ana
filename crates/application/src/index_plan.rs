@@ -1,5 +1,10 @@
 //! Frozen unit availability and static reservations, including units that do not execute.
-use super::*;
+use anyhow::{Result, ensure};
+use codeana_config::Capture;
+use codeana_model::{
+    AnalysisBackend, AnalysisUnitId, DomainError, ErrorCode, Revision, RevisionId, SourceLanguage,
+    SourceUnit, UNIT_OWNERSHIP_VERSION, UnitAvailability, UnitOwnership, UnitOwnershipLedger,
+};
 use std::collections::BTreeSet;
 
 #[derive(Debug)]
@@ -215,6 +220,9 @@ impl IndexPlan {
 pub(crate) mod tests {
     use super::*;
     use codeana_config::inputs::{InputMode, PreparedUnit, ResolvedUnit};
+    use codeana_model::{Manifest, hash};
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
 
     #[test]
     fn removed_and_files_only_units_remain_in_the_plan() {

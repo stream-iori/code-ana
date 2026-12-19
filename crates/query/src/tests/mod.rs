@@ -1,5 +1,7 @@
 //! Shared in-memory graph fixtures. Each behavior suite owns its expected results.
 use super::*;
+use codeana_model::{AnnotationReader, DispatchAlgorithm, Endpoint, Field, OverviewReader, Stage};
+use codeana_model::{DependencyReader, Manifest, Revision};
 
 mod annotations;
 mod dispatch;

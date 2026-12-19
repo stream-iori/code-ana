@@ -1,5 +1,7 @@
 //! Index source observations by path while building the sorted, serialized manifest.
-use super::*;
+use anyhow::{Result, ensure};
+use codeana_model::{DomainError, ErrorCode, Manifest, SourceUnit, safe_path};
+use std::collections::BTreeMap;
 
 #[derive(Default)]
 pub(crate) struct CaptureManifest {
@@ -142,6 +144,7 @@ fn same_content(previous: &SourceUnit, unit: &SourceUnit) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::hash;
 
     fn source(world: &str, auxiliary: bool) -> SourceUnit {
         SourceUnit {

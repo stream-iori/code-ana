@@ -1,4 +1,10 @@
-use super::*;
+use super::{
+    BTreeSet, DependencyFailure, Document, MAX_RESPONSE, Node, ParsingOptions, Read,
+    failure_details, fs, hash, inside, relative,
+};
+use anyhow::{Context, Result, ensure};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
 pub(super) fn parse(text: &str) -> Result<Document<'_>> {
     ensure!(

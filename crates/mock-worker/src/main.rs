@@ -2,7 +2,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use codeana_contracts::{envelope, map, worker as w, worker::envelope::Body};
-use codeana_model::*;
+use codeana_model::{
+    BaselineSummary, BuildContext, Fixture, FixtureState, MAX_FACTS, MAX_FRAME, MAX_RESULT,
+    Manifest, Owner,
+};
 use codeana_worker_runtime::{read_frame, write_frame};
 use std::{collections::BTreeSet, os::fd::FromRawFd, path::PathBuf};
 use tokio::net::UnixStream;

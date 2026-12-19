@@ -1,5 +1,12 @@
 //! Refresh compares live input witnesses with the published version's proof.
-use super::*;
+use super::{
+    Capture, CaptureCancellation, CaptureReader, Effective, ObservationSet, ResolutionObservation,
+    ResolvedContext,
+};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{IndexSource, InputWitness, Manifest, digest, safe_path};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 fn visible_controls(effective: &Effective) -> impl Iterator<Item = &ResolvedContext> {
     std::iter::once(&effective.context).chain(
@@ -251,6 +258,7 @@ pub fn inputs_changed(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::hash_file;
 
     #[test]
     fn structural_witnesses_distinguish_changes_from_incomplete_proof() -> Result<()> {

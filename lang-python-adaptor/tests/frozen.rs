@@ -166,7 +166,7 @@ fn overlapping_roots_publish_one_primary_module_and_excluded_files_stay_auxiliar
 
 #[test]
 fn dependency_diagnostics_are_published_without_poisoning_unrelated_files() -> anyhow::Result<()> {
-    use codeana_model::*;
+    use codeana_model::{AnalysisHeader, AnalysisMode, Manifest, Revision, SourceUnit, python};
     use codeana_python_adaptor::records;
     use codeana_storage::Store;
     use std::collections::BTreeMap;

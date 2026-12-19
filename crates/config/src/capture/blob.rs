@@ -1,7 +1,10 @@
 //! Captured source/artifact bytes own and pin their spool independently of discovery.
-use super::*;
+use super::bounded_read;
+use anyhow::{Context, Result, ensure};
+use codeana_model::{DomainError, ErrorCode};
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 /// Immutable task-owned capture; clones pin its private spool until all consumers finish.
 #[derive(Debug, Clone)]
 pub struct CapturedBlob {

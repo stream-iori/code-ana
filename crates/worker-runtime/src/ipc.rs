@@ -1,6 +1,8 @@
 //! Persistent frame IO; cancelled reads retain exactly their existing progress.
 use anyhow::{Result, ensure};
-use codeana_contracts::frame_admission::*;
+use codeana_contracts::frame_admission::{
+    BOOTSTRAP_BYTES, CANCEL_BYTES, CONTROL_BYTES, body_tag, control_tag, is_control,
+};
 use codeana_contracts::performance;
 use codeana_contracts::{validate_envelope_wire, worker as w};
 use codeana_model::{DomainError, ErrorCode};

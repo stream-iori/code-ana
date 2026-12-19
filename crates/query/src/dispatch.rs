@@ -1,5 +1,10 @@
 //! Language dispatch selection and bounded reads.
-use super::*;
+use super::{DispatchOptions, Selection, java_dispatch, language_policy, resolve_scoped, select};
+use anyhow::{Result, ensure};
+use codeana_model::{
+    AnalysisWorld, DispatchAlgorithm, DispatchCandidate, DomainError, ErrorCode, Evidence,
+    FactFilter, FactKind, GraphAccess, Operation, Record,
+};
 
 pub(super) fn options(
     operation: Operation,

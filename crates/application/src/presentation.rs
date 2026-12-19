@@ -1,7 +1,13 @@
 //! Agent-facing projection and codecs. Business facts are read from typed records;
 //! JSON values below are confined to the presentation boundary and operation display DTOs.
 use anyhow::Result;
-use codeana_model::*;
+use codeana_model::{
+    Assessment, CallRelation, CommentMatch, DeliveryState, DispatchCandidate, DomainError,
+    ErrorCode, Evidence, ExecutionState, ExternalOrigin, ExternalTargetKind, Fact, FactAttributes,
+    FactKind, FactRecord, GateState, Operation, Output, OutputFormat, PUBLIC_PROJECTION_VERSION,
+    PublicationState, QueryAction, ReadBasis, Record, ReportState, RevisionChange, SourceMode,
+    SourceRange, SourceSnippet, TaskInput, TaskResult, TextMatch, TracePath,
+};
 use serde::Serialize;
 use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fmt::Write};
@@ -966,6 +972,10 @@ pub fn export_receipt(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::{
+        CallSiteLocation, DeliveryOptions, ExternalOriginKind, FactStatus, ModeledBinding,
+        Recursion, TextLine,
+    };
 
     #[test]
     fn graph_text_expands_within_each_path_and_world() -> Result<()> {

@@ -1,5 +1,7 @@
 //! Daemon endpoint metadata and local process identity.
-use super::*;
+use anyhow::{Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
 
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Endpoint {

@@ -1,5 +1,11 @@
 //! Task-private input preparation for periodic indexing.
-use super::*;
+use super::{
+    ArtifactPaths, InputCatalog, PrivateInputs, checked_path, generate, hash_file, typescript,
+    write_json,
+};
+use anyhow::{Result, bail};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) fn capture_static(
     root: &Path,

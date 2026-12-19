@@ -3,7 +3,10 @@ use codeana_contracts::{
     fixture_graph,
     graph::{Row, cell},
 };
-use codeana_model::*;
+use codeana_model::{
+    AnalysisHeader, AnalysisResult, DomainError, ErrorCode, Manifest, Operation, OperationArgs,
+    Revision, SourceUnit, TaskInput, hash,
+};
 use codeana_storage::Store;
 use std::collections::BTreeMap;
 fn revision() -> Revision {

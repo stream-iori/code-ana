@@ -1,5 +1,9 @@
 use codeana_application::Endpoint;
-use codeana_contracts::v1::*;
+use codeana_contracts::v1::{
+    CancelTaskReply, HandshakeReply, HandshakeRequest, ManageReply, ManageRequest, QueryEnd,
+    QueryFrame, QueryInput, TaskAccepted, TaskEvent, TaskId, TaskRequest, TaskStatus, WatchRequest,
+    query_frame, query_input, task_service_server,
+};
 use codeana_model::DAEMON_PROTOCOL_VERSION;
 use std::sync::{
     Arc,

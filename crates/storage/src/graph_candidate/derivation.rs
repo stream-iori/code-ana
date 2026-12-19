@@ -1,4 +1,6 @@
-use super::*;
+use super::{Digest, graph_store};
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
 
 pub(super) fn rebuild_dependencies(db: &Connection, check: &dyn Fn() -> Result<()>) -> Result<()> {
     check()?;

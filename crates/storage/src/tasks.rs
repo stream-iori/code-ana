@@ -1,6 +1,14 @@
 //! Tasks persistence over the shared catalog coordination.
-use super::*;
+use super::{Clock, Store, diagnostics, json, test_fault};
 use crate::retention::{RECEIPT_TTL, REPLAY_TTL, Retained, TASK_RESERVE, TERMINAL_RESERVE};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{
+    DomainError, ErrorCode, IndexCommit, Operation, RecoveryScope, TaskInput, TaskResult, digest,
+    now,
+};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
+use serde::de::DeserializeOwned;
 
 /// One catalog snapshot, including the last event visible with this result.
 #[derive(Debug)]
@@ -364,6 +372,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::OperationArgs;
 
     #[test]
     fn stability_manual_recovery_only_selects_pending() -> Result<()> {

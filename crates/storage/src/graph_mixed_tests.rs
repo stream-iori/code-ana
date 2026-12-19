@@ -5,6 +5,8 @@ use codeana_contracts::graph::{Row, cell};
 use codeana_contracts::graph_rows::{
     CoverageRow, DiagnosticRow, GraphRow, ProjectMetaRow, ProviderRow,
 };
+use codeana_model::hash;
+use std::sync::Arc;
 
 fn node(template: &Row, id: &str, source: &str, version: u8) -> Row {
     let mut row = template.clone();

@@ -1,7 +1,12 @@
 //! TypeScript descriptors retain the captured content and authenticated SDK identity.
-use super::*;
+use super::hash;
+use anyhow::{Context, Result, ensure};
+use codeana_config::Capture;
 use codeana_contracts::worker::TypeScriptConfig;
+use codeana_model::SourceLanguage;
 use codeana_model::typescript::{AnalysisConfig, CompilerIdentity};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 pub(super) struct TypeScriptInput {
     pub descriptor: TypeScriptConfig,

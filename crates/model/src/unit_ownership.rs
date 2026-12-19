@@ -1,5 +1,8 @@
 //! Revision-owned publication ranges, independent of which rows an engine emits.
-use crate::*;
+use crate::{
+    AnalysisBackend, AnalysisUnitId, BTreeMap, BTreeSet, Deserialize, Manifest, Serialize,
+    SourceLanguage, SourceUnit,
+};
 
 pub const UNIT_OWNERSHIP_VERSION: u32 = 2;
 /// Preparation generations and root-config presentation bytes do not change facts.
@@ -209,6 +212,7 @@ fn valid_digest(value: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hash;
     fn source() -> SourceUnit {
         SourceUnit {
             path: "src/A.java".into(),

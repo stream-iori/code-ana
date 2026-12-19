@@ -1,7 +1,12 @@
 //! Independent comment staging and exact source/world validation. No semantic ownership inference.
-use super::*;
+use anyhow::{Context, Result, ensure};
 use codeana_comment_search::SourcePositions;
 use codeana_contracts::graph::{Row, Table, cell};
+use codeana_model::{
+    CommentFact, CommentKind, CommentRange, DomainError, ErrorCode, GraphStagingContext, Manifest,
+    hash,
+};
+use rusqlite::{Connection, OptionalExtension, params};
 
 #[derive(Default)]
 pub(crate) struct SourceCache {
@@ -281,7 +286,15 @@ pub(crate) fn promote(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Store;
     use codeana_contracts::graph_rows::{CommentLinkRow, CommentRow, GraphRow};
+    use codeana_model::{
+        AnalysisHeader, AnalysisMode, CommentBodySegment, CommentFilter, CommentOrderKey,
+        CommentReader, Fact, Operation, OperationArgs, Owner, Record, ResourceBudget,
+        ResourceLimits, Revision, SearchIn, SourceUnit, Stage, TaskInput, key,
+    };
+    use std::collections::BTreeMap;
+    use std::sync::Arc;
     #[test]
     fn identical_bytes_keep_distinct_java_and_ecma_cached_coordinates() -> Result<()> {
         let source = "/* first\u{2028}middle\u{2029}needle */";

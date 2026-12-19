@@ -1,6 +1,15 @@
 //! Ordered, revision-pinned reads of independent comment evidence.
-use super::*;
+use super::{CancellationCheck, ReadContext};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{
+    AnalysisBackend, BoundedRead, CommentBasis, CommentFact, CommentFilter, CommentId,
+    CommentInputScope, CommentKind, CommentLink, CommentOrderKey, CommentRange, CommentReader,
+    CommentRelation, DomainError, ErrorCode, MAX_FACTS, ResourceBudget, SourceContext,
+    SourceLanguage, UnavailableCommentInput,
+};
+use rusqlite::OptionalExtension;
 use rusqlite::{Row, params_from_iter};
+use std::sync::Arc;
 
 /// Scope the VM charge to comment SQL, including FTS enumeration and ORDER BY before LIMIT.
 struct SqlBudget<'a>(&'a ReadContext);
@@ -331,6 +340,8 @@ impl CommentReader for ReadContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::Store;
+    use codeana_model::ResourceLimits;
     #[test]
     fn prepared_comment_gaps_use_frozen_roots_and_the_existing_account() -> Result<()> {
         use codeana_contracts::graph_rows::{CoverageRow, GraphRow, ProjectMetaRow};

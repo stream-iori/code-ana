@@ -1,5 +1,7 @@
 //! Private application home and canonical project paths.
-use super::*;
+use anyhow::{Context, Result, ensure};
+use codeana_model::{DomainError, ErrorCode};
+use std::path::{Path, PathBuf};
 
 pub fn default_home() -> Result<PathBuf> {
     Ok(PathBuf::from(

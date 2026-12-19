@@ -1,8 +1,11 @@
 //! Capture declaration controls separately from published sources and runtime resources.
-use super::*;
+use super::{CaptureManifest, register_captured};
+use anyhow::{Context, Result, ensure};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 pub(super) fn capture(
-    reader: &std::cell::RefCell<capture::CaptureReader>,
+    reader: &std::cell::RefCell<crate::capture::CaptureReader>,
     manifest: &mut CaptureManifest,
     excludes: &globset::GlobSet,
     timing: (std::time::Instant, std::time::Duration),
@@ -106,7 +109,11 @@ pub(super) fn capture(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+
+    use crate::CaptureOptions;
+    use codeana_model::hash;
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
     fn fixture() -> (tempfile::TempDir, PathBuf) {
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("project");

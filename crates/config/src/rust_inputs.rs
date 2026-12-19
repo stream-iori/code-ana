@@ -1,6 +1,14 @@
 //! Validate externally prepared Rust inputs; indexing never invokes Cargo.
-use super::*;
+use super::{
+    CaptureManifest, InputReader, LiveInputs, Module, ProjectConfig, ResolvedContext, Scan, hash,
+    register_captured,
+};
+use anyhow::{Context, Result, ensure};
 use codeana_model::rust::Inputs;
+use codeana_model::{DomainError, ErrorCode, SourceUnit, digest, safe_path};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,7 +188,7 @@ pub(super) fn capture(
     root: &Path,
     effective: &ResolvedContext,
     manifest: &mut CaptureManifest,
-    reader: &std::cell::RefCell<capture::CaptureReader>,
+    reader: &std::cell::RefCell<crate::capture::CaptureReader>,
 ) -> Result<()> {
     let Some(inputs) = &effective.rust_inputs() else {
         return Ok(());
@@ -207,7 +215,7 @@ pub(super) fn capture(
                 directory.canonicalize()?.starts_with(root),
                 "RUST_INPUT_PATH"
             );
-            capture::walk_captured(
+            crate::capture::walk_captured(
                 reader,
                 &directory,
                 &|name| matches!(name, "target" | ".git" | "node_modules" | ".code-ana"),
@@ -310,6 +318,7 @@ pub(super) fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{CaptureOptions, resolve_files};
     #[test]
     fn filters_are_shared_and_budgets_do_not_change_input_policy() -> Result<()> {
         let mut config: ProjectConfig = toml::from_str(

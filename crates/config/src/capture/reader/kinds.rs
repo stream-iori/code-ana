@@ -1,6 +1,9 @@
 //! Metadata-only lookups have different semantics from content reads and full
 //! directory enumeration. Record the actual entry kind and recheck at sealing.
-use super::*;
+use super::{CaptureReader, OsStrExt, Root, io};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

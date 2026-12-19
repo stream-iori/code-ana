@@ -1,4 +1,11 @@
-use super::*;
+use super::{
+    AsRawFd, Child, Command, CommandExt, MAX_LOG, MavenFailure, Read, Stdio, VecDeque, Write,
+    thread,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 fn nonblocking(pipe: &impl AsRawFd, code: codeana_model::ErrorCode) -> Result<()> {
     let fd = pipe.as_raw_fd();
@@ -343,6 +350,7 @@ impl Drop for Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::maven_inputs::permits_files_only;
 
     #[test]
     fn early_exit_retains_status_and_log_at_each_protocol_boundary() -> Result<()> {

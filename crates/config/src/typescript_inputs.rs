@@ -1,7 +1,15 @@
 //! Read the explicit native inventory. This module never runs Go, Node or a
 //! target build and never imports the private engine protobuf.
-use super::*;
+use super::{
+    Capture, CaptureManifest, CaptureScope, DeclaredLink, EntryKind, InputReader,
+    PreparationRequired, ProjectConfig, ResolvedContext, ScriptDiscovery, UnitInput, glob, hash,
+    inputs, register_captured, relative,
+};
+use anyhow::{Context, Result, ensure};
 use codeana_model::typescript::Inputs;
+use codeana_model::{AnalysisBackend, SourceLanguage, SourceUnit, key, safe_path};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 pub fn configuration(
     config: &ProjectConfig,
@@ -174,7 +182,7 @@ fn ancestor_lookup(path: &Path, project: &Path, dependencies: &[PathBuf]) -> boo
 }
 
 fn validate_spelling(
-    reader: &std::cell::RefCell<capture::CaptureReader>,
+    reader: &std::cell::RefCell<crate::capture::CaptureReader>,
     path: &Path,
     project: &Path,
     dependencies: &[PathBuf],
@@ -199,7 +207,7 @@ pub(super) fn capture(
     project: &Path,
     effective: &ResolvedContext,
     manifest: &mut CaptureManifest,
-    reader: &std::cell::RefCell<capture::CaptureReader>,
+    reader: &std::cell::RefCell<crate::capture::CaptureReader>,
 ) -> Result<()> {
     use codeana_model::typescript::{FileRole, LookupKind};
     let Some(inputs) = effective.typescript_inputs() else {

@@ -1,5 +1,13 @@
 //! Read-only product readiness projection from typed configuration and bundle metadata.
-use super::*;
+use super::{go, java, python, typescript, worker, worker_service};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{
+    AnalysisBackend, BuildOverrides, DAEMON_PROTOCOL_VERSION, Evidence, GraphIssue, Output, Record,
+    WORKER_PROTOCOL_VERSION,
+};
+use serde::Serialize;
+use std::path::Path;
+use std::sync::Arc;
 
 #[derive(Serialize)]
 pub struct DoctorRuntime {
@@ -349,6 +357,7 @@ fn inspect(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::{GRAPH_MODEL_VERSION, JAVA_ANALYSIS_VERSION};
     use serde_json::json;
 
     #[test]

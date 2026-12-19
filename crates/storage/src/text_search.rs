@@ -1,6 +1,10 @@
 //! Optional trigram candidates over a content-verified captured manifest.
-use super::*;
+use super::Store;
+use anyhow::{Result, ensure};
 use codeana_derived_cache::{DerivedCacheLimits, DerivedCacheSession};
+use codeana_model::{Manifest, ResourceBudget, SourceArchive, SourceUnit, digest, hash};
+use rusqlite::{Connection, params};
+use std::collections::BTreeSet;
 
 pub type TextCandidates = BTreeSet<(String, String)>;
 const NAMESPACE: &str = "text-trigram-v1";
@@ -129,6 +133,7 @@ impl Store {
 mod tests {
     use super::*;
     use std::cell::Cell;
+    use std::collections::BTreeMap;
     #[test]
     fn literal_candidates_are_verified_reused_and_keep_invalid_encoding() {
         let directory = tempfile::tempdir().unwrap();

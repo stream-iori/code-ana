@@ -2,7 +2,7 @@
 use crate::ports::{BlobInstall, IndexPublication, IndexRepository};
 use anyhow::{Result, ensure};
 use codeana_contracts::diagnostics::{self, Clock};
-use codeana_model::*;
+use codeana_model::{DomainError, ErrorCode, IndexPublicationOutcome, PublicationFence, TaskId};
 use std::sync::Arc;
 use tokio_util::sync::CancellationToken;
 pub(super) struct PublicationCoordinator;

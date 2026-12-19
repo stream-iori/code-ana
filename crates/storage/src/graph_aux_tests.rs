@@ -5,7 +5,13 @@ use codeana_contracts::graph_rows::{
     AnnotationMetaRow, AnnotationRow, EdgeRow, FileCacheRow, FileDependencyRow, GraphRow,
     SymbolDependencyRow,
 };
+use codeana_model::{
+    AnnotationReader, FactFilter, GraphAccess, Operation, ResourceBudget, ResourceLimits,
+    TaskInput, hash,
+};
+use codeana_model::{FactKind, SourceUnit};
 use sha2::{Digest, Sha256};
+use std::sync::Arc;
 
 fn update(id: &str, kind: UnitUpdateKind) -> UnitUpdate {
     UnitUpdate {

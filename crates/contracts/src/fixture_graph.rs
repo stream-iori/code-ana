@@ -1,6 +1,8 @@
 //! Explicit mock-fixture conversion. The Java product never uses this adapter.
 use crate::graph::{Cell, Row, Table, cell};
-use crate::graph_rows::*;
+use crate::graph_rows::{
+    AnnotationRow, CoverageRow, DiagnosticRow, EdgeRow, GraphRow, NodeRow, UnresolvedCallRow,
+};
 use codeana_model::{Fact, FactKind, Manifest};
 use serde_json::{Value, json};
 

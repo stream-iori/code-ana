@@ -1,9 +1,19 @@
 //! Query the Anatomist tables directly. Display entities are assembled only on reads.
-use super::*;
+use super::{Clock, ReadContext, diagnostics, graph_store};
+use anyhow::{Context, Result, ensure};
 use codeana_model::ExternalTargetEvidence;
+use codeana_model::{
+    AnalysisUnitId, AnnotationContext, AnnotationMetaEdge, AnnotationReader, BaselineNode,
+    BaselineRelation, BaselineSummary, CommentReader, DependencyReader, DomainError, ErrorCode,
+    Fact, FactAttributes, FactFilter, FactKind, Field, FileDependency, FileKey, GraphAccess,
+    MAX_FACTS, Manifest, OverviewGroup, OverviewReader, Owner, ResourceBudget, Revision,
+    SourceContext, SourcePositions, SourceUnit, key, rust,
+};
+use rusqlite::{Connection, OptionalExtension, params};
 use rusqlite::{Row, types::ValueRef};
 use serde_json::{Value as JsonValue, json};
 use sha2::Digest;
+use std::collections::{BTreeMap, BTreeSet};
 
 fn text(row: &Row<'_>, column: &str) -> rusqlite::Result<String> {
     Ok(row.get::<_, Option<String>>(column)?.unwrap_or_default())

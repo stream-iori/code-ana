@@ -1,4 +1,9 @@
-use super::*;
+use super::{Checkpoint, Event, check_checkpoint_cancel};
+use crate::indexing::IndexTask;
+use anyhow::{Result, ensure};
+use codeana_model::AnalysisUnitId;
+use std::time::Duration;
+use tokio_util::sync::CancellationToken;
 
 impl IndexTask {
     pub(super) async fn prepare_batch_spool(

@@ -1,5 +1,11 @@
 //! Query operation implementation over narrow read capabilities.
-use super::*;
+use super::{Selection, SourceOptions, resolve_scoped, select};
+use anyhow::{Result, ensure};
+use codeana_model::{
+    DomainError, ErrorCode, Fact, FactFilter, FactKind, GraphAccess, MAX_FRAME, Record,
+    SourceContext, SourceMode, SourcePositions, SourceRange, SourceSnippet, SourceUnit, Span,
+    VerifiedSource, WorktreeSource, source_metrics,
+};
 
 use codeana_model::source_positions::SourceLineBreaks;
 use std::path::PathBuf;
@@ -472,6 +478,9 @@ pub fn worktree_snippets(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::{
+        Manifest, OperationArgs, QueryPageLimits, ResourceBudget, ResourceLimits, Revision, hash,
+    };
 
     struct Budget(ResourceBudget);
     impl SourceContext for Budget {

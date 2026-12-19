@@ -3,10 +3,16 @@ use super::Selected;
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::{
     graph::Row,
-    graph_rows::*,
+    graph_rows::{
+        CommentLinkRow, CommentRow, CoverageRow, DeclarationRow, DiagnosticRow, EdgeRow, GraphRow,
+        NodeRow, ProjectMetaRow, ProviderRow,
+    },
     protobuf::go::v1::{self as p, fact::Record},
 };
-use codeana_model::{source_positions::SourceLineBreaks, *};
+use codeana_model::{
+    CommentBodySegment, CommentFact, CommentKind, CommentRange, GRAPH_SEMANTICS_VERSION, MAX_FRAME,
+    SourcePositions, SourceUnit, go, hash, key, source_positions::SourceLineBreaks,
+};
 use prost::Message;
 use serde_json::json;
 use std::{

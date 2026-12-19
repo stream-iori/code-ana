@@ -3,7 +3,14 @@ use super::{
     quality::{CAPABILITIES, NOT_ANALYZED, Quality},
 };
 use anyhow::{Context, Result, ensure};
-use codeana_contracts::{graph::Row, graph_rows::*, protobuf::typescript::v1 as p};
+use codeana_contracts::{
+    graph::Row,
+    graph_rows::{
+        CommentLinkRow, CommentRow, CoverageRow, DeclarationRow, DiagnosticRow, EdgeRow, GraphRow,
+        NodeRow, ProjectMetaRow, ProviderRow,
+    },
+    protobuf::typescript::v1 as p,
+};
 use codeana_model::{
     CommentBodySegment, CommentFact, CommentKind, CommentRange, ExternalTargetEvidence,
     SourcePositions, source_positions::SourceLineBreaks,

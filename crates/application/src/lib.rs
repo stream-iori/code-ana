@@ -40,7 +40,6 @@ mod scheduler;
 mod task_execution;
 mod task_runner;
 type BoundCommand = TaskCommand<query_service::Route>;
-use ports::IndexService;
 pub use task_runner::ShutdownReason;
 mod maintenance;
 mod timings;
@@ -49,33 +48,17 @@ mod worker_budget;
 mod worker_capacity;
 pub mod worker_diagnostics;
 mod worker_service;
-use anyhow::{Context, Result, bail, ensure};
-use codeana_config::Capture;
+use anyhow::Result;
 use codeana_contracts::{terminal, v1 as p};
-use codeana_model::*;
-use codeana_storage::Store;
-use indexing::IndexTask;
-use ports::repositories::*;
-use serde::{Deserialize, Serialize};
+use codeana_model::{
+    DomainError, ErrorCode, Operation, TaskCommand, TaskInput, go, hash, python, source_positions,
+    typescript,
+};
 
 fn resource_error(e: &anyhow::Error) -> bool {
     e.downcast_ref::<DomainError>()
         .is_some_and(|e| e.code == ErrorCode::ComputationLimit)
 }
-
-#[cfg(test)]
-use serde_json::{Value, json};
-use std::{
-    collections::BTreeMap,
-    path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex, Weak,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
-    time::{Duration, Instant},
-};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore};
-use tokio_util::sync::CancellationToken;
 
 mod endpoint;
 mod engine;
@@ -85,7 +68,6 @@ mod query_reader;
 pub use endpoint::{DaemonBuild, Endpoint, process_identity};
 pub use engine::{DirectQuery, Engine};
 pub use home::{default_home, inspect_home, private_home, project_path};
-use query_reader::{CancelableReader, FilesReader};
 pub use task_runner::{Event, TaskReplay, TaskWatch};
 
 /// Context-free validation used before local preparation/daemon discovery.

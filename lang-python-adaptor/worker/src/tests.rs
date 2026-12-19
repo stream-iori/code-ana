@@ -1,4 +1,5 @@
 use super::*;
+use codeana_model::{GRAPH_MODEL_VERSION, SourceUnit, WORKER_PROTOCOL_VERSION};
 use std::time::Duration;
 
 #[path = "../../tests/support/frozen.rs"]

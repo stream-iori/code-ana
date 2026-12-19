@@ -1,6 +1,14 @@
 //! Directed, bounded hierarchy traversal. Scope selects the seed; descendants
 //! can originate in any captured module, matching incoming-call semantics.
-use super::*;
+use super::{
+    Hierarchy, RuntimeOptions, Selection, allowed, java_policy, language_policy, select, work_limit,
+};
+use anyhow::{Result, bail, ensure};
+use codeana_model::{
+    Evidence, Fact, FactFilter, FactKind, FactRecord, GraphAccess, LanguagePolicy, Record,
+    RuntimeImplementation, retained_size,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn adjacent(
     reader: &dyn GraphAccess,

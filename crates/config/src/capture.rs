@@ -1,5 +1,16 @@
 //! Freeze sources and controls; all language capture paths share the same spool.
-use super::*;
+use super::{
+    Capture, CaptureOptions, CapturePurpose, CaptureScope, Effective, MAX_ARTIFACT_BYTES, Module,
+    ResolvedContext, UnitInput, bounded_read, glob, go_inputs, inputs, java_inputs, lombok,
+    python_inputs, resolution, rust_inputs, semantic, typescript_inputs,
+};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{
+    DomainError, ErrorCode, MAX_FRAME, MAX_RESULT, MAX_TASK_DEADLINE_SECONDS, ResourceBudget,
+    SourceUnit, digest, key, safe_path,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 mod blob;
 pub use blob::CapturedBlob;
 mod freshness;

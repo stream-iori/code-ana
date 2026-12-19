@@ -1,5 +1,12 @@
 //! Text matching over captured bytes; bounded context windows and result batches.
-use super::*;
+use super::{
+    CompiledQuery, OperationArgs, QueryExecution, Selection, TextPattern, hash, selection_evidence,
+};
+use anyhow::{Result, bail, ensure};
+use codeana_model::{
+    DomainError, ErrorCode, Output, Record, SourceContext, SourceUnit, TextLine, TextMatch,
+};
+use std::collections::{BTreeSet, VecDeque};
 
 pub(crate) fn text_matcher(req: &OperationArgs) -> Result<Option<regex::Regex>> {
     ensure!(
@@ -229,6 +236,8 @@ pub(super) fn scan(
 
 #[cfg(test)]
 mod tests {
+    use codeana_model::{Manifest, Revision};
+    use serde_json::{Value, json};
     struct NoBudget;
     impl SourceContext for NoBudget {
         fn manifest(&self) -> &Manifest {

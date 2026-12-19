@@ -1,4 +1,7 @@
-use codeana_model::*;
+use codeana_model::{
+    AnalysisHeader, AnalysisMode, Manifest, Operation, OperationArgs, Revision, SourceUnit, hash,
+    python,
+};
 use codeana_python_adaptor::{FrozenModule, analyze, frozen::WorldAnalysis, records};
 use codeana_storage::Store;
 use std::collections::BTreeMap;

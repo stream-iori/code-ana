@@ -1,5 +1,10 @@
 //! Task-owned live IO: file bytes are read once, observations are rechecked before sealing.
-use super::*;
+use super::{CaptureCancellation, CapturedBlob, bounded_read, inputs};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{AnalysisBackend, AnalysisUnitId, DomainError, ErrorCode, ResourceBudget};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 mod kinds;
 mod links;
 pub use kinds::EntryKind;
@@ -786,6 +791,10 @@ impl CaptureReader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::CaptureSelection;
+    use crate::capture::capture_workspace;
+    use crate::{CaptureManifest, CaptureOptions, glob};
+    use codeana_model::hash;
     fn fixture() -> Result<(tempfile::TempDir, CaptureReader)> {
         let root = tempfile::tempdir()?;
         let spool = std::sync::Arc::new(tempfile::tempdir()?);
@@ -1046,6 +1055,7 @@ mod control_tests {
 #[cfg(test)]
 mod identity_tests {
     use super::*;
+    use codeana_model::hash;
     #[test]
     fn identity_only_controls_never_enter_spool_or_turn_into_captured_content() -> Result<()> {
         let project = tempfile::tempdir()?;

@@ -1,5 +1,10 @@
 //! Page-local text references and shared context.
-use super::*;
+use super::{
+    DispatchCandidate, Map, TracePath, Value, Write, call_sites, external_note, scalar, value_text,
+};
+use anyhow::Result;
+use codeana_model::Fact;
+use std::collections::BTreeMap;
 
 pub(super) fn shared_site_fields(fact: &Fact, site: &Value) -> Map<String, Value> {
     let mut fields = Map::new();

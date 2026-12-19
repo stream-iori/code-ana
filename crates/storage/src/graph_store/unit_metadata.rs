@@ -1,6 +1,7 @@
 //! Persist observations by host-assigned unit; public summaries are deliberate aggregates.
-use super::*;
+use anyhow::{Result, ensure};
 use codeana_model::{AnalysisUnitId, DomainError, ErrorCode, Revision, UnitAvailability};
+use rusqlite::{Connection, params};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(crate) fn setup<'a>(
@@ -204,6 +205,7 @@ fn write_provider(db: &Connection, id: &str, providers: &[Provider]) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_contracts::graph::Row;
     use codeana_contracts::graph_rows::{
         CoverageRow, DiagnosticRow, GraphRow, ProjectMetaRow, ProviderRow,
     };

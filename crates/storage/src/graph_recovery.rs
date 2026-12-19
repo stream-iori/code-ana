@@ -1,6 +1,10 @@
 //! Reconcile catalog claims with the live graph before reopening a project.
-use super::*;
+use super::{Clock, Store, diagnostics, graph_store};
 use crate::live::{Head, read_commit};
+use anyhow::{Result, ensure};
+use codeana_model::{DomainError, ErrorCode, GraphFault, IndexCommit, IndexSource, Revision};
+use rusqlite::Connection;
+use std::sync::Arc;
 
 struct PublishedHead {
     target: String,

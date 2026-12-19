@@ -13,12 +13,8 @@ use std::{
     os::{fd::AsRawFd, unix::process::CommandExt},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+    sync::atomic::AtomicBool,
     thread,
-    time::{Duration, Instant},
 };
 mod model;
 mod process;
@@ -26,7 +22,7 @@ mod protocol;
 
 use model::assemble_export;
 use process::Session;
-use protocol::*;
+use protocol::{attr, children, dependency_failure, parse, response, write_utf};
 
 #[derive(Debug, thiserror::Error)]
 enum MavenFailure {
@@ -645,6 +641,7 @@ fn write_export(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
     #[test]
     fn dependency_receipt_requires_current_model_scope_and_round() {
         let temporary = tempfile::tempdir().unwrap();

@@ -1,6 +1,7 @@
 //! Explicit language completion policies translated to batch SQL.
 //! Exact producer IDs have already been resolved by typed row ingestion.
-use super::*;
+use anyhow::Result;
+use rusqlite::Connection;
 
 pub(super) fn resolve_reference(
     db: &Connection,
@@ -65,6 +66,8 @@ pub(super) fn resolve_external(db: &Connection) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::graph_store::initialize_stage;
+    use rusqlite::params;
     #[test]
     fn only_declared_language_completes_symbols_reflection_and_arity() -> Result<()> {
         for language in [

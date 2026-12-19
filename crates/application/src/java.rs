@@ -2,7 +2,9 @@
 use anyhow::{Context, Result, ensure};
 use codeana_config::{Capture, UserConfig};
 use codeana_contracts::{map, worker as w};
-use codeana_model::*;
+use codeana_model::{
+    DomainError, ErrorCode, Manifest, digest, hash, hash_file, hash_file_counted, key, safe_path,
+};
 use serde::Serialize;
 use std::{
     collections::BTreeMap,
@@ -872,6 +874,7 @@ fn prepare_config(
 
 #[cfg(test)]
 mod tests {
+    use codeana_model::SourceUnit;
     #[test]
     fn toolchain_is_revalidated_after_sealing_and_before_publication() -> Result<()> {
         let dir = tempfile::tempdir()?;

@@ -1,6 +1,8 @@
 //! Final response sinks. Export is an atomic no-clobber write, never an implicit replay.
 use anyhow::{Context, Result};
-use codeana_model::*;
+use codeana_model::{
+    DEFAULT_MAX_OUTPUT_BYTES, DeliveryState, DomainError, ErrorCode, TaskInput, TaskResult,
+};
 use std::{io::Write, path::Path};
 
 pub fn preflight(path: Option<&Path>) -> Result<()> {
@@ -91,6 +93,7 @@ pub fn ensure_open() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::{DeliveryOptions, Evidence, Output, OutputFormat, PublicationState};
     #[test]
     fn an_oversized_export_receipt_is_refused_before_file_publication() {
         let request = TaskInput {

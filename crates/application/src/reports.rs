@@ -1,5 +1,15 @@
 //! Typed persisted report summaries and comparison; no JSON keys drive business decisions.
-use super::*;
+use crate::ports::repositories::ReportRepository;
+use anyhow::{Result, ensure};
+use codeana_config::Capture;
+use codeana_model::{
+    AnalysisBackend, ArchiveStats, BuildContext, CandidateStatistics, DomainError, ErrorCode,
+    Evidence, Fact, Operation, Output, Record, ReportCommand, SourceLanguage, TaskInput,
+    TaskResult, now,
+};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 pub(super) const REPORT_SCHEMA_VERSION: u32 = 7;
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]

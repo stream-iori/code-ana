@@ -1,5 +1,5 @@
-use super::*;
 use codeana_model::compare::{Anchor, BindingKind};
+use codeana_model::{FactKind, SourceRange};
 
 pub(super) use codeana_model::compare::{Basis, Check, Target};
 

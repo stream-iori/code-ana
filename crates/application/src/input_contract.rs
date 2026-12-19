@@ -1,6 +1,8 @@
 //! Public application input contract, shared by CLI help and task admission.
 use anyhow::{Result, ensure};
-use codeana_model::*;
+use codeana_model::{
+    Direction, DomainError, ErrorCode, Operation, OutputFormat, TaskInput, safe_path,
+};
 
 pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
     let mut fields = if let Some(fields) = codeana_query::input_contract::input_fields(operation) {
@@ -260,6 +262,7 @@ pub(crate) fn validate(request: &TaskInput) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::WorktreeSource;
 
     #[test]
     fn index_rejects_supplied_and_wire_scope_before_admission() {

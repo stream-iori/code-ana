@@ -1,4 +1,12 @@
-use super::*;
+use super::{
+    Artifact, BTreeSet, DependencyInput, DependencyMode, ExportDiscovery, ExportOptions,
+    ExportReceipt, InputModule, InputRoot, JavaInputs, PreparedExport, Session, attr, children,
+    hash, hash_file, inside, parse, relative, relative_root, resolve,
+};
+use anyhow::{Context, Result, bail, ensure};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
 
 pub(super) fn assemble_export(
     prepared: PreparedExport,

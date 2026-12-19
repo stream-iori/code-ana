@@ -1,5 +1,17 @@
 //! Stateful text grouping for one delivered page.
-use super::*;
+use super::{
+    Assessment, CommentMatch, FactRecord, Map, SourceSnippet, TextMatch, Value, Write, action_text,
+    block, call_sites, compact, compact_attributes, compact_call_site, compact_site_fields,
+    declaration_attributes, doctor_readiness, empty_result_text, external_note, position,
+    primary_extras, public_operation_record, public_record, public_value, read_basis_text, scalar,
+    shared_call_path, value_text,
+};
+use anyhow::Result;
+use codeana_model::{
+    DeliveryState, ErrorCode, ExecutionState, FactKind, GateState, Operation, OutputFormat,
+    PublicationState, Record, TaskInput, TaskResult,
+};
+use std::collections::BTreeMap;
 
 type Rows<'a> = std::iter::Peekable<std::slice::Iter<'a, Record>>;
 
@@ -636,6 +648,11 @@ fn append_footer(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::presentation::encode;
+    use codeana_model::{
+        CommentBasis, CommentFact, CommentHitRange, CommentKind, CommentLink, CommentRange,
+        CommentRelation, Evidence, Output, QueryAction, SourceRange, Span, StageEvidence,
+    };
 
     #[test]
     fn adjacent_source_snippets_keep_their_range_and_stop_at_a_hash_change() -> Result<()> {

@@ -1,5 +1,8 @@
 //! Query operation implementation over narrow read capabilities.
-use super::*;
+use super::{OverviewOptions, Selection, overview_relations, scope_filter, selector_filter};
+use anyhow::Result;
+use codeana_model::{Evidence, OverviewGroup, OverviewReader, ProjectOverview, Record};
+use std::collections::BTreeMap;
 
 pub(super) fn run(
     r: &dyn OverviewReader,

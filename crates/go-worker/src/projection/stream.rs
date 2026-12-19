@@ -1,4 +1,4 @@
-use super::*;
+use super::{BufReader, Context, MAX_FRAME, Message, Path, Read, Result, ensure, p};
 
 pub(super) fn visit(
     path: &Path,

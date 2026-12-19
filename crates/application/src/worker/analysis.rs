@@ -1,11 +1,17 @@
 //! One worker attempt owns one request, one receiver and one bounded sink.
-use super::*;
+use super::{
+    AnalysisHeader, BaselineInput, Body, GraphArchiveBuilder, SpooledAnalysis, Worker, map, w,
+};
+use anyhow::{Result, bail};
 use codeana_contracts::{diagnostics, graph_delivery::OutputLimits};
 use codeana_graph_io::{
     scope::{Mode, Scope},
     stream::{GraphStreamEvent, SinkSender},
 };
+use codeana_model::{AnalysisBackend, DomainError, ErrorCode, Manifest, new_id};
 use codeana_worker_runtime::delivery::{Receiver, RequestBinding};
+use std::path::Path;
+use tokio_util::sync::CancellationToken;
 
 pub(crate) struct AnalysisRequest<'a> {
     pub manifest: &'a Manifest,

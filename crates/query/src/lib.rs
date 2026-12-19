@@ -5,7 +5,10 @@ mod annotations;
 mod calls;
 mod command;
 pub use command::CompiledQuery;
-use command::*;
+use command::{
+    CompiledStage, DispatchOptions, GraphOperation, Hierarchy, Occurrence, OverviewOptions,
+    QueryExecution, RuntimeOptions, Selection, SourceOptions, TextPattern, Traversal,
+};
 mod comments;
 mod dispatch;
 mod hierarchy;
@@ -19,7 +22,12 @@ pub use pipeline::{PipelineStageIndex, stage_handoff};
 mod source;
 mod text;
 use codeana_model::OperationArgs;
-use codeana_model::*;
+use codeana_model::{
+    CallSiteLocation, DomainError, ErrorCode, Evidence, ExternalTargetEvidence, Fact, FactFilter,
+    FactKind, GraphAccess, GraphReader, Instantiability, MAX_FACTS, Operation, Output,
+    QueryPageLimits, Record, ResourceBudget, SearchIn, SourceContext, SourceUnit, VisibilityFilter,
+    hash,
+};
 fn work_limit(r: &dyn SourceContext) -> usize {
     r.resource_budget().map_or(100_000, |b| {
         usize::try_from(b.usage().limits.max_work).unwrap_or(usize::MAX)
@@ -27,9 +35,9 @@ fn work_limit(r: &dyn SourceContext) -> usize {
 }
 
 #[cfg(test)]
-use serde_json::{Value, json};
+use serde_json::json;
 pub use source::{SourceLocation, SourceReader, worktree_snippets};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use text::text_matcher;
 fn select(r: &dyn GraphAccess, f: FactFilter) -> Result<Vec<Fact>> {
     r.select(&f).map_err(anyhow::Error::new)

@@ -1,5 +1,12 @@
 //! Java metadata and dependency capture; common workspace traversal stays in capture.
-use super::*;
+use super::{
+    CaptureManifest, CaptureSelection, MAX_ARTIFACT_BYTES, glob, java_inputs, register_captured,
+    source_ownership, walk_captured,
+};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{DomainError, ErrorCode, MAX_FRAME, SourceUnit};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 pub(super) fn capture_java_metadata(
     policy: &CaptureSelection<'_>,
     manifest: &mut CaptureManifest,

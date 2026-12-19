@@ -1,6 +1,6 @@
 //! The CLI view of domain input capabilities. Unsupported fields are hidden
 //! from help and rejected locally before daemon discovery or task submission.
-use super::commands::*;
+use super::commands::Cli;
 use clap::{ArgMatches, CommandFactory, FromArgMatches, parser::ValueSource};
 use std::fmt::Write;
 

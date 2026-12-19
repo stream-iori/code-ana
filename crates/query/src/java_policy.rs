@@ -1,5 +1,7 @@
 //! Java type rules; never selected by missing or unknown language metadata.
-use super::*;
+use super::language_policy;
+use anyhow::{Result, ensure};
+use codeana_model::{DomainError, ErrorCode, Fact, FactKind, LanguagePolicy};
 
 pub(super) fn instantiability(fact: &Fact) -> (&'static str, &'static str) {
     let modifier = |name| {

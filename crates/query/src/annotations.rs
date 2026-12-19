@@ -1,6 +1,12 @@
 //! Frozen AnnotationQueryService semantics: occurrence-local, cycle-safe paths.
-use super::*;
+use super::hash;
 use anyhow::Context;
+use anyhow::Result;
+use codeana_model::{
+    AnnotationContext, AnnotationMetaEdge, AnnotationQueryReader, DomainError, ErrorCode, Evidence,
+    Fact, Field, retained_size,
+};
+use std::collections::{BTreeMap, VecDeque};
 
 pub(super) fn expand(
     reader: &dyn AnnotationQueryReader,

@@ -1,8 +1,15 @@
 //! Private, bounded result spooling; frozen results have independent lifetimes.
-use super::*;
+use super::{Store, json};
 use crate::retention::{Retained, artifact_expiration};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{DomainError, ErrorCode, MAX_RESULT, Record};
+use rusqlite::{Connection, params};
+use serde::Serialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use tempfile::NamedTempFile;
 
 const PAGE_SCHEMA: i64 = 1;
@@ -311,6 +318,8 @@ fn page_rows(connection: &Connection, offset: usize, limit: usize) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::now;
+    use std::time::Duration;
 
     #[test]
     fn recovery_skips_live_spool_and_its_sqlite_journal() -> Result<()> {

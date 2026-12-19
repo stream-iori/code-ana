@@ -1,5 +1,12 @@
 //! Resolve language inputs and module ownership without capturing source bytes.
-use super::*;
+use super::{
+    Analysis, CaptureOptions, InputReader, JavaInputs, Module, ProjectConfig, SourceRoot, glob,
+    java_inputs, relative, rust_inputs,
+};
+use anyhow::{Context, Result, ensure};
+use codeana_model::safe_path;
+use std::collections::BTreeSet;
+use std::path::Path;
 
 pub(super) fn discover_java(
     root: &Path,

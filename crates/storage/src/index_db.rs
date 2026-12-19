@@ -1,6 +1,10 @@
 //! Private index connections share the task's cancellation checkpoint.
-use super::*;
+use super::{ReadContext, RevisionLease, Store};
+use anyhow::Result;
+use codeana_model::{DomainError, ErrorCode};
+use rusqlite::Connection;
 use rusqlite::{OpenFlags, ffi};
+use std::path::Path;
 use std::{cell::RefCell, marker::PhantomData, ops::Deref, panic::AssertUnwindSafe};
 
 pub(crate) struct Scope<'a> {

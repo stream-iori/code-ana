@@ -1,7 +1,13 @@
 //! Python facts mapped to the existing typed GRA1 contract.
 use crate::{Declaration, Target, facade::Attribution, frozen::WorldAnalysis};
 use anyhow::{Result, ensure};
-use codeana_contracts::{graph::Row, graph_rows::*};
+use codeana_contracts::{
+    graph::Row,
+    graph_rows::{
+        CommentLinkRow, CommentRow, CoverageRow, DeclarationRow, DiagnosticRow, EdgeRow, GraphRow,
+        NodeRow, ProjectMetaRow, ProviderRow,
+    },
+};
 use codeana_model::{
     AnalysisContext, DomainError, ExternalOrigin, ExternalOriginKind, ExternalTargetEvidence,
     Manifest, SourcePositions, key, python::PRODUCER, source_positions::SourceLineBreaks,

@@ -15,11 +15,10 @@ use crate::{
 use anyhow::{Result, ensure};
 use codeana_config::Capture;
 use codeana_model::{
-    AnalysisMode, ArchiveStats, BuildContext, CandidateStatistics, DomainError, ErrorCode,
-    Evidence, GraphStagingContext, IndexCommand, IndexPublicationOutcome, IndexSummary,
-    IndexTarget, Output, PublicationState, Record, Revision, TaskResult, now,
+    AnalysisMode, BuildContext, DomainError, ErrorCode, Evidence, GraphStagingContext,
+    IndexCommand, IndexPublicationOutcome, IndexSummary, IndexTarget, Output, PublicationState,
+    Revision, TaskResult,
 };
-use serde::Serialize;
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,

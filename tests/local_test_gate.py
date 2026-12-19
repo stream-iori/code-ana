@@ -37,6 +37,8 @@ from scenario_support import (BACKENDS, PLATFORM, TS_COMPONENT_GROUPS, group_cas
 
 
 CARGO = ['cargo', 'test', '--workspace', '--locked']
+CLIPPY_FLAGS = ['--all-targets', '--locked', '--', '-D', 'warnings',
+                '-D', 'clippy::undocumented_unsafe_blocks', '-D', 'clippy::wildcard_imports']
 RUST_COVERAGE = TARGET/'coverage-build/rust'
 RUNTIME_NAMES = tuple(f'codeana-{name}' for name in
                       ('cli', 'daemon', 'mock-worker', 'go-worker', 'java-worker', 'rust-worker', 'typescript-worker',
@@ -621,7 +623,7 @@ class LocalGate:
         self.result['rust_environment_exclusions'] = {name: allowed.get(name) for name in sorted(ignored)}
         allowed = set(allowed)
         require(not (ignored-allowed), f'unbound ignored Cargo tests: {sorted(ignored-allowed)}')
-        self.step('clippy', ['cargo', 'clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings'])
+        self.step('clippy', ['cargo', 'clippy', '--workspace', *CLIPPY_FLAGS])
         self.step('build-debug', ['cargo', 'build', '--workspace', '--locked'],
                   outputs=tuple(TARGET/'debug'/name for name in RUNTIME_NAMES))
         if 'python' in backends:
@@ -655,7 +657,10 @@ class LocalGate:
         manifest = ROOT/'lang-python-adaptor/Cargo.toml'
         self.step('python-format', ['cargo', 'fmt', '--manifest-path', manifest, '--all', '--', '--check'])
         self.step('python-clippy', ['cargo', 'clippy', '--manifest-path', manifest, '--workspace',
-                                    '--all-targets', '--locked', '--', '-D', 'warnings'])
+                                    *CLIPPY_FLAGS])
+        probe = ROOT/'lang-typescript-adaptor/probe/host/Cargo.toml'
+        self.step('probe-format', ['cargo', 'fmt', '--manifest-path', probe, '--', '--check'])
+        self.step('probe-clippy', ['cargo', 'clippy', '--manifest-path', probe, *CLIPPY_FLAGS])
         self.fast(BACKENDS, coverage_runtime=True)
         self.full_component_checks()
 

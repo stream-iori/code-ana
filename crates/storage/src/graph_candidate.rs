@@ -1,5 +1,16 @@
 //! Verify and resolve producer records in scratch space before touching the live graph.
-use super::*;
+use super::{CandidateDirectory, CandidatePin, ReadContext, StagedCandidate, StagedSummary, Store};
+use anyhow::{Context, Result, ensure};
+#[cfg(test)]
+use codeana_model::SourceUnit;
+use codeana_model::{
+    AnalysisHeader, AnalysisMode, AnalysisUnitId, DomainError, ErrorCode, GraphStagingContext,
+    Manifest, Owner, Revision, SourceContext, UNIT_OWNERSHIP_VERSION, UnitAvailability,
+    UnitMergePlan, UnitOwnershipLedger, UnitUpdate, UnitUpdateKind, new_id, now,
+};
+use rusqlite::{Connection, params};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 #[path = "graph_candidate/derivation.rs"]
 mod derivation;
 #[path = "graph_candidate/promotion.rs"]
@@ -696,10 +707,13 @@ fn seed_baseline(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ApplyIndex;
+    use codeana_contracts::diagnostics;
     use codeana_contracts::{
         fixture_graph,
         graph::{Cell, Table, cell},
     };
+    use codeana_model::{IndexPublicationOutcome, IndexSource, PublicationFence, hash};
 
     fn strict_rejection(store: &Store, candidate: StagedCandidate) -> Result<Box<StagedSummary>> {
         let outcome = store.apply_staged(

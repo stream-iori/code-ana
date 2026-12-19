@@ -1,5 +1,16 @@
 //! A frozen unit owns its references; only immutable content and observation storage are shared.
-use super::*;
+use super::{
+    Capture, CaptureManifest, CaptureScope, CaptureSelection, CapturedBlob, Effective,
+    ResolutionObservation, ResolvedContext, UnitInput, capture_java_metadata, go_inputs, inputs,
+    java_inputs, lombok, python_inputs, register_captured, rust_inputs, semantic, source_ownership,
+    typescript_inputs,
+};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{
+    AnalysisBackend, AnalysisUnitId, MAX_FRAME, Manifest, SourceUnit, digest, key,
+};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 #[derive(Clone, Default)]
@@ -466,6 +477,9 @@ pub(super) fn capture_units(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::capture::CaptureReader;
+    use crate::{CaptureOptions, DeclaredLink, parse_project};
+    use codeana_model::{SourceLanguage, hash};
 
     #[test]
     fn selected_unit_keeps_link_and_content_observations_at_the_same_path() -> Result<()> {

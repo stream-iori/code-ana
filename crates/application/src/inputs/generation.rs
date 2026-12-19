@@ -1,5 +1,16 @@
 //! Prepare grouped backend inputs and merge equivalent compiler contexts.
-use super::*;
+use super::{
+    ArtifactPaths, BTreeSet, Command, InputCatalog, InputEntry, InputMode, Module, PreparedUnit,
+    PrivateInputs, ProjectConfig, checked_path, child_config, fs, hash, hash_file,
+    merge_prepared_modules, module_id, python, read_catalog, resolve_prepared_unit,
+    resolve_task_configuration, run, rust, script, toml_text, typescript, unit_config_text,
+    write_json,
+};
+use anyhow::{Context, Result, bail, ensure};
+use codeana_model::SourceLanguage;
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) fn generate(
     project: &Path,
@@ -746,6 +757,8 @@ fn merge_unit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_config::inputs::InputArtifact;
+    use codeana_config::inputs::InputPreparation;
     use codeana_model::AnalysisBackend;
 
     #[test]

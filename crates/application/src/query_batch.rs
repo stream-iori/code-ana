@@ -1,12 +1,30 @@
 //! A bounded set of independent graph reads with one revision lease.
 mod text;
 
-use super::*;
+use super::{
+    DirectQuery, input_contract, output, presentation, project_path, query_service, resource_error,
+    scheduler, task_runner, timings,
+};
+use crate::ports::repositories::QueryRepository;
+use crate::query_reader::CancelableReader;
+use anyhow::{Context, Result, ensure};
 use codeana_contracts::diagnostics::{self, Clock, Trace};
+use codeana_model::{
+    BatchInput, DeliveryOptions, DeliveryState, DomainError, ErrorCode, Evidence, ExecutionState,
+    FactKind, MAX_FRAME, MAX_TASK_DEADLINE_SECONDS, Operation, Output, OutputFormat,
+    PublicationState, QueryAction, Record, ResourceBudget, ResourceLimits, Revision, SourceContext,
+    TaskInput, TaskResult, new_id, publication_language,
+};
 use codeana_storage::RevisionLease;
 use scheduler::QueryClass;
+use serde::Serialize;
 use serde_json::value::RawValue;
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use std::{collections::BTreeSet, io::Write};
+use tokio_util::sync::CancellationToken;
 
 const MAX_BRANCHES: usize = 8;
 const MAX_PARALLEL: usize = 2;
@@ -1033,6 +1051,7 @@ fn bounded_json(value: &impl Serialize, limit: usize) -> Result<Option<Vec<u8>>>
 #[cfg(test)]
 mod scheduling_tests {
     use super::*;
+    use codeana_model::BatchBranch;
     use tokio::sync::{mpsc, oneshot};
     use tokio::time::timeout;
 

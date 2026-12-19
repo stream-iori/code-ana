@@ -1,5 +1,10 @@
 //! Convert the flat command/cursor format to arguments consumed by each executor.
-use super::*;
+use super::{Filters, OperationArgs, input_contract, pipeline, preflight_query, text_matcher};
+use anyhow::{Result, bail, ensure};
+use codeana_model::{
+    AnalysisWorld, Direction, DispatchAlgorithm, DomainError, Endpoint, ErrorCode, Instantiability,
+    Operation, QueryPageLimits, SearchIn, SourceMode, VisibilityFilter,
+};
 
 #[derive(Default, Clone)]
 pub(super) struct Selection {

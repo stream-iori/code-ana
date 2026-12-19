@@ -26,7 +26,10 @@ pub use capture::{
 };
 use capture::{CaptureManifest, register_captured};
 pub use capture::{CaptureReader as InputCaptureReader, SealedCapture as SealedInputs};
-use codeana_model::*;
+use codeana_model::{
+    AnalysisBackend, AnalysisUnitId, BuildOverrides, Manifest, SourceLanguage, digest, hash,
+    safe_path,
+};
 
 /// The application selects a purpose after binding the command. Capture never
 /// inspects a CLI command, a query stage or a transport request.
@@ -85,7 +88,7 @@ pub use resolution::{load_user, resolve, resolve_files};
 pub use schema::*;
 use serde::{Deserialize, Serialize};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     path::{Path, PathBuf},
 };
 fn parse_project(text: &str) -> Result<ProjectConfig> {
@@ -324,6 +327,8 @@ pub fn bounded_read(path: &Path, limit: usize) -> Result<Vec<u8>> {
 }
 #[cfg(test)]
 mod tests {
+    use codeana_model::hash_file;
+    use codeana_model::{MAX_FRAME, key};
     #[test]
     fn diagnostic_reads_reject_special_files_links_and_oversize_inputs() -> anyhow::Result<()> {
         use std::os::unix::ffi::OsStrExt;
@@ -1029,6 +1034,7 @@ mod query_limit_tests {
 #[cfg(test)]
 mod query_resource_tests {
     use super::*;
+    use codeana_model::{DomainError, ErrorCode, ResourceLimits};
     #[test]
     fn query_and_startup_agree_on_incomplete_user_headers() {
         let home = tempfile::tempdir().unwrap();

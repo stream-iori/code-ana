@@ -1,4 +1,6 @@
 use super::*;
+use crate::command::COMPILES;
+use codeana_model::ResourceLimits;
 
 #[test]
 fn typed_pipeline_can_resolve_call_endpoint_then_read_source() {

@@ -1,5 +1,12 @@
 //! The active graph, its read gate, and the durable index commit receipt.
-use super::*;
+use super::{Coordination, Store};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{DomainError, ErrorCode, IndexCommit, hash};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub(super) struct Head {
     pub revision: String,

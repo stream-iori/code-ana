@@ -1,6 +1,12 @@
 //! Optional source coordinate checkpoints keyed by bytes and line rules.
-use super::*;
+use super::{ReadContext, diagnostics};
+use anyhow::Result;
 use codeana_model::source_positions::SourceLineBreaks;
+use codeana_model::{
+    DomainError, ErrorCode, GraphStagingContext, MAX_FRAME, Manifest, SourceContext,
+    SourcePositions, SourceUnit, hash,
+};
+use rusqlite::{Connection, params};
 
 const MIN_SOURCE: u64 = 64 << 10;
 

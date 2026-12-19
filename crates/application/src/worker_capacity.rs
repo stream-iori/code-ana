@@ -1,5 +1,10 @@
 //! One FIFO admission queue per daemon. Reservations travel with the child until reaped.
-use super::*;
+use anyhow::{Result, bail};
+use codeana_model::{DomainError, ErrorCode};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct WorkerCapacity {
     slots: Arc<Semaphore>,
@@ -72,6 +77,7 @@ impl WorkerCapacity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
     #[tokio::test]
     async fn stability_zero_units_and_cancelled_wait_do_not_leak_slots() -> Result<()> {
         let service = WorkerCapacity::new(None);

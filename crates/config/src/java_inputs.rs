@@ -1,5 +1,10 @@
 //! Versioned, externally prepared Maven inputs. This module never starts a build tool.
-use super::*;
+use super::{InputReader, LiveInputs, hash, relative};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{BuildAdvice, MAX_FRAME, digest, safe_path};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct JavaInputs {

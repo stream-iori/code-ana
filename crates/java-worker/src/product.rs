@@ -3,7 +3,10 @@ use anyhow::{Context, Result, bail, ensure};
 use codeana_contracts::performance::{Metric, measure};
 use codeana_contracts::{envelope, map, worker as w, worker::envelope::Body};
 use codeana_derived_cache::{DerivedCacheLimits, DerivedCacheSession};
-use codeana_model::*;
+use codeana_model::{
+    AnalysisBackend, AnalysisHeader, AnalysisMode, DomainError, ErrorCode, Manifest,
+    publication_language,
+};
 use codeana_worker_runtime::{
     FrameReader,
     session::{ReusePolicy, Session},
@@ -611,6 +614,7 @@ fn resumable_batches_require_two_contexts_with_published_sources() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::{Owner, SourceUnit, hash};
 
     #[test]
     fn delta_replacements_keep_graph_sources_and_filter_only_declared_controls() -> Result<()> {

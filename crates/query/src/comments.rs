@@ -1,5 +1,12 @@
 //! Comment search uses only the narrow evidence port and the fixed revision source reader.
-use super::*;
+use super::{Selection, coverage, hash, scope_filter, selection_evidence, selector_filter};
+use anyhow::{Result, ensure};
+use codeana_model::{
+    CommentFilter, CommentMatch, CommentOrderKey, CommentReader, CommentRelation, DomainError,
+    ErrorCode, Evidence, FactId, FactKind, GraphAccess, LanguagePolicy, MAX_FACTS, Output, Record,
+    SearchIn, SourceUnit,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn run(
     graph: &dyn GraphAccess,

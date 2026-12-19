@@ -25,13 +25,16 @@ pub use tasks::StoredTask;
 mod text_search;
 use anyhow::{Context, Result, ensure};
 use codeana_contracts::diagnostics::{self, Clock};
-use codeana_model::*;
+use codeana_model::{
+    AnalysisContext, AnalysisResult, DomainError, ErrorCode, Evidence, GraphFault, IndexSource,
+    ResourceBudget, Revision, new_id, project_target,
+};
 pub use codeana_model::{CandidateStatistics, IndexSummary as StagedSummary};
 pub use pages::PageSpool;
 use query_readers::{GraphConnection, QueryReaders, QueryRevision};
 pub use retention::ReplayLease;
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::{Serialize, de::DeserializeOwned};
+use serde::Serialize;
 pub use staged::{ApplyIndex, StagedCandidate};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -827,6 +830,13 @@ impl Store {
 }
 #[cfg(test)]
 mod tests {
+    use codeana_model::{
+        AnalysisBackend, AnalysisMode, DependencyReader, Fact, FactFilter, FactKind, FileKey,
+        GraphAccess, IndexCommit, Manifest, Operation, Owner, Record, RecoveryScope, SourceContext,
+        SourceLanguage, SourceUnit, TaskInput, UNIT_OWNERSHIP_VERSION, UnitAvailability,
+        UnitOwnershipLedger, hash, now,
+    };
+    use codeana_model::{AnalysisLimits, ResourceLimits, UnitOwnership};
     #[cfg(debug_assertions)]
     #[test]
     fn fault_pause_distinguishes_release_from_deadline() -> Result<()> {

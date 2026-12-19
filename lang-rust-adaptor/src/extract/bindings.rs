@@ -1,4 +1,9 @@
-use super::*;
+use super::{
+    Adt, AnalyzerFacade, Anchor, AsAssocItem, AstNode, BTreeMap, BTreeSet, Extraction,
+    ExtractionState, ModuleDef, OwnerRef, PathResolution, Relation, Result, RustRelation,
+    RustResolution, Semantics, SyntaxNode, anchor, ast, external_evidence, selected_owner,
+    source_node,
+};
 
 impl Extraction<'_> {
     pub(super) fn collect_bindings(

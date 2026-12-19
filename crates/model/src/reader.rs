@@ -1,5 +1,10 @@
 //! Narrow read capabilities over a fixed revision; no SQL or process dependencies.
-use crate::*;
+use crate::{
+    AnnotationContext, AnnotationMetaEdge, CommentFact, CommentFilter, CommentId, CommentLink,
+    CommentOrderKey, DomainError, Fact, FactAttributes, FactFilter, FactKind, FileDependency,
+    FileKey, Manifest, OverviewGroup, ResourceBudget, ResourceLimit, Revision, SourcePositions,
+    SourceUnit, UnavailableCommentInput, source_metrics,
+};
 use std::collections::BTreeMap;
 pub struct VerifiedSource(Vec<u8>);
 impl VerifiedSource {

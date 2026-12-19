@@ -1,5 +1,11 @@
 //! Resolve execution-only limits without requiring semantic input discovery.
-use super::*;
+use super::{
+    ProjectConfig, QueryResources, UserConfig, UserResources, bounded_read, parse_project,
+};
+use anyhow::{Result, ensure};
+use codeana_model::{DomainError, ErrorCode, ResourceLimits};
+use serde::Deserialize;
+use std::path::Path;
 
 fn execution_project(root: &Path) -> Result<Option<ProjectConfig>> {
     let path = root.join(".code-ana/config.toml");

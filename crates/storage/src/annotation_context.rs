@@ -1,5 +1,8 @@
 //! Resolve query context from an actual direct occurrence, never a type name.
-use super::*;
+use super::ReadContext;
+use anyhow::{Context, Result, ensure};
+use codeana_model::{DomainError, ErrorCode, Fact, FactKind, SourceContext};
+use rusqlite::params;
 
 impl ReadContext {
     pub(crate) fn annotation_unit(&self, direct: &Fact) -> Result<i64> {

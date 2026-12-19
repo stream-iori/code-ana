@@ -1,6 +1,8 @@
 //! Unit-owned compiler observations, separate from regenerable dependency indexes.
-use super::*;
+use super::Table;
+use anyhow::{Result, ensure};
 use codeana_model::{DomainError, ErrorCode, Revision};
+use rusqlite::{Connection, params};
 
 pub(crate) fn initialize_stage(db: &Connection) -> Result<()> {
     db.execute_batch("CREATE TABLE stage_unit_modes(unit_pk INTEGER PRIMARY KEY,mode TEXT NOT NULL);

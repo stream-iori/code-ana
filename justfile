@@ -74,6 +74,9 @@ check-style:
   cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
   cargo clippy --manifest-path lang-python-adaptor/Cargo.toml --workspace --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
 
+  cargo fmt --manifest-path lang-typescript-adaptor/probe/host/Cargo.toml -- --check
+  cargo clippy --manifest-path lang-typescript-adaptor/probe/host/Cargo.toml --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
+
 check-architecture:
   python3 scripts/check-architecture.py
   python3 tests/architecture_boundary_tests.py
@@ -101,7 +104,7 @@ test-rust:
   python3 tests/java_reference_tests.py
   python3 tests/java_compact_single_tests.py
   python3 tests/rust_upstream_text_search.py
-  cargo clippy --workspace --all-targets --locked -- -D warnings
+  cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
 
 test-rust-release:
   ./scripts/package-rust.sh
@@ -218,7 +221,7 @@ test-python-core:
   python3 tests/python_inputs_test.py
   cargo fmt --manifest-path lang-python-adaptor/Cargo.toml --all -- --check
   cargo test --manifest-path lang-python-adaptor/Cargo.toml --workspace --locked
-  cargo clippy --manifest-path lang-python-adaptor/Cargo.toml --workspace --all-targets --locked -- -D warnings
+  cargo clippy --manifest-path lang-python-adaptor/Cargo.toml --workspace --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
 
 test-python:
   just test-java
@@ -282,14 +285,14 @@ test-typescript-semantics source go_home evidence:
 test-typescript-core sdk fixture_sdk evidence:
   cargo test -p codeana-contracts -p codeana-worker-runtime -p codeana-typescript-worker --locked
   cargo build -p codeana-typescript-worker --locked
-  cargo clippy -p codeana-contracts -p codeana-worker-runtime -p codeana-typescript-worker --all-targets --locked -- -D warnings
+  cargo clippy -p codeana-contracts -p codeana-worker-runtime -p codeana-typescript-worker --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
   python3 tests/typescript_abi_e2e.py --sdk '{{sdk}}' --fixture-sdk '{{fixture_sdk}}' --evidence '{{evidence}}'
 
 # Real compiler inventory and the public Rust capture port; SDK is explicit.
 test-typescript-inputs sdk evidence:
     cargo test -p codeana-config --locked
     cargo build -p codeana-typescript-worker --locked
-    cargo clippy -p codeana-config --all-targets --locked -- -D warnings
+    cargo clippy -p codeana-config --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
     python3 tests/typescript_inputs_e2e.py --sdk '{{sdk}}' --evidence '{{evidence}}'
 
 # Genuine preparation; neither gate claims public semantic indexing.

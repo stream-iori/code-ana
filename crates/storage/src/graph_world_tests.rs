@@ -6,6 +6,10 @@ use codeana_contracts::{
     fixture_graph,
     graph::{Table, cell},
 };
+use codeana_model::SourceUnit;
+use codeana_model::{
+    AnalysisBackend, DependencyReader, FileKey, SourceLanguage, UnitOwnership, hash,
+};
 #[test]
 fn unit_nodes_and_external_references_survive_reuse_and_replace_global_snapshots() -> Result<()> {
     use codeana_contracts::graph_rows::{EdgeRow, GraphRow};

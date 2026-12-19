@@ -25,7 +25,7 @@ use codeana_contracts::graph_rows::{CoverageRow, GraphRow, ProjectMetaRow};
 use codeana_graph_io::records::{ArchiveInput, Archives, Origin};
 use codeana_model::{
     AnalysisBackend, AnalysisHeader, AnalysisMode, AnalysisUnitId, BaselineFile, BaselineInput,
-    DomainError, ErrorCode, GraphStagingContext, IndexCommand, Revision, RevisionId, SourceContext,
+    DomainError, ErrorCode, GraphStagingContext, IndexCommand, Revision, RevisionId,
     SourceLanguage, TaskResult, UnitAvailability, UnitUpdate, UnitUpdateKind, digest, hash, key,
     publication_language,
 };

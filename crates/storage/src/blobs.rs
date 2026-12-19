@@ -1,9 +1,17 @@
 //! File I/O is bounded independently of the short GC/catalog coordination lock.
-use super::*;
+use super::{Clock, Coordination, Store, diagnostics, durable_write, sync_dir};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{
+    BlobInstallPolicy, DomainError, ErrorCode, VerifiedSource, hash, hash_file, new_id, now,
+    source_metrics,
+};
 use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Condvar;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 
 const COMPRESSED_SUFFIX: &str = ".zst";
 const MAX_TEXT_BLOB: u64 = 32 << 20;
@@ -550,6 +558,7 @@ impl Store {
 #[cfg(test)]
 mod codec_tests {
     use super::*;
+    use codeana_model::{Manifest, SourceUnit};
 
     #[test]
     fn repair_is_explicit_atomic_and_rejects_different_frozen_bytes() -> Result<()> {

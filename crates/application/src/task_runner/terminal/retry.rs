@@ -1,5 +1,8 @@
 //! Retry only the catalog write. The decision and the checkpoint lease survive retries.
-use super::*;
+use super::{Clock, Submission, TaskService, TerminalDecision, diagnostics};
+use codeana_model::now;
+use std::sync::Arc;
+use std::time::Duration;
 
 pub(super) async fn persist(
     mut decision: TerminalDecision,

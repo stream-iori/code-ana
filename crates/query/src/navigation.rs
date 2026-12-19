@@ -1,5 +1,14 @@
 //! Query operation implementation over narrow read capabilities.
-use super::*;
+use super::{
+    Occurrence, Selection, allowed, annotations, language_policy, reference_relations,
+    resolve_scoped, select, values,
+};
+use anyhow::{Result, ensure};
+use codeana_model::{
+    AnnotationQueryReader, Direction, DomainError, ErrorCode, Evidence, Fact, FactFilter, FactKind,
+    GraphAccess, LanguagePolicy, Record,
+};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 pub(super) fn resolve(
     r: &dyn GraphAccess,

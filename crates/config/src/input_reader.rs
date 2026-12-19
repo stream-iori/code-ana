@@ -1,5 +1,8 @@
 //! Resolution uses the same read port in diagnostics and immutable capture transactions.
-use super::*;
+use super::{bounded_read, capture, hash, inputs};
+use anyhow::Result;
+use codeana_model::{AnalysisBackend, AnalysisUnitId};
+use std::path::Path;
 
 pub(crate) trait InputReader {
     fn enter_backend(&self, _backend: AnalysisBackend) -> Result<bool> {

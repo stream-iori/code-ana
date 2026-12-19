@@ -1,5 +1,6 @@
 //! Historical verification owns a private source snapshot and a bounded row stream.
-use super::*;
+use super::{Repo, WorkerService, binding};
+use anyhow::{Context, Result, ensure};
 use binding::{Basis, Check, Range, Target};
 use codeana_contracts::graph::Table;
 use codeana_contracts::graph_rows::{
@@ -7,7 +8,12 @@ use codeana_contracts::graph_rows::{
 };
 use codeana_graph_io::{archive, stream::GraphStream};
 use codeana_model::compare::{Anchor, BindingKind};
+use codeana_model::{DomainError, ErrorCode, ExternalTargetEvidence, SourceUnit, digest};
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Instant;
+use tokio_util::sync::CancellationToken;
 
 pub(super) struct EvidenceRequest<'a> {
     pub home: &'a Path,

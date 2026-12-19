@@ -1,6 +1,10 @@
 //! Reference checks and durable deletion queues for catalog-owned files.
-use super::*;
+use super::{Clock, Coordination, Store, diagnostics, sync_dir};
 use crate::retention::{RETENTION_BATCH, Retained};
+use anyhow::{Result, ensure};
+use codeana_model::{DomainError, ErrorCode, GcResult, GraphFault, RecoveryResult, now};
+use rusqlite::params;
+use std::collections::{BTreeMap, BTreeSet};
 
 impl Store {
     pub fn gc(&self, execute: bool) -> Result<GcResult<GraphFault>> {

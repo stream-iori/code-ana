@@ -1,6 +1,12 @@
 //! JavaDispatchService's receiver/override/default-method rules, using directed
 //! reads rather than loading every declaration and hierarchy edge in a project.
-use super::*;
+use super::{DispatchOptions, Selection, allowed, hierarchy, java_policy, select, work_limit};
+use anyhow::{Result, ensure};
+use codeana_model::{
+    DispatchCandidate, Evidence, Fact, FactFilter, FactKind, GraphAccess, ModeledBinding, Record,
+    ResourceBudget, retained_size,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 fn kind(fact: &Fact) -> &str {
     fact.attributes

@@ -1,8 +1,15 @@
 //! Independently bounded capture, analysis, interactive reads and maintenance.
-use super::*;
+use super::BoundCommand;
+use anyhow::{Result, ensure};
 use codeana_contracts::diagnostics::{self, Clock};
+use codeana_model::{DomainError, ErrorCode, Operation, TaskInput};
+use std::collections::BTreeMap;
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 use tokio::sync::Notify;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 const LANE_ADMISSION: usize = 8;
 const BULK_QUERY_ADMISSION: usize = 4;
@@ -398,6 +405,8 @@ impl Scheduler {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::query_service;
+    use std::time::Duration;
     use std::{
         future::Future,
         pin::Pin,

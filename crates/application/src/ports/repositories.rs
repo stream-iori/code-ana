@@ -1,7 +1,10 @@
 //! Capability boundaries for a single daemon storage instance.
 use crate::{paging::Page, reports::ReportDocument};
 use anyhow::Result;
-use codeana_model::*;
+use codeana_model::{
+    GcResult, GraphFault, IndexSource, Manifest, Record, RecoveryResult, ResourceBudget,
+    SourceArchive, SourceUnit, VerifiedSource,
+};
 use codeana_storage::{CancellationCheck, PageSpool, ReadContext, RevisionLease, TextCandidates};
 use serde_json::value::RawValue;
 use std::{path::Path, sync::Arc};
@@ -107,7 +110,14 @@ pub(crate) trait RuntimeRepository:
 {
 }
 mod storage {
-    use super::*;
+    use super::{
+        Arc, CancellationCheck, ComparisonRepository, GcResult, GraphFault, GraphLeaseReader, Home,
+        IndexSource, LifecycleRepository, MaintenanceRepository, Manifest, Page, PageRepository,
+        PageSpool, Path, ProjectCatalog, QueryRepository, RawValue, ReadContext, Record,
+        RecoveryResult, ReportDocument, ReportRepository, ResourceBudget, Result, RevisionLease,
+        RuntimeRepository, SourceArchive, SourceUnit, TextCandidates, VerifiedSource,
+        WorktreeRepository,
+    };
     use codeana_storage::Store;
     impl Home for Store {
         fn home(&self) -> &Path {

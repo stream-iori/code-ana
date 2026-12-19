@@ -1,7 +1,15 @@
 //! Strict parsing, defaults and validation of project/user configuration.
 use super::discovery::{discover_java, discover_rust, resolve_modules};
 use super::execution::validate_query_resources;
-use super::*;
+use super::{
+    CaptureOptions, CapturePurpose, Effective, IndexResources, InputReader, LiveInputs,
+    ProjectConfig, ResolvedContext, UnitInput, UserConfig, bounded_read, glob, go_inputs, hash,
+    input_reader, inputs, parse_project, python_inputs, rust_inputs, semantic, typescript_inputs,
+};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{AnalysisBackend, DomainError, ErrorCode, digest};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 pub fn load_user(home: &Path) -> Result<UserConfig> {
     let path = home.join("config.toml");
@@ -509,6 +517,7 @@ fn default_origins(
 #[cfg(test)]
 mod storage_tests {
     use super::*;
+    use crate::BlobCompression;
 
     #[test]
     fn blob_compression_is_a_strict_user_setting() -> Result<()> {

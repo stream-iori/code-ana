@@ -1,5 +1,7 @@
 //! Semantic identity excludes preparation locations and integrity receipts.
-use super::*;
+use super::{Effective, ProjectConfig, UnitInput};
+use codeana_model::digest;
+use std::path::Path;
 
 pub(crate) fn configuration(config: &ProjectConfig) -> String {
     let mut languages = config.languages.clone();
@@ -105,7 +107,9 @@ pub(crate) fn prepared(effective: &Effective) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CaptureOptions;
     use crate::inputs::{InputArtifact, InputMode, PreparedUnit, ResolvedUnit};
+    use codeana_model::{AnalysisBackend, SourceLanguage, hash};
     #[test]
     fn prepared_identity_ignores_generation_receipts_and_runtime_policy_but_keeps_context_rules() {
         let root = tempfile::tempdir().unwrap();

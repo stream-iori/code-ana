@@ -1,6 +1,8 @@
 //! Definition membership and binding visibility, assigned by the host rather than producers.
-use super::*;
+use super::{Digest, Row, Sha256, Table, cell};
+use anyhow::{Result, ensure};
 use codeana_model::{AnalysisUnitId, DomainError, ErrorCode, Revision, UnitAvailability};
+use rusqlite::{Connection, params};
 use std::collections::BTreeMap;
 
 pub(crate) fn initialize_stage(db: &Connection) -> Result<()> {

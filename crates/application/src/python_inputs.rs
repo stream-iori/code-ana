@@ -1,6 +1,10 @@
 //! Python worker input construction shared by ordinary and prepared entry points.
-use super::*;
+use super::{hash, python};
+use anyhow::{Context, Result, ensure};
+use codeana_config::Capture;
 use codeana_contracts::worker::PythonConfig;
+use codeana_model::AnalysisBackend;
+use std::path::Path;
 
 pub(super) fn prepare_inputs(capture: &Capture, scratch: &Path) -> Result<PythonConfig> {
     let selected = capture.backend_capture(AnalysisBackend::Python)?;
@@ -55,6 +59,8 @@ pub(super) fn prepare_inputs(capture: &Capture, scratch: &Path) -> Result<Python
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use codeana_model::hash_file;
+    use std::collections::BTreeMap;
 
     pub(crate) fn capture() -> (tempfile::TempDir, Capture) {
         let project = tempfile::tempdir().unwrap();

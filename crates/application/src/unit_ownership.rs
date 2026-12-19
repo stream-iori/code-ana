@@ -1,5 +1,10 @@
 //! Freeze publication scopes from declared inputs, including sources emitting no rows.
-use super::*;
+use anyhow::{Context, Result, ensure};
+use codeana_config::Capture;
+use codeana_model::{
+    BuildContext, SourceLanguage, UnitAvailability, UnitOwnership, UnitOwnershipLedger, digest,
+    publication_language,
+};
 use std::collections::BTreeSet;
 
 pub(super) fn freeze(capture: &Capture, contexts: &[&BuildContext]) -> Result<UnitOwnershipLedger> {

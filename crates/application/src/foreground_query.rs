@@ -1,8 +1,15 @@
 //! Foreground query admission, execution and delivery.
-use super::*;
+use super::{output, query_service, resource_error, scheduler, task_runner, timings};
+use anyhow::{Result, ensure};
 use codeana_contracts::diagnostics::{self, Clock, Trace};
+use codeana_model::{
+    DomainError, ErrorCode, MAX_RESULT, MAX_TASK_DEADLINE_SECONDS, Operation, ResourceBudget,
+    TaskCommand, TaskInput,
+};
 use scheduler::QueryClass;
+use std::sync::Arc;
 use task_runner::{TaskService, bind_request, enforce_strict, task_duration, task_failure};
+use tokio_util::sync::CancellationToken;
 
 pub(super) async fn direct_query(
     runtime: &Arc<TaskService>,

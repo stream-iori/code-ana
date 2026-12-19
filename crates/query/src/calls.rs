@@ -1,5 +1,11 @@
 //! Query operation implementation over narrow read capabilities.
-use super::*;
+use super::{CallLinks, Selection, Traversal, call_edges_many, resolve_scoped, select, work_limit};
+use anyhow::{Result, ensure};
+use codeana_model::{
+    CallRelation, Evidence, ExternalTargetEvidence, Fact, FactFilter, FactKind, GraphAccess,
+    Record, TracePath, WorldId,
+};
+use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) fn trace(
     r: &dyn GraphAccess,

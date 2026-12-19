@@ -1,7 +1,13 @@
 //! Translate Rust facts into the shared typed graph archive contract.
 use crate::{Analysis, incremental};
 use anyhow::Result;
-use codeana_contracts::{graph::Row, graph_rows::*};
+use codeana_contracts::{
+    graph::Row,
+    graph_rows::{
+        AnalysisDependencyRow, CommentLinkRow, CommentRow, CoverageRow, DeclarationRow,
+        DiagnosticRow, EdgeRow, GraphRow, NodeRow, ProjectMetaRow, ProviderRow, SourceStateRow,
+    },
+};
 use codeana_graph_io::archive::{Builder, GraphArchive};
 use codeana_model::{
     AnalysisContext, DomainError, SourcePositions,

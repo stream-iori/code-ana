@@ -1,7 +1,10 @@
 //! Local verification references refer only to candidates in a committed receipt.
-use super::*;
+use super::{Comparison, ComparisonRow};
+use crate::ports::repositories::ComparisonRepository;
+use anyhow::{Context, Result, ensure};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use codeana_model::compare::SavedVerification;
+use codeana_model::{DomainError, ErrorCode, Record, TaskResult, now};
 use sha2::{Digest, Sha256};
 
 const TTL: u64 = 24 * 60 * 60;
@@ -97,6 +100,7 @@ pub(super) fn retain(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_storage::Store;
 
     #[test]
     fn references_reject_malformed_missing_expired_and_other_home_tokens() -> Result<()> {

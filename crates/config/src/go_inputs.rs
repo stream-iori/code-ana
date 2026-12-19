@@ -1,6 +1,13 @@
 //! Go selects files only during explicit preparation. Recheck the inventory on capture.
-use super::*;
+use super::{
+    CaptureManifest, InputReader, Module, PreparationRequired, ProjectConfig, ResolvedContext,
+    inputs, register_captured, relative, selection,
+};
+use anyhow::{Context, Result, ensure};
 use codeana_model::go::Inputs;
+use codeana_model::{SourceUnit, safe_path};
+use std::collections::BTreeSet;
+use std::path::Path;
 
 pub(crate) fn discover(
     root: &Path,
@@ -49,7 +56,7 @@ pub(super) fn capture(
     root: &Path,
     context: &ResolvedContext,
     manifest: &mut CaptureManifest,
-    reader: &std::cell::RefCell<capture::CaptureReader>,
+    reader: &std::cell::RefCell<crate::capture::CaptureReader>,
 ) -> Result<()> {
     let Some(inputs) = context.go_inputs() else {
         return Ok(());
@@ -99,7 +106,7 @@ pub(super) fn capture(
     }
     let project_scan = selection::Selection::new(&scan)?;
     let module_scan = selection::Selection::new(&module.scan)?;
-    capture::walk_captured(
+    crate::capture::walk_captured(
         reader,
         &directory,
         &|name| {

@@ -3,7 +3,10 @@ use anyhow::{Context, Result, bail, ensure};
 use clap::Parser;
 use codeana_contracts::performance::{Capture, Metric, Report, Timer};
 use codeana_contracts::{envelope, map, worker as w, worker::envelope::Body};
-use codeana_model::*;
+use codeana_model::{
+    AnalysisBackend, AnalysisContext, BackendContext, BaselineInput, BaselineSummary, BuildContext,
+    Manifest, Owner, digest, hash, rust,
+};
 use codeana_worker_runtime::{FrameReader, write_frame};
 use std::{
     os::fd::FromRawFd,
@@ -356,6 +359,9 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::{
+        DomainError, ErrorCode, GRAPH_MODEL_VERSION, SourceUnit, WORKER_PROTOCOL_VERSION,
+    };
     use prost::Message;
     use tokio::io::AsyncWriteExt;
     #[tokio::test]

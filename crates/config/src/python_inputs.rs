@@ -1,6 +1,13 @@
 //! Python indexing consumes an explicit, hashed inventory. No interpreter runs.
-use super::*;
+use super::{
+    CaptureManifest, InputReader, LiveInputs, PreparationRequired, ProjectConfig, ResolvedContext,
+    glob, inputs, register_captured,
+};
+use anyhow::{Context, Result, ensure};
 use codeana_model::python::{InputRoot, Inputs};
+use codeana_model::{MAX_FRAME, SourceUnit, digest, safe_path};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 pub fn source_path(root: &InputRoot, relative: &str) -> String {
     if root.publish {
@@ -49,7 +56,7 @@ pub(super) fn capture(
     project: &Path,
     effective: &ResolvedContext,
     manifest: &mut CaptureManifest,
-    reader: &std::cell::RefCell<capture::CaptureReader>,
+    reader: &std::cell::RefCell<crate::capture::CaptureReader>,
 ) -> Result<()> {
     let Some(inputs) = &effective.python_inputs() else {
         return Ok(());
@@ -228,7 +235,10 @@ pub(super) fn capture(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::CaptureOptions;
+    use codeana_model::hash;
     use codeana_model::python::{Context as PythonContext, InputFile};
+    use std::path::PathBuf;
 
     fn project() -> (tempfile::TempDir, PathBuf, Inputs) {
         let temp = tempfile::tempdir().unwrap();

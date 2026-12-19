@@ -1,6 +1,15 @@
 //! Bounded typed stage execution; no JSON field lookup or record cloning between stages.
-use super::*;
+use super::{
+    CompiledQuery, CompiledStage, Filters, OperationArgs, dispatch, hierarchy_options,
+    input_contract, reference_relations, resource_output, source,
+};
 use anyhow::Context;
+use anyhow::{Result, bail, ensure};
+use codeana_model::{
+    Direction, DomainError, Endpoint, ErrorCode, Evidence, GraphReader, Operation, QueryAction,
+    Record, RecordEndpoints, SearchIn, Stage, StageEvidence,
+};
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// Zero-based stage index, mapped to a physical line by the CLI.
@@ -385,6 +394,7 @@ fn skip_after(evidence: &mut Evidence, stages: &[CompiledStage], position: usize
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::SourceMode;
 
     #[test]
     fn stage_diagnostic_keeps_typed_error_and_index_for_the_cli() {

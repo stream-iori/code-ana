@@ -1,5 +1,11 @@
 //! Per-operation worker resources. A session cannot be cloned or outlive the pool.
-use super::*;
+use super::{WorkerService, worker_budget};
+use anyhow::{Context, Result};
+use codeana_model::{DomainError, ErrorCode, PublicationFence, PublicationState, TaskResult};
+use std::sync::Arc;
+use std::time::Instant;
+use tokio::sync::OwnedSemaphorePermit;
+use tokio_util::sync::CancellationToken;
 
 enum SessionMode {
     Index(Arc<PublicationFence>),
@@ -112,6 +118,8 @@ impl WorkerSession<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
+    use std::time::Duration;
 
     #[tokio::test]
     async fn historical_sessions_share_capacity_but_not_cancellation_or_reuse() -> Result<()> {

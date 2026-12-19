@@ -1,5 +1,5 @@
 //! User-facing actions are chosen here, after storage has classified the failure.
-use codeana_model::*;
+use codeana_model::{DomainError, ErrorCode, GcResult, GraphFault, GraphIssue, RecoveryResult};
 
 const RESTORE_GRAPH: &str = "Restore the matching facts.db and journal, then run storage recover --apply while idle or restart. Otherwise rebuild in a new home.";
 

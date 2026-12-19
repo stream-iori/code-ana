@@ -22,14 +22,28 @@ struct Job {
     pub disconnected: Mutex<Instant>,
 }
 
-use super::*;
+use super::{
+    BoundCommand, input_contract, output, p, ports, presentation, project_path, query_service,
+    scheduler, task_runner, terminal, timings,
+};
 pub(super) use admission::bind_request;
+use anyhow::{Result, bail, ensure};
+use codeana_config::Capture;
 use codeana_contracts::diagnostics::{self, Clock, Trace};
+use codeana_model::{
+    DomainError, ErrorCode, ExecutionState, MAX_TASK_DEADLINE_SECONDS, Operation, PublicationFence,
+    PublicationState, ResourceBudget, TaskCommand, TaskId, TaskInput, TaskResult,
+};
 pub use lifecycle::ShutdownReason;
 pub(super) use lifecycle::{Activity, TaskService};
 use ports::{TaskCompletion, TaskEventWriter, TaskReader, TaskRecovery, TaskRegistration};
 use scheduler::{Admission, QueryClass};
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 pub(super) use terminal::task_failure;
+use tokio_util::sync::CancellationToken;
 /// Keep the cleanup and its resources alive across terminal write retries.
 #[derive(Default)]
 struct AfterReceipt(Mutex<Option<Box<dyn FnOnce() + Send>>>);
@@ -501,6 +515,9 @@ impl TaskContext {
 #[cfg(test)]
 mod lifecycle_tests {
     use super::*;
+    use codeana_model::OperationArgs;
+    use codeana_model::{Evidence, Output};
+    use codeana_storage::Store;
 
     #[test]
     fn strict_quality_only_rejects_incomplete_successes() {

@@ -1,5 +1,10 @@
 //! Explicit, unit-scoped symlink proofs. No ambient realpath traversal below an anchor.
-use super::*;
+use super::{AsRawFd, CaptureReader, FileIdentity, OsStrExt, Root, io};
+use anyhow::{Context, Result, ensure};
+use codeana_model::{AnalysisUnitId, ResourceBudget};
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

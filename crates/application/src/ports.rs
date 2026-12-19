@@ -4,7 +4,12 @@ use crate::Event;
 use anyhow::{Result, ensure};
 use codeana_config::CapturedBlob;
 use codeana_graph_io::{archive::GraphArchive, records::Record as GraphRecord};
-use codeana_model::*;
+use codeana_model::{
+    AnalysisHeader, AnalysisUnitId, BaselineSummary, BlobInstallPolicy, DomainError, ErrorCode,
+    Evidence, GraphStagingContext, IndexCommand, IndexCommit, IndexPublicationOutcome, IndexSource,
+    IndexTarget, Manifest, Operation, PublicationFence, RecoveryScope, Revision, RevisionId,
+    SourceContext, TaskId, TaskInput, TaskResult, UnitUpdate,
+};
 use std::{collections::BTreeMap, path::Path};
 use tokio_util::sync::CancellationToken;
 
@@ -356,7 +361,18 @@ impl<R: CheckpointRepository> IndexService<R> {
 }
 
 pub(super) mod storage {
-    use super::*;
+    use super::{
+        AnalysisHeader, AnalysisUnitId, BaselineRequest, BaselineSummary, BlobInstall,
+        CancellationToken, Checkpoint, CheckpointPort, CheckpointRepository, DomainError,
+        ErrorCode, Event, Evidence, GraphArchive, GraphRecord, IndexBaselineReader, IndexCommit,
+        IndexPublication, IndexPublicationOutcome, IndexRepository, IndexTarget, IndexWorktree,
+        Manifest, Path, PublicationFence, RecoveryScope, Result, Revision, RevisionId,
+        RustBaselineReader, StageInput, StageRequest, TaskCompletion, TaskEventWriter,
+        TaskFinalizer, TaskId, TaskInput, TaskPhase, TaskReader, TaskRecovery, TaskRegistration,
+        TaskResult, TaskSnapshot, ensure,
+    };
+    #[cfg(test)]
+    use crate::ports::IndexService;
     use codeana_storage::{InstalledBlobs, ReadContext, StagedCandidate, Store};
     #[derive(Clone)]
     pub struct IndexAdapter(pub Store);
@@ -619,6 +635,7 @@ pub(super) mod storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::IndexSummary;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},

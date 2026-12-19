@@ -1,5 +1,8 @@
 //! Periodic worktree refresh timers tied to daemon shutdown.
-use super::*;
+use super::{task_execution, task_runner};
+use codeana_model::{Operation, TaskInput, key, new_id};
+use std::sync::Arc;
+use std::time::Duration;
 
 pub(super) fn start(
     entries: &[codeana_config::IndexRefresh],

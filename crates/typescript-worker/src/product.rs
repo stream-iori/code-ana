@@ -8,7 +8,10 @@ use codeana_contracts::{
     envelope, map, protobuf::typescript::v1 as p, worker as w, worker::envelope::Body,
 };
 use codeana_graph_io::stream::{GraphStream, GraphStreamEvent};
-use codeana_model::*;
+use codeana_model::{
+    AnalysisBackend, AnalysisUnitId, BackendContext, BuildContext, DomainError, ErrorCode,
+    Manifest, SourceLanguage, hash, typescript,
+};
 use codeana_worker_runtime::{
     FrameReader, analysis,
     ffi::{Notification, Owner},

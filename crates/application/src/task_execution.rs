@@ -1,5 +1,13 @@
 //! Composition for one operation. Services receive task-bound controls explicitly.
-use super::*;
+use super::{operation_router, paging, ports, reports, task_runner, worker_service};
+use crate::indexing::IndexTask;
+use crate::ports::IndexService;
+use crate::ports::repositories::{ComparisonRepository, QueryRepository};
+use anyhow::Result;
+use codeana_config::Capture;
+use codeana_model::{IndexCommand, ResourceLimits, TaskResult};
+use std::sync::Arc;
+use tokio_util::sync::CancellationToken;
 #[derive(Clone)]
 pub(super) struct TaskExecution {
     pub queries: Arc<dyn QueryRepository>,

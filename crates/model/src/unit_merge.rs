@@ -1,5 +1,9 @@
 //! Host merge intent. This never substitutes for a worker's verified delivery.
-use crate::*;
+use crate::{
+    AnalysisBackend, AnalysisUnitId, BTreeMap, BTreeSet, DomainError, ErrorCode, Owner, Revision,
+    SourceUnit, UnitAvailability, UnitOwnership, UnitOwnershipLedger, safe_path,
+    same_semantic_sources,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum UnitUpdateKind {
@@ -403,6 +407,7 @@ fn binding_publications_unchanged(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Manifest, SourceLanguage, UNIT_OWNERSHIP_VERSION, hash};
 
     fn unit(id: &str) -> UnitOwnership {
         let source = SourceUnit {

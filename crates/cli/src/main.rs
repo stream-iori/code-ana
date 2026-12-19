@@ -21,7 +21,10 @@ use std::{
 };
 use tonic::transport::Channel;
 mod commands;
-use commands::*;
+use commands::{
+    Cli, Command, IndexAction, QueryAction, QueryArgs, RelationsAction, ReportAction, SearchAction,
+    StorageAction,
+};
 struct WatchOptions<'a> {
     after_seq: u64,
     export: Option<&'a Path>,

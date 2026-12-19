@@ -1,5 +1,7 @@
 //! Semantic comparisons exclude only physical row identities.
 use super::*;
+use codeana_model::SourceUnit;
+use codeana_model::{AnalysisBackend, SourceLanguage, UnitOwnership, hash};
 pub(super) fn canonical(db: &Connection) -> Result<BTreeMap<String, Vec<String>>> {
     let mut output = BTreeMap::new();
     for table in [

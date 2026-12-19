@@ -1,4 +1,8 @@
-use super::*;
+use super::{graph_calls, graph_store, rebuild_dependencies, rebuild_wiring, replace_affected};
+use anyhow::Result;
+use codeana_model::{AnalysisHeader, AnalysisMode, Revision};
+use rusqlite::Connection;
+use std::collections::BTreeSet;
 
 pub(in crate::staged) fn promote_staged(
     db: &Connection,

@@ -1,7 +1,10 @@
 //! Bounded observation codec. Encode each event once; never duplicate it in records.
 use anyhow::{Result, ensure};
 use codeana_application::presentation;
-use codeana_model::*;
+use codeana_model::{
+    DeliveryState, DomainError, ErrorCode, Operation, OutputFormat, PUBLIC_PROJECTION_VERSION,
+    Record, TaskInput, TaskResult,
+};
 
 pub struct WatchOutput {
     request: TaskInput,
@@ -153,6 +156,7 @@ impl WatchOutput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::{DeliveryOptions, Evidence, Output, PublicationState};
     #[test]
     fn observation_budget_counts_header_events_and_footer_and_preserves_commit() {
         for format in [OutputFormat::Text, OutputFormat::Json] {

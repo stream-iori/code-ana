@@ -1,5 +1,12 @@
 //! CLI-only preparation via a fresh native worker. No compiler is loaded here.
-use super::*;
+use super::{
+    ArtifactPaths, BTreeSet, Command, InputEntry, InputMode, Module, PreparedUnit, ProjectConfig,
+    checked_path, child_config, fs, module_id, run, unit_config_text, write_json,
+};
+use anyhow::{Context, Result, ensure};
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(super) fn is_script(language: &str) -> bool {
     matches!(language, "javascript" | "typescript")
@@ -396,6 +403,7 @@ fn validate_reference_graph(edges: &BTreeMap<PathBuf, Vec<PathBuf>>) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use codeana_model::SourceLanguage;
     use codeana_model::typescript::{Context as ProjectContext, FileRole, InputFile, Inputs};
 
     fn fixture() -> (ProjectConfig, InputEntry, Inputs) {

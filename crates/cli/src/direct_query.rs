@@ -1,5 +1,8 @@
 //! Foreground query delivery through one RPC.
-use super::*;
+use super::{
+    Channel, Context, Duration, Endpoint, Path, Result, TaskServiceClient, authenticated,
+    connection, ensure, output_io, p, rpc_deadline,
+};
 use codeana_contracts::query_delivery;
 use codeana_model::{DomainError, ErrorCode};
 
