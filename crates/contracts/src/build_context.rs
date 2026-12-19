@@ -55,14 +55,7 @@ pub fn validate(context: &BuildContext) -> Result<(), DomainError> {
     if !details_valid
         || !valid_unit(&context.unit)
         || context.producer.is_empty()
-        || languages.is_empty()
-        || languages.len() > 2
-        || languages.iter().any(|l| !context.backend().supports(*l))
-        || languages
-            .iter()
-            .collect::<std::collections::BTreeSet<_>>()
-            .len()
-            != languages.len()
+        || !context.backend().accepts_sources(languages)
         || context.worlds.windows(2).any(|w| w[0] >= w[1])
         || context.semantic_digest != context.expected_digest()
     {
@@ -86,14 +79,7 @@ pub fn discovery(
         })
         .collect::<anyhow::Result<Vec<_>>>()?;
     anyhow::ensure!(
-        !languages.is_empty()
-            && languages.len() <= 2
-            && languages.iter().all(|l| backend.supports(*l))
-            && languages
-                .iter()
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                == languages.len(),
+        backend.accepts_sources(&languages),
         "DISCOVER_SOURCE_LANGUAGE"
     );
     Ok(languages)

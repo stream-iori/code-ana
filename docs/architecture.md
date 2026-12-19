@@ -77,7 +77,7 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
 
 Rust 将 `TaskInput` 绑定为 `TaskCommand`。索引使用 `IndexCommand`，查询由 `OperationArgs` 编译为 `CompiledQuery`，续页直接读取冻结结果。报告、维护和诊断各自接收目标、执行模式或构建覆盖项。查询消费按能力拆分的读接口并输出 `Record`；未知语言 metadata 仅透传。索引阶段持有 worker/candidate，任务与发布接入窄端口，提交后的报告/确认不改变发布事实。编码契约见 [公共契约](contracts.md)。
 
-后台调度与执行使用同一个 `TaskCommand`。前台查询单独编排准入、期限与交付，查询服务负责读取已固定的 revision。索引流程通过 `IndexWorktree` 读取活动提交证明和更新过期标记。worker 启动和索引规划共用后端能力声明。
+后台调度与执行使用同一个 `TaskCommand`。前台查询单独编排准入、期限与交付，查询服务负责读取已固定的 revision。索引流程通过 `IndexWorktree` 读取活动提交证明和更新过期标记。worker 启动和索引规划共用 [后端能力声明](../crates/application/src/worker/backend.rs)，由它确定可执行文件、生产者、增量和复用策略。Java 可在握手后复用，其他进程随任务退出。JS 和 TS 共用一个后端，发现协议只接受本次选中的非空无重复语言子集。检查点能力仍按当前 worker 的 Discover 回执判断。
 
 `Engine` 只装配 `TaskService`、`TaskExecution` 和公开入口。状态按服务归属：
 

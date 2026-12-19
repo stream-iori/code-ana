@@ -112,12 +112,8 @@ impl UnitOwnershipLedger {
                 return Err("UNIT_OWNERSHIP_ID_OR_ORDER".into());
             }
             previous = Some(order);
-            if unit.source_languages.is_empty()
+            if !unit.backend.accepts_sources(&unit.source_languages)
                 || !unit.source_languages.windows(2).all(|p| p[0] < p[1])
-                || unit
-                    .source_languages
-                    .iter()
-                    .any(|l| !unit.backend.supports(*l))
                 || !unit.modules.windows(2).all(|p| p[0] < p[1])
                 || !unit.worlds.windows(2).all(|p| p[0] < p[1])
                 || unit.scopes.is_empty()

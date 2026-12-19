@@ -169,14 +169,7 @@ impl Context {
             || self.unit.len() > 256
             || !absolute(&self.root)
             || !absolute(&self.config_path)
-            || self.publish_languages.is_empty()
-            || self.publish_languages.len() > 2
-            || self
-                .publish_languages
-                .iter()
-                .any(|language| !AnalysisBackend::TypeScript.supports(*language))
-            || self.publish_languages.iter().collect::<BTreeSet<_>>().len()
-                != self.publish_languages.len()
+            || !AnalysisBackend::TypeScript.accepts_sources(&self.publish_languages)
             || (self.root_files.is_empty() && self.references.is_empty())
             || self
                 .root_files

@@ -74,13 +74,7 @@ impl PreparedInput {
         }
     }
     pub fn backend(&self) -> AnalysisBackend {
-        match self {
-            Self::Fixture(_) | Self::Java(_) => AnalysisBackend::Java,
-            Self::Rust(_) => AnalysisBackend::Rust,
-            Self::TypeScript(_) => AnalysisBackend::TypeScript,
-            Self::Go(_) => AnalysisBackend::Go,
-            Self::Python(..) => AnalysisBackend::Python,
-        }
+        self.language().backend()
     }
     pub fn language(&self) -> crate::worker::Language<'_> {
         match self {

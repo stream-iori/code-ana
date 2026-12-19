@@ -13,6 +13,14 @@ pub enum SourceLanguage {
 }
 
 impl SourceLanguage {
+    pub const ALL: [Self; 6] = [
+        Self::Java,
+        Self::Rust,
+        Self::Python,
+        Self::JavaScript,
+        Self::TypeScript,
+        Self::Go,
+    ];
     pub fn lookup(value: &str) -> Option<Self> {
         match value {
             "java" => Some(Self::Java),
@@ -73,18 +81,24 @@ impl AnalysisBackend {
             Self::TypeScript => "typescript",
         }
     }
-    pub const fn supports(self, language: SourceLanguage) -> bool {
-        matches!(
-            (self, language),
-            (Self::Java, SourceLanguage::Java)
-                | (Self::Go, SourceLanguage::Go)
-                | (Self::Rust, SourceLanguage::Rust)
-                | (Self::Python, SourceLanguage::Python)
-                | (
-                    Self::TypeScript,
-                    SourceLanguage::JavaScript | SourceLanguage::TypeScript
-                )
-        )
+    pub fn supports(self, language: SourceLanguage) -> bool {
+        language.backend() == self
+    }
+
+    pub fn source_languages(self) -> impl Iterator<Item = SourceLanguage> {
+        SourceLanguage::ALL
+            .into_iter()
+            .filter(move |language| self.supports(*language))
+    }
+
+    /// Discovery may select any nonempty subset, with each supported source tag once.
+    pub fn accepts_sources(self, languages: &[SourceLanguage]) -> bool {
+        !languages.is_empty()
+            && languages.len() <= self.source_languages().count()
+            && languages
+                .iter()
+                .enumerate()
+                .all(|(i, lang)| self.supports(*lang) && !languages[..i].contains(lang))
     }
 }
 
@@ -93,6 +107,15 @@ mod tests {
     use super::*;
     #[test]
     fn source_tags_select_only_registered_backends() {
+        let js = SourceLanguage::JavaScript;
+        let ts = SourceLanguage::TypeScript;
+        let shared = AnalysisBackend::TypeScript;
+        for valid in [&[js][..], &[ts], &[js, ts], &[ts, js]] {
+            assert!(shared.accepts_sources(valid));
+        }
+        for invalid in [&[][..], &[js, js], &[ts, SourceLanguage::Go], &[js, ts, ts]] {
+            assert!(!shared.accepts_sources(invalid));
+        }
         for tag in ["java", "rust", "python", "javascript", "typescript", "go"] {
             let source = SourceLanguage::lookup(tag).unwrap();
             assert_eq!(source.as_str(), tag);

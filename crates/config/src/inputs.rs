@@ -593,13 +593,7 @@ pub(super) fn resolve_using(
         );
         ensure!(
             (unit.backend == AnalysisBackend::TypeScript || unit.entries.contains(&unit.id))
-                && !unit.source_languages.is_empty()
-                && unit
-                    .source_languages
-                    .iter()
-                    .all(|source| unit.backend.supports(*source))
-                && unit.source_languages.iter().collect::<BTreeSet<_>>().len()
-                    == unit.source_languages.len()
+                && unit.backend.accepts_sources(&unit.source_languages)
                 && unit.source_languages.iter().all(|language| match language {
                     SourceLanguage::Java => config
                         .languages

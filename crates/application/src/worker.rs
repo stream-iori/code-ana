@@ -15,41 +15,21 @@ pub enum Language<'a> {
     TypeScript(&'a crate::typescript_inputs::TypeScriptInput),
 }
 
-pub(super) struct BackendSpec {
-    producer: &'static str,
-    pub executable: &'static str,
-    pub incremental: bool,
-}
+mod backend;
+pub(super) use backend::{Reuse, backend_spec};
 
-pub(super) fn backend_spec(backend: AnalysisBackend) -> BackendSpec {
-    match backend {
-        AnalysisBackend::Java => BackendSpec {
-            producer: "javac-v3",
-            executable: "codeana-java-worker",
-            incremental: true,
-        },
-        AnalysisBackend::Rust => BackendSpec {
-            producer: codeana_model::rust::PRODUCER,
-            executable: "codeana-rust-worker",
-            incremental: true,
-        },
-        AnalysisBackend::Python => BackendSpec {
-            producer: codeana_model::python::PRODUCER,
-            executable: "codeana-python-worker",
-            incremental: false,
-        },
-        AnalysisBackend::Go => BackendSpec {
-            producer: codeana_model::go::PRODUCER,
-            executable: "codeana-go-worker",
-            incremental: false,
-        },
-        AnalysisBackend::TypeScript => BackendSpec {
-            producer: codeana_model::typescript::PRODUCER,
-            executable: "codeana-typescript-worker",
-            incremental: false,
-        },
+impl Language<'_> {
+    pub(super) fn backend(self) -> AnalysisBackend {
+        match self {
+            Self::Java(_) => AnalysisBackend::Java,
+            Self::Go(_) => AnalysisBackend::Go,
+            Self::Rust(_) => AnalysisBackend::Rust,
+            Self::Python(_) => AnalysisBackend::Python,
+            Self::TypeScript(_) => AnalysisBackend::TypeScript,
+        }
     }
 }
+
 pub(super) struct LaunchSpec<'a> {
     pub budget: Option<std::sync::Arc<crate::worker_budget::Budget>>,
     pub slot: tokio::sync::OwnedSemaphorePermit,
@@ -285,13 +265,7 @@ impl Worker {
             Language::Java(j) => j,
             _ => None,
         };
-        let backend = match language {
-            Language::Java(_) => AnalysisBackend::Java,
-            Language::Go(_) => AnalysisBackend::Go,
-            Language::Rust(_) => AnalysisBackend::Rust,
-            Language::Python(_) => AnalysisBackend::Python,
-            Language::TypeScript(_) => AnalysisBackend::TypeScript,
-        };
+        let backend = language.backend();
         let backend_spec = backend_spec(backend);
         let expected_producer = if fixtures.is_some() {
             "mock-fixture-v1"
@@ -300,7 +274,7 @@ impl Worker {
         };
         let source_languages = match language {
             Language::TypeScript(input) => input.languages.clone(),
-            _ => vec![SourceLanguage::lookup(backend.as_str()).expect("registered source")],
+            _ => backend.source_languages().collect(),
         };
         let (a, b) = std::os::unix::net::UnixStream::pair()?;
         a.set_nonblocking(true)?;
@@ -695,7 +669,20 @@ impl Worker {
     }
 
     /// An explicit Reused receipt allows Java to return to its healthy process pool.
-    pub async fn reuse_java(&mut self) -> Result<()> {
+    pub(super) async fn reuse_unchanged(&mut self) -> Result<&'static str> {
+        match backend_spec(self.context.backend()).reuse {
+            Reuse::JavaHandshake => {
+                self.reuse_java().await?;
+                Ok("Reuse/Reused")
+            }
+            Reuse::Retire => {
+                self.retire_unused().await?;
+                Ok("Cancel/exit")
+            }
+        }
+    }
+
+    async fn reuse_java(&mut self) -> Result<()> {
         self.send(Body::Reuse(w::Reuse {})).await?;
         let frame = tokio::time::timeout(
             Duration::from_secs(2),
@@ -713,7 +700,7 @@ impl Worker {
         Ok(())
     }
 
-    pub async fn retire_unused(&mut self) -> Result<()> {
+    pub(super) async fn retire_unused(&mut self) -> Result<()> {
         self.send(Body::Cancel(w::Cancel {})).await?;
         let status =
             tokio::time::timeout(Duration::from_secs(2), self.child.wait_closed()).await??;

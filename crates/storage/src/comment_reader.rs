@@ -238,7 +238,7 @@ impl CommentReader for ReadContext {
                     "files_only" => (),
                     _ => return Err(invalid().into()),
                 }
-                ensure!(!unit.roots.is_empty() && !unit.source_languages.is_empty() && unit.source_languages.iter().all(|source|unit.backend.supports(*source)) && unit.source_languages.iter().collect::<BTreeSet<_>>().len()==unit.source_languages.len(), invalid());
+                ensure!(!unit.roots.is_empty() && unit.backend.accepts_sources(&unit.source_languages), invalid());
                 for root in &unit.roots {
                     ensure!(!root.is_empty() && std::path::Path::new(root).components().all(|c|
                         matches!(c, std::path::Component::Normal(_) | std::path::Component::CurDir)), invalid());

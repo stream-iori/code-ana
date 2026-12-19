@@ -297,13 +297,7 @@ impl IndexTask {
         for unit in &mut sessions.units {
             if updates[&unit.unit].kind == UnitUpdateKind::Reuse {
                 let (worker, _) = unit.stream()?;
-                let handshake = if worker.context.backend() == AnalysisBackend::Java {
-                    worker.reuse_java().await?;
-                    "Reuse/Reused"
-                } else {
-                    worker.retire_unused().await?;
-                    "Cancel/exit"
-                };
+                let handshake = worker.reuse_unchanged().await?;
                 self.task.diagnostic("unit_reused", serde_json::json!({
                     "unit": codeana_contracts::diagnostics::safe_id(worker.context.unit.as_str()), "handshake":handshake,
                 }));

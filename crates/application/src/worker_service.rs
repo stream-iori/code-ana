@@ -62,16 +62,20 @@ impl WorkerSession<'_> {
             input.fixtures() == self.service.mock_fixtures(),
             "WORKER_FIXTURE_POLICY_MISMATCH"
         );
-        let pool_key = input.java().map(|p| {
-            digest(&(
-                &capture.target,
-                &capture.effective.semantic_digest,
-                &p.library,
-                &p.config.toolchain_digest,
-                &p.config.semantic_identity,
-                p.config.native_heap_bytes,
-            ))
-        });
+        let backend = input.backend();
+        let pool_key = match worker::backend_spec(backend).reuse {
+            worker::Reuse::Retire => None,
+            worker::Reuse::JavaHandshake => input.java().map(|p| {
+                digest(&(
+                    &capture.target,
+                    &capture.effective.semantic_digest,
+                    &p.library,
+                    &p.config.toolchain_digest,
+                    &p.config.semantic_identity,
+                    p.config.native_heap_bytes,
+                ))
+            }),
+        };
         let launch = worker::LaunchSpec {
             budget: self.budget.clone(),
             slot: self.slot()?,
@@ -80,7 +84,7 @@ impl WorkerSession<'_> {
             checkout: &capture.root,
             manifest,
             inputs: crate::supervisor::InputLease::new(capture, input.directories()),
-            publication: crate::analysis_unit::publication(capture, input.backend(), previous),
+            publication: crate::analysis_unit::publication(capture, backend, previous),
             diagnostics: self.service.diagnostics.as_ref(),
         };
         let cancel = &self.cancel;
