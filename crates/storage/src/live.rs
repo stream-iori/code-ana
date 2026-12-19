@@ -135,10 +135,10 @@ impl Store {
     ) -> Option<UpdateGuard<'a>> {
         let mut state = self.coord.lock().unwrap();
         if state.readers.contains_key(id)
-            || !state
+            || state
                 .heads
                 .get(target)
-                .is_some_and(|head| head.revision == id)
+                .is_none_or(|head| head.revision != id)
             || !state.updating.insert(target.into())
         {
             return None;
