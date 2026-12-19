@@ -72,7 +72,7 @@ impl task_service_server::TaskService for Daemon {
     async fn get_task(&self, _: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         Err(Status::unimplemented("unexpected get"))
     }
-    async fn cancel_task(&self, _: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
+    async fn cancel_task(&self, _: Request<TaskId>) -> Result<Response<CancelTaskReply>, Status> {
         Err(Status::unimplemented("unexpected cancel"))
     }
 

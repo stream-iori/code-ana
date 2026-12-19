@@ -7,6 +7,7 @@ pub(crate) struct TaskService {
     pub(super) jobs: Mutex<BTreeMap<TaskId, Arc<Job>>>,
     pub(super) submissions: Mutex<()>,
     pub(crate) scheduler: scheduler::Scheduler,
+    status_slots: Arc<Semaphore>,
     lifecycle: Arc<Mutex<Lifecycle>>,
     pub(super) work_cancel: CancellationToken,
     shutdown: CancellationToken,
@@ -27,6 +28,7 @@ impl TaskService {
                 user.limits.max_workers.unwrap_or(1),
                 user.limits.max_query_tasks.unwrap_or(2),
             ),
+            status_slots: Arc::new(Semaphore::new(16)),
             lifecycle: Arc::new(Mutex::new(Lifecycle {
                 last_activity: Instant::now(),
                 active: 0,
@@ -134,8 +136,19 @@ impl TaskService {
     pub fn shutdown_token(&self) -> CancellationToken {
         self.shutdown.clone()
     }
-    pub fn task(&self, id: &str) -> Result<ports::TaskSnapshot> {
-        self.tasks.get(&TaskId::from(id))
+    pub async fn task(&self, id: &str) -> Result<ports::TaskSnapshot> {
+        let permit = self
+            .status_slots
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| DomainError::new(ErrorCode::QueueBudget, "task status"))?;
+        let tasks = self.tasks.clone();
+        let id = TaskId::from(id);
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            tasks.get(&id)
+        })
+        .await?
     }
     pub fn task_events(&self, id: &str, after: u64) -> Result<Vec<(u64, Event)>> {
         self.tasks.events(&TaskId::from(id), after)
@@ -179,12 +192,19 @@ impl TaskService {
     pub(crate) fn close_query_readers(&self) {
         self.store.close_query_readers();
     }
-    pub fn cancel(&self, id: &str) -> Result<()> {
-        self.task(id)?;
-        if let Some(job) = self.jobs.lock().unwrap().get(id) {
-            job.control.cancel();
+    pub fn signal_cancel(&self, id: &str) -> bool {
+        let control = self
+            .jobs
+            .lock()
+            .unwrap()
+            .get(id)
+            .filter(|job| job.accepting_cancel.load(Ordering::Acquire))
+            .map(|job| job.control.clone());
+        if let Some(control) = control {
+            control.cancel();
+            return true;
         }
-        Ok(())
+        false
     }
     pub fn maintenance(self: &Arc<Self>) {
         self.background_cleanup(

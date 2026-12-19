@@ -85,8 +85,8 @@ fn failure(e: impl std::fmt::Display) -> Status {
     Status::failed_precondition(e.to_string())
 }
 impl Service {
-    fn status(&self, id: &str) -> Result<TaskStatus, Status> {
-        let snapshot = self.0.task(id).map_err(failure)?;
+    async fn status(&self, id: &str) -> Result<TaskStatus, Status> {
+        let snapshot = self.0.task(id).await.map_err(failure)?;
         Ok(TaskStatus {
             task_id: id.into(),
             state: snapshot.state.as_str().into(),
@@ -108,7 +108,7 @@ impl task_service_server::TaskService for Service {
         Ok(Response::new(HandshakeReply {
             protocol: codeana_model::DAEMON_PROTOCOL_VERSION,
             capabilities: vec![
-                "task-v2".into(),
+                "task-v3".into(),
                 "typed-output-v3".into(),
                 "command-input-v2".into(),
                 "cursor-request-v3".into(),
@@ -349,12 +349,22 @@ impl task_service_server::TaskService for Service {
     }
     async fn get_task(&self, r: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
         self.0.touch();
-        Ok(Response::new(self.status(&r.into_inner().task_id)?))
+        Ok(Response::new(self.status(&r.into_inner().task_id).await?))
     }
-    async fn cancel_task(&self, r: Request<TaskId>) -> Result<Response<TaskStatus>, Status> {
-        let id = r.into_inner().task_id;
-        self.0.cancel(&id).map_err(failure)?;
-        Ok(Response::new(self.status(&id)?))
+    async fn cancel_task(&self, r: Request<TaskId>) -> Result<Response<CancelTaskReply>, Status> {
+        use cancel_task_reply::Disposition;
+        let task_id = r.into_inner().task_id;
+        self.0.touch();
+        let (disposition, status) = if self.0.signal_cancel(&task_id) {
+            (Disposition::SignalSent, None)
+        } else {
+            (Disposition::NotActive, Some(self.status(&task_id).await?))
+        };
+        Ok(Response::new(CancelTaskReply {
+            task_id,
+            disposition: disposition.into(),
+            status,
+        }))
     }
     async fn manage(&self, r: Request<ManageRequest>) -> Result<Response<ManageReply>, Status> {
         match r.into_inner().action.as_str() {

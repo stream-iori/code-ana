@@ -9,6 +9,10 @@ impl TaskRunner {
         result: Result<TaskResult>,
         report_capture: Option<Capture>,
     ) {
+        submission
+            .job
+            .accepting_cancel
+            .store(false, Ordering::Release);
         let submission = Arc::new(submission);
         let prepare = submission.clone();
         let service = runtime.clone();

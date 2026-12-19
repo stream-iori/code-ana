@@ -668,7 +668,7 @@ class CliContract(MockProductHarness):
         status = json.loads(self.invoke('daemon', 'status', '--json', project=False).stdout)
         self.assertEqual(set(status), {'version', 'operation', 'context', 'status', 'data',
                                        'delivery', 'evidence', 'error'})
-        self.assertEqual((status['version'], status['operation']), (9, 'daemon-status'))
+        self.assertEqual((status['version'], status['operation']), (10, 'daemon-status'))
         self.assertEqual(status['status']['exit_code'], 0)
         self.assertIsNone(status['error'])
         self.assertIn('records', status['data'])
@@ -732,7 +732,7 @@ class CliContract(MockProductHarness):
         self.assertIn(b'delivery: partial\n', resumed.stdout)
         self.assertTrue(resumed.stdout.endswith(b'end\n'))
         cancelled = self.invoke('task', 'cancel', task, project=False)
-        self.assertIn(b'cancel: requested', cancelled.stdout)
+        self.assertIn(b'disposition: not_active', cancelled.stdout)
         self.assertIn(b'publication: published', cancelled.stdout)
 
     def test_source_chunks_preserve_bytes_at_the_minimum_json_budget(self):

@@ -20,7 +20,7 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 19 |
+| daemon | 20 |
 | worker | 28 |
 | graph model | 7 |
 | 图库物理 schema | 22 |
@@ -28,7 +28,7 @@
 | graph semantics | 30 |
 | catalog | 12 |
 | SDK manifest | 5 |
-| 公开投影 | 9 |
+| 公开投影 | 10 |
 | 索引报告 | 7 |
 | Java analysis | 17 |
 | Java C ABI | 4 |
@@ -46,7 +46,7 @@
 
 Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis17`。protobuf 的 graph 枚举号 6 和 Delivery 字段号 11、13 保留为 reserved。
 
-catalog 12 使用空应用 home 重建。daemon 19 在管理回执中返回 `graph_issues`。任务状态 `recovery_pending` 表示发布结果待核实，保留原请求 ID、事件和检查点，`result` 和 `finished` 仍为空。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影保留稳定符号 ID、正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 38。
+catalog 12 使用空应用 home 重建。daemon 20 在管理回执中返回 `graph_issues`。任务状态 `recovery_pending` 表示发布结果待核实，保留原请求 ID、事件和检查点，`result` 和 `finished` 仍为空。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影保留稳定符号 ID、正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 38。
 
 旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/graph_model_version/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
@@ -102,6 +102,7 @@ Rust 和 fixture producer 使用 `contracts::graph_rows` 中的具名行结构�
 |---|---|
 | CLI-daemon | HTTP/2 + protobuf gRPC；本机 loopback、token 校验和用户 home 单实例锁 |
 | 任务 | SubmitTask / WatchTask / GetTask / CancelTask；传输失败与执行/发布终态分开 |
+| 取消 | task-v3 的 CancelTaskReply 含 task_id、disposition。SIGNAL_SENT 只确认信号已发出，NOT_ACTIVE 附带持久 TaskStatus。未知任务报 TASK_NOT_FOUND。 |
 | 幂等 | 任务运行期间和结束后 30 天内，同 request ID 和参数返回原任务，同 ID 改参数拒绝 |
 | daemon-worker | 独立 FD 上的 u32be 长度前缀 protobuf Envelope；stdout/stderr 不承载协议 |
 | 握手 | Hello 核对 worker/model/producer。Discover 显式传入单元、语言及剩余时间，并返回上下文或 BuildAdvice |

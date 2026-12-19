@@ -4,7 +4,7 @@ import json
 
 def decode_response(stdout):
     receipt = json.loads(stdout)
-    if receipt['version'] != 9:
+    if receipt['version'] != 10:
         raise ValueError('unexpected CLI projection version')
     data = receipt['data']
     records = data.get('records')

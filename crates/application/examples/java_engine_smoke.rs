@@ -59,7 +59,7 @@ async fn main() -> Result<()> {
             .await?;
         let terminal = tokio::time::timeout(Duration::from_secs(160), async {
             loop {
-                if let Some(result) = engine.task(&id)?.result {
+                if let Some(result) = engine.task(&id).await?.result {
                     break Ok::<_, anyhow::Error>(result);
                 }
                 tokio::time::sleep(Duration::from_millis(20)).await;

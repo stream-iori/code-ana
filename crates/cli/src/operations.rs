@@ -295,14 +295,33 @@ pub(super) async fn task(home: &Path, action: TaskAction) -> Result<i32> {
     let task_id = p::TaskId {
         task_id: id.clone(),
     };
-    let response = if cancel {
-        client
+    if cancel {
+        use p::cancel_task_reply::Disposition;
+        let reply = client
             .cancel_task(authenticated(task_id, &endpoint)?)
             .await?
-    } else {
-        client.get_task(authenticated(task_id, &endpoint)?).await?
-    };
-    let status = response.into_inner();
+            .into_inner();
+        ensure!(reply.task_id == id, "CANCEL_TASK_ID_MISMATCH");
+        let mut view = match (reply.disposition(), reply.status) {
+            (Disposition::SignalSent, None) => serde_json::json!({"disposition":"signal_sent"}),
+            (Disposition::NotActive, Some(status)) if status.task_id == id => {
+                if output.json || output.detail {
+                    serde_json::json!({"disposition":"not_active","status":status})
+                } else {
+                    let mut view = compact_status(&status)?;
+                    view["disposition"] = "not_active".into();
+                    view
+                }
+            }
+            _ => bail!("INVALID_CANCEL_REPLY"),
+        };
+        view["task_id"] = id.into();
+        return local_response("task-cancel", &view, &output);
+    }
+    let status = client
+        .get_task(authenticated(task_id, &endpoint)?)
+        .await?
+        .into_inner();
     if let Some(after_seq) = after_seq {
         let mut request = output.request()?;
         request.command.operation = status.operation.parse()?;
@@ -320,38 +339,37 @@ pub(super) async fn task(home: &Path, action: TaskAction) -> Result<i32> {
         )
         .await;
     }
-    let mut view = if !output.json && !output.detail {
-        let mut view = serde_json::json!({"task":status.task_id,"state":status.state,"last-seq":status.last_seq});
-        if let Some(terminal) = &status.terminal {
-            let result = codeana_contracts::task_result(terminal)?;
-            view["publication"] = serde_json::to_value(result.publication)?;
-            if result.assessment != codeana_model::Assessment::Complete {
-                view["assessment"] = serde_json::to_value(result.assessment)?;
-            }
-            if matches!(
-                result.gate,
-                codeana_model::GateState::Rejected | codeana_model::GateState::Unknown
-            ) {
-                view["gate"] = serde_json::to_value(result.gate)?;
-            }
-            if result.exit_code != 0 {
-                view["task-error"] = serde_json::to_value(result.code)?;
-                view["reason"] = result.message.into();
-            }
-            if matches!(result.report.as_str(), "pending" | "failed" | "unknown") {
-                view["report"] = result.report.to_string().into();
-            }
-        }
-        view
-    } else {
+    let view = if output.json || output.detail {
         serde_json::to_value(status)?
+    } else {
+        let mut view = compact_status(&status)?;
+        view["task"] = status.task_id.into();
+        view
     };
-    if cancel {
-        view["cancel"] = "requested".into();
+    local_response("task-status", &view, &output)
+}
+
+fn compact_status(status: &p::TaskStatus) -> Result<serde_json::Value> {
+    let mut view = serde_json::json!({"state":status.state,"last-seq":status.last_seq});
+    if let Some(terminal) = &status.terminal {
+        let result = codeana_contracts::task_result(terminal)?;
+        view["publication"] = serde_json::to_value(result.publication)?;
+        if result.assessment != codeana_model::Assessment::Complete {
+            view["assessment"] = serde_json::to_value(result.assessment)?;
+        }
+        if matches!(
+            result.gate,
+            codeana_model::GateState::Rejected | codeana_model::GateState::Unknown
+        ) {
+            view["gate"] = serde_json::to_value(result.gate)?;
+        }
+        if result.exit_code != 0 {
+            view["task-error"] = serde_json::to_value(result.code)?;
+            view["reason"] = result.message.into();
+        }
+        if matches!(result.report.as_str(), "pending" | "failed" | "unknown") {
+            view["report"] = result.report.to_string().into();
+        }
     }
-    local_response(
-        if cancel { "task-cancel" } else { "task-status" },
-        &view,
-        &output,
-    )
+    Ok(view)
 }

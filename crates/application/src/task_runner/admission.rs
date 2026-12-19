@@ -113,6 +113,7 @@ impl TaskRunner {
                 after_receipt: AfterReceipt::default(),
                 read_pressure: runtime.scheduler.read_pressure(),
             }),
+            accepting_cancel: AtomicBool::new(true),
             submitting: AtomicBool::new(true),
             watchers: AtomicUsize::new(0),
             detached: req.background,

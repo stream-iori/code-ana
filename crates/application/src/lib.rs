@@ -195,6 +195,7 @@ struct Job {
     started: codeana_contracts::diagnostics::Clock,
     events: tokio::sync::watch::Sender<bool>,
     pub control: Arc<task_runner::TaskControl>,
+    accepting_cancel: AtomicBool,
     pub submitting: AtomicBool,
     pub watchers: AtomicUsize,
     pub detached: bool,
@@ -329,8 +330,8 @@ impl Engine {
     pub fn shutdown_token(&self) -> CancellationToken {
         self.runtime.shutdown_token()
     }
-    pub fn task(&self, id: &str) -> Result<ports::TaskSnapshot> {
-        self.runtime.task(id)
+    pub async fn task(&self, id: &str) -> Result<ports::TaskSnapshot> {
+        self.runtime.task(id).await
     }
     pub fn task_events(&self, id: &str, after: u64) -> Result<Vec<(u64, Event)>> {
         self.runtime.task_events(id, after)
@@ -372,8 +373,9 @@ impl Engine {
             QueryPlan::Batch(batch) => query_batch::run(self, *batch, cancel).await,
         }
     }
-    pub fn cancel(&self, id: &str) -> Result<()> {
-        self.runtime.cancel(id)
+    /// True only if the signal was sent to a live control handle.
+    pub fn signal_cancel(&self, id: &str) -> bool {
+        self.runtime.signal_cancel(id)
     }
     pub fn maintenance(self: &Arc<Self>) {
         self.runtime.maintenance();

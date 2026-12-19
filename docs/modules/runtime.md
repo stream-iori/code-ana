@@ -179,7 +179,7 @@ Native 默认 G1。一个 worker 进程仅创建一次 isolate，健康任务复
 | `daemon status --detail` | 显示已认证实例的 generation、PID、可执行文件、构建提交、Cargo profile 和 daemon 协议。历史实例缺少的字段显示 `unknown`。 |
 | `daemon drain` | 停止接收新任务，等待现有任务结束 |
 | `daemon stop` / `daemon restart` | stop 请求取消，restart 先 drain。用 PID 与进程启动身份核对旧实例退出。停止态下，stop 直接确认，restart 启动实例。 |
-| `task status TASK_ID` / `task cancel TASK_ID` | 读取状态或请求取消。请求取消后的回执保留已有发布事实。 |
+| `task status TASK_ID` / `task cancel TASK_ID` | 取消返回 signal_sent 表示已通知活动任务，无需等待 catalog。not_active 附带持久状态。成功退出仅确认请求处理完毕，最终执行与发布结果以 status 或 watch 为准。 |
 | `task watch TASK_ID --after-seq N` | 续看 N 之后的任务事件。默认从 0 开始。 |
 
 stop 和 restart 的 `--timeout` 默认 10 秒。未确认旧实例退出时返回 124，保留已知状态。restart 还会核对新 generation。`codeana-cli --version` 显示编译时 Git HEAD、Cargo profile 和 daemon 协议。开发 smoke 使用显式端口检查 gRPC Hello。
