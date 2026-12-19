@@ -120,6 +120,16 @@ def runtime_boundaries(path, source, code):
     return failures
 
 
+def config_violations(path, source):
+    if re.search(r'\b(?:TaskInput|OperationArgs)\b', production(source)):
+        return ['configuration consumes capture options, independent of task and query arguments']
+    return []
+
+
+INPUT_MODULES = {'java': 'java', 'rust_inputs': 'rust', 'python_inputs': 'python',
+                 'typescript_inputs': 'typescript', 'go_inputs': 'go'}
+
+
 def rust_violations(path, source):
     code = scrub(production(source))
     failures = runtime_boundaries(path, source, code)
@@ -128,8 +138,6 @@ def rust_violations(path, source):
     owner = pathlib.Path(path).as_posix() == 'crates/application/src/analysis_unit.rs'
     application = pathlib.Path(path).as_posix().startswith('crates/application/src/')
     service = pathlib.Path(path).relative_to('crates/application/src') if application else None
-    if pathlib.Path(path).as_posix().startswith('crates/config/src/') and re.search(r'\b(?:TaskInput|OperationArgs)\b', code):
-        failures.append('configuration consumes capture options, independent of task and query arguments')
     if service and service.parts[0] == 'task_runner' and re.search(r'\bfn\s+(?:query_store|comparison_store)\b', code):
         failures.append('the composition root supplies read capabilities directly')
     if service and service.parts[0].split('.')[0] in {
@@ -172,12 +180,16 @@ def rust_violations(path, source):
         match = re.search(r'trait\s+IndexBaselineReader\b[^\{]*\{([^}]+)\}', code)
         if match and 'rust_' in match[1]:
             failures.append('Rust baseline is a separate capability')
-    language = {'java.rs':'java', 'rust_inputs.rs':'rust', 'python_inputs.rs':'python'}.get(filename)
+    module = (service.parts[0] if service else filename).removesuffix('.rs')
+    language = INPUT_MODULES.get(module)
     if language:
         if language != 'java' and re.search(r'\bWorker\s*::\s*start\s*\(', code):
             failures.append(f'{language} input unit cannot start the Java worker')
-        for other in {'java', 'rust', 'python'}-{language}:
-            if re.search(r'\b'+other+r'_inputs\s*::|\bprepare_'+other+r'_(?:unit|inputs)\s*\(|\bWorker\s*::\s*start_'+other+r'\s*\(', code):
+        for foreign, other in INPUT_MODULES.items():
+            if language == other:
+                continue
+            if re.search(rf'\b{foreign}\s*::|\bprepare_{other}_(?:unit|inputs)\s*\('
+                         rf'|\bWorker\s*::\s*start_{other}\s*\(', code):
                 failures.append(f'{language} input unit cannot orchestrate {other}')
     return failures
 
@@ -286,6 +298,13 @@ def storage_rust_violations(path, source):
     return failures
 
 
+SOURCE_RULES = {
+    'codeana-application': rust_violations,
+    'codeana-storage': storage_rust_violations,
+    'codeana-config': config_violations,
+}
+
+
 def check_rust_sources(root, graph):
     failures = []
     # Every production source subtree is scanned; file moves and nested modules cannot evade policy.
@@ -299,10 +318,8 @@ def check_rust_sources(root, graph):
         for path in sorted((manifest.parent/'src').rglob('*.rs')):
             source = path.read_text()
             messages = shared_rust_violations(package, source)
-            if package == 'codeana-application':
-                messages += rust_violations(path.relative_to(root), source)
-            if package == 'codeana-storage':
-                messages += storage_rust_violations(path.relative_to(root), source)
+            if rule := SOURCE_RULES.get(package):
+                messages += rule(path.relative_to(root), source)
             failures.extend(f'{path.relative_to(root)}: {message}' for message in messages)
     return failures
 

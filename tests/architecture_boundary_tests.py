@@ -83,9 +83,9 @@ class Boundaries(unittest.TestCase):
 
     def test_configuration_and_runtime_cannot_import_dispatch_responsibilities(self):
         for field in ('TaskInput', 'OperationArgs'):
-            self.assertTrue(architecture.rust_violations(
+            self.assertTrue(architecture.config_violations(
                 'crates/config/src/capture.rs', f'fn capture(request: &{field}) {{}}'))
-        self.assertFalse(architecture.rust_violations(
+        self.assertFalse(architecture.config_violations(
             'crates/config/src/capture.rs', 'fn capture(options: &CaptureOptions) {}'))
         for name in ('query_store', 'comparison_store'):
             self.assertTrue(architecture.rust_violations(
