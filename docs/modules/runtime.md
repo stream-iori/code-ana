@@ -22,7 +22,7 @@ D01/D02 使用每应用 home 一个 daemon，tonic gRPC/HTTP/2 + protobuf。有�
 
 接入 `TaskInput` 经显式映射成为 `TaskCommand`，调度依据命令判断分析与写入许可。任务分别通过 `TaskRegistration` 登记、`TaskReader` 查询和锁定重放、`TaskEventWriter` 写进度、`TaskCompletion` 推进状态。恢复只持有 `TaskRecovery`，与正常提交共享终态写入。状态读取用一条 SQL 同时取得操作、状态、结果和最后事件序号。状态及错误使用枚举，错误分类读取类型化 cause，不拆分错误文案。
 
-`Engine` 的存储、任务集合及生命周期字段私有；daemon 使用 `task`、`task_events`、`watch_task` 和 drain/cancel 方法。`TaskWatch` 用 RAII 维护 watcher 计数，断连释放订阅。`IndexService<R>` 通过 `IndexRepository` 管理关联候选类型，取消在进入持久化前、适配器写对象前及 CAS 前检查；提交后失败不回滚 revision。
+[Engine](../../crates/application/src/engine.rs) 装配运行时与执行服务。daemon 使用 `task`、`task_events`、`watch_task` 和 `signal_cancel`。活动取消只访问控制句柄。持久状态在最多 16 个阻塞读取名额内查询，耗尽时返回 `QUEUE_BUDGET`。`TaskWatch` 用 RAII 维护 watcher 计数，断连释放订阅。`IndexService<R>` 通过 `IndexRepository` 管理关联候选类型，取消在进入持久化前、适配器写对象前及 CAS 前检查；提交后失败不回滚 revision。
 
 ## 1. 输入、输出与内部组件
 

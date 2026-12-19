@@ -143,4 +143,4 @@ python3 scripts/summarize-diagnostics.py "$APP_HOME" /tmp/codeana-cli.jsonl \
 
 多后端单轮入口为 `python3 tests/query_latency_once.py --matrix FIXTURES --evidence BASELINE`。改造后复用同一个 `FIXTURES` 绝对路径，另设 `--evidence CANDIDATE --baseline BASELINE/receipt.json`。按 Java Native/G1（JDK 17）、Rust、Python、四后端混合顺序执行，使用同一机器、SDK 和预算。每组从独立空 home 首次发布后查询活动图。记录落盘期间的 `INDEX_UPDATING` 停读，延迟只统计成功的查询。每类至少取得 25 条全程处于写入准入前的建库区间的短查询，按提交顺序取每类前 25 条和独跑对应样本。重叠 P95 增幅上限为 20%。批次、重查询和发布瞬间记录各自的真实重叠样本。
 
-回执保留每条查询的 CLI 和 daemon 时间、公开结果摘要、实际重叠样本、连接及源码计数和原始日志。涉及 worker 宿主改造时，候选命令用 `--allow-worker-host-changes` 明确记录宿主二进制差异，并校验前台直返及各后端的关联上报。SDK 和 fixture 继续按摘要比较。见 [本机单轮回执](../current-state.md#前台查询直返与-worker-诊断2026-11-19)。
+回执保留每条查询的 CLI 和 daemon 时间、公开结果摘要、实际重叠样本、连接及源码计数和原始日志。涉及 worker 宿主改造时，候选命令用 `--allow-worker-host-changes` 明确记录宿主二进制差异，并校验前台直返及各后端的关联上报。SDK 和 fixture 继续按摘要比较。见 [本机单轮回执](../measurements.md#前台查询直返与-worker-诊断2026-11-19)。

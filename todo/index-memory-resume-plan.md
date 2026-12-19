@@ -6,9 +6,9 @@
 |---|---|
 | Java 8 Native/G1，48 份 XML、960 个 Bean | 独立空 home 各测一轮，规范化逻辑图一致。进程树峰值 RSS 从 351.6 MiB 到 340.0 MiB，观测总耗时从 13.01 秒到 18.17 秒。多模块容量、暂存盘峰值和装配扇出仍待取证。 |
 | 公共续跑 | 四后端共用 `index --full --resume`。故障测试覆盖归档重命名前后、图库提交后与任务回执落盘前，验证旧图库、续跑逻辑图和发布次数。 |
-| Python、Rust、JS/TS 内部续跑 | 自建 fixture 验证首批落盘前后强杀和恢复图等价。Rust 同时验证恢复后的增量图与全量一致。小 fixture 的 RSS、耗时和磁盘数据见 [当前实现](../docs/current-state.md#pythonrustjsts-单元内部续跑2026-12-10)。 |
+| Python、Rust、JS/TS 内部续跑 | 自建 fixture 验证首批落盘前后强杀和恢复图等价。Rust 同时验证恢复后的增量图与全量一致。小 fixture 的 RSS、耗时和磁盘数据见 [当前实现](../docs/measurements.md#pythonrustjsts-单元内部续跑2026-12-10)。 |
 
-验证范围和回执见 [当前实现](../docs/current-state.md#java-资源提取与完整单元续跑2026-12-08)。本仓代码可直接实施与验收。
+验证范围和回执见 [当前实现](../docs/measurements.md#java-资源提取与完整单元续跑2026-12-08)。本仓代码可直接实施与验收。
 
 ```text
 冻结输入 → 编译或求解 → 事实提取 → 校验完整单元 → 私有候选 → 原子发布

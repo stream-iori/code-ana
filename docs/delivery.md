@@ -66,6 +66,7 @@ JS/TS 分发的异常场景和组合矩阵固定在 `target/typescript-release-r
 | 顺序 | 命令 | 验证内容 / 前提 |
 |---|---|---|
 | 1 Java fixture | just test-java | SDKMAN Java 8、17、25 及固定 GraalVM 25；桥、模型、组件测试 |
+| Rust 规范 | just check-style | 主工作区、Python 和 TypeScript 探针全目标 Clippy 与格式，含 unsafe 注释和通配导入检查 |
 | 2 Rust 产品 | just test-rust | DDL 生成一致、fmt、workspace、构建、图/文本 E2E、clippy；无 JDK |
 | 3 Native/G1 | just test-java-native | 开发构建并安装 SDK、manifest、ABI 生命周期、GRA1 图、真实崩溃 |
 | 4 原路径产品组 | just test-java-native-product EVIDENCE | group=graph；需已构建且兼容 bundle，不签完整迁移验收 |
@@ -113,7 +114,7 @@ fixture 的预期来自源码语义、人工断言或固定参考多重集；必
 
 Native 没有冷热分类。应用缓存状态与 worker 复用是独立条件，记录即可；本次只做一轮，不要求三轮测量。启动时间、全量、增量和查询分别解释，阶段重叠不能直接相加。
 
-历史 214.28 s 记录只有一轮实际索引，随后同库查询修复未重索引；对应 233.49 MB 是发布的单个 SQLite 图。它不代表 GRA1 传输字节、分析临时目录或整个 home；当时的峰值包含捕获、归档、候选、备份和旧 revision。当前口径见 [当前实现](current-state.md#工作区图库原地更新)。不同轮次的预算、GC/后端/源码可能不同，不能将单点差异归因到单项优化。
+历史 214.28 s 记录只有一轮实际索引，随后同库查询修复未重索引；对应 233.49 MB 是发布的单个 SQLite 图。它不代表 GRA1 传输字节、分析临时目录或整个 home；当时的峰值包含捕获、归档、候选、备份和旧 revision。当前口径见 [当前实现](measurements.md#工作区图库原地更新)。不同轮次的预算、GC/后端/源码可能不同，不能将单点差异归因到单项优化。
 
 当前 854 个 partial 文件保留，不能写成完整语义覆盖；当前 native_accepted/performance_accepted 未关闭。
 
