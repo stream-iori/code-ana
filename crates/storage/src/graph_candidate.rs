@@ -276,7 +276,7 @@ impl Store {
         revision.id = new_id("rev");
         revision.created = now();
         let directory = {
-            let mut lock = self.coord.lock().unwrap();
+            let mut lock = self.candidates.lock().unwrap();
             let directory = tempfile::Builder::new()
                 .prefix(&format!("{}-", revision.id))
                 .tempdir_in(self.home.join("candidates"))?;
@@ -289,12 +289,12 @@ impl Store {
                 ))?
                 .to_string_lossy()
                 .into_owned();
-            lock.staged_candidates.insert(id.clone());
+            lock.insert(id.clone());
             CandidateDirectory {
                 directory,
                 _pin: CandidatePin {
                     id,
-                    coord: self.coord.clone(),
+                    candidates: self.candidates.clone(),
                 },
             }
         };

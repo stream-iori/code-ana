@@ -36,7 +36,7 @@ pub use staged::{ApplyIndex, StagedCandidate};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Condvar, Mutex},
+    sync::{Arc, Condvar, Mutex, RwLock},
     time::Duration,
 };
 pub use text_search::TextCandidates;
@@ -47,7 +47,6 @@ struct Coordination {
     updating: BTreeSet<String>,
     readers: BTreeMap<String, usize>,
     staged_blobs: BTreeMap<String, u64>,
-    staged_candidates: BTreeSet<String>,
     active_blobs: BTreeMap<String, usize>,
 }
 #[derive(Clone)]
@@ -55,6 +54,11 @@ pub struct Store {
     pub home: PathBuf,
     coord: Arc<Mutex<Coordination>>,
     readers_drained: Arc<Condvar>,
+    candidates: Arc<Mutex<BTreeSet<String>>>,
+    // Readers/installers share this gate. Expiration and cleanup require exclusive access.
+    objects: Arc<RwLock<()>>,
+    // Acquire before coord, never while holding it. GC excludes new roots during unlink.
+    blob_gate: Arc<RwLock<()>>,
     blob_io: Arc<blobs::IoLimit>,
     blob_compression: bool,
     reaper: Arc<Mutex<()>>,
@@ -223,6 +227,9 @@ impl Store {
             home: home.to_owned(),
             coord: Arc::default(),
             readers_drained: Arc::default(),
+            candidates: Arc::default(),
+            objects: Arc::default(),
+            blob_gate: Arc::default(),
             blob_io: Arc::default(),
             blob_compression: true,
             reaper: Arc::default(),
@@ -380,24 +387,54 @@ impl Store {
     }
 
     pub fn set_stale(&self, target: &str, revision: &str, stale: bool) -> Result<()> {
+        let writer = {
+            let state = self.coord.lock().unwrap();
+            let Some(head) = state
+                .heads
+                .get(target)
+                .filter(|head| head.revision == revision)
+            else {
+                return Ok(());
+            };
+            head.stale_writer.clone()
+        };
+        // Serialize writes for just this head. Never wait for SQLite with coord held.
+        let _writer = writer.lock().unwrap();
+        let _pin = {
+            let mut state = self.coord.lock().unwrap();
+            let current = state.heads.get(target).is_some_and(|head| {
+                Arc::ptr_eq(&head.stale_writer, &writer) && head.stale != stale
+            });
+            if !current {
+                return Ok(());
+            }
+            Self::check_read(&state, target)?;
+            self.add_pin(&mut state, revision)
+        };
+        let updated = self.catalog()?.execute(
+            "UPDATE project_indexes SET stale_revision=?1 WHERE target=?2 AND (confirmed=?3 OR intent_revision=?3)",
+            params![if stale { revision } else { "" }, target, revision],
+        )?;
+        ensure!(updated == 1, DomainError::new(ErrorCode::HeadConflict, ""));
         let mut state = self.coord.lock().unwrap();
         if let Some(head) = state.heads.get_mut(target)
-            && head.revision == revision
-            && head.stale != stale
+            && Arc::ptr_eq(&head.stale_writer, &writer)
         {
-            self.catalog()?.execute(
-                "UPDATE project_indexes SET stale_revision=? WHERE target=?",
-                params![if stale { revision } else { "" }, target],
-            )?;
             head.stale = stale;
         }
         Ok(())
     }
 
+    fn admit_revision(&self, id: &str) -> Result<(String, RevisionPin)> {
+        self.coordinated("coord_wait", "coord_hold", |state| {
+            let target = Self::target_for(state, id)?.to_owned();
+            Ok((target, self.add_pin(state, id)))
+        })
+    }
+
     pub fn index_source(&self, id: &str) -> Result<IndexSource> {
-        let state = self.coord.lock().unwrap();
-        let target = Self::target_for(&state, id)?;
-        let raw: String = self.open_live(target)?.query_row(
+        let (target, _pin) = self.admit_revision(id)?;
+        let raw: String = self.open_live(&target)?.query_row(
             "SELECT source FROM live_index WHERE revision=?",
             [id],
             |row| row.get(0),
@@ -406,8 +443,11 @@ impl Store {
     }
 
     pub fn worktree_evidence(&self, target: &str, revision: &str) -> Result<Evidence> {
-        let state = self.coord.lock().unwrap();
-        Self::check_read(&state, target)?;
+        let (actual, _pin) = self.admit_revision(revision)?;
+        ensure!(
+            actual == target,
+            DomainError::new(ErrorCode::RevisionNotFound, "")
+        );
         let raw: String = self.open_live(target)?.query_row(
             "SELECT evidence FROM live_index WHERE revision=?",
             [revision],
@@ -417,9 +457,8 @@ impl Store {
     }
 
     pub fn revision_metadata(&self, id: &str) -> Result<Revision> {
-        let state = self.coord.lock().unwrap();
-        let target = Self::target_for(&state, id)?;
-        self.revision_metered(target, id, None)
+        let (target, _pin) = self.admit_revision(id)?;
+        self.revision_metered(&target, id, None)
     }
 
     fn revision_metered(
@@ -442,9 +481,8 @@ impl Store {
         id: &str,
         budget: Option<&AnalysisContext>,
     ) -> Result<(Revision, RevisionPin)> {
-        let mut state = self.coord.lock().unwrap();
-        let target = Self::target_for(&state, id)?;
-        let (revision, _) = self.revision_with_bytes(target, id, |bytes| {
+        let (target, pin) = self.admit_revision(id)?;
+        let (revision, _) = self.revision_with_bytes(&target, id, |bytes| {
             if let Some(budget) = budget {
                 budget
                     .charge(1, 1, (bytes as u64).saturating_mul(8))
@@ -452,7 +490,7 @@ impl Store {
             }
             Ok(())
         })?;
-        Ok((revision, self.add_pin(&mut state, id)))
+        Ok((revision, pin))
     }
 
     fn revision_with_bytes(
@@ -798,6 +836,45 @@ mod tests {
         assert_eq!(error.code, ErrorCode::TestFaultTimeout);
         std::fs::write(home.path().join("test-fault-release"), [])?;
         pause()
+    }
+
+    #[test]
+    fn stalled_freshness_write_keeps_metadata_readable_and_the_head_pinned() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let first = store.publish(revision(), &result(), "", "first")?;
+        let mut catalog = store.catalog()?;
+        let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        std::thread::scope(|scope| -> Result<()> {
+            let writer = scope.spawn(|| store.set_stale(&first.target, &first.id, true));
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while !store
+                .coord
+                .try_lock()
+                .is_ok_and(|state| state.readers.contains_key(&first.id))
+            {
+                if std::time::Instant::now() >= deadline {
+                    tx.rollback()?;
+                    anyhow::bail!(
+                        "writer did not release the graph lock while waiting for catalog"
+                    );
+                }
+                std::thread::yield_now();
+            }
+            let metadata = store.revision_metadata(&first.id);
+            assert!(store.try_maintenance(&first.target, &first.id).is_none());
+            tx.rollback()?;
+            writer.join().unwrap()?;
+            assert_eq!(metadata?.id, first.id);
+            Ok(())
+        })?;
+        assert!(store.coord.lock().unwrap().heads[&first.target].stale);
+        assert!(store.worktree_evidence("another", &first.id).is_err());
+        let gate = store.try_maintenance(&first.target, &first.id).unwrap();
+        assert!(store.pin_revision(&first.id, None).is_err());
+        drop(gate);
+        assert!(store.pin_revision(&first.id, None).is_ok());
+        Ok(())
     }
 
     #[test]

@@ -114,6 +114,7 @@ impl Store {
         } else {
             Vec::new()
         };
+        let roots_guard = execute.then(|| self.blob_gate.write().unwrap());
         let graph_issues = self.coordinated("gc_coord_wait", "gc_coord_hold", |state| {
             if state.faults.is_empty() {
                 ensure!(
@@ -128,24 +129,30 @@ impl Store {
                 blobs.retain(|hash| {
                     !state.staged_blobs.contains_key(hash) && !state.active_blobs.contains_key(hash)
                 });
-                if execute {
-                    for (target, id) in &heads {
-                        if protected.contains(id) && !state.readers.contains_key(id) {
-                            self.evict_query_readers(Some(id));
-                            self.open_live_for_recovery(target)?.execute_batch(
-                                "PRAGMA synchronous=EXTRA; PRAGMA incremental_vacuum(1024);",
-                            )?;
-                        }
-                    }
-                    self.remove_blobs(&blobs)?;
-                }
             } else {
                 blobs.clear();
             }
             Ok::<Vec<_>, anyhow::Error>(state.faults.values().cloned().collect())
         })?;
+        if execute && graph_issues.is_empty() {
+            self.remove_blobs(&blobs)?;
+        }
+        drop(roots_guard);
+        if execute && graph_issues.is_empty() {
+            for (target, id) in &heads {
+                if protected.contains(id)
+                    && let Some(_gate) = self.try_maintenance(target, id)
+                {
+                    self.evict_query_readers(Some(id));
+                    self.open_live_for_recovery(target)?.execute_batch(
+                        "PRAGMA synchronous=EXTRA; PRAGMA incremental_vacuum(1024);",
+                    )?;
+                }
+            }
+        }
         let mut expired_objects = BTreeSet::new();
         if !background {
+            let _objects = self.objects.write().unwrap();
             let mut catalog = self.catalog()?;
             let expired = Self::expired_objects(&catalog, now(), project, i64::MAX as usize)?;
             if execute {
@@ -234,6 +241,7 @@ impl Store {
     }
 
     fn finish_file_cleanup(&self) -> Result<()> {
+        let _objects = self.objects.write().unwrap();
         let mut catalog = self.catalog()?;
         let mut q = catalog.prepare(
             "SELECT p.kind,p.id,p.created,p.attempts,p.retained_bytes
@@ -348,22 +356,35 @@ impl Store {
             if execute {
                 self.recover_heads(&catalog, true)?;
             }
-            let guard = self.coord.lock().unwrap();
             let mut orphan = Vec::new();
             let mut q = catalog.prepare("SELECT id FROM cleanup_pending ORDER BY id")?;
             let pending = q
                 .query_map([], |row| row.get::<_, String>(0))?
                 .collect::<rusqlite::Result<Vec<_>>>()?;
-            for entry in std::fs::read_dir(self.home.join("candidates"))? {
-                let entry = entry?;
-                let id = entry.file_name().to_string_lossy().into_owned();
-                if !(id.starts_with("rev_") || id.starts_with("page-spool-"))
-                    || guard.staged_candidates.contains(&id)
-                {
-                    continue;
+            let abandoned = {
+                // Registration is atomic with tempfile creation. Names are unique to each
+                // candidate and one reaper owns this list until removal completes.
+                let active = self.candidates.lock().unwrap();
+                let mut abandoned = Vec::new();
+                for entry in std::fs::read_dir(self.home.join("candidates"))? {
+                    let entry = entry?;
+                    let id = entry.file_name().to_string_lossy().into_owned();
+                    if !(id.starts_with("rev_") || id.starts_with("page-spool-"))
+                        || active.contains(&id)
+                        || ["-journal", "-wal", "-shm"].iter().any(|suffix| {
+                            id.strip_suffix(suffix)
+                                .is_some_and(|name| active.contains(name))
+                        })
+                    {
+                        continue;
+                    }
+                    orphan.push(format!("candidates/{id}"));
+                    abandoned.push(entry);
                 }
-                orphan.push(format!("candidates/{id}"));
-                if execute {
+                abandoned
+            };
+            if execute {
+                for entry in abandoned {
                     if entry.file_type()?.is_dir() {
                         std::fs::remove_dir_all(entry.path())?;
                     } else {
@@ -372,10 +393,11 @@ impl Store {
                 }
             }
             if execute {
+                let _objects = self.objects.write().unwrap();
                 self.queue_orphan_pages(&catalog)?;
             }
             RecoveryResult {
-                graph_issues: guard.faults.values().cloned().collect(),
+                graph_issues: self.graph_issues(),
                 execute,
                 orphans: orphan,
                 pending,

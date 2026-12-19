@@ -15,7 +15,7 @@ impl Store {
         );
         let body = json(value)?;
         let retention = artifact_expiration(kind, &body)?;
-        let _guard = self.coord.lock().unwrap();
+        let _guard = self.objects.read().unwrap();
         let mut c = self.catalog()?;
         let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let bytes = if let Some((budget, _)) = retention {
@@ -45,7 +45,7 @@ impl Store {
         project: &str,
         values: &[(String, codeana_model::compare::SavedVerification)],
     ) -> Result<()> {
-        let _guard = self.coord.lock().unwrap();
+        let _guard = self.objects.read().unwrap();
         let mut catalog = self.catalog()?;
         let tx = catalog.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         for (id, value) in values {

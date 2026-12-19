@@ -6,6 +6,7 @@ pub(super) struct Head {
     pub checkout: String,
     pub verified_commit: Option<String>,
     pub stale: bool,
+    pub stale_writer: Arc<Mutex<()>>,
 }
 
 pub(super) struct UpdateGuard<'a> {
@@ -119,6 +120,28 @@ impl Store {
         Ok(target)
     }
 
+    /// Reserve an idle head only. Maintenance must never drain active queries.
+    pub(super) fn try_maintenance<'a>(
+        &'a self,
+        target: &'a str,
+        id: &str,
+    ) -> Option<UpdateGuard<'a>> {
+        let mut state = self.coord.lock().unwrap();
+        if state.readers.contains_key(id)
+            || !state
+                .heads
+                .get(target)
+                .is_some_and(|head| head.revision == id)
+            || !state.updating.insert(target.into())
+        {
+            return None;
+        }
+        Some(UpdateGuard {
+            store: self,
+            target,
+        })
+    }
+
     pub(super) fn pause_graph<'a>(
         &'a self,
         target: &'a str,
@@ -127,6 +150,7 @@ impl Store {
     ) -> Result<UpdateGuard<'a>> {
         check()?;
         {
+            let _roots = self.blob_gate.read().unwrap();
             let mut state = self.coord.lock().unwrap();
             Self::check_read(&state, target)?;
             ensure!(

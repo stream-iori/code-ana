@@ -55,6 +55,7 @@ impl Store {
             Clock::start(),
             serde_json::json!(issue),
         );
+        let _roots = self.blob_gate.read().unwrap();
         let mut guard = self.coord.lock().unwrap();
         guard.heads.remove(target);
         guard.faults.insert(target.into(), issue);
@@ -120,6 +121,7 @@ impl Store {
             mismatch()
         );
         Ok(Some(Head {
+            stale_writer: Arc::default(),
             stale: id == *stale,
             revision: id,
             checkout: revision.checkout,

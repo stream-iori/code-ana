@@ -14,15 +14,14 @@ pub struct PageSpool {
     file: Option<NamedTempFile>,
     connection: Option<Connection>,
     count: usize,
-    coord: Arc<Mutex<Coordination>>,
+    candidates: Arc<Mutex<BTreeSet<String>>>,
     token: String,
 }
 impl Drop for PageSpool {
     fn drop(&mut self) {
-        let mut guard = self.coord.lock().unwrap();
         self.connection.take();
         self.file.take();
-        guard.staged_candidates.remove(&self.token);
+        self.candidates.lock().unwrap().remove(&self.token);
     }
 }
 impl PageSpool {
@@ -83,7 +82,7 @@ impl PageSpool {
 }
 impl Store {
     pub fn page_spool(&self) -> Result<PageSpool> {
-        let mut guard = self.coord.lock().unwrap();
+        let mut guard = self.candidates.lock().unwrap();
         let file = tempfile::Builder::new()
             .prefix("page-spool-")
             .tempfile_in(self.home.join("candidates"))?;
@@ -96,13 +95,13 @@ impl Store {
             ))?
             .to_string_lossy()
             .into_owned();
-        guard.staged_candidates.insert(token.clone());
+        guard.insert(token.clone());
         drop(guard);
         let mut spool = PageSpool {
             file: Some(file),
             connection: None,
             count: 0,
-            coord: self.coord.clone(),
+            candidates: self.candidates.clone(),
             token,
         };
         let connection = Connection::open(spool.file.as_ref().expect("new spool file").path())?;
@@ -149,7 +148,7 @@ impl Store {
         let bytes = body.len() as i64 + i64::try_from(file.as_file().metadata()?.len())?;
         let expires = artifact_expiration("page", &body)?.map(|(_, expires)| expires);
         file.as_file().sync_all()?;
-        let _guard = self.coord.lock().unwrap();
+        let _guard = self.objects.read().unwrap();
         let path = self.page_path(id)?;
         let mut catalog = self.catalog()?;
         let transaction =
@@ -188,7 +187,7 @@ impl Store {
             (1..=10000).contains(&limit),
             codeana_model::DomainError::new(codeana_model::ErrorCode::InvalidPageLimit, "")
         );
-        let _guard = self.coord.lock().unwrap();
+        let _guard = self.objects.read().unwrap();
         let _: Value = self.object("page", id, project)?;
         let connection = Connection::open_with_flags(
             self.page_path(id)?,
@@ -312,6 +311,51 @@ fn page_rows(connection: &Connection, offset: usize, limit: usize) -> Result<Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_skips_live_spool_and_its_sqlite_journal() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        let spool = store.page_spool()?;
+        let file = spool.file.as_ref().unwrap().path().to_owned();
+        let journal = file.with_file_name(format!("{}-journal", spool.token));
+        std::fs::write(&journal, [])?;
+        assert!(store.recover(true)?.orphans.is_empty());
+        assert!(file.exists() && journal.exists());
+        drop(spool);
+        store.recover(true)?;
+        assert!(!file.exists() && !journal.exists());
+        Ok(())
+    }
+
+    #[test]
+    fn frozen_page_lifetime_is_independent_of_graph_admission() -> Result<()> {
+        let directory = tempfile::tempdir()?;
+        let store = Store::open(directory.path())?;
+        std::thread::scope(|scope| -> Result<()> {
+            let graph = store.coord.lock().unwrap();
+            let (send, receive) = std::sync::mpsc::channel();
+            let store = &store;
+            scope.spawn(move || {
+                let read = || -> Result<_> {
+                    let mut spool = store.page_spool()?;
+                    spool.append(&[Record::display(&serde_json::json!({"x":1}))?])?;
+                    store.freeze_page(
+                        "p1",
+                        "project",
+                        &serde_json::json!({"created": now()}),
+                        spool,
+                    )?;
+                    store.page_records("p1", "project", 0, 1)
+                };
+                let _ = send.send(read());
+            });
+            let result = receive.recv_timeout(Duration::from_secs(2));
+            drop(graph);
+            assert_eq!(result??.len(), 1);
+            Ok(())
+        })
+    }
 
     #[test]
     fn frozen_blocks_restore_across_boundaries_and_reject_corruption() -> Result<()> {

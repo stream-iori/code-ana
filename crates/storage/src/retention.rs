@@ -259,7 +259,8 @@ impl Store {
         let clock = Clock::start();
         let at = now();
         let tasks = self.prune_tasks(at, RETENTION_BATCH)?;
-        let objects = self.coordinated("retention_coord_wait", "retention_coord_hold", |_| {
+        let objects = diagnostics::measure("retention_objects", || {
+            let _objects = self.objects.write().unwrap();
             let mut catalog = self.catalog()?;
             let rows = Self::expired_objects(&catalog, at, None, RETENTION_BATCH - tasks)?;
             Self::expire_objects(&mut catalog, &rows)?;

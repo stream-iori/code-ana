@@ -43,15 +43,11 @@ impl CandidateDirectory {
 }
 struct CandidatePin {
     id: String,
-    coord: Arc<Mutex<Coordination>>,
+    candidates: Arc<Mutex<BTreeSet<String>>>,
 }
 impl Drop for CandidatePin {
     fn drop(&mut self) {
-        self.coord
-            .lock()
-            .unwrap()
-            .staged_candidates
-            .remove(&self.id);
+        self.candidates.lock().unwrap().remove(&self.id);
     }
 }
 
@@ -332,6 +328,7 @@ impl Store {
                         checkout: revision.checkout.clone(),
                         verified_commit: apply.source.verified_commit.clone(),
                         stale: false,
+                        stale_writer: Arc::default(),
                     },
                 );
                 for file in archive() {
