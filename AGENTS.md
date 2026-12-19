@@ -16,6 +16,10 @@
 | 生命周期 | G1 每个 worker 进程仅创建一次 isolate，健康任务复用；teardown 后也不在同进程重建，取消/致命失败由 supervisor 换进程。 |
 | 验证顺序 | Java fixture 优先；能力对齐不要求 Anatomist 协议兼容；后续仅使用本仓库自建 fixture 验收；iopengw 不作为开发、构建或放行前置。Native 不分冷热；性能只做一轮，固定输入、空应用状态、预算和产物，保留原失败回执。 |
 
+## Rust 工程规范
+
+遵循 [Rust 代码规范](docs/rust-style.md)。变更后运行 `just check-style`。修改任务或存储接口时同步架构规则、测试登记及文档。
+
 ## 软件设计六大原则（设计指导）
 
 | 原则 | 含义 |

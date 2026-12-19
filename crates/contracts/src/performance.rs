@@ -187,8 +187,9 @@ impl Capture {
     }
     /// Import wall time measured inside a foreign runtime.
     pub fn record_wall_ns(&self, metric: Metric, elapsed_ns: u64) {
-        if let Some(counters) = &self.0 {
-            let mut counters = counters.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(counters) = &self.0
+            && let Ok(mut counters) = counters.lock()
+        {
             let value = &mut counters.metrics[metric as usize];
             value.calls += 1;
             value.samples += 1;
@@ -205,8 +206,9 @@ impl Capture {
         }
     }
     pub fn record_checkpoint(&self, name: &str, monotonic_ns: u64, counts: [usize; 2]) {
-        if let Some(counters) = &self.0 {
-            let mut counters = counters.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(counters) = &self.0
+            && let Ok(mut counters) = counters.lock()
+        {
             if counters.checkpoints.len() < 1024 {
                 counters.checkpoints.push(serde_json::json!({"name": name, "monotonic_ns": monotonic_ns, "counts": counts}));
             }
@@ -229,7 +231,7 @@ impl Capture {
         f()
     }
     pub fn snapshot(&self) -> Option<PerformanceSnapshot> {
-        let counters = self.0.as_ref()?.lock().unwrap_or_else(|p| p.into_inner());
+        let counters = self.0.as_ref()?.lock().ok()?;
         Some(PerformanceSnapshot {
             schema_version: 1,
             sample_stride: 1024,
@@ -276,8 +278,9 @@ impl Timer {
             .ok()
             .or_else(|| SYNC.with(|c| c.borrow().clone()));
         let mut start = None;
-        if let Some(c) = &counter {
-            let mut counters = c.lock().unwrap_or_else(|p| p.into_inner());
+        if let Some(c) = &counter
+            && let Ok(mut counters) = c.lock()
+        {
             let value = &mut counters.metrics[metric as usize];
             value.sampling_stride = if sampled { 1024 } else { 1 };
             let ordinal = value.calls;
@@ -312,7 +315,7 @@ impl Drop for Timer {
             let cpu = self
                 .cpu_start
                 .and_then(|before| thread_cpu()?.checked_sub(before));
-            let mut counters = c.lock().unwrap_or_else(|p| p.into_inner());
+            let Ok(mut counters) = c.lock() else { return };
             let value = &mut counters.metrics[self.metric as usize];
             value.measured_ns += elapsed;
             value.maximum_ns = value.maximum_ns.max(elapsed);
@@ -391,6 +394,25 @@ impl Drop for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn poisoned_counters_drop_diagnostics_without_interrupting_work() {
+        let capture = Capture::enabled();
+        let counters = capture.0.clone().unwrap();
+        capture.sync(|| {
+            let timer = Timer::wall(Metric::RawRead);
+            let broken = std::thread::spawn(move || {
+                let _guard = counters.lock().unwrap();
+                panic!("simulate interrupted diagnostics");
+            });
+            assert!(broken.join().is_err());
+            drop(timer);
+            capture.record_wall_ns(Metric::RawRead, 10);
+            capture.record_checkpoint("discarded", 1, [1, 2]);
+            assert_eq!(measure(Metric::RawRead, 1, false, || 42), 42);
+            assert!(capture.snapshot().is_none());
+        });
+    }
 
     #[test]
     fn checkpoints_preserve_foreign_timestamps_and_bound_worker_reports() {

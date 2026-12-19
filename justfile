@@ -67,6 +67,13 @@ test-release evidence rust_package python_package ts_package java_sdk:
   python3 tests/local_test_gate.py release {{quote(evidence)}} {{quote(rust_package)}} {{quote(python_package)}} {{quote(ts_package)}} {{quote(java_sdk)}}
 
 # Rust product checks; no JDK required.
+check-style:
+  just check-architecture
+  cargo fmt --all -- --check
+  cargo fmt --manifest-path lang-python-adaptor/Cargo.toml --all -- --check
+  cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
+  cargo clippy --manifest-path lang-python-adaptor/Cargo.toml --workspace --all-targets --locked -- -D warnings -D clippy::undocumented_unsafe_blocks -D clippy::wildcard_imports
+
 check-architecture:
   python3 scripts/check-architecture.py
   python3 tests/architecture_boundary_tests.py

@@ -10,6 +10,7 @@
 |---|---|
 | [当前实现](current-state.md) | 版本、G1、紧凑存储、最新单轮结果和未完成范围 |
 | [总体架构](architecture.md) / [公共契约](contracts.md) | 进程、身份、GRA1、取消和发布边界 |
+| [Rust 代码规范](rust-style.md) | 模块组织、类型、错误、并发和 unsafe 审查 |
 | [设计原则](principles.md) | 已发布证据、版本、新鲜度与 Agent 的判断方式 |
 | [Agent skill](skills/code-ana/SKILL.md) | 分支对比、语义核验与工作区过期处理 |
 | [配置](configuration.md) | 显式语言、外部 Maven metadata、预算和优先级 |

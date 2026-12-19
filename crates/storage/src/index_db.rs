@@ -96,6 +96,8 @@ pub(super) fn disk_error(error: anyhow::Error) -> anyhow::Error {
 unsafe extern "C" fn progress(data: *mut std::ffi::c_void) -> std::ffi::c_int {
     // SAFETY: the registered pointer is a live, immovable Scope while SQLite runs.
     let scope = unsafe { &*data.cast::<Scope<'_>>() };
+    // Last-resort FFI boundary: unwinding into SQLite is forbidden. Interrupt the
+    // statement on panic, never report success or resume this check.
     std::panic::catch_unwind(AssertUnwindSafe(|| {
         if let Err(error) = scope.check() {
             scope.interrupted.replace(Some(error));

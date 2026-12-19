@@ -9,6 +9,15 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_panic_and_poison_rules(self):
+        for snippet in ('m.lock().unwrap_or_else(|err| err.into_inner())',
+                        'm.lock().unwrap_or_else(PoisonError::into_inner)',
+                        'use std::panic::catch_unwind as recover;'):
+            self.assertTrue(architecture.style_violations('src/lib.rs', snippet))
+        self.assertFalse(architecture.style_violations('src/lib.rs', 'm.lock().ok()?'))
+        self.assertTrue(architecture.style_violations('crates/storage/src/index_db.rs',
+                                                       'fn unrelated() { catch_unwind(f); }'))
+
     def test_source_scan_dispatches_configuration_and_all_backends(self):
         with tempfile.TemporaryDirectory() as temp:
             root = pathlib.Path(temp)

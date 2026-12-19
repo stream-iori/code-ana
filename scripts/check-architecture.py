@@ -262,6 +262,18 @@ def dependency_violations(graph):
     return failures
 
 
+def style_violations(path, code):
+    failures = []
+    if re.search(r'\bPoisonError\s*::\s*into_inner\b|\bunwrap_or_else\s*\(\s*\|(\w+)\|\s*\1\s*\.\s*into_inner\s*\(', code):
+        failures.append('do not reuse state from a poisoned lock')
+    if re.search(r'\bcatch_unwind\b', code):
+        callback = r'unsafe\s+extern\s+fn\s+progress\s*\([^{}]*\)\s*[^{}]*\{[^;]+;\s*std::panic::catch_unwind\b'
+        if (str(path) != 'crates/storage/src/index_db.rs'
+                or not re.search(callback, code) or code.count('catch_unwind') != 1):
+            failures.append('panic recovery is reserved for the SQLite progress callback')
+    return failures
+
+
 def shared_rust_violations(package, source):
     code = scrub(production(source))
     failures = []
@@ -318,6 +330,7 @@ def check_rust_sources(root, graph):
         for path in sorted((manifest.parent/'src').rglob('*.rs')):
             source = path.read_text()
             messages = shared_rust_violations(package, source)
+            messages += style_violations(path.relative_to(root), production(source))
             if rule := SOURCE_RULES.get(package):
                 messages += rule(path.relative_to(root), source)
             failures.extend(f'{path.relative_to(root)}: {message}' for message in messages)

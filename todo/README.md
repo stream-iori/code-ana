@@ -4,6 +4,7 @@
 
 | 任务清单 | 工作范围 |
 |---|---|
+| [可靠性与局部重构](reliability-governance-refactor.md) | 任务、并发、五后端与 Rust 规范，按阶段验收 |
 | [稳定性实施与验证](robustness-stability-plan.md) | 发布恢复、共享归档、取消、进程和内存上限 |
 | [性能优化](performance-optimization-plan.md) | 索引、查询、物理存储、五后端与任务内并发 |
 | [五后端重构](project-refactoring-plan.md) | 测试、输入、CLI、应用服务、存储与五后端逐阶段验收 |
