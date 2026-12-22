@@ -32,6 +32,8 @@ compare BEFORE AFTER
 
 ### 五个后端
 
+Java 与 [javac 优化与语义增强](javac-optimization-plan.md)共用工具链选择、编译器桥、进程管理和源码坐标转换。本计划负责 `ExtractDeclarations` 和 Git 两端的声明提取。普通声明对比只调用 `parse()`，不依赖 Maven、项目 classpath、NoCode 签名或语义索引。调用与引用目标仍由定向核验处理。
+
 | 后端 | 可复用入口 | 需要增加或拆出的能力 | 重点用例 |
 |---|---|---|---|
 | Java | [JavacTask.parse()](../lang-java-adaptor/analysis-core/src/worker/java/com/anatomist/worker/JavacWorker.java) | 沿用 Native 适配器和匹配的 JDK 8／17／25 桥，禁用处理器，解析后提取声明，跳过 analyze 和字节码生成 | 包、重载、构造器、多字段、record |
