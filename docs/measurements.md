@@ -2,6 +2,48 @@
 
 各节记录测量当时的版本、输入、产物、预算与限制。原文的“当前”和“最新”均指该次测量。现行接口见[公共契约](contracts.md#现行版本)，支持范围见[当前实现](current-state.md)。
 
+## javac 与 Maven 输入验收（2026-12-23）
+
+本机证据根 `target/javac-optimization/S8/1`。原始失败保留。JVM 初次发现遗漏 3 个使用全限定注解的 XML 测试。修正发现规则后，图产品发现未绑定调用的 JSON 字段在不同 JVM 中顺序不同。写入改用有序映射，保留逐字段及原元数据对照。旧快照的两轮检查在补充 JDK 8 回归用例时主动停止。
+
+| 范围 | 实跑结果 | 证据 |
+|---|---|---|
+| Maven | 外部导出及 22 项对齐通过，含仲裁失败、提供方和仅 TEST 缺依赖。另验 prepared 模块改名、复用冻结输入与严格拒绝 | `checks.log`、`prepared.log` |
+| JVM | 749 项组件、23 项图产品、2 项启动检查、3 项历史对比通过。15 组证据含上述用例的分类视图，未重复累加。核验 256 个生产源文件 | `jvm4/seal/receipt.json` |
+| Java 改动行 | analysis-core 269/283，java-bridge 57/62，jvm-runner 3/3。范围为现有 JaCoCo 映射覆盖的源目录 | `target/verify-javac/target/verify4/coverage/changed.json` |
+| 综合门禁 | 310 次逻辑选择，实跑 294 项，复用 16 项。20 个有可执行改动的模块均达 90%，最低 90.91%，无漏映射。G1 isolate、真实崩溃、JS/TS 组件链路通过 | `target/verify-javac/target/verify4/receipt.json` |
+
+综合门禁在独立本地副本用相同生产源码和开发 SDK 运行，防止覆盖 JVM 回执使用的 runner。首次 JS/TS 冒烟检查缺少默认 SDK 路径，指向已冻结的 SDK 后新建 `verify4` 全量通过。后续文档及单独复测的换目录脚本未包含在该副本中。
+
+### macOS arm64 正式分发包
+
+同一批 release 二进制，Worker 30、Java analysis 19、编译批协议 4、G1、`verified-jvm`。JVM 回执与 Native 清单摘要绑定在 `release/receipt.json` 的 `native_provenance`。包在 `packages/`，检查了 13,722 个清单文件的 SHA-256。大小为不含 SHA256SUMS 的文件字节和，按 MiB 显示。
+
+| 包 | 大小 | 实跑 |
+|---|---:|---|
+| Rust | 79.20 | 42 项 |
+| Python | 115.12 | 35 项 |
+| Go | 199.70 | 5 项 |
+| JS/TS | 172.65 | 32 项 |
+| Java | 121.15 | 29 项及包内 fixture。含 8／17／25、错误 JDK。原 Cargo 路径字节检查和恢复通过 |
+| 混装 | — | 17 项，含五后端准备、联合发布和声明对比 |
+
+`native-lifecycle/receipt.json` 记录 10 项 ABI 生命周期用例。`native.log` 记录真实崩溃恢复和检查点续跑通过，以及换位置脚本错误地从空记录读取增量模式。改查终态清单、修订号与逻辑图后，`relocation2/receipt.json` 通过。分发范围限本机自建 fixture，未验证跨平台、独占容量或所有外部项目的语义一致性。
+
+## javac 大模块单轮对照（2026-12-23）
+
+macOS arm64，JDK 17 自建 160 文件、6,400 方法。独立空 home，固定输入和预算，release 宿主与开发 Native/G1。基线使用批协议 3，候选使用 4。每侧仅一次。测量早于未绑定调用 JSON 字段顺序修正和正式分发构建。原始输入、SDK、进程树和图摘要见 `target/javac-optimization/S7b/1/{baseline,candidate}/receipt.json`。
+
+| 阶段 | 基线 → 候选，秒 | 同一时刻进程树 RSS 峰值，MiB | 暂存分配峰值，MiB | 两侧逻辑图 SHA-256 前缀 |
+|---|---|---|---|---|
+| 全量 | 14.409 → 7.830 | 506.02 → 458.09 | 26.12 → 22.69 | `10aded3cb0bb` |
+| 无改动 | 0.721 → 0.648 | 344.06 → 313.62 | 13.93 → 13.48 | `10aded3cb0bb` |
+| 单文件增量 | 4.359 → 5.348 | 563.98 → 554.53 | 30.29 → 29.86 | `5e60e8062c6c` |
+
+全量编译结果 9,909,304 字节，触发分段。增量 4,721,929 字节，低于 8 MiB。增量耗时增加 22.7%。两侧 `timings/worker-*/java-timings.json` 显示编译器通信及等待从 1,595 增至 2,006 ms，其中 analyze 从 317 增至 547 ms，声明从 158 增至 282 ms。模型消费从 120 降到 105 ms。编译器只解释部分差额。同期存在其他构建和测试负载，单轮无法分离各优化的收益，也无法确定全部增时原因。未签署容量结论。
+
+六文件 compare 另案跟踪。`target/javac-compare/S8/1/round.json` 和同目录进程采样显示 debug 基线 1.430 秒，候选 4.103 秒。候选中 Java worker 约在 1.04–1.76 秒，Rust 在 1.79–2.84 秒，JS/TS 在 2.95–3.52 秒，Go 在 3.55–4.07 秒可见。基线只观察到 CLI 和 Git 等进程。采样覆盖启动与等待，无法据此归因到解析 CPU 或测定短进程的精确时长。此项独立于大模块索引验收。
+
 ## 五后端重构回归（2026-12-12）
 
 代码提交 `6b7c8ba`，比较基线 `c2077eb`，环境为 macOS ARM64。详见[重构清单](../todo/project-refactoring-plan.md)。本机回执根目录为 `target/refactor-c2077eb/`。

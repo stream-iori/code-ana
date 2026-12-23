@@ -44,7 +44,7 @@ codeana-cli index
 ## 输入和发布
 
 ```text
-compare A B       Git 两端源码 → tree-sitter-go → 声明差异
+compare A B       Git 两端源码 → Rust worker → CodeanaGoDeclarations → go/parser → 声明差异
 index build --prepare   离线 go list → 包变体、导入映射、清单和依赖源码
 index             复核清单 → 冻结包图和源码 → 独立 Rust worker
                     └─ C ABI → go/parser + go/types → GOF1

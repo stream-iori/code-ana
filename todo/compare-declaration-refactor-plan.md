@@ -1,10 +1,10 @@
 # compare 声明对比与 tree-sitter 移除计划
 
-**决策已确认，代码待实施。** 五个语言后端直接从 Git 两端的源码提取声明，Rust 统一计算差异。移除 tree-sitter 及六个语言包，不保留回退。缺少组件时，CLI 指明受影响的文件、缺什么、怎么补，继续交付 Git 差异和其他语言的结果。
+**五个后端已接入，macOS arm64 分发及混装通过。** 六文件启动耗时独立跟踪。 五个语言后端直接从 Git 两端的源码提取声明，Rust 统一计算差异。移除 tree-sitter 及六个语言包，不保留回退。缺少组件时，CLI 指明受影响的文件、缺什么、怎么补，继续交付 Git 差异和其他语言的结果。
 
-## 1. 现状与取舍
+## 1. 改造前后的行为
 
-| 核查项 | 当前行为 | 改造目标 |
+| 核查项 | 改造前 | 改造后 |
 |---|---|---|
 | [依赖入口](../crates/syntax/Cargo.toml) | CLI 和 daemon 经 application 引入 codeana-syntax，内含解析器和六个语言包 | 移除这组依赖，语言规则集中到各自适配器 |
 | [声明提取](../crates/application/src/compare/syntax.rs) | 按路径选语法，读取两个 Git blob，在进程内解析 | 只向对应后端批量发送本页需要解析的源码 |
@@ -12,7 +12,7 @@
 | [活动图观察](../crates/application/src/compare/live.rs) | 读取已对齐一侧的图，按文件采样关系 | 继续独立取证，声明解析失败也可返回已有图证据 |
 | [定向核验](../crates/application/src/compare/historical.rs) | 历史端点需要展开源码树、捕获项目输入、启动分析单元 | 仅供核验调用和引用目标，普通声明对比跳过这些步骤 |
 
-当前只有 CLI 和 Git 也能比较声明。改造后，只有 CLI 和 Git 仍可获取文件清单、重命名和补丁。完整声明对比需要相应语言组件，主要新增成本是进程启动和 SDK 分发。启动耗时、内存和最终包体变化以实测为准。
+只有 CLI 和 Git 时可获取文件清单、重命名和补丁。完整声明对比需要相应语言组件，主要新增成本是进程启动和 SDK 分发。启动耗时、内存和最终包体变化以实测为准。
 
 ## 2. 输入和职责
 
@@ -62,7 +62,7 @@ Java 与 [javac 优化与语义增强](javac-optimization-plan.md)共用工具�
 
 ## 4. CLI 交付
 
-以下均为拟议输出。使用现有 `compare A B`、`--detail`、`--json`、`--path` 和 `--patch` 入口。
+以下为示意。准确字段和状态见[现行契约](../docs/modules/versioning.md#声明差异)。使用现有 `compare A B`、`--detail`、`--json`、`--path` 和 `--patch` 入口。
 
 **默认文本**按文件列出变化，混合语言项目中单个后端缺失时仍显示其他结果。
 
@@ -97,12 +97,29 @@ M service.py
 
 ## 5. 分阶段实施
 
-- [ ] **P0 固定基线。** 保存自建 fixture 的现有 CLI 和 JSON 结果。定义请求、逐文件结果、声明头规则和版本校验，登记协议测试。
-- [ ] **P1 Java 和 Rust。** 先验证 Java fixture，再验证 Rust。打通本地 CLI 和 daemon 两条路径，覆盖无索引、无依赖和组件缺失。
-- [ ] **P2 Python、Go、JS/TS。** 接通独立工作区与共享库，验证同批多文件、跨语言重命名和局部失败。
-- [ ] **P3 公共比较与交付。** 复用 Rust 差异算法，完善精简文本、详细文本、JSON、错误提示、分页和字节预算。
+本轮从 `a5dca92` 起步，本机回执保存在 `target/javac-compare/`。S0/1 与 S6/1 的相同六文件 fixture 均报告六处 `header_changed`。Go 的声明头改由 go/format 输出，紧凑文本改用符号，详细结果附两端解析器。S6/1 的 `mixed4`、`versions3` 和 `jcompare2` 分别覆盖局部失败、跨 JDK 对比和图核验。回执不代表分发放行。
+
+同平台五包与混装见 [分发实测](../docs/measurements.md#macos-arm64-正式分发包)。`target/javac-optimization/S8/1/release/receipt.json` 记录正式 G1 和包摘要，混装含 `compare-backend-declarations` 及 `compare-java-per-endpoint`。
+
+#### 六文件单轮测量
+
+2026-12-23 在本机 Darwin arm64 使用两个独立空 home，固定相同提交、`--json --limit 32 --max-bytes 65536`。两侧为 debug 构建，候选使用开发 Native/G1。每侧只跑一次。S8/1 的 `round.json` 记录产物 SHA-256、参数与原始结果，`*-samples.json` 记录进程树采样。
+
+| 观察项 | 基线 a5dca92 | 本轮候选 |
+|---|---:|---:|
+| 墙钟时间 | 1,429.7 ms | 4,103.3 ms |
+| 同时刻进程树 RSS 采样峰值 | 18,336 KiB | 207,712 KiB |
+| CLI 文件 | 57,860,216 B | 55,030,856 B |
+| 声明头变化 | 6 | 6 |
+
+小样例增加了进程和 SDK 开销。采样观察到 Java、Rust、Go、TS worker 和目标 Java 子进程，未捕获短时 Python worker。各 worker 可见时间区间见[单轮调查](../docs/measurements.md)。启动总数未核准，正式包大小单独计量。CLI 大小仅覆盖单个可执行文件，采样值不能外推到大项目。
+
+- [x] **P0 固定基线。** 保存自建 fixture 的现有 CLI 和 JSON 结果。定义请求、逐文件结果、声明头规则和版本校验，登记协议测试。
+- [x] **P1 Java 和 Rust。** 先验证 Java fixture，再验证 Rust。打通本地 CLI 和 daemon 两条路径，覆盖无索引、无依赖和组件缺失。
+- [x] **P2 Python、Go、JS/TS。** 接通独立工作区与共享库，验证同批多文件、跨语言重命名和局部失败。
+- [x] **P3 公共比较与交付。** 复用 Rust 差异算法，完善精简文本、详细文本、JSON、错误提示、分页和字节预算。
 - [ ] **P4 对照验证。** 按下表检查六种语言，用保存的基线解释每项输出变化。记录性能、产物及原始失败回执。
-- [ ] **P5 清理和交付。** 移除 tree-sitter、六个语言包和无用传递依赖，更新锁文件。将[架构门禁](../scripts/check-architecture.py)从限制依赖位置改为禁止引入，更新[边界测试](../tests/architecture_boundary_tests.py)、测试登记、分发检查、架构、协议、版本对比指南及 Agent 使用说明。保留公共差异测试。
+- [x] **P5 清理和交付。** 移除 tree-sitter、六个语言包和无用传递依赖，更新锁文件。将[架构门禁](../scripts/check-architecture.py)从限制依赖位置改为禁止引入，更新[边界测试](../tests/architecture_boundary_tests.py)、测试登记、分发检查、架构、协议、版本对比指南及 Agent 使用说明。保留公共差异测试。
 - [ ] **P6 后续增强。** 单独评估 `--declarations-only`、`--public-only`、`--kind`、`--change`、`--files-only`，细分可见性和注解变化。仅为能唯一匹配的变更声明展示调用关系，标明图对应端点。此阶段不阻塞移除。
 
 ## 6. 验收清单

@@ -16,11 +16,11 @@ daemon ── worker IPC ──► Rust Java worker（独立进程）
 
 显式 JVM 后端供开发/诊断，使用同一模型和行交付；无自动 fallback。目标 Java 8／17／25 的桥字节码与 Java 25 共享库分开构建，禁止 JNI、JavaParser/SymbolSolver、注解处理器和业务字节码生成。
 
-C1 当前已接通内部注释模型：主 javac 扫描器记录原始 comment token，按编译器的声明归属表建立 documents，空 Javadoc 也通过 token 身份关联；不按名称或最近声明猜测。原始范围、去标记正文、UTF-16 body_map 和声明语法身份经 v51 帧进入 JavaUnit。核心模型不依赖 javac 类型；最近 callable、lambda/初始化块隔离及声明关联在语言侧完成。只产生 documents/enclosing_callable，依据为 language_rule；不计算相邻语句关系。文件末尾行注释仅对主扫描器最后 token/comment 之后的尾段补充同一 javac 词法扫描，不向主 AST 插入哨兵。
+C1 当前已接通内部注释模型：主 javac 扫描器记录原始 comment token，按编译器的声明归属表建立 documents，空 Javadoc 也通过 token 身份关联；不按名称或最近声明猜测。原始范围、去标记正文、UTF-16 body_map 和声明语法身份经 v52 帧进入 JavaUnit。核心模型不依赖 javac 类型；最近 callable、lambda/初始化块隔离及声明关联在语言侧完成。只产生 documents/enclosing_callable，依据为 language_rule；不计算相邻语句关系。文件末尾行注释仅对主扫描器最后 token/comment 之后的尾段补充同一 javac 词法扫描，不向主 AST 插入哨兵。
 
 词法扫描先标记可能的注释区域，遇到 Unicode 转义使用整文件范围。没有注释候选时跳过录制器。NoCode 依赖视图省略正文，普通扩展及 Lombok overlay 保留原注释。源码 hash 随注释变化，声明契约忽略普通注释。
 
-JavaCommentEvidence 在模型关闭前将位置与正文映射冻结为原始 UTF-8 范围，交付独立 GRA1 注释/关联行；图库保存注释行并提供公开查询。此前 v51 G1 开发 Native SDK 与 JVM SDK 的 C1/C2 回执按其原产物解释；当前 SDK schema 4 的重建和实际验证见 current-state，不继承旧 SDK 的通过状态。
+JavaCommentEvidence 在模型关闭前将位置与正文映射冻结为原始 UTF-8 范围，交付独立 GRA1 注释/关联行；图库保存注释行并提供公开查询。此前 v51 G1 开发 Native SDK 与 JVM SDK 的 C1/C2 回执按其原产物解释；当前 SDK schema 6 的重建和实际验证见 current-state，不继承旧 SDK 的通过状态。
 
 FFI 整数状态在边界解码为 `RunState`。Java engine request、bundle manifest、baseline 和 graph descriptor 使用明确 DTO；JVM 重定位只修改已知路径字段，外部输入保持原路径。Maven export 直接构造 `JavaInputs`，计时使用 `PhaseTiming`。sealed descriptor 的诊断副本读取当前 `graph_archive` / GRA1 并复制为 `graph.rows`。
 
@@ -29,6 +29,14 @@ Rust `WorkerSession` 持有连接、引擎和运行中的任务。公共 `Sessio
 调用恢复中的类型比较直接读取源码模型和可选的二进制仓库。它与本次推断共享工作预算，按需请求多态表达式匹配和所属类型的变量绑定。
 
 ## 1. 输入与模型
+
+| 路径 | javac v52 的行为 |
+|---|---|
+| compare 声明 | 目标 JDK 8、17、25 使用各自编译桥。内存源码只调用 `JavacTask.parse()`，禁用处理器，不加载项目 classpath 或 NoCode 签名 |
+| 缺类型恢复 | 核对符号表和源码重载候选，冲突保留未决。无关的显式静态导入不影响唯一类型判断。Lombok 链式推断保留 INFERRED 等级 |
+| TEST | 同物理模块中按包与顶层声明遮蔽 MAIN，保留同文件其他声明。MAIN 不读 TEST |
+| 查询证据 | javac 求值的 static final 标量附带 `constant_type`、`constant_value`。匿名类保留原构造调用，父构造器委托单独附证。未绑定时标明 `bindingResolved=false`、`evidenceComplete=false` |
+
 
 | 对象 | 边界 |
 |---|---|
@@ -93,7 +101,7 @@ worker 进程 A：create isolate（仅一次） → task 1 → task 2 → ...
 supervisor：启动 worker 进程 B → 创建新的 isolate
 ```
 
-本机 Oracle GraalVM G1 共享库不能在同进程创建第二个 isolate，首次 teardown 后也不行。Rust 根据已校验 schema 4 manifest 的 backend.runtime.gc 记录进程级历史；二次创建在进入 Graal 前返回 `G1_ISOLATE_PROCESS_RESTART_REQUIRED`。Serial 可显式构建，生命周期测试按 manifest 区分：G1 的独立 ABI 用例使用独立进程，同 isolate 多任务与线程 attach/detach 仍验证。
+本机 Oracle GraalVM G1 共享库不能在同进程创建第二个 isolate，首次 teardown 后也不行。Rust 根据已校验 schema 6 manifest 的 backend.runtime.gc 记录进程级历史；二次创建在进入 Graal 前返回 `G1_ISOLATE_PROCESS_RESTART_REQUIRED`。Serial 可显式构建，生命周期测试按 manifest 区分：G1 的独立 ABI 用例使用独立进程，同 isolate 多任务与线程 attach/detach 仍验证。
 
 isolate 由固定 OS 线程拥有，Tokio 通过有界命令队列操作。任务 start 前注册非阻塞 Unix socket，库复制 CLOEXEC FD；finally 先发布终态，再写 `0x01` 并关闭。Rust 异步等待通知，再读取一次终态。控制帧持久 FrameReader 保存半帧进度，取消优先；取消与退出共用 2 秒期限，超时回收所属进程组。异常/无终态/通知损坏实例不复用。
 
@@ -154,3 +162,11 @@ worker 复用和语义缓存身份包含目标、工具链和桥身份；变化�
 IPC、请求状态、FFI owner 和完成通知由 [worker-runtime](worker-runtime.md) 提供。Java actor 负责 Native/G1 生命周期及具体 ABI 调用，`engine_request` 定义内部请求和结果描述符。成功描述符通过状态、路径、行数及摘要校验后才交付 GRA1。
 
 Java 插件必须实现 detachedAnalyzers。候选类型推断在作用域内同时保存预期类型和临时结果缓存，离开作用域时恢复外层状态。Lombok Builder 先验证目标、选项和参数，再生成成员并登记到所属类型。
+
+## 大模块与故障回执
+
+编译器桥把当前阶段、文件名和上一完成文件写入任务临时目录。外层同时保留任务、重试轮次、模块、作用域、JDK、退出状态和脱敏 stderr。展示最多 5,000 条诊断，记录总数和省略数。绑定与健康判断读取完整诊断。
+
+超过 8 MiB 的结果按文件记录偏移、长度及 SHA-256。首次完整验证后按需重读，重读继续消耗解码预算。声明、类型和注释身份在消费期间保留。源码、语法树、绑定和注释关联共享 64 MiB、32 文件的估算缓存上限。检查点包含完整结果，重放从归档重新构造分段。
+
+调度按文件数、体积及编译和解码预算限制并发。JDK 8 优先使用已有签名。生成签名失败时，仅对已确认单一顶层声明且包路径吻合的冻结上游源码开放按名查询。当前模块、特殊布局和额外顶层类型继续显式编译。

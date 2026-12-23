@@ -183,7 +183,7 @@ Java 封存 GRA1/protobuf 行。Begin/Chunk 只写私有暂存，EOF、SHA 与 E
 
 增量沿用基线的整数主键和稳定公开序号，直接合并到活动图库。全量索引在同一文件的事务中替换事实。旧物理格式使用空 home 建库。
 
-Maven manifest schema 4 记录外部依赖三态。自动源码降级仍通过候选完整性检查；模块级 coverage 参与严格门禁，失败保留旧 head。模式改变使 Java 语义身份变化并全量重建，恢复后补齐关系、再次失效时清旧绑定；无变更不自动运行 Maven。详见 [配置](../configuration.md#maven-依赖失败与源码模式)。
+Maven manifest schema 5 按模块与作用域记录完整、部分、不可用或主动关闭的依赖状态。自动源码降级仍通过候选完整性检查；模块级 coverage 参与严格门禁，失败保留旧 head。模式改变使 Java 语义身份变化并全量重建，恢复后补齐关系、再次失效时清旧绑定；无变更不自动运行 Maven。详见 [配置](../configuration.md#maven-依赖失败与源码模式)。
 
 ## Python 与混合语言
 

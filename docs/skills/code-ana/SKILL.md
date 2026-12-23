@@ -13,6 +13,7 @@ Start with `codeana-cli compare BEFORE AFTER`. It works from either worktree. Fo
 |---|---|
 | File changes and declaration changes | Run `patch-argv` at `git-root` with the pinned SHAs. Append the file paths, with `git-prefix` when shown. Pass distinct before and after paths in that order. Add `--patch` for a bounded inline patch. Declaration changes come from syntax. |
 | `graph: observed_current` | Cite the matched endpoint and `revision`. Check incoming calls from unchanged files and outgoing calls. The observations are bounded samples. |
+| `declarations unavailable` or `limited` | Inspect `--detail` for the endpoint, reason and required component. Read the pinned Git patch. Missing evidence cannot establish that a declaration was added, removed or unchanged. |
 | `file-evidence-omitted` | Check each file's evidence status. Use `compare BEFORE_SHA AFTER_SHA --path PATH` for a single file. Add `--revision REV` to guard its graph evidence and raise the byte limit if needed. |
 | One static call or reference may have changed | Run `codeana-cli compare --verify-ref REF` with the returned `verify-ref` in the same home and project. If the reference is unavailable or expired, use the printed coordinates with `codeana-cli compare BEFORE_SHA AFTER_SHA --verify REQUEST`. |
 | `unknown` | Report the missing evidence. If the reason is `index_updating`, retry with the returned SHAs. If an anchor cannot be paired, supply the coordinates for both sides. |

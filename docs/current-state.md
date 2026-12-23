@@ -1,10 +1,11 @@
 # 当前实现与验证边界
 
-对齐日期 2026-12-19。源码为准，历史回执按其提交和产物解释。
+对齐日期 2026-12-23。源码为准，历史回执按其提交和产物解释。
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
-| 协议 | daemon 20、worker 28、SDK 5、catalog 13、公开投影 10。使用空 home 建库。[历史回执](measurements.md)沿用实测版本。 | [现行版本](contracts.md#现行版本) |
+| 协议 | daemon 20、worker 30、SDK 6、catalog 13、公开投影 11。使用空 home 建库。[历史回执](measurements.md)沿用实测版本。 | [现行版本](contracts.md#现行版本) |
+| 分支对比 | Git 独立交付文件、重命名及补丁。五个 worker 可在无 daemon、无索引时提取六种语言的声明。 | [对比边界](modules/versioning.md#对比两个提交) |
 | 故障隔离 | catalog 记录发布意图与已确认版本。故障项目隔离，待核实任务保留为 `recovery_pending`，暂停共享正文删除。完整构建可按摘要修复正文。 | [图库与归档](modules/storage.md#图库恢复与正文保护) |
 | 资源 | 每个 daemon 默认最多 16 个 worker 进程，按任务整组排队。可配置每任务 RSS 阈值，默认关闭。主库、阶段库和检查点不预查磁盘余量。 | [稳定性验证](../todo/robustness-stability-plan.md)、[配置示例](examples/user-config.toml) |
 | 服务 | Rust CLI → loopback gRPC → 每应用 home 一个常驻 Rust daemon | `crates/cli/`、`crates/daemon/`、`proto/codeana/v1/task.proto` |
@@ -18,7 +19,7 @@
 | 查询与诊断 | 前台查询直返并复用已发布 revision 的 SQLite 只读连接。daemon 汇集 worker 诊断，异步写 JSONL，供离线提取排查轮廓。 | [存储](modules/storage.md#只读图库连接)、[诊断](modules/operations.md#查询耗时诊断) |
 | 紧凑布局 | 物理 schema 22，整数引用、路径/world/外部目标字典、重复大 metadata 共享、元注解定义/归属分离 | `crates/storage/src/compact-schema.sql`、`compact-meta.sql` |
 | 正文归档 | 清单保留分析输入身份，活动图选择性保留正文。按原始 SHA-256 去重，压缩可配置。 | [存储](modules/storage.md#正文归档) |
-| 配置 | 显式启用语言。Java plain 使用显式源码根，Maven 可用 `index --prepare-only` 准备输入 | [多语言输入准备](modules/inputs.md) |
+| 配置 | 显式启用语言。Java plain 使用显式源码根，Maven 可用 `index prepare` 准备 schema 5 清单，按模块与作用域保留可信依赖 | [多语言输入准备](modules/inputs.md) |
 | Rust 源码分析 | rust-analyzer 0.0.349 独立 worker；冻结输入、声明/引用/调用、world 与增量替换；sysroot/过程宏/动态派发仍有缺口 | [Rust worker](modules/rust-worker.md) |
 | Python 源码分析 | Pyrefly 1.4.0 独立 worker；显式冻结输入、声明/引用/调用、保守增量与多语言发布；动态目标保留未知 | [Python worker](modules/python-worker.md) |
 | JS/TS 源码分析 | 固定 typescript-go 封存语义与字节范围，Rust 计算坐标和注释 ID，经公共执行器验证、组图和发布 | [TypeScript worker](modules/typescript-worker.md) |
@@ -41,7 +42,7 @@
 |---|---|---|
 | macOS ARM64、Java 8／17／25、Rust、Python、JS/TS、Go | Java fixture、五后端索引、增量与全量图对照、本仓联合索引 | Linux、完整上游语义及来源覆盖 |
 | Maven 外部输入、静态框架图、Git 对比、活动工作区转移和发布恢复 | 模块文档及[各阶段回执](measurements.md) | Gradle、完整框架规则、跨语言符号绑定 |
-| 容量与分发 | 对应版本的本机 fixture 和固定输入单轮证据 | 正式 Native 及跨平台放行、容量与稳定性能 |
+| 容量与分发 | [同批分发验收](delivery.md#macos-arm64-同批分发)和[固定输入单轮证据](measurements.md) | 跨平台放行、容量与稳定性能。正式 Native 以当批 JVM 和发行回执为准 |
 
 历史测试按记录日期、二进制和 SDK 归属。现行协议见 [公共契约](contracts.md#现行版本)。
 

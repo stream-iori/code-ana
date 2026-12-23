@@ -37,7 +37,7 @@ codeana-cli calls main
 codeana-cli --project . report show <report-id> --markdown --export report.md
 ```
 
-同一 Git 项目只有一份活动图。比较分支用 `codeana-cli compare main feature`，可从任一 worktree 发起。图证据与定向核验见 [版本、分支对比与源码](docs/modules/versioning.md)。
+同一 Git 项目只有一份活动图。比较分支用 `codeana-cli compare main feature`，可从任一 worktree 发起。CLI 和 Git 可独立读取文件差异和补丁。声明对比需对应语言 worker，Java、Go、JS/TS 还需配套 SDK。图证据与定向核验见 [版本、分支对比与源码](docs/modules/versioning.md)。
 
 多独立工作区、Python 环境和降级规则见 [统一输入准备](docs/modules/inputs.md)。Maven 清单也可用独立的 `codeana-export-java-inputs` 导出。
 

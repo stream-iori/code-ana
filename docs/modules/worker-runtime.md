@@ -16,9 +16,12 @@ worker IPC → FrameReader（保留半帧进度）→ contracts wire 准入
 |---|---|
 | ipc | 帧读写、帧长度检查、半帧恢复、取消后的有界 drain。帧布局与预解码规则在 contracts |
 | session | 五个后端共用请求状态机，核对 attempt、合法阶段、一次 Replan、发布确认及复用策略 |
+| declarations | Hello 后直接接收 ExtractDeclarations，逐文件交付 DeclarationResult。使用同一监督器、进程配额、取消和期限，跳过 Discover、Analyze、图交付及 Ack |
 | analysis | 公共取消帧、期限换算和错误映射 |
 | delivery | daemon 接收状态机，核对冻结 manifest/profile/baseline/producer，拒绝乱序和重复终态 |
 | ffi | 有界专用 owner 线程及完成通知 |
+
+声明提取按后端和解析版本分批。Rust、Python 在 worker 内直接解析，Go、TS 通过共享库同步借用缓冲区。Java 经现有 C ABI 会话和目标 JDK 的编译桥解析。每份源码的语法错误独立回报。最后一份结果后由会话策略转入 Closed 或 Idle，当前主机回收该次对比的进程与临时目录。
 
 FreshProcess 完成后拒绝新任务；Reuse 回执后仍等待 daemon 的关闭控制帧。HealthyReuse 只在确认完成后重新接受 Hello。Java isolate 是否健康、G1 一进程一次创建和故障换进程由 Java worker/application supervisor 决定。
 

@@ -345,17 +345,16 @@ javac 的 `parse/analyze` 在禁用处理器、无业务字节码生成、仅使
 
 ### Maven 依赖失败与源码模式
 
-独立 `codeana-export-java-inputs` 使用 `maven-inputs-v2`，生成 schema 4 manifest。schema 3 必须重新导出。索引不运行 Maven；依赖恢复后需再次显式导出并提交新索引任务。导出仍拒绝覆盖已有文件，应先导出到新路径，确认成功后替换项目配置指向的 manifest。
+独立 `codeana-export-java-inputs` 使用 `maven-inputs-v3`，生成 schema 5 清单。旧清单及依赖恢复后均需重新导出到新路径。prepared 项目重新执行 `index prepare`。索引阶段不启动 Maven。
 
-| dependency_mode | 行为 |
+| dependency_mode | 保留范围 |
 |---|---|
-| `resolved` | 使用本次解析并封存的模块级依赖；未选中无关模块仍可未解析 |
-| `source_only_requested` | `--source-only` 主动关闭外部依赖解析，不伪造失败诊断 |
-| `source_only_fallback` | 有效模型已交付，外部依赖解析失败或 jar 缺失；丢弃整次外部 classpath，保留已验证模型中的源码根、资源根、reactor 和 MAIN/TEST |
+| `resolved` | 所需依赖完整，包括原本无需外部依赖的模块 |
+| `partial` | 保留 Maven 已仲裁、可验证的有序 jar 和 reactor。受影响作用域报告 `CLASSPATH_PARTIAL` 或 `CLASSPATH_UNAVAILABLE` |
+| `source_only_fallback` | 所需外部制品全部不可用，保留已验证的 reactor 和源码 |
+| `source_only_requested` | 用户主动指定 `--source-only`，不产生自动降级诊断 |
 
-自动降级默认启用，初始解析和 prerequisite 后续轮次都适用。失败回执绑定 nonce、轮次、metadata SHA、模块及实际 POM，记录可用坐标、受限且脱敏的原因；manifest 收录失败回执 SHA。未知退出、模型失败/变化、回执损坏、超时、取消和清理失败仍中止，不消费部分 inputs 或旧 classpath。
-
-降级导出返回 0，并输出 warning；索引回执与报告包含 `analysis_mode=source_only`、`classpath_status=unavailable`，图中持久保存依赖模式和 `CLASSPATH_UNAVAILABLE`。声明、源码、平台类型及可确认关系仍可用，外部关系可能缺失。即使源码未引用缺失依赖，自动降级也令 `evidence.semantic=false`；普通索引可发布，`--strict` 返回 3 并保留旧 head。主动源码模式按既有解析缺口评估。
+每个模块的 `classpath_status` 按作用域记为 `resolved`、`partial`、`unavailable` 或 `source_only_requested`。MAIN 和 TEST 独立解析。依赖图收集失败时该作用域仅保留已核验 reactor。无效模型、输入变化、回执损坏、未知退出、超时、取消或清理失败均中止。依赖缺口由 `dependency_failures` 逐项披露。部分可用时报告 `analysis_mode=semantic` 和 `classpath_status=partial`。全部缺失时报告 `source_only` 和 `unavailable`。自动降级有缺口即标记 `evidence.semantic=false`，即使代码未引用缺包也一样。普通模式可以发布，`--strict` 返回 3 并保留旧图。
 
 源码模式为必要的未选中上游模块建立 MAIN prerequisite 上下文，只供分析，不发布其事实。模式进入语义身份与签名缓存上下文；完整与源码模式切换触发全量重建，无变更复用和历史报告保留原降级证据。超时降级不在首版范围内。
 

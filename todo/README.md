@@ -4,8 +4,8 @@
 
 | 任务清单 | 工作范围 |
 |---|---|
-| [compare 声明对比与 tree-sitter 移除](compare-declaration-refactor-plan.md) | 待实施。五个语言后端提取声明，Rust 统一比较，CLI 提示缺失组件 |
-| [javac 优化与语义增强](javac-optimization-plan.md) | 待实施。修复调用绑定和 MAIN/TEST 遮蔽，保留可用 Maven 依赖，降低大模块提取开销与内存峰值 |
+| [compare 声明对比与 tree-sitter 移除](compare-declaration-refactor-plan.md) | 五后端已接入，macOS arm64 分发及混装通过。六文件耗时单独跟踪 |
+| [javac 优化与语义增强](javac-optimization-plan.md) | 已接入 Maven 部分依赖、故障定位与分段模型。增量耗时和分发证据见实施记录 |
 | [可靠性与局部重构](reliability-governance-refactor.md) | 任务、并发、五后端与 Rust 规范，按阶段验收 |
 | [稳定性实施与验证](robustness-stability-plan.md) | 发布恢复、共享归档、取消、进程和内存上限 |
 | [性能优化](performance-optimization-plan.md) | 索引、查询、物理存储、五后端与任务内并发 |

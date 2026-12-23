@@ -57,7 +57,7 @@ Java 的 C ABI、isolate 和目标 javac 子进程见 [Java worker](modules/java
 | crates/worker-runtime | IPC 帧、会话状态、终态和 FFI owner/通知 | 依赖 model/contracts/graph-io |
 | crates/config | resolution 解析校验、discovery 输入发现、capture 源码捕获、execution 执行预算 | TaskConfig 共享公共策略；UnitInput 保存类型化后端输入，worker 不重新读配置 |
 | crates/application | 调度、监督、索引、版本和运维编排 | 不解析 AST；不自动执行目标构建 |
-| crates/syntax | 从已读取的源码提取并比较语法声明 | 封装 tree-sitter；不读 Git、文件系统或图库 |
+| crates/syntax | 按作用域、种类和名称比较规范化声明 | 仅处理完整的声明集合。解析器留在语言适配器，全部工作区禁止 tree-sitter |
 | crates/storage | catalog、blob、候选/发布、紧凑图与只读投影 | SQL/整数引用封装在存储层 |
 | crates/derived-cache | 有界派生缓存、校验、锁、配额和任务副本 | storage 与 Java worker 共用，不依赖图库 |
 | crates/comment-search | 注释分词、关键词 AND 复核与正文到源码位置映射 | 固定词典；只依赖 model，不依赖 storage/query；Java、Rust、Python、JS/TS 生产链路已接入 |

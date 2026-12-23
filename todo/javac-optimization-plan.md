@@ -1,6 +1,6 @@
 # javac 优化与语义增强开发计划
 
-**待实施。先消除误连和漏连，再保留可用的 Maven 依赖，最后按实测热点降低大模块内存峰值。** 首批从 P0 的重载、静态导入和嵌套 Lambda 样例开始，逐个完成 P1。
+**已接入作用域级 Maven 缺口、故障上下文及大模块分段解码。** 全量进程树峰值下降 9.5%，增量耗时增加 22.7%。单轮结果与限制见[测量记录](../docs/measurements.md)。
 
 ## 1. 分工与依据
 
@@ -32,10 +32,23 @@
 
 ## 2. 分阶段任务
 
+联合改造基线为 `a5dca92`。本机证据根为 `target/javac-compare/`，初次失败与后续结果分别保留。
+
+| 阶段 | 实施及证据 |
+|---|---|
+| S0 输入 | S0/1 的提交、产物摘要和六文件 Git 对比。另用 8、17、25 的 javac 和 javap 复核可编译样例，均调用 `pick(String)`，匿名构造器委托 `Base(String)` |
+| S1 绑定 | S1/1 的 original、retest 和 JavaBindingEvidenceIT、LombokJavaModelIT。交换重载顺序均未决，无关静态导入保留唯一候选，嵌套 Lambda 恢复三处 INFERRED |
+| S2 协议与解析 | [compare 实施记录](compare-declaration-refactor-plan.md#5-分阶段实施)和[版本表](../docs/contracts.md#现行版本)。Worker 与 SDK 必须成套更新 |
+| S3 作用域与详情 | S3/1 的 JavacSignaturePlanIT、DeclarationMetadataContractIT 和 full2。S8/1 的 constant、create-call-sites、invalid-call-sites 保留实际 CLI 详情。TEST 在解析后、分析前按同模块包名及顶层类型过滤 MAIN 声明，冲突保留完整源码重试 |
+| S4 | schema 5、maven-inputs-v3。依赖状态、缺口回执、有序依赖和 prepared 模块映射按同一份冻结输入校验 |
+| S7a | 诊断分组与展示上限、javac 进度、错误链和限长脱敏 stderr |
+| S7b | 分段与共享缓存、累计重读预算、JDK 8 冻结源码查找、加权并发。完整逻辑图摘要匹配，增量耗时单独跟踪 |
+| S8 | JVM 自建 fixture 封存、正式 Native/G1 构建证明和五分发包验收入口。macOS arm64 五包及混装通过 |
+
 ### P0 固定输入与预期
 
 - [ ] 在[绑定测试](../lang-java-adaptor/java-bridge/src/test/java/com/anatomist/core/javac/JavaBindingEvidenceIT.java)和 [Lombok 模型测试](../lang-java-adaptor/java-bridge/src/test/java/com/anatomist/core/javac/LombokJavaModelIT.java)补齐下表样例。记录原始失败，按源码摘要、调用范围、目标、证据等级和未解析原因逐项对照。
-- [ ] 对可编译的自建重载与匿名类样例，用匹配 JDK 的 `javac -proc:none` 和 `javap -c -s` 核验描述符与委托链。缺类型样例用正反例约束推断，不能用未解析总数判断准确性。
+- [x] 对可编译的自建重载与匿名类样例，用匹配 JDK 的 `javac -proc:none` 和 `javap -c -s` 核验描述符与委托链。缺类型样例用正反例约束推断，不能用未解析总数判断准确性。
 - [ ] 固定多模块、MAIN/TEST、部分缺包、大文件和大量诊断的自建 fixture。保存工具链、SDK、二进制、配置及预算摘要，按第 3 节采集基线。
 
 ### P1 修复调用目标
@@ -46,43 +59,44 @@
 | 显式导入 `missing.first.Alpha`，再静态导入无关的 `emptyList` | 本来可恢复的调用丢失 | 同一类型仍可推断，`missing.second.Alpha` 保持未决 |
 | `Comparator.comparing(o -> o.getValue().getText())` 与 `Collectors.toMap(c -> c.getText(), …)` | 三处未解析 | 恢复一次 `Map.Entry#getValue()` 和两次 Lombok `Config#getText()`，均为 `INFERRED` |
 
-- [ ] 在 [WorkerOverloadEvidence](../lang-java-adaptor/analysis-core/src/worker/java/com/anatomist/worker/WorkerOverloadEvidence.java) 的错误恢复路径交叉检查符号表与源码声明。按所属类型缓存候选，覆盖可变参数、继承不完整和预算耗尽。候选无法证明唯一时保留未解析现场。
-- [ ] 解析缺失类型名时跳过明确无关的静态导入。同名静态导入、通配导入或冲突导入仍需排除歧义。
-- [ ] 在 [ModeledInference](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/extract/ModeledInference.java) 中，仅在候选试探结束且函数式接口参数仍为未绑定类型变量时采纳 javac 的具体参数类型。排除 `Object`、错误类型和仍含未绑定参数的结果。
+- [x] 在 [WorkerOverloadEvidence](../lang-java-adaptor/analysis-core/src/worker/java/com/anatomist/worker/WorkerOverloadEvidence.java) 的错误恢复路径交叉检查符号表与源码声明。按所属类型缓存候选，覆盖可变参数、继承不完整和预算耗尽。候选无法证明唯一时保留未解析现场。
+- [x] 解析缺失类型名时跳过明确无关的静态导入。同名静态导入、通配导入或冲突导入仍需排除歧义。
+- [x] 在 [ModeledInference](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/extract/ModeledInference.java) 中，仅在候选试探结束且函数式接口参数仍为未绑定类型变量时采纳 javac 的具体参数类型。排除 `Object`、错误类型和仍含未绑定参数的结果。
 
 ### P2 源码作用域与查询证据
 
 - [ ] 在 [JavacContexts](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/core/javac/JavacContexts.java) 和 [JavacSignaturePlan](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/core/javac/JavacSignaturePlan.java) 统一 TEST 可见性。按同一物理模块内的包和声明二进制名判断遮蔽，同步处理显式源码与 NoCode 声明目录。MAIN 不读 TEST，不能因文件内一个同名类型丢弃其余声明。
-- [ ] 保留匿名构造器原调用目标及出现次数。仅在 javac 能解析合成构造器中的父构造调用时，附加委托目标证据。用 [DeclarationMetadataContractIT](../lang-java-adaptor/java-bridge/src/test/java/com/anatomist/extract/DeclarationMetadataContractIT.java) 核对重载、匿名类身份和单条调用。
-- [ ] 仅对 javac 已求值的 `static final` 标量字段，在声明详情暴露 `constant_type` 和文本形式的 `constant_value`。未求值时省略。未绑定调用保留编译器原因并显式标记 `bindingResolved=false`、`evidenceComplete=false`。已绑定但证据不完整的调用仍保留目标。
+- [x] 保留匿名构造器原调用目标及出现次数。仅在 javac 能解析合成构造器中的父构造调用时，附加委托目标证据。用 [DeclarationMetadataContractIT](../lang-java-adaptor/java-bridge/src/test/java/com/anatomist/extract/DeclarationMetadataContractIT.java) 核对重载、匿名类身份和单条调用。
+- [x] 仅对 javac 已求值的 `static final` 标量字段，在声明详情暴露 `constant_type` 和文本形式的 `constant_value`。未求值时省略。未绑定调用保留编译器原因并显式标记 `bindingResolved=false`、`evidenceComplete=false`。已绑定但证据不完整的调用仍保留目标。
 
 ### P3 保留可信的 Maven 依赖
 
-当前 schema 4 要求源码降级时清空全部外部 classpath。新增部分依赖状态时同步升级导出清单和消费端校验，旧清单提示重新显式导出，禁止把部分结果标为完整。
+schema 5 按物理模块与作用域保留可信制品。旧清单须重新显式导出，prepared 项目重新准备。
 
-- [ ] 在[外部导出器](../lang-java-adaptor/java-bridge/src/maven-worker/java/dev/codeana/maven/MavenInputsWorker.java)区分依赖图收集失败和个别制品缺失。仅在仲裁结果可信时按原顺序保留可验证的 jar 及 reactor 依赖。无法确认仲裁时只保留已验证的 reactor 关系。
-- [ ] 扩展 [Rust 导出组装](../crates/application/src/maven_inputs/model.rs)和[清单校验](../crates/config/src/java_inputs.rs)。按物理模块 × scope 记录缺失坐标、POM 和失败原因。有可用外部依赖且存在缺口时报告 `CLASSPATH_PARTIAL`，全部不可用时报告 `CLASSPATH_UNAVAILABLE`。主动选择源码模式单独保留。
-- [ ] 使普通与 prepared 索引、Worker 请求、Java 分析、coverage 和报告使用同一份冻结状态。普通模式披露缺口，strict 拒绝不完整结果并保留旧图。无效模型、回执损坏、取消和超时不得当作缺包继续分析。
-- [ ] 将依赖状态、缺失坐标和有序依赖内容身份纳入语义摘要。重新显式导出后，状态变化按现行策略重建 Java 单元，不复用身份不匹配的签名或检查点。索引阶段不启动 Maven。
+- [x] 在[外部导出器](../lang-java-adaptor/java-bridge/src/maven-worker/java/dev/codeana/maven/MavenInputsWorker.java)区分依赖图收集失败和个别制品缺失。仅在仲裁结果可信时按原顺序保留可验证的 jar 及 reactor 依赖。无法确认仲裁时只保留已验证的 reactor 关系。
+- [x] 扩展 [Rust 导出组装](../crates/application/src/maven_inputs/model.rs)和[清单校验](../crates/config/src/java_inputs.rs)。按物理模块 × scope 记录缺失坐标、POM 和失败原因。有可用外部依赖且存在缺口时报告 `CLASSPATH_PARTIAL`，全部不可用时报告 `CLASSPATH_UNAVAILABLE`。主动选择源码模式单独保留。
+- [x] 使普通与 prepared 索引、Worker 请求、Java 分析、coverage 和报告使用同一份冻结状态。普通模式披露缺口，strict 拒绝不完整结果并保留旧图。无效模型、回执损坏、取消和超时不得当作缺包继续分析。
+- [x] 将依赖状态、缺失坐标和有序依赖内容身份纳入语义摘要。重新显式导出后，状态变化按现行策略重建 Java 单元，不复用身份不匹配的签名或检查点。索引阶段不启动 Maven。
 
 ### P4 降低提取开销并定位故障
 
-- [ ] [JavaModelExtractor](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/extract/JavaModelExtractor.java) 按文件一次分组诊断，避免每个文件扫描全部诊断。保持文件内顺序，无路径诊断只归入首个发布文件。只限制报告展示，记录总数和省略数，绑定判定仍使用完整诊断。
-- [ ] Worker 失败时关联任务、模块、scope、目标 JDK、编译阶段、当前文件与最后完成文件。保留原始异常链、退出状态和限长脱敏的 stderr 尾部。区分编译器断言、协议损坏、预算超限与取消。
+- [x] [JavaModelExtractor](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/extract/JavaModelExtractor.java) 按文件一次分组诊断，避免每个文件扫描全部诊断。保持文件内顺序，无路径诊断只归入首个发布文件。只限制报告展示，记录总数和省略数，绑定判定仍使用完整诊断。
+- [x] Worker 失败时关联任务、模块、scope、目标 JDK、编译阶段、当前文件与最后完成文件。保留原始异常链、退出状态和限长脱敏的 stderr 尾部。区分编译器断言、协议损坏、预算超限与取消。
 
 ### P5 大模块内存优化
 
-先测 [JavacModelConsumer](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/core/javac/JavacModelConsumer.java) 收集完整上下文和 [JavaModel](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/core/java/JavaModel.java) 缓存源码、语法树的开销。以下各项独立对照，保留有实测收益且事实等价的改动。
+测量 [JavacModelConsumer](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/core/javac/JavacModelConsumer.java) 收集完整上下文和 [JavaModel](../lang-java-adaptor/analysis-core/src/main/java/com/anatomist/core/java/JavaModel.java) 缓存源码、语法树的开销。本轮采用组合对照，尚无各开关独立性能归因。
 
-- [ ] **P5.1 分段解码。** 常驻声明和类型目录，按文件保存语法树与绑定的偏移、长度和摘要。完整校验批次后才交给提取器，重读时复核分段。将结果超过 8 MiB、缓存 64 MiB 且最多 32 个文件作为实验起点。同步约束源码、语法和注释关联缓存，避免其他引用阻止淘汰。
-- [ ] **P5.2 预算与重放。** 区分当前驻留量和累计工作量，重解码仍计费。模型、声明租约与结果文件覆盖整个消费期，提取完成或失败后释放。独立检查点重放不得依赖已清理的临时文件。
-- [ ] **P5.3 按需读取依赖源码。** 先验证 JDK 8 Maven 场景。优先使用可信 NoCode 签名，缺签名时只允许 javac 从冻结清单按需查找可按包路径定位的依赖源码。目录枚举和按名读取均受限。同模块、非标准布局及额外顶层声明保留显式输入，冲突沿用一次完整冻结源码重试。
-- [ ] **P5.4 限制重任务并发。** 将源码体积、文件数和预算纳入现有就绪槽位准入。大上下文可独占执行，小上下文仍按依赖就绪调度。核对单路和多路事实、排队时间与同一时刻进程树峰值。
+- [x] **P5.1 分段解码。** 常驻声明和类型目录，按文件保存语法树与绑定的偏移、长度和摘要。完整校验批次后才交给提取器，重读时复核分段。将结果超过 8 MiB、缓存 64 MiB 且最多 32 个文件作为实验起点。同步约束源码、语法和注释关联缓存，避免其他引用阻止淘汰。
+- [x] **P5.2 预算与重放。** 区分当前驻留量和累计工作量，重解码仍计费。模型、声明租约与结果文件覆盖整个消费期，提取完成或失败后释放。独立检查点重放不得依赖已清理的临时文件。
+- [x] **P5.3 按需读取依赖源码。** 先验证 JDK 8 Maven 场景。优先使用可信 NoCode 签名，缺签名时只允许 javac 从冻结清单按需查找可按包路径定位的依赖源码。目录枚举和按名读取均受限。同模块、非标准布局及额外顶层声明保留显式输入，冲突沿用一次完整冻结源码重试。
+- [x] **P5.4 限制重任务并发。** 将源码体积、文件数和预算纳入现有就绪槽位准入。大上下文可独占执行，小上下文仍按依赖就绪调度。JavacParallelAnalysisIT 对照单路及多路的模型和事实。
+- [ ] 单独测量多模块并发权重对排队时间、同一时刻进程树峰值的影响。当前大模块单轮数据不能分离调度策略的影响。
 
 ### P6 综合验证与交付
 
-- [ ] 按第 3 节逐项核对模型、Native/G1、CLI、增量、续跑、取消及分发。Java 仍只使用 javac，Rust worker 经 C ABI 调用 Java 25 Native 库，目标 JDK 8／17／25 各用匹配桥。禁止 JNI、目标构建、处理器和业务字节码生成。健康进程复用同一 G1 isolate，致命失败或取消后换进程。
-- [ ] 每批随改动更新语义身份和失效测试。按[现行契约](../docs/contracts.md#现行版本)同步实际受影响的 manifest、Worker、Java 请求、桥、SDK 和公开投影。与 compare 协调共用协议版本，拒绝错配组件。同步来源清单、架构门禁、用例登记、覆盖映射、[Java 模块说明](../docs/modules/java-worker.md)及[配置指南](../docs/configuration.md#maven-依赖失败与源码模式)。
+- [x] 按第 3 节逐项核对模型、Native/G1、CLI、增量、续跑、取消及分发。Java 仍只使用 javac，Rust worker 经 C ABI 调用 Java 25 Native 库，目标 JDK 8／17／25 各用匹配桥。禁止 JNI、目标构建、处理器和业务字节码生成。健康进程复用同一 G1 isolate，致命失败或取消后换进程。
+- [x] 每批随改动更新语义身份和失效测试。按[现行契约](../docs/contracts.md#现行版本)同步实际受影响的 manifest、Worker、Java 请求、桥、SDK 和公开投影。与 compare 协调共用协议版本，拒绝错配组件。同步来源清单、架构门禁、用例登记、覆盖映射、[Java 模块说明](../docs/modules/java-worker.md)及[配置指南](../docs/configuration.md#maven-依赖失败与源码模式)。
 
 ### P7 后续增强评估
 
@@ -106,4 +120,6 @@
 
 | 阶段与提交 | 输入与产物 | 用例及预期 | 实际结果与回执 | 失败与剩余风险 |
 |---|---|---|---|---|
-| 待实施 | — | — | — | — |
+| S4 | `target/javac-optimization/S4/1` | 缺包、作用域隔离、仲裁失败、恢复、strict 保留旧图 | Maven 对齐与 12 项 Native 图通过。S8/1 的 collection 和 prepared 另验版本区间失败及 prepared 部分依赖 | 早期命令及失败日志保留 |
+| S7a、S7b | `target/javac-optimization/S7b/1` | JDK 8／17／25、分段淘汰重读、截断拒绝、单轮逻辑图对照 | targeted2、baseline、candidate；三个阶段图摘要分别一致 | 大模块增量回退，未独立测各项开关 |
+| S8 | `target/javac-optimization/S8/1` | 单平台五包与混装 | `jvm4/seal`、`native-lifecycle`、`relocation2`、`release` 的 receipt.json 通过，见[实测](../docs/measurements.md#macos-arm64-正式分发包) | 首轮组件发现漏计全限定注解，混装预跑遇源文件变化。保留失败目录 |

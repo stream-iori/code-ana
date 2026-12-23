@@ -29,7 +29,7 @@
 | `just test-full EVIDENCE` | 先跑 Java fixture，再跑局部及产品门禁、真实后端和 prepared、资源与生命周期、覆盖基线。当前完整环境为 macOS ARM64。 |
 | `just test-verify BASE EVIDENCE` | 一轮完成 PR 与完整门禁。快速门禁、相同冒烟用例和相同覆盖率采样各执行一次。 |
 | `just test-resume EVIDENCE` | 在同一证据目录继续中断或超时的门禁，复用已通过且摘要一致的结果。断言失败后使用新目录复验。 |
-| `just test-release EVIDENCE RUST_PACKAGE PYTHON_PACKAGE TS_PACKAGE JAVA_SDK` | 运行本轮 release 坐标对应的实际包。Java 使用原 Cargo 路径暂存并恢复，JS/TS 组合使用单独 Java SDK。`JAVA_SDK` 指安装后的 Java bundle 根目录。 |
+| `just test-release EVIDENCE RUST_PACKAGE PYTHON_PACKAGE TS_PACKAGE JAVA_SDK GO_PACKAGE JAVA_PACKAGE` | 运行本轮 release 坐标对应的实际包。Java 使用原 Cargo 路径暂存并恢复，JS/TS 组合使用单独 Java SDK。`JAVA_SDK` 指安装后的 Java bundle 根目录。 |
 
 | Java Native 稳定性专项 | 运行策略 |
 |---|---|
@@ -72,7 +72,22 @@ JS/TS 分发的异常场景和组合矩阵固定在 `target/typescript-release-r
 | 4 原路径产品组 | just test-java-native-product EVIDENCE | group=graph；需已构建且兼容 bundle，不签完整迁移验收 |
 | 5 分发 | just test-java-release | 构建 release、SHA/包检查、图/错误 JDK/自带 fixture；原 Cargo 路径临时 release 后恢复 |
 | 6 自建 fixture 综合验收 | 当前功能 fixture、资源与混合分发门禁 | 排除 iopengw；固定自建输入、空应用状态及预算，单轮测量独立记账 |
-| 正式构建前置 | scripts/check-java-jvm-acceptance.py | 仍要求有效完整 JVM 回执和源码 SHA；删除旧门禁不等于当前正式迁移通过 |
+| 正式构建前置 | `just test-java-jvm-complete EVIDENCE` | 先执行 JVM 组件和图产品全集，再核对运行包、来源、历史、能力分组和源码摘要。完整回执在 `EVIDENCE/seal/receipt.json` |
+
+### macOS arm64 同批分发
+
+准备同一 Worker 版本的 Go 和 JS/TS 正式 SDK，分别设置 `CODEANA_GO_SDK` 和 `CODEANA_TYPESCRIPT_SDK`。每轮使用新的绝对路径。先停止占用开发二进制的进程。
+
+```sh
+run="$PWD/target/distribution/round-01"
+just test-java-jvm-complete "$run/jvm"
+export CODEANA_JVM_ACCEPTANCE_RECEIPT="$run/jvm/seal/receipt.json"
+just package-release "$run/packages"
+p="$run/packages"
+just test-release "$run/release" "$p/rust" "$p/python" "$p/typescript" "$PWD/target/lib/java" "$p/go" "$p/java"
+```
+
+封存检查 15 个分组。模型、绑定、分类、发布、查询、代表场景、查询矩阵和生命周期引用组件或图产品实跑明细，数量不重复累加。Native 构建前后核验 JVM 回执，在 `lang-java-adaptor/target/native/jvm-acceptance.json` 绑定回执与 Native 清单摘要。正式分发要求 G1 和 `verified-jvm`，冻结五个包、安装目录、release 可执行文件并核对 SHA。混装从 JS/TS 包取 CLI、daemon 和四个语言宿主，另加 Go 包的 worker、SDK 及独立 Java SDK，验证五后端 prepared 和 Git 声明对比。重跑时保留失败目录。
 
 `./scripts/build-java-native.sh --build-only` 走完整开发构建，默认 G1；不带参数要求有效 `CODEANA_JVM_ACCEPTANCE_RECEIPT`。安装使用 `python3 scripts/install-java-native.py`，检查原路径无活跃进程、校验 SHA、归档旧 SDK 并原子替换。
 
@@ -130,7 +145,7 @@ Native 没有冷热分类。应用缓存状态与 worker 复用是独立条件�
 
 只修改文档时运行相关校验，不因文档同步重跑大型索引或 Native 构建。
 
-Maven schema 4 的导出协议与 Resolver fixture 走 `just test-java-maven`；图产品套件覆盖依赖失效/恢复、源码模式、严格门禁和增量/全量一致。真实 SIGSEGV 测试会临时替换已安装库，必须与其他产品测试串行；启动和替换前检查 `STOP_RUNTIME_BEFORE_NATIVE_FAULT_TEST`，禁止带活跃 runtime 注入。
+Maven schema 5 的导出协议与 Resolver fixture 走 `just test-java-maven`；图产品套件覆盖依赖失效/恢复、源码模式、严格门禁和增量/全量一致。真实 SIGSEGV 测试会临时替换已安装库，必须与其他产品测试串行；启动和替换前检查 `STOP_RUNTIME_BEFORE_NATIVE_FAULT_TEST`，禁止带活跃 runtime 注入。
 
 ### CLI 模型 E2E
 

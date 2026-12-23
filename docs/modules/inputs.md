@@ -146,7 +146,8 @@ root = "."
 
 | 情况 | 处理 |
 |---|---|
-| Maven 模型可用、依赖失败 | 现有 source-only fallback，保留真实回执 |
+| Maven 仲裁可信、部分制品缺失 | schema 5 按模块 × MAIN/TEST 原序保留可验证 jar 和 reactor。单元仍为 `semantic`，披露 `CLASSPATH_PARTIAL` |
+| Maven 仲裁失败或无可用制品 | 仲裁失败的作用域仅保留已验证的 reactor。全部外部制品不可用时单元为 `source_only`，披露 `CLASSPATH_UNAVAILABLE` |
 | Maven 模型或 Cargo 图不可得 | 文件/文本可用、语义不可用，保留日志 |
 | Rust 依赖 | 默认 offline/locked，不自动下载 |
 | Python 缺包/指定依赖根缺失 | 分析现有输入，披露缺失导入或上下文缺口 |
@@ -154,7 +155,9 @@ root = "."
 | 配置冲突、损坏回执、哈希失败 | 任务失败，不以降级绕过校验 |
 | 超时、取消、超限、工具崩溃 | 任务失败，回收所属进程 |
 
-Java plain 使用已有显式模块根，不运行 Maven，仍需正确的 Java 8 分析配置。Maven 准备按 offline/settings 配置可能访问仓库，不运行编译生命周期。无证据时不把失败归因于网络。
+规范化清单同步改写 reactor 和缺口的模块 ID，重新计算回执摘要。依赖恢复后重新执行 `index prepare` 或 `index build --prepare`。依赖缺口使整体语义证据不完整，严格索引保留旧图。详见 [Maven 依赖失败与源码模式](../configuration.md#maven-依赖失败与源码模式)。
+
+Java plain 使用已有显式模块根，不运行 Maven，仍需正确的目标 JDK 配置。Maven 准备按 offline/settings 配置可能访问仓库，不运行编译生命周期。无证据时不把失败归因于网络。
 
 普通索引允许可用入口与明确降级入口一起发布，整体 partial；strict 拒绝 partial、保留旧 head。全部语义不可用时文件/文本仍可发布。入口不可用有持久 coverage；无法解析选择器时返回 SEMANTIC_INPUTS_UNAVAILABLE，不能冒充确定的 SYMBOL_NOT_FOUND。
 
