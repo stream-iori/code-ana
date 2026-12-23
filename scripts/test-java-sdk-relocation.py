@@ -61,18 +61,21 @@ def main():
         case.stop()
         product_support.BIN = binary
         start_daemon(case, binary)
-        records, reused = case.cli('index', 'build', timeout=180)
-        case.assertEqual(records[0]['mode'], 'delta')
+        # Reuse has a terminal receipt and no incremental analysis record.
+        _, reused = case.cli('index', 'build', timeout=180)
+        case.assertEqual(reused['manifest'], first['manifest'])
         case.assertEqual(profile(reused['revision']), identity)
         case.assertEqual(case.canonical(reused['revision']), graph)
         case.assertEqual(reused['publication'], 'unchanged')
         case.assertEqual(reused['revision'], first['revision'])
         _, rebuilt = case.cli('index', 'build', '--full', timeout=180)
+        case.assertEqual(rebuilt['publication'], 'published')
         case.assertEqual(profile(rebuilt['revision']), identity)
         case.assertEqual(case.canonical(rebuilt['revision']), graph)
         receipt.update(status='passed',
             scope='Native SDK relocation with same worktree: Reused then actual full analysis',
-            semantic_profile=identity, reused_revision=reused['revision'], full_revision=rebuilt['revision'])
+            semantic_profile=identity, reused_revision=reused['revision'], full_revision=rebuilt['revision'],
+            reused_manifest=reused['manifest'], reused_publication=reused['publication'])
         print('identical SDK relocated: same profile, Reused receipt and full graph')
     except Exception:
         receipt['error'] = traceback.format_exc()

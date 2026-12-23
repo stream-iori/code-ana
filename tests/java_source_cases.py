@@ -13,8 +13,8 @@ def test_cases(source, filename):
     if not package:
         return []
     return [package[1] + '.' + filename + '#' + name for name in
-            re.findall(r'@Test\b[\s\S]*?\bvoid\s+(\w+)\s*\(', code)]
+            re.findall(r'@(?:org\.junit\.jupiter\.api\.)?Test\b[\s\S]*?\bvoid\s+(\w+)\s*\(', code)]
 
 
 def other_annotations(source):
-    return sorted(set(re.findall(r'@(ParameterizedTest|TestFactory|RepeatedTest|Nested)\b', code_only(source))))
+    return sorted(set(re.findall(r'@(?:org\.junit\.jupiter\.(?:api|params)\.)?(ParameterizedTest|TestFactory|RepeatedTest|Nested)\b', code_only(source))))

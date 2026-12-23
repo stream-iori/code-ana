@@ -17,7 +17,7 @@ from query_latency_matrix import MatrixTrial, ROOT, fixture, fixture_identity
 BIN = ROOT / "target/release"
 
 
-def run(output, baseline):
+def run(output, baseline, index_only=False, binaries=BIN):
     output.mkdir(parents=True)
     prior = json.loads(baseline.read_text()) if baseline else None
     project = baseline.parent / "project" if baseline else output / "project"
@@ -28,12 +28,19 @@ def run(output, baseline):
     jdk = Path(subprocess.check_output(
         [sys.executable, ROOT / "scripts/resolve-sdkman-java.py", "17"], text=True).strip())
     trial = MatrixTrial(output, ROOT / "target/lib/typescript/current", {}, project, jdk, ["java"], 6400)
-    trial.cli[0] = str(BIN / "codeana-cli")
+    trial.cli[0] = str(binaries / "codeana-cli")
     (output / "timings").mkdir()
-    tools = [BIN / ("codeana-" + name) for name in ("cli", "daemon", "java-worker")]
-    deps = [p for d in (jdk, ROOT / "target/lib/java") for p in d.rglob("*") if p.is_file()]
+    tools = [binaries / ("codeana-" + name) for name in ("cli", "daemon", "java-worker")]
+    sdk = binaries.parent / "lib/java"
+    manifest = json.loads((sdk / "native/manifest.json").read_text())
+    if manifest["backend"]["runtime"]["gc"] != "G1":
+        raise ValueError("G1 SDK required")
+    sdk_paths = [sdk / name for name in [*manifest["files"], "native/manifest.json"]]
+    if any(hashlib.sha256((sdk/name).read_bytes()).hexdigest() != sha for name,sha in manifest["files"].items()):
+        raise ValueError("SDK digest mismatch")
+    deps = [p for p in jdk.rglob("*") if p.is_file()]
     results = {}
-    report = dict(status="failed", rounds=1, results=results, machine=list(platform.uname()),
+    report = dict(status="failed", rounds=1, index_only=index_only, sdk=identities(sdk_paths), results=results, machine=list(platform.uname()),
                   artifacts=identities(tools), dependencies=identities(deps),
                   config=(trial.home / "config.toml").read_text(),
                   head=subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip())
@@ -85,7 +92,7 @@ def run(output, baseline):
                            capture_output=True, timeout=240)
         report["inputs"] = fixture_identity(project)
         if prior and (prior["status"] != "passed" or any(prior[k] != report[k]
-                      for k in ("machine", "dependencies", "inputs", "config"))):
+                      for k in ("machine", "dependencies", "inputs", "config", "index_only"))):
             raise RuntimeError("baseline mismatch")
         subprocess.run([*trial.cli, "daemon", "start"], check=True, env=trial.env, timeout=60)
         full = index("full", "--full")
@@ -95,6 +102,19 @@ def run(output, baseline):
         source.write_bytes(original.replace(b"return 0;", b"return 77;"))
         if index("delta") == full or results["delta"]["mode"] != "delta":
             raise RuntimeError("delta not published")
+        if index_only:
+            for label, row in results.items():
+                if prior:
+                    old = prior["results"][label]
+                    if (row["sha256"], row["mode"]) != (old["sha256"], old["mode"]):
+                        raise RuntimeError("logical graph mismatch in " + label)
+                    for key in ("ms", "peak_rss"):
+                        row[key + "_ratio"] = row[key] / old[key]
+            if (identities(tools) != report["artifacts"] or identities(deps) != report["dependencies"]
+                    or identities(sdk_paths) != report["sdk"]):
+                raise RuntimeError("artifact drift")
+            report["status"] = "passed"
+            return
         record, = command("name", "resolve", "java_stock_0", "--unique")["data"]["records"]
         for op in ("resolve", "source", "calls", "call-sites"):
             extra = ["--direction", "in"] if op in ("calls", "call-sites") else []
@@ -134,7 +154,7 @@ def run(output, baseline):
                     row["vm_ratio"] = sum(scan["vm_steps"] for scan in row["scans"]) / old_steps
         if mismatches:
             raise RuntimeError(f"logical result mismatch in {mismatches}")
-        if identities(tools) != report["artifacts"] or identities(deps) != report["dependencies"]:
+        if identities(tools) != report["artifacts"] or identities(deps) != report["dependencies"] or identities(sdk_paths) != report["sdk"]:
             raise RuntimeError("artifact drift")
         report["status"] = "passed"
     except Exception as error:
@@ -153,5 +173,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--evidence", type=Path, required=True)
     parser.add_argument("--baseline", type=Path)
+    parser.add_argument("--index-only", action="store_true")
+    parser.add_argument("--bin-root", type=Path, default=BIN)
     args = parser.parse_args()
-    run(args.evidence.resolve(), args.baseline.resolve() if args.baseline else None)
+    run(args.evidence.resolve(), args.baseline.resolve() if args.baseline else None, args.index_only, args.bin_root.resolve())

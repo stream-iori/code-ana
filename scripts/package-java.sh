@@ -59,7 +59,7 @@ python3 - "$package_dir" <<'DOCS'
 import pathlib,sys
 root=pathlib.Path(sys.argv[1])
 text=(root/'docs/java-package.md').read_text()
-for page in ('configuration.md', 'contracts.md', 'current-state.md'):
+for page in ('configuration.md', 'contracts.md', 'current-state.md', 'delivery.md'):
     text = text.replace(f']({page}', f'](docs/{page}')
 (root/'README.md').write_text(text)
 DOCS

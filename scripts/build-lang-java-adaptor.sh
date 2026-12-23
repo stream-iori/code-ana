@@ -21,7 +21,8 @@ cd "$repo_root/lang-java-adaptor"
 source "$repo_root/scripts/java-build-env.sh"
 set -u
 select_java_compilers
-mvn -q -Pnative -Djava8.home="$java8_home" -Djava17.home="$java17_home" -Djava25.home="$java25_home" "$@" clean package
+# Keep the independently verified JVM runner and the previous installed bundle intact.
+mvn -q -Pnative -pl analysis-core,framework-lombok,framework-spring,framework-sofa,java-bridge,native-bridge -Djava8.home="$java8_home" -Djava17.home="$java17_home" -Djava25.home="$java25_home" "$@" clean package
 python3 "$repo_root/scripts/check-java-package.py" native
 "$repo_root/scripts/build-java-maven.sh"
 mkdir -p target/native
@@ -62,3 +63,6 @@ for native_header in "$native_temp"/*.h; do
   [[ -f "$native_header" ]] && mv "$native_header" "$PWD/target/native/"
 done
 python3 "$repo_root/scripts/java-adaptor-manifest.py" "$PWD/target"
+if [[ "$CODEANA_NATIVE_BUILD_MODE" == verified-jvm ]]; then
+  python3 "$repo_root/scripts/check-java-jvm-acceptance.py" --seal-native "$PWD/target/native/manifest.json"
+fi

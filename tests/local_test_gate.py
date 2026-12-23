@@ -299,7 +299,9 @@ class LocalGate:
         if self.args.profile == 'suite':
             arguments.update(group=self.args.group, backends=sorted(backends))
         if self.args.profile == 'release':
-            for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk'):
+            files.extend([Path(self.env['CODEANA_JVM_ACCEPTANCE_RECEIPT']),
+                          ROOT/'lang-java-adaptor/target/native/jvm-acceptance.json'])
+            for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk', 'go_package', 'java_package'):
                 path = getattr(self.args, name).resolve()
                 arguments[name] = str(path)
                 files.extend(path for path in path.rglob('*') if path.is_file())
@@ -863,16 +865,32 @@ class LocalGate:
     def release(self):
         java_sdk = self.args.java_sdk.resolve()
         self.result['release_java_sdk'] = identities(sdk_files(self.java_sdk))
-        required = tuple(name for name in RUNTIME_NAMES if name != 'codeana-mock-worker')
-        self.step('build-release', ['cargo', 'build', '--release', '--workspace', '--locked'],
-                  timeout=1800, outputs=tuple(TARGET/'release'/name for name in required))
-        self.step('build-python-release', ['./scripts/build-python.sh', '--release'], timeout=1800,
-                  outputs=(TARGET/'release/codeana-python-worker',))
-        for package in (self.args.rust_package, self.args.python_package, self.args.ts_package):
+        go_package = self.args.go_package.resolve()
+        java_package = self.args.java_package.resolve()
+        packages = [self.args.rust_package, self.args.python_package, self.args.ts_package,
+                    go_package, java_package]
+        self.python('verified-jvm', 'scripts/check-java-jvm-acceptance.py')
+        proof = read_json(ROOT/'lang-java-adaptor/target/native/jvm-acceptance.json')
+        require(proof.get('jvm_gate_verified') is True
+                and proof['jvm_receipt_sha256']==sha256(Path(self.env['CODEANA_JVM_ACCEPTANCE_RECEIPT']))
+                and proof['native_manifest_sha256']==sha256(java_sdk/'native/manifest.json'),
+                'Native build is not bound to this JVM receipt')
+        self.result['native_provenance'] = proof
+        installed = read_json(java_sdk/'native/manifest.json')
+        runtime = installed['backend']['runtime']
+        require(runtime.get('build_mode') == 'verified-jvm' and runtime.get('gc') == 'G1',
+                'formal release requires verified-jvm G1')
+        for name in [*installed['files'], 'native/manifest.json']:
+            require(sha256(java_sdk/name) == sha256(java_package/'lib/java'/name)
+                    == sha256(self.java_sdk.parent/name), f'Java SDK differs: {name}')
+        for package in packages:
             for exe in sorted((package/'bin').glob('codeana-*')):
                 current = ROOT/'target/release'/exe.name
-                if current.is_file():
-                    require(sha256(exe)==sha256(current), f'package uses different release bytes: {exe}')
+                if exe.name in ('codeana-export-rust-inputs', 'codeana-export-python-inputs'):
+                    current = ROOT/'scripts'/(exe.name.removeprefix('codeana-')+'.py')
+                require(current.is_file() and sha256(exe)==sha256(current),
+                        f'package uses different release bytes: {exe}')
+        self.result['package_sha256'] = identities([p/'SHA256SUMS' for p in packages])
         for kind, path in (('rust', self.args.rust_package), ('python', self.args.python_package)):
             directory = self.output/f'{kind}-package'
             self.python(f'{kind}-package', 'tests/release_fixture_gate.py', '--kind', kind,
@@ -880,20 +898,17 @@ class LocalGate:
                         outputs=(directory/'receipt.json',), timeout=1800)
             for shard in read_json(directory/'receipt.json')['shards'].values():
                 verify_evidence(shard['evidence'])
-        go_package = self.output/'go-package'
-        self.python('go-package', 'scripts/package-go.py', '--output', go_package,
-                    outputs=(go_package/'manifest.json', go_package/'SHA256SUMS'))
         self.python('go-package-product', 'scripts/test-go.py','release', '--package',go_package,
                     timeout=900)
         with self.staged_paths((), typescript_package=True):
             self.python_evidence('typescript-package', 'tests/typescript_release_e2e.py', '--package',
                                  self.args.ts_package.resolve())
         self.python_evidence('typescript-package-matrix', 'tests/typescript_package_matrix.py',
-                             '--package', self.args.ts_package.resolve(), '--java-sdk', java_sdk,
+                             '--package', self.args.ts_package.resolve(), '--java-sdk', java_sdk, '--go-package', go_package,
                              timeout=1500)
         with self.staged_paths(TARGET/'debug'/name for name in JAVA_BINARIES):
             self.python_evidence('java-package', 'tests/java_release.py', '--bin-root', TARGET/'debug',
-                                 '--stage-release', timeout=1500)
+                                 '--stage-release', '--package', java_package, timeout=1500)
 
     def local_tests(self):
         selection = self.result['selection']
@@ -1010,7 +1025,7 @@ def main():
             command.add_argument('base')
         command.add_argument('evidence', type=Path)
         if profile=='release':
-            for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk'):
+            for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk', 'go_package', 'java_package'):
                 command.add_argument(name, type=Path)
     targeted = sub.add_parser('local')
     targeted.add_argument('base', nargs='?', default='HEAD')
@@ -1052,7 +1067,7 @@ def main():
                     'CODEANA_TEST_JOBS changed since first attempt')
             args = argparse.Namespace(evidence=args.evidence, **frozen)
             if args.profile == 'release':
-                for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk'):
+                for name in ('rust_package', 'python_package', 'ts_package', 'java_sdk', 'go_package', 'java_package'):
                     setattr(args, name, Path(getattr(args, name)))
         signal.signal(signal.SIGTERM, lambda *_: signal.raise_signal(signal.SIGINT))
         return not LocalGate(args, resume=resume).run()

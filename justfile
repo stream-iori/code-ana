@@ -63,8 +63,8 @@ test-verify base evidence:
 test-resume evidence:
   python3 tests/local_test_gate.py resume {{quote(evidence)}}
 
-test-release evidence rust_package python_package ts_package java_sdk:
-  python3 tests/local_test_gate.py release {{quote(evidence)}} {{quote(rust_package)}} {{quote(python_package)}} {{quote(ts_package)}} {{quote(java_sdk)}}
+test-release evidence rust_package python_package ts_package java_sdk go_package java_package:
+  python3 tests/local_test_gate.py release {{quote(evidence)}} {{quote(rust_package)}} {{quote(python_package)}} {{quote(ts_package)}} {{quote(java_sdk)}} {{quote(go_package)}} {{quote(java_package)}}
 
 # Rust product checks; no JDK required.
 check-style:
@@ -153,6 +153,23 @@ test-java-jvm-product evidence:
 test-java-jvm-fixtures evidence:
   just test-java-jvm-components "{{evidence}}/components"
   just test-java-jvm-product "{{evidence}}/graph"
+
+test-java-jvm-complete evidence:
+  just test-java-jvm-fixtures "{{evidence}}"
+  python3 tests/java_complete_gate.py --evidence {{quote(evidence)}}
+
+# Build all five packages from one release workspace and the verified Native bundle.
+package-release output:
+  python3 scripts/check-java-jvm-acceptance.py
+  cargo build --release --locked --workspace
+  ./scripts/build-python.sh --release
+  ./scripts/build-java-native.sh
+  python3 scripts/install-java-native.py
+  ./scripts/package-rust.sh --from-build --output "{{output}}/rust"
+  python3 scripts/package-python.py --output "{{output}}/python"
+  python3 scripts/package-go.py --output "{{output}}/go"
+  python3 scripts/package-typescript.py --output "{{output}}/typescript"
+  ./scripts/package-java.sh --from-build --output "{{output}}/java"
 
 java-reference:
   python3 scripts/build-java-reference.py

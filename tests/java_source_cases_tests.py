@@ -14,6 +14,11 @@ class SourceCases(unittest.TestCase):
         self.assertEqual(test_cases(source, 'Real'), ['p.Real#actual'])
         self.assertEqual(other_annotations(source), [])
 
+    def test_qualified_annotations_are_included(self):
+        text = 'package p; @org.junit.jupiter.api.Test void actual() {} @unrelated.Test void other() {}'
+        self.assertEqual(test_cases(text, 'Real'), ['p.Real#actual'])
+        self.assertEqual(other_annotations('@org.junit.jupiter.params.ParameterizedTest'), ['ParameterizedTest'])
+
     def test_argument_annotations_and_multiline_methods_are_preserved(self):
         self.assertEqual(test_cases('package p; @Test\nvoid real(@TempDir Path p) {}', 'Real'),
                          ['p.Real#real'])

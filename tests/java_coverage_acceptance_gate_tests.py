@@ -3,9 +3,11 @@
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'scripts'))
 spec = importlib.util.spec_from_file_location('coverage', Path(__file__).resolve().parents[1] / 'scripts/java-coverage-acceptance-gate.py')
 gate = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(gate)

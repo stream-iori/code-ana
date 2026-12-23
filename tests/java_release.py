@@ -77,9 +77,9 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
             (evidence/'maven.stderr').write_text(exported.stderr)
             exported.check_returncode()
             data = json.loads(manifest.read_text())
-            assert data['schema_version'] == 4
+            assert data['schema_version'] == 5
             assert data['receipt']['extension_sha256'] == sha256(package/'lib/java/maven-input-worker.jar')
-            steps.append(dict(name='maven-export', schema_version=4, exit_code=0))
+            steps.append(dict(name='maven-export', schema_version=5, exit_code=0))
             for name, argument in (('index', 'build'), ('calls', 'main'), ('source', 'main')):
                 result=subprocess.run(command + [name, argument, '--json', '--detail'],
                     capture_output=True,text=True,timeout=180)
@@ -118,6 +118,7 @@ def packaged_fixture_smoke(package, evidence, binaries=None):
 
 def main():
     parser=argparse.ArgumentParser();parser.add_argument('--evidence',type=pathlib.Path)
+    parser.add_argument('--package', type=pathlib.Path, help='Use the sealed verified-jvm distribution unchanged')
     parser.add_argument('--runtime-root',type=pathlib.Path)
     parser.add_argument('--bin-root',type=pathlib.Path,
         help='Keep existing application paths; binaries and installed bundle must match the package byte-for-byte')
@@ -137,9 +138,17 @@ def main():
                 final_capacity_accepted=False,inputs=frozen,artifacts=artifacts,gates=[])
     original_binaries={}
     try:
-        with (base/'package.log').open('wb') as log:
-            subprocess.run(['./scripts/package-java.sh','--from-build','--output',str(package)],
-                           cwd=alignment.ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=60)
+        if args.package:
+            package = args.package.resolve()
+            sdk = json.loads((package/'lib/java/native/manifest.json').read_text())
+            runtime = sdk['backend']['runtime']
+            if runtime['build_mode'] != 'verified-jvm' or runtime['gc'] != 'G1':
+                raise ValueError('FORMAL_NATIVE_G1_REQUIRED')
+            report['package'] = str(package)
+        else:
+            with (base/'package.log').open('wb') as log:
+                subprocess.run(['./scripts/package-java.sh','--from-build','--output',str(package)],
+                               cwd=alignment.ROOT,stdout=log,stderr=subprocess.STDOUT,check=True,timeout=60)
         before=inventory(package)
         entries=(package/'SHA256SUMS').read_text().splitlines()
         expected={}
