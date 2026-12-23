@@ -332,6 +332,35 @@ pub(super) fn toolchain_evidence(
         sha256: toolchain.digest,
     })
 }
+pub(super) fn declaration_jdk(user: &UserConfig, version: &str, alias: &str) -> Result<PathBuf> {
+    let release: u32 = version.parse()?;
+    ensure!(
+        codeana_model::java_compiler_bridge(release).is_some(),
+        "JAVA_VERSION_UNSUPPORTED"
+    );
+    let mut homes = std::collections::BTreeSet::new();
+    for (name, item) in &user.toolchains {
+        if item.language != "java" || !(alias == "auto" || alias == name) {
+            continue;
+        }
+        let home = Path::new(&item.home);
+        if std::fs::read_to_string(home.join("release"))
+            .ok()
+            .as_deref()
+            .and_then(jdk_major)
+            == Some(release)
+            && home.join("bin/java").is_file()
+            && home.join("bin/javac").is_file()
+        {
+            homes.insert(home.canonicalize()?);
+        }
+    }
+    if homes.is_empty() && release == 25 && alias == "auto" {
+        return codeana_contracts::java::jvm_host_home();
+    }
+    ensure!(homes.len() == 1, "JAVA_TOOLCHAIN_REQUIRED");
+    homes.pop_first().context("JAVA_TOOLCHAIN_REQUIRED")
+}
 fn jdk_major(release: &str) -> Option<u32> {
     let version = release
         .lines()
@@ -843,6 +872,9 @@ fn prepare_config(
         dependency_mode: c.effective.java_inputs().map_or(
             w::JavaDependencyMode::Resolved,
             |inputs| match inputs.dependency_mode {
+                codeana_config::java_inputs::DependencyMode::Partial => {
+                    w::JavaDependencyMode::Partial
+                }
                 codeana_config::java_inputs::DependencyMode::Resolved => {
                     w::JavaDependencyMode::Resolved
                 }
@@ -854,17 +886,20 @@ fn prepare_config(
                 }
             },
         ) as i32,
-        dependency_failure: c
+        dependency_failures: c
             .effective
             .java_inputs()
-            .and_then(|inputs| inputs.dependency_failure.as_ref())
+            .into_iter()
+            .flat_map(|inputs| &inputs.dependency_failures)
             .map(|f| w::MavenDependencyFailure {
                 module: f.module.clone(),
                 pom: f.pom.clone(),
                 coordinate: f.coordinate.clone(),
                 reason: f.reason.clone(),
                 round: f.round,
-            }),
+                scope: f.scope.clone(),
+            })
+            .collect(),
         contexts,
         ..Default::default()
     };

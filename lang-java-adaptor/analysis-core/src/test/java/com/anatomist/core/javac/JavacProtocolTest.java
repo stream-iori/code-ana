@@ -152,6 +152,7 @@ class JavacProtocolTest {
                 out.writeInt(0); // binary owner
                 out.writeInt(0); // owner kind
                 out.writeBoolean(true); // declaration resolved
+                out.writeInt(0); // delegated constructor
             }
             out.writeInt(4); // declaration frame length
             out.writeInt(0); // declaration inventory

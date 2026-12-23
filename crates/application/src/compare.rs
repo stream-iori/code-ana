@@ -223,6 +223,8 @@ impl Comparison {
         req: &TaskInput,
         live: Option<live::Live>,
         store: Option<&dyn ComparisonRepository>,
+        workers: &WorkerService,
+        deadline: Instant,
         cancel: &CancellationToken,
     ) -> Result<TaskResult> {
         let max = max_records(req).saturating_sub(1);
@@ -240,6 +242,14 @@ impl Comparison {
                 .map(|file| (live.observe(file), self.graph_budget_exhausted()))
                 .collect::<Vec<_>>()
         });
+        // The live graph reader is released before waiting for any compiler process.
+        let mut declarations = syntax::PageDeclarations::new(
+            &self.repo,
+            &self.page.commits,
+            workers,
+            cancel,
+            deadline,
+        );
         let mut result = self.result(false)?;
         let mut end = self.page.offset;
         let created = now();
@@ -254,7 +264,7 @@ impl Comparison {
                 git_diff: source::patch_arguments(&self.repo, &self.page.commits, file),
                 patch: None,
                 patch_state: None,
-                declarations: Some(syntax::delta(&self.repo, file, &check)),
+                declarations: Some(declarations.next(&files[index..files.len().min(max)])?),
                 current: None,
                 evidence_limit: None,
                 omitted: Vec::new(),
@@ -488,7 +498,13 @@ fn byte_limit(req: &TaskInput) -> usize {
     }
 }
 
-pub fn source_only(root: &Path, req: &TaskInput, cancel: &CancellationToken) -> Result<TaskResult> {
+pub fn source_only(
+    root: &Path,
+    home: &Path,
+    req: &TaskInput,
+    cancel: &CancellationToken,
+) -> Result<TaskResult> {
+    let deadline = Instant::now() + Duration::from_secs(req.deadline_seconds);
     let command = validate(req)?;
     let project = codeana_config::identity(root, &|| cancel.is_cancelled())?.0;
     let (comparison, _) = Comparison::open(root, &command, req, project, None, cancel)?;
@@ -502,7 +518,8 @@ pub fn source_only(root: &Path, req: &TaskInput, cancel: &CancellationToken) -> 
             binding::Check::missing("daemon_unavailable", after.as_ref()),
         );
     }
-    comparison.render_files(req, None, None, cancel)
+    let workers = WorkerService::new(home.to_path_buf(), None, codeana_config::load_user(home)?);
+    comparison.render_files(req, None, None, &workers, deadline, cancel)
 }
 
 pub(super) fn validate(req: &TaskInput) -> Result<Command> {
@@ -579,8 +596,16 @@ impl Execution<'_> {
         }
         let Some(verify) = verify.as_ref() else {
             let token = cancel.clone();
+            let workers = workers.clone();
             return tokio::task::spawn_blocking(move || {
-                comparison.render_files(&req, live, Some(store.as_ref()), &token)
+                comparison.render_files(
+                    &req,
+                    live,
+                    Some(store.as_ref()),
+                    &workers,
+                    deadline,
+                    &token,
+                )
             })
             .await?;
         };

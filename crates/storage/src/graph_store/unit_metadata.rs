@@ -87,6 +87,7 @@ fn summarize_meta(db: &Connection) -> Result<()> {
     db.execute_batch("INSERT OR REPLACE INTO project_meta(key,value)
       SELECT key, CASE
         WHEN key='analysis_mode' AND max(value='source_only') THEN 'source_only'
+        WHEN key IN ('classpath_status','dependency_mode') AND max(value='partial') THEN 'partial'
         WHEN key='classpath_status' AND max(value='unavailable') THEN 'unavailable'
         WHEN key='dependency_mode' AND max(value='source_only_fallback') THEN 'source_only_fallback'
         WHEN key='dependency_mode' AND max(value LIKE 'source_only%') THEN min(CASE WHEN value LIKE 'source_only%' THEN value END)

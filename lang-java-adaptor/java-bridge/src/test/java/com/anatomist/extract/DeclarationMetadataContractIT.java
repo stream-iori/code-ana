@@ -30,7 +30,9 @@ class DeclarationMetadataContractIT {
  class Child extends Parent implements Second { void run() {} }
  @interface Mark { String name(); }
  class Use { Object callback(){return new Runnable(){ public void run(){} };} Object create(){ return new Base("x") {}; } }
- class Base { Base(String value) {} }
+ class Base { Base(String value) {} Base(int value) {}
+   static final int N = 40 + 2; static final String S = "a b";
+   static final long UNKNOWN = System.nanoTime(); }
  """,
                             release);
             assertEquals("Parent", metadata(facts, "p.Child").get("superClass"));
@@ -57,6 +59,14 @@ class DeclarationMetadataContractIT {
             assertTrue(creation.targetId.contains("$anon@"), creation.targetId);
             assertTrue(creation.targetId.endsWith("#$anon(java.lang.String)"), creation.targetId);
             assertEquals("EXTRACTED", creation.confidence);
+            assertEquals(1, facts.edges.stream().filter(edge -> edge.relation.equals("CALLS")
+                    && "p.Use#create()".equals(edge.sourceId)).count());
+            assertEquals("p.Base#<init>(Ljava/lang/String;)V",
+                    ((Map<?, ?>) Json.parseTree(creation.metadata)).get("delegated_constructor"));
+            assertEquals("int", metadata(facts, "p.Base#N").get("constant_type"));
+            assertEquals("42", metadata(facts, "p.Base#N").get("constant_value"));
+            assertEquals("a b", metadata(facts, "p.Base#S").get("constant_value"));
+            assertFalse(metadata(facts, "p.Base#UNKNOWN").containsKey("constant_value"));
             assertTrue(
                     facts.declarations.stream()
                             .filter(d -> d.declarationKind.equals("type"))

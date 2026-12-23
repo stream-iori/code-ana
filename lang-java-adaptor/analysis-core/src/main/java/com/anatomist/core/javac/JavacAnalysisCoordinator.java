@@ -13,6 +13,7 @@ final class JavacAnalysisCoordinator {
         boolean restore(JavacAnalysisPlanner.Task task) throws IOException;
 
         boolean canAdmit(JavacAnalysisPlanner.Task task);
+        default long admissionWeight(JavacAnalysisPlanner.Task task) throws IOException { return 0; }
 
         Attempt prepare(JavacAnalysisPlanner.Task task, int lane, boolean fullSource)
                 throws IOException;
@@ -27,6 +28,7 @@ final class JavacAnalysisCoordinator {
         void close() throws IOException;
     }
 
+    static final long CAPACITY = 1L << 20;
     private record Running(JavacAnalysisPlanner.Task task, Attempt attempt, boolean fullSource) {}
 
     private JavacAnalysisCoordinator() {}
@@ -40,6 +42,8 @@ final class JavacAnalysisCoordinator {
         var lanes = new Running[workers.workers.size()];
         Map<Long, Long> readySince = new HashMap<>();
         int running = 0;
+        Map<Long,Long> weights = new HashMap<>();
+        long admitted = 0;
         try {
             while (!planner.finished()) {
                 JavacCancellation.check();
@@ -48,15 +52,20 @@ final class JavacAnalysisCoordinator {
                     long now = timings.start();
                     for (var task : ready) readySince.putIfAbsent(task.id(), now);
                 }
+                for (var task : ready)
+                    if (!weights.containsKey(task.id()))
+                        weights.put(task.id(), analysis.admissionWeight(task));
                 for (int lane = 0; lane < lanes.length && !ready.isEmpty(); lane++) {
                     if (lanes[lane] != null) continue;
                     // As in serial analysis, a lone task may use the source path when
                     // its complete signature set cannot fit in the catalogue.
+                    long free = CAPACITY - admitted;
                     var task = running == 0
                             ? ready.getFirst()
-                            : ready.stream().filter(analysis::canAdmit).findFirst().orElse(null);
+                            : ready.stream().filter(t -> weights.get(t.id()) <= free).filter(analysis::canAdmit).findFirst().orElse(null);
                     if (task == null) break;
                     ready.remove(task);
+                    admitted += weights.get(task.id());
                     if (timings != null)
                         timings.stop(lanePhase(lane, "ready_wait"), readySince.remove(task.id()));
                     planner.started(task);
@@ -82,6 +91,7 @@ final class JavacAnalysisCoordinator {
                 }
                 if (accepted) {
                     planner.completed(current.task());
+                    admitted -= weights.remove(current.task().id());
                     running--;
                 } else {
                     if (current.fullSource())

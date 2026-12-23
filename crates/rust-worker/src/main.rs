@@ -71,6 +71,17 @@ async fn session(socket: UnixStream) -> Result<()> {
                 )
                 .await?;
             }
+            Some(Body::ExtractDeclarations(request)) => {
+                let results = codeana_worker_runtime::declarations::parse(
+                    request,
+                    "ra_ap_syntax",
+                    AnalysisBackend::Rust,
+                    codeana_rust_adaptor::declarations::extract,
+                )?;
+                codeana_worker_runtime::declarations::deliver(&mut ipc, &attempt, results).await?;
+                control.extracted()?;
+                return Ok(());
+            }
             Some(Body::Discover(d)) => {
                 let discovered: Result<_> = async {
                     let context_languages =
@@ -471,6 +482,7 @@ mod tests {
                     graph_model_version: GRAPH_MODEL_VERSION,
                     producer: "test".into(),
                     deadline_ms: Some(0),
+                    extract_declarations: false,
                 }),
             ),
         )

@@ -80,6 +80,15 @@ public final class NativeBridge {
                 long version = Json.number(request, "version");
                 if (version != AnalysisSession.REQUEST_VERSION)
                     throw new IllegalArgumentException("ABI_REQUEST_VERSION");
+                if ("declarations".equals(request.get("operation"))) {
+                    outputDirectory = Files.createTempDirectory(Path.of(Json.string(request, "scratch")), "declarations-");
+                    outputPath = outputDirectory.resolve("declarations.bin");
+                    dev.codeana.adapter.DeclarationBatch.run(request, outputPath);
+                    output = FileChannel.open(outputPath, StandardOpenOption.READ);
+                    outputLength = output.size();
+                    terminalState = 1;
+                    return;
+                }
                 request.put("defer_fact_dedup", true);
                 telemetryPath =
                         Path.of(Json.string(request, "scratch")).resolve("native-timings.json");

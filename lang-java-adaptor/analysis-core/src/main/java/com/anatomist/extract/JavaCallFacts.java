@@ -79,6 +79,11 @@ public final class JavaCallFacts {
                 call(unit, node, result, unresolved, recovery);
         }
         for (UnresolvedSite gap : unresolved) {
+            // These bytes are part of the graph. Map.of can change key order across JVMs.
+            Map<String, Object> metadata = new LinkedHashMap<>();
+            metadata.put("compiler_reason", gap.reason());
+            metadata.put("bindingResolved", false);
+            metadata.put("evidenceComplete", false);
             var begin = model.source(path).position(gap.span().start());
             var end =
                     model.source(path).position(Math.max(gap.span().start(), gap.span().end() - 1));
@@ -95,7 +100,7 @@ public final class JavaCallFacts {
                             gap.receiverStaticType(),
                             gap.dispatchKind(),
                             gap.context(),
-                            Json.writeCompact(Map.of("compiler_reason", gap.reason()), model.analysisContext()),
+                            Json.writeCompact(metadata, model.analysisContext()),
                             ProducerIds.JAVA_CORE));
         }
         return List.copyOf(unresolved);
@@ -203,6 +208,8 @@ public final class JavaCallFacts {
         edge.confidence = GraphConstants.Confidence.EXTRACTED;
         edge.callKind = callKind(binding, site);
         edge.receiverStaticType = receiver(unit, site, binding);
+        if (!binding.delegatedConstructor().isEmpty())
+            evidence.metadata.put("delegated_constructor", binding.delegatedConstructor());
         if (target instanceof SourceTarget source) {
             var ref = source.declaration();
             edge.targetId = identities.declaration(ref);

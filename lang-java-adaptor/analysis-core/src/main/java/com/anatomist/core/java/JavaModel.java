@@ -27,9 +27,7 @@ public final class JavaModel implements AutoCloseable {
     private final Map<DeclarationRef, List<DeclarationRef>> members = new HashMap<>();
     private final Map<DeclarationRef, DeclarationRef> parents = new HashMap<>();
     private final Map<Path, Map<SourceSpan, List<DeclarationRef>>> spans = new HashMap<>();
-    private final Map<Path, JavaSource> sources = new HashMap<>();
-    private final Map<Path, JavaSyntax> syntax = new HashMap<>();
-    private final Map<Path, JavaCommentRelations> commentRelations = new HashMap<>();
+    private final JavaFileCache files;
     private final com.anatomist.core.AnalysisContext analysis;
     private boolean closed;
     private boolean modeledDeclarations;
@@ -42,6 +40,8 @@ public final class JavaModel implements AutoCloseable {
     public JavaModel(JavaAnalysisContext context) { this(context,null); }
     public JavaModel(JavaAnalysisContext context, com.anatomist.core.AnalysisContext analysis) {
         this.analysis=analysis;
+        files = context.units().stream().map(JavaUnit::segment).filter(Objects::nonNull)
+                .map(JavaUnit.Segment::cache).findFirst().orElseGet(JavaFileCache::new);
         if(analysis!=null)analysis.charge(1,8,1024);
         for (JavaUnit unit : context.units()) {
             if(analysis!=null)analysis.charge(1,1,256);
@@ -87,25 +87,25 @@ public final class JavaModel implements AutoCloseable {
 
     public List<JavaCommentRelations.Link> commentLinks(Path path, JavaComment comment) {
         requireOpen();
-        return commentRelations.computeIfAbsent(path, source -> new JavaCommentRelations(this, source)).links(comment);
+        return files.get(path, JavaCommentRelations.class, () -> new JavaCommentRelations(this, path),
+                JavaCommentRelations::cacheWeight).links(comment);
     }
 
     public JavaSource source(Path path) {
         requireOpen();
-        return sources.computeIfAbsent(
-                path,
-                source -> {
+        return files.get(path, JavaSource.class, () -> {
                     try {
-                        return JavaSource.read(unit(source), analysis);
+                        return JavaSource.read(unit(path), analysis);
                     } catch (IOException failure) {
                         throw new UncheckedIOException(failure);
                     }
-                });
+                }, source -> 256L + 6L * source.text().length());
     }
 
     public JavaSyntax syntax(Path path) {
         requireOpen();
-        return syntax.computeIfAbsent(path, source -> new JavaSyntax(unit(source).tree(),analysis));
+        return files.get(path, JavaSyntax.class, () -> new JavaSyntax(unit(path).tree(), analysis),
+                index -> 256L + 384L * index.nodes().size());
     }
 
     public List<DeclarationRef> declarations(Path path) {
@@ -220,8 +220,6 @@ public final class JavaModel implements AutoCloseable {
         parents.clear();
         members.clear();
         spans.clear();
-        sources.clear();
-        syntax.clear();
-        commentRelations.clear();
+        files.clear();
     }
 }

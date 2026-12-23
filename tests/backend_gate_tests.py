@@ -19,13 +19,13 @@ class BackendGates(unittest.TestCase):
         from acceptance_support import iter_tests
         tests = list(iter_tests(unittest.defaultTestLoader.loadTestsFromTestCase(prepared.PreparedInputs)))
         selected, excluded = select_cases(tests, {'rust','python'})
-        self.assertEqual(len(excluded),4)
+        self.assertEqual(len(excluded),5)
         self.assertEqual(len(selected),13)
         rust_cases, _ = select_cases(tests, {'rust'})
         self.assertEqual([t._testMethodName for t in rust_cases], ['test_process_limit_rejects_whole_multi_unit_request'])
         self.assertTrue(all('java' not in required_backends(test) for test in selected))
         all_cases, excluded = select_cases(tests, {'java','rust','python'})
-        self.assertEqual(len(all_cases),17);self.assertFalse(excluded)
+        self.assertEqual(len(all_cases),18);self.assertFalse(excluded)
         for test in all_cases:
             self.assertFalse(getattr(getattr(test,test._testMethodName),'__unittest_skip__',False),test.id())
 

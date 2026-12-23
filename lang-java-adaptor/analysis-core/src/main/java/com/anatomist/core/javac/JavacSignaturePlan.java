@@ -38,6 +38,34 @@ final class JavacSignaturePlan implements AutoCloseable {
     private final List<JavacSignatureInputs.FileInput> moduleIdentity;
     private final Map<String, Module> modules = new LinkedHashMap<>(16, .75f, true);
     private long weight;
+    private final Map<Path,JavaUnit> fallbackHeaders = new LinkedHashMap<>();
+    private long fallbackBytes;
+
+    // Only previously parsed, unambiguous top-level types may be located by package.
+    private void retainFallback(List<JavaUnit> own) {
+        if (!captured || mavenInputs == null || release != 8) return;
+        for (var unit : own) {
+            if (unit.declarationInventory().size() != 1 || fallbackHeaders.containsKey(unit.path())) continue;
+            String binary = unit.declarationInventory().getFirst().binaryName();
+            if (binary.isEmpty() || binary.indexOf('$') >= 0) continue;
+            Path relative = Path.of(binary.replace('.', '/') + ".java");
+            if (roots.stream().noneMatch(r -> r.path().resolve(relative).equals(unit.path()))) continue;
+            var compact = JavaDeclarationView.of(unit,analysis);
+            long cost = catalogueWeight(List.of(compact));
+            if (fallbackBytes + cost > Math.min(maximumCatalogueWeight / 8, 16L << 20)) return;
+            fallbackHeaders.put(unit.path(), compact);
+            fallbackBytes += cost;
+        }
+    }
+
+    Map<Path,String> lookup(Input input) {
+        var names = new LinkedHashMap<Path,String>();
+        for (var unit : input.catalogues())
+            if (fallbackHeaders.get(unit.path()) == unit)
+                names.put(unit.path(), unit.declarationInventory().getFirst().binaryName());
+        return Map.copyOf(names);
+    }
+
     private final Map<String, Long> catalogueSizes = new HashMap<>();
     private final Map<Module, Integer> pinned = new IdentityHashMap<>();
     private int catalogueEvictions;
@@ -245,6 +273,17 @@ final class JavacSignaturePlan implements AutoCloseable {
                 archives.add(module.artifact().archive());
                 catalogues.addAll(module.catalogues());
             }
+            if (!fallbackHeaders.isEmpty()) {
+                var seen = new HashSet<String>();
+                for (Path file : context.sources()) {
+                    var header = fallbackHeaders.get(file);
+                    if (header == null || omitted.contains(file) || context.publish().contains(file)
+                            || compilerModule(file).equals(context.module())) continue;
+                    String name = header.declarationInventory().getFirst().binaryName();
+                    if (!seen.add(name)) return fullSource(context);
+                    catalogues.add(header);
+                }
+            }
             archives.addAll(
                     selectedClasspath); // Source signatures precede stale installed reactor JARs.
             var selected =
@@ -266,7 +305,7 @@ final class JavacSignaturePlan implements AutoCloseable {
     }
 
     boolean conflicts(Input input, List<JavaUnit> units) {
-        if (input.archivedModules() == 0) return false;
+        if (input.catalogues().isEmpty()) return false;
         Set<String> names = new HashSet<>();
         for (JavaUnit unit : input.catalogues())
             for (JavaDeclaration declaration : unit.declarationInventory())
@@ -331,6 +370,7 @@ final class JavacSignaturePlan implements AutoCloseable {
                     "signature inputs changed during analysis: " + original.module());
         var result = JavacSignatureCache.publish(cache, fingerprint, own, release, timings, captured ? project : null,analysis);
         if (result instanceof JavacSignatureCache.Unavailable unavailable) {
+            retainFallback(own);
             fallback(original.module(), unavailable.reasons());
             return;
         }
@@ -666,6 +706,8 @@ final class JavacSignaturePlan implements AutoCloseable {
         snapshots.clear();
         sourceInputs.clear();
         neededModules.clear();
+        fallbackHeaders.clear();
+        fallbackBytes = 0;
         weight = 0;
     }
 }

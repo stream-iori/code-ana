@@ -45,7 +45,7 @@ public final class CapturedProject {
     public final Path diagnosticRoot;
     public final boolean deferFactDedup;
     public final String dependencyMode;
-    public final AnalysisRequest.DependencyFailure dependencyFailure;
+    public final List<AnalysisRequest.DependencyFailure> dependencyFailures;
     public final Map<String, Source> sources = new LinkedHashMap<>();
     private final Map<Path, Source> physicalSources = new HashMap<>();
     private final Set<Path> materializedFromCapture = new HashSet<>();
@@ -61,11 +61,11 @@ public final class CapturedProject {
         this.analysisContext = Objects.requireNonNull(analysisContext);
         targetJava = request.targetJava();
         dependencyMode = request.dependencyMode();
-        if (!Set.of("resolved", "source_only_requested", "source_only_fallback")
+        if (!Set.of("resolved", "partial", "source_only_requested", "source_only_fallback")
                 .contains(dependencyMode))
             throw new IllegalArgumentException("JAVA_DEPENDENCY_MODE");
-        dependencyFailure = request.dependencyFailure();
-        if (dependencyMode.equals("source_only_fallback") != (dependencyFailure != null))
+        dependencyFailures = request.dependencyFailures();
+        if (Set.of("partial","source_only_fallback").contains(dependencyMode) == dependencyFailures.isEmpty())
             throw new IllegalArgumentException("JAVA_DEPENDENCY_FAILURE");
         root = Files.createDirectory(request.scratch().resolve("anatomist-inputs"));
         diagnosticRoot = request.diagnosticScratch();
@@ -96,7 +96,7 @@ public final class CapturedProject {
                 analysisContext.charge(1, 1, 128);
                 resources.add(source);
             }
-            if (!dependencyMode.equals("resolved") && !c.classpath().isEmpty())
+            if (dependencyMode.startsWith("source_only") && !c.classpath().isEmpty())
                 throw new IllegalArgumentException("JAVA_SOURCE_ONLY_CLASSPATH");
             Set<String> dependencies = new LinkedHashSet<>(c.dependencies());
             dependencies.remove(c.module());

@@ -617,11 +617,20 @@ final class ModeledInference {
                 if (written != null
                         && written.span().present()
                         && !written.text("originalSourceTree").equals("false")) return null;
-                var descriptor =
-                        sam(expected(parent));
-                return descriptor == null || i >= descriptor.parameters().size()
-                        ? null
-                        : descriptor.parameters().get(i);
+                var descriptor = sam(expected(parent));
+                if (descriptor == null || i >= descriptor.parameters().size()) return null;
+                Use input = descriptor.parameters().get(i);
+                // javac attributed the implicit parameter against the surrounding call.
+                // That evidence cannot be applied to a speculative overload.
+                if (!state.probingCandidate()
+                        && input.resolved().type().kind() == JavaType.Kind.TYPEVAR
+                        && binding.expressionType() >= 0) {
+                    Use actual = new Use(state.unit.types(), binding.expressionType());
+                    if (actual.type().kind() == JavaType.Kind.DECLARED
+                            && !actual.name().equals("java.lang.Object")
+                            && !unboundTarget(actual, 0)) return actual;
+                }
+                return input;
             }
         }
         return null;

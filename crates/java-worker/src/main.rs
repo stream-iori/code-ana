@@ -1,5 +1,6 @@
 mod actor;
 mod backend;
+mod declarations;
 mod diagnostics;
 mod engine_request;
 mod jvm;

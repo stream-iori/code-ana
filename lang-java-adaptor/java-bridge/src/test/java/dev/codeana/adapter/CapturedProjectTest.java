@@ -83,8 +83,8 @@ class CapturedProjectTest {
             req.put("dependency_mode", mode);
             if (mode.equals("source_only_fallback"))
                 req.put(
-                        "dependency_failure",
-                        Json.object(
+                        "dependency_failures",
+                        java.util.List.of(Json.object("scope","MAIN",
                                 "module",
                                 "module",
                                 "pom",
@@ -94,7 +94,7 @@ class CapturedProjectTest {
                                 "reason",
                                 "offline",
                                 "round",
-                                0));
+                                0)));
             var project = new CapturedProject(req);
             assertTrue(
                     project.moduleInputs().resolvedClasspath(),

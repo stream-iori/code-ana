@@ -3,7 +3,7 @@ use codeana_model::{AnalysisBackend, OpaqueMetadata};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 mod json;
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BundleManifest {
@@ -251,7 +251,7 @@ mod tests {
     }
     fn java(runtime: Value) -> Value {
         json!({"kind": "java", "analysis_request": codeana_model::JAVA_ANALYSIS_VERSION,
-            "compiler_batch_protocol": 2, "java_model": "javac-model-v51", "target_java": [8,17,25],
+            "compiler_batch_protocol": 4, "java_model": "javac-model-v52", "target_java": [8,17,25],
             "compiler_bridges": {"8":"compiler-bridge.jar", "17":"compiler-bridge17.jar",
                 "25":"compiler-bridge25.jar"},
             "runtime": runtime})
@@ -318,7 +318,7 @@ mod tests {
             );
         }
         let bytes = serde_json::to_string(&source).unwrap();
-        let duplicate = bytes.replace("\"version\":5", "\"version\":5,\"version\":5");
+        let duplicate = bytes.replace("\"version\":6", "\"version\":6,\"version\":6");
         assert_ne!(duplicate, bytes);
         assert!(BundleManifest::parse(duplicate.as_bytes()).is_err());
         let duplicate = bytes.replace("\"kind\":\"java\"", "\"kind\":\"java\",\"kind\":\"java\"");

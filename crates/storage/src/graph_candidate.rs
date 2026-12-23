@@ -696,7 +696,7 @@ fn seed_baseline(
       WHERE c.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND coalesce(f.path,'') NOT IN('','*') AND (f.path,(SELECT value FROM baseline.worlds WHERE world_pk=c.world)) NOT IN(SELECT source_file,world FROM replaced);
       INSERT INTO stage_diagnostics SELECT d.severity,d.code,d.phase,d.source_file,d.module,d.scope,d.symbol,d.language,d.provider_id,d.provider_reason,d.reason_code,d.sample_details,d.occurrence_count,d.sample,d.world,g.unit_pk
       FROM baseline.index_diagnostics d JOIN baseline.graph_index_diagnostics g ON g.id=d.id
-      WHERE g.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND d.code<>'CLASSPATH_UNAVAILABLE' AND coalesce(d.source_file,'') NOT IN ('','*') AND (d.source_file,d.world) NOT IN(SELECT source_file,world FROM replaced);")?;
+      WHERE g.unit_pk IN(SELECT unit_pk FROM stage_active_units) AND d.code NOT IN ('CLASSPATH_UNAVAILABLE','CLASSPATH_PARTIAL') AND coalesce(d.source_file,'') NOT IN ('','*') AND (d.source_file,d.world) NOT IN(SELECT source_file,world FROM replaced);")?;
     graph_store::unit_nodes::seed(stage)?;
     graph_store::unit_aux::seed(stage)?;
     check()?;

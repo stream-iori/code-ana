@@ -91,7 +91,8 @@ use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
 };
-fn parse_project(text: &str) -> Result<ProjectConfig> {
+/// Parse a single pinned configuration blob without discovery or filesystem access.
+pub fn parse_project(text: &str) -> Result<ProjectConfig> {
     toml::from_str(text).map_err(|error: toml::de::Error| {
         let message = error.to_string();
         if message.contains("unknown field `comments`") {
@@ -452,7 +453,7 @@ mod tests {
         std::fs::write(root.join("tests/Check.java"), "class Check { App app; }").unwrap();
         std::fs::write(root.join("lib/src/Api.java"), "class Api {}").unwrap();
         std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
-        let metadata = serde_json::json!({"schema_version":4,"resolved_classpath":true,"dependency_mode":"resolved","controls":{"pom.xml":hash(b"<project/>")},
+        let metadata = serde_json::json!({"schema_version":5,"resolved_classpath":true,"dependency_mode":"resolved","controls":{"pom.xml":hash(b"<project/>")},
             "effective_model_sha256":hash(b"model"),"active_profiles_sha256":hash(b"profiles"),"scopes":["TEST"],
             "modules":[{"id":"app","root":".","source_version":"8","source_roots":[{"path":"src","scope":"MAIN"},{"path":"tests","scope":"TEST"}],"dependencies":{"MAIN":["lib"],"TEST":["lib"]}},
               {"id":"lib","root":"lib","source_version":"8","selected":false,"source_roots":[{"path":"src","scope":"MAIN"}]}]});
@@ -510,7 +511,7 @@ mod tests {
         let bytes = vec![7u8; MAX_FRAME + 1024];
         std::fs::write(&archive, &bytes).unwrap();
         let expected = hash(&bytes);
-        let metadata = serde_json::json!({"schema_version":4,"resolved_classpath":true,"dependency_mode":"resolved",
+        let metadata = serde_json::json!({"schema_version":5,"resolved_classpath":true,"dependency_mode":"resolved",
             "controls":{"pom.xml":hash(b"<project/>")},
             "effective_model_sha256":hash(b"model"), "active_profiles_sha256":hash(b"profiles"),
             "modules":[{"id":"app","root":".","source_version":"8",
@@ -579,7 +580,7 @@ inputs_manifest=".code-ana/inputs.json"
         }
         let expected = hash(b"archive bytes");
         let mut metadata = serde_json::json!({
-            "schema_version":4,"resolved_classpath":true,"dependency_mode":"resolved",
+            "schema_version":5,"resolved_classpath":true,"dependency_mode":"resolved",
             "controls":{"pom.xml":hash(b"<project/>")},
             "effective_model_sha256":hash(b"model"),"active_profiles_sha256":hash(b"profiles"),
             "modules":[{"id":"app","root":".","source_version":"8",
@@ -711,7 +712,7 @@ inputs_manifest=".code-ana/java-inputs.json"
             std::fs::write(file, "class Fixture {}").unwrap();
         }
         std::fs::write(root.join("pom.xml"), "<project/>").unwrap();
-        let metadata = serde_json::json!({"schema_version":4,"resolved_classpath":true,"dependency_mode":"resolved",
+        let metadata = serde_json::json!({"schema_version":5,"resolved_classpath":true,"dependency_mode":"resolved",
             "controls":{"pom.xml":hash(b"<project/>")},
             "effective_model_sha256":hash(b"model"), "active_profiles_sha256":hash(b"profiles"),
             "modules":[{"id":"physical","root":".","source_version":"8",

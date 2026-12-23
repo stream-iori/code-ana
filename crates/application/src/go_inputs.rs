@@ -13,7 +13,7 @@ pub(super) struct GoInput {
     pub adapter: String,
     pub scratch: Arc<tempfile::TempDir>,
 }
-pub(super) fn sdk() -> Result<(PathBuf, String)> {
+pub(super) fn sdk_root() -> Result<PathBuf> {
     let path = std::env::var_os("CODEANA_GO_SDK")
         .map(PathBuf::from)
         .unwrap_or(
@@ -26,7 +26,10 @@ pub(super) fn sdk() -> Result<(PathBuf, String)> {
         path.is_absolute() && path.is_dir(),
         "GO_SDK_REQUIRED: install the Go SDK or set CODEANA_GO_SDK"
     );
-    let path = path.canonicalize()?;
+    Ok(path.canonicalize()?)
+}
+pub(super) fn sdk() -> Result<(PathBuf, String)> {
+    let path = sdk_root()?;
     let adapter = BundleManifest::go_sdk(&path)?;
     Ok((path, adapter))
 }

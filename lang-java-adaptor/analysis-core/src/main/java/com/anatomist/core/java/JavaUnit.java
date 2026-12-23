@@ -17,7 +17,30 @@ public record JavaUnit(
         List<JavaDeclaration> declarationInventory,
         String sourceHash,
         JavaExtensionData extensions,
-        List<JavaComment> comments) {
+        List<JavaComment> comments,
+        Segment segment) {
+    public JavaUnit(Path path, JavaNode tree, JavaProcessingState processing,
+            Map<Integer, JavaBinding> bindings, JavaTypes types, boolean declarations,
+            List<JavaDeclaration> inventory, String hash, JavaExtensionData extensions,
+            List<JavaComment> comments) {
+        this(path, tree, processing, bindings, types, declarations, inventory, hash, extensions, comments, null);
+    }
+
+    /** Only trees and bindings are evictable. Declaration ordinals remain stable. */
+    public record Segment(JavaFileCache cache, long bytes, java.util.function.Supplier<JavaUnit> read) {}
+
+    private JavaUnit materialize() {
+        return segment.cache().get(path, JavaUnit.class, segment.read(), ignored -> segment.bytes());
+    }
+    public JavaNode tree() { return segment == null ? tree : materialize().tree; }
+    public Map<Integer, JavaBinding> bindings() {
+        return segment == null ? bindings : materialize().bindings;
+    }
+    public JavaUnit deferred(Segment view) {
+        return new JavaUnit(path, null, processing, Map.of(), types, declarations,
+                declarationInventory, sourceHash, extensions, comments, view);
+    }
+
     public boolean hasProcessorEvidence() {
         return processing == JavaProcessingState.LOMBOK;
     }

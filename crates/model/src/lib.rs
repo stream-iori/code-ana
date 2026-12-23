@@ -59,9 +59,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const GRAPH_MODEL_VERSION: u32 = 7;
 pub const GRAPH_SCHEMA_VERSION: u32 = 38;
-pub const GRAPH_SEMANTICS_VERSION: u32 = 30;
-pub const WORKER_PROTOCOL_VERSION: u32 = 28;
-pub const JAVA_ANALYSIS_VERSION: u32 = 17;
+pub const GRAPH_SEMANTICS_VERSION: u32 = 31;
+pub const WORKER_PROTOCOL_VERSION: u32 = 30;
+pub const JAVA_ANALYSIS_VERSION: u32 = 19;
 pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (8, "compiler-bridge.jar"),
     (17, "compiler-bridge17.jar"),

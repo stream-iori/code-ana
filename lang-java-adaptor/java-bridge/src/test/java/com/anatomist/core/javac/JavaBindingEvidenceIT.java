@@ -426,6 +426,39 @@ class JavaBindingEvidenceIT {
     }
 
     @Test
+    void missingOverloadsAreOrderIndependent(@TempDir Path directory) throws Exception {
+        for (int release : List.of(8, 17, 25)) {
+            Path project = Files.createDirectory(directory.resolve("order" + release));
+            Path source = Files.writeString(project.resolve("Use.java"), """
+                    class First {
+                        void pick(Missing x) {}
+                        void pick(String x) {}
+                        void run(Missing x) { pick(x); }
+                    }
+                    class Last {
+                        void pick(String x) {}
+                        void pick(Missing x) {}
+                        void run(Missing x) { pick(x); }
+                    }
+                    class Many {
+                        void pick(Missing x) {}
+                        void pick(String... x) {}
+                        void run(Missing x) { pick(x); }
+                    }
+                    """);
+            var facts = new ArrayList<JavaModelExtractor.UnitFacts>();
+            var extractor = new JavaModelExtractor(project, null);
+            backend(project, release).analyzeFiles(
+                    List.of(source), context -> extractor.extract(context, facts::add));
+            var result = facts.getFirst().facts();
+            assertEquals(3, result.unresolvedCallSites.stream()
+                    .filter(site -> site.syntaxTarget().endsWith("pick")).count(), "JDK " + release);
+            assertTrue(result.edges.stream().noneMatch(edge -> "CALLS".equals(edge.relation)
+                    && edge.targetId != null && edge.targetId.contains("#pick(")));
+        }
+    }
+
+    @Test
     void missingImportsWithTheSameShortNameCannotMatchAcrossSourceUnits(@TempDir Path directory)
             throws Exception {
         for (int release : List.of(8, 17, 25)) {
@@ -436,6 +469,7 @@ class JavaBindingEvidenceIT {
                             """
                     package p;
                     import missing.first.Alpha;
+                    import static java.util.Collections.emptyList;
                     class Use { void run(Alpha value) { Target.same(value); Target.different(value); } }
                     """);
             Path same =

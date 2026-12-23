@@ -4,7 +4,7 @@ import math
 import pathlib
 import re
 
-VERSION = 5
+VERSION = 6
 MAX_BYTES = 1 << 20
 JAVA_TARGETS = (8, 17, 25)
 JAVA_COMPILER_BRIDGES = {

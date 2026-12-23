@@ -78,6 +78,12 @@ public final class JavaModelExtractor {
             var overrides = new JavaOverrideFacts(model, project, binaries);
             var reflection = new JavaReflectionFacts(model, project, binaries);
             Path firstPublished = context.publish().stream().sorted().findFirst().orElse(null);
+            Map<Path, List<JavaDiagnostic>> diagnosticsByFile = new HashMap<>();
+            for (JavaDiagnostic diagnostic : context.diagnostics()) {
+                Path owner = diagnostic.path() == null ? firstPublished : diagnostic.path();
+                if (owner != null && context.publish().contains(owner))
+                    diagnosticsByFile.computeIfAbsent(owner, unused -> new ArrayList<>()).add(diagnostic);
+            }
             for (Path path : context.publish().stream().sorted().toList()) {
                 if (Thread.currentThread().isInterrupted())
                     throw new java.util.concurrent.CancellationException(
@@ -155,10 +161,7 @@ public final class JavaModelExtractor {
                                     "FIELD_ACCESS",
                                     model.source(path).slice(gap.span()),
                                     gap.reason()));
-                for (JavaDiagnostic diagnostic : context.diagnostics()) {
-                    if (diagnostic.path() == null
-                            ? !path.equals(firstPublished)
-                            : !path.equals(diagnostic.path())) continue;
+                for (JavaDiagnostic diagnostic : diagnosticsByFile.getOrDefault(path, List.of())) {
                     boolean compileFailure =
                             diagnostic.code().equals("JAVAC_LOMBOK_COMPILE_FAILED");
                     diagnostics.add(

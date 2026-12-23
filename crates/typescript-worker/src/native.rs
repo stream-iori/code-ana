@@ -400,6 +400,33 @@ impl Drop for Native {
     }
 }
 
+impl Native {
+    pub fn declarations(
+        &self,
+        request: codeana_contracts::worker::ExtractDeclarations,
+    ) -> Result<Vec<codeana_contracts::worker::DeclarationResult>> {
+        use codeana_worker_runtime::declarations;
+        // SAFETY: SDK identity is checked before loading. The library remains
+        // mapped on the worker's owner thread for the entire synchronous batch.
+        let parse = unsafe {
+            *self
+                ._library
+                .get::<declarations::ParseSource>(b"codeana_ts_declarations")?
+        };
+        declarations::parse(
+            request,
+            "typescript-go",
+            codeana_model::AnalysisBackend::TypeScript,
+            |file, version| {
+                ensure!(version == "89d5d5b2849a", "unsupported_version");
+                // SAFETY: the SDK retains no pointers and writes only the returned prefix.
+                let bytes = unsafe { declarations::native_bytes(parse, file)? };
+                Ok(serde_json::from_slice(&bytes)?)
+            },
+        )
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

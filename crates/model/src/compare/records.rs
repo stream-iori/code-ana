@@ -192,6 +192,16 @@ pub struct Summary {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeclarationDelta {
     pub state: SyntaxState,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub reason: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub component: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub endpoint: Option<Side>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub before_parser: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none", default)]
+    pub after_parser: Option<String>,
     #[serde(skip_serializing_if = "Vec::is_empty", default)]
     pub changes: Vec<DeclarationChange>,
 }

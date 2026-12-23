@@ -6,6 +6,56 @@ use std::time::Duration;
 mod fixture;
 
 #[tokio::test]
+async fn declarations_only_keep_decorators_and_separate_parse_errors() -> Result<()> {
+    let (mut client, server) = UnixStream::pair()?;
+    let worker = tokio::spawn(session(server));
+    let mut frames = FrameReader::default();
+    write_frame(
+        &mut client,
+        &envelope(
+            "parse",
+            Body::Hello(w::Hello {
+                protocol: WORKER_PROTOCOL_VERSION,
+                graph_model_version: GRAPH_MODEL_VERSION,
+                producer: "fixture".into(),
+                extract_declarations: true,
+                ..Default::default()
+            }),
+        ),
+    )
+    .await?;
+    assert!(
+        matches!(frames.next(&mut client).await?.body,Some(Body::Hello(reply)) if reply.extract_declarations)
+    );
+    let source = |id, text: &str| w::DeclarationSource {
+        id,
+        path: "mod.pyi".into(),
+        language: "python".into(),
+        text: text.into(),
+    };
+    write_frame(&mut client,&envelope("parse",Body::ExtractDeclarations(w::ExtractDeclarations{
+        version:"0.0.14".into(),backend:"python".into(),deadline_ms:Some(10000),
+        files:vec![source(0,"def nope("),source(1,"class A:\n    @staticmethod\n    def f(x='a  b'): # hi\n        return 42\n")],
+        ..Default::default()
+    }))).await?;
+    let Some(Body::DeclarationResult(error)) = frames.next(&mut client).await?.body else {
+        panic!()
+    };
+    assert!(!error.last && error.reason == "syntax_error" && error.declarations.is_empty());
+    let Some(Body::DeclarationResult(ok)) = frames.next(&mut client).await?.body else {
+        panic!()
+    };
+    assert!(ok.last && ok.reason.is_empty());
+    assert_eq!(ok.declarations.len(), 2);
+    let method = &ok.declarations[1];
+    assert_eq!(method.scope, ["A"]);
+    assert!(method.header.contains("staticmethod") && method.header.contains("'a  b'"));
+    assert!(!method.header.contains("hi") && !method.header.contains("return"));
+    worker.await??;
+    Ok(())
+}
+
+#[tokio::test]
 async fn frozen_source_is_delivered_and_acknowledged() -> Result<()> {
     tokio::time::timeout(Duration::from_secs(20), frozen_source_session(None)).await??;
     Ok(())
@@ -62,6 +112,7 @@ async fn prepare_analysis(
                 graph_model_version: GRAPH_MODEL_VERSION,
                 producer: "fixture".into(),
                 deadline_ms: Some(0),
+                extract_declarations: false,
             }),
         ),
     )

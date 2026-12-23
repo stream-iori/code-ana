@@ -14,6 +14,41 @@ import java.util.*;
 
 class JavacParallelWorkerIT {
     @Test
+    void frozenSourcesExposeOnlyListedFilesOnJava8(@TempDir Path root) throws Exception {
+        var pkg = Files.createDirectories(root.resolve("p"));
+        var dep = Files.writeString(pkg.resolve("Dep.java"),
+                "package p; public class Dep { public static void call() {} }");
+        Files.writeString(pkg.resolve("Hidden.java"), "package p; public class Hidden {}");
+        var unused = Files.writeString(pkg.resolve("Unused.java"), "deliberately invalid");
+        var app = Files.writeString(root.resolve("App.java"),
+                "import p.*; class App { void use() { Dep.call(); } Hidden missing; }");
+        var files = List.of(app, dep, unused);
+        var jar = root.resolve("bridge.jar");
+        try (var stream = JavacBackend.class.getResourceAsStream("/META-INF/anatomist/javac-worker.jar")) {
+            Files.copy(Objects.requireNonNull(stream), jar);
+        }
+        var toolchain = JavacToolchain.resolve(new JavacOptions(JavacBackendIT.home(8),
+                true, true, false, false, root.resolve("cache")), 8, null);
+        var command = List.of(toolchain.home().resolve("bin/java").toString(), "-cp",
+                jar + File.pathSeparator + toolchain.home().resolve("lib/tools.jar"),
+                "com.anatomist.worker.JavacWorker", "1");
+        try (var session = new JavacWorkerSession(command, root, Duration.ofMinutes(1));
+                var lease = new JavacDeclarationCache(1 << 20).lease(files, Set.of(app), true, "test")) {
+            var request = new JavacBatchProtocol.Request(1, 0, 0, out ->
+                    JavacProtocol.request(out, toolchain, files, List.of(), false, null, null,
+                            root, lease, null, Map.of(), Map.of(dep, "p.Dep", unused, "p.Unused")),
+                    root.resolve("received.bin"));
+            List<JavaUnit> units = new ArrayList<>();
+            var result = JavacProtocol.response(session.executeBatch(List.of(request)).getFirst(), units::add, lease);
+            assertEquals(List.of(app), units.stream().map(JavaUnit::path).toList());
+            assertEquals(1, result.diagnostics().size(), result.diagnostics().toString());
+            assertTrue(result.diagnostics().getFirst().message().contains("Hidden"));
+            assertTrue(units.getFirst().bindings().values().stream().anyMatch(b -> b.name().equals("call")));
+            assertTrue(Files.readString(root.resolve("javac.progress")).contains("last=App.java"));
+        }
+    }
+
+    @Test
     void independentCompilersOverlapInsideOneProcessWithIdenticalModels(@TempDir Path root)
             throws Exception {
         List<List<Path>> sources = new ArrayList<>();
@@ -127,6 +162,25 @@ class JavacParallelWorkerIT {
                             assertTrue(
                                     response.diagnostics().isEmpty(),
                                     response.diagnostics().toString());
+                        }
+                        if (lane == 0 && threads == 1) {
+                            var archive = results.get(lane).request().result();
+                            List<JavaUnit> deferred = new ArrayList<>();
+                            try (var stream = Files.newInputStream(archive)) {
+                                JavacProtocol.response(stream, deferred::add, left, 0, true,
+                                        JavacDecodeBudget.DEFAULT_BYTES, null,
+                                        java.util.function.UnaryOperator.identity(), archive, 0);
+                            }
+                            for (int i = 0; i < units.size(); i++) {
+                                assertEquals(units.get(i).tree(), deferred.get(i).tree());
+                                assertEquals(units.get(i).bindings(), deferred.get(i).bindings());
+                            }
+                            var first = deferred.getFirst();
+                            assertNotNull(first.segment());
+                            assertEquals(units.getFirst().tree(), first.tree());
+                            first.segment().cache().clear();
+                            Files.write(archive, new byte[0]);
+                            assertThrows(UncheckedIOException.class, first::tree);
                         }
                         models.add(units);
                     }

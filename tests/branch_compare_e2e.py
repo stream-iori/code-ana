@@ -13,7 +13,132 @@ from contextlib import closing
 from pathlib import Path
 
 from support.git import commit, git
-from product_support import BIN, JavaProductHarness, active_graph
+from backend_test_support import requires_backends
+from product_support import BIN, JDK, JavaProductHarness, active_graph
+
+
+class BackendCompare(unittest.TestCase):
+    required_backends = frozenset({'java'})
+
+    def test_java_parser_is_pinned_to_each_commit(self):
+        with tempfile.TemporaryDirectory(prefix='codeana-javac-versions-') as scratch:
+            project = Path(scratch)/'repo'
+            home = Path(scratch)/'app'
+            config = project/'.code-ana/config.toml'
+            config.parent.mkdir(parents=True)
+            git(project, 'init')
+            commits = []
+            for version in (8, 25):
+                config.write_text(f'schema_version=1\nkind="project"\n[languages.java.analysis]\n'
+                                  f'source_version="{version}"\n')
+                (project/'App.java').write_bytes(
+                    f'package p;\r\n// 😀\r\nclass App {{ void f(int a{version}) {{}} }}'.encode())
+                commits.append(commit(project, str(version)))
+            config.write_text('invalid dirty workspace')
+            command = [str(BIN/'codeana-cli'), '--home', str(home), '--project', str(project),
+                       'compare', *commits, '--path', 'App.java', '--json']
+            def compare():
+                output = subprocess.check_output(command, text=True, timeout=30)
+                return json.loads(output)['data']['records'][1]['declarations']
+            missing = compare()
+            self.assertEqual((missing['reason'], missing['endpoint']), ('jdk_missing', 'before'))
+            self.assertNotIn('changes', missing)
+            home.mkdir()
+            (home/'config.toml').write_text('schema_version=1\nkind="user"\n[toolchains.java8]\n'
+                                            f'language="java"\nhome={json.dumps(str(JDK))}\n')
+            delta = compare()
+            self.assertEqual((delta['before_parser'], delta['after_parser']), ('javac 8', 'javac 25'))
+            self.assertEqual(delta['changes'][0]['change'], 'header_changed')
+            self.assertEqual(delta['changes'][0]['after']['line'], 3)
+            invalid = commit(project, 'invalid parser config')
+            (project/'App.java').write_text('class App {}')
+            unsupported = commit(project, 'cannot parse settings')
+            command[command.index(commits[0])] = invalid
+            command[command.index(commits[1])] = unsupported
+            self.assertEqual(compare()['reason'], 'parser_config_unavailable')
+
+    @requires_backends('java', 'rust', 'python', 'typescript', 'go')
+    def test_mixed_declarations_isolate_each_blob(self):
+        sources = {
+            'App.java': 'package p; record App(int a) { void f(int ARG) {} void f() {} }',
+            'lib.rs': 'struct T; impl T { pub fn f(ARG: i32) {} }',
+            'm.pyi': 'class C:\n    @staticmethod\n    def f(ARG: str = "a b"): ...',
+            'main.go': 'package p\ntype T[X any] struct { A, B X }\nfunc (t T[X]) f(ARG int) {}',
+            'main.js': 'export const f = ARG => 1',
+            'main.ts': 'export function f(ARG: number) {return 1}',
+        }
+        with tempfile.TemporaryDirectory(prefix='codeana-declarations-') as scratch:
+            root = Path(scratch)
+            project, home = root/'repo', root/'absent'
+            project.mkdir()
+            git(project, 'init')
+            for name, source in sources.items():
+                (project/name).write_text(source.replace('ARG', 'old')+'\n')
+            (project/'Bad.java').write_text('class Bad { void f() {} }')
+            (project/'Move.java').write_text('class Move {}')
+            (project/'body.tsx').write_text('export const C = () => <p>old</p>')
+            (project/'change.js').write_text('function hi() {}')
+            (project/'gone.py').write_text('def gone(): pass')
+            (project/'untyped.txt').write_text('function unsupported() {}')
+            before = commit(project, 'before')
+            for name, source in sources.items():
+                (project/name).write_text('\n'+source.replace('ARG', 'next')+'\n')
+            (project/'Move.java').rename(project/'Moved.java')
+            (project/'change.js').rename(project/'change.ts')
+            (project/'Bad.java').write_text('class Bad { void f( }')
+            (project/'body.tsx').write_text('// body only\nexport const C=()=> <p>new</p>')
+            (project/'gone.py').unlink()
+            (project/'untyped.txt').rename(project/'untyped.js')
+            (project/'added.rs').write_text('pub fn added() {}')
+            (project/'large.rs').write_text(' ' * (512*1024+1))
+            (project/'limited.py').write_text(''.join(f'def f{i}(): pass\n' for i in range(26)))
+            after = commit(project, 'after')
+            (project/'lib.rs').write_text('fn wrong() {}')
+            command = [str(BIN/'codeana-cli'), '--home', str(home), '--project', str(project),
+                       'compare', before, after]
+            result = subprocess.run([*command, '--json'], text=True, capture_output=True, timeout=45)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            rows = json.loads(result.stdout)['data']['records'][1:]
+            deltas = {r['after_path'] or r['before_path']: r['declarations'] for r in rows}
+            for name in sources:
+                delta = deltas[name]
+                self.assertEqual(delta['state'], 'checked', (name, delta))
+                self.assertEqual(delta['before_parser'], delta['after_parser'])
+                self.assertEqual([c['change'] for c in delta['changes']], ['header_changed'], name)
+                change = delta['changes'][0]
+                self.assertIn('old', change['before']['header'])
+                self.assertIn('next', change['after']['header'])
+                self.assertGreater(change['after']['line'], change['before']['line'])
+            self.assertEqual(deltas['Bad.java']['reason'], 'syntax_error')
+            self.assertEqual(deltas['Bad.java']['endpoint'], 'after')
+            self.assertNotIn('changes', deltas['Bad.java'])
+            self.assertEqual(deltas['Moved.java']['state'], 'unchanged_source')
+            self.assertEqual(deltas['body.tsx']['state'], 'checked')
+            self.assertNotIn('changes', deltas['body.tsx'])
+            self.assertEqual([c['change'] for c in deltas['change.ts']['changes']], ['removed', 'added'])
+            self.assertEqual(deltas['gone.py']['changes'][0]['change'], 'removed')
+            self.assertEqual(deltas['added.rs']['changes'][0]['change'], 'added')
+            self.assertEqual(deltas['untyped.js']['reason'], 'unsupported_endpoint')
+            self.assertEqual(deltas['large.rs']['state'], 'limited')
+            self.assertEqual(deltas['limited.py']['state'], 'limited')
+            self.assertEqual(len(deltas['limited.py']['changes']), 24)
+            compact = subprocess.check_output(command, text=True, timeout=45)
+            for marker in ('  + ', '  - ', '  ~ ', 'declarations limited', 'declarations unavailable',
+                           '= declarations unchanged'):
+                self.assertIn(marker, compact)
+            bad_sdk = root/'wrong-sdk'
+            bad_sdk.mkdir()
+            (bad_sdk/'manifest.json').write_text('{"version": 5}')
+            partial = subprocess.run([*command, '--json', '--patch'], capture_output=True, text=True,
+                                     env={**os.environ, 'CODEANA_TYPESCRIPT_SDK': str(bad_sdk),
+                                          'CODEANA_GO_SDK': str(root/'missing')}, timeout=45, check=True)
+            rows = json.loads(partial.stdout)['data']['records'][1:]
+            files = {r['after_path'] or r['before_path']: r for r in rows}
+            self.assertEqual(files['main.ts']['declarations']['reason'], 'sdk_incompatible')
+            self.assertEqual(files['main.go']['declarations']['reason'], 'sdk_missing')
+            self.assertIn('next', files['main.ts']['patch'])
+            self.assertEqual(files['lib.rs']['declarations']['state'], 'checked')
+            self.assertFalse(home.exists())
 
 
 class GitCompare(unittest.TestCase):
@@ -52,7 +177,9 @@ class GitCompare(unittest.TestCase):
             after = commit(project, 'after')
             git(project, 'branch', 'compare-after', after)
             expected = git(project, 'diff', '--name-status', '-M', before, after)
-            command = [str(BIN/'codeana-cli'), '--home', str(home), '--project', str(project),
+            cli = root/'codeana-cli'
+            shutil.copy2(BIN/'codeana-cli', cli)
+            command = [str(cli), '--home', str(home), '--project', str(project),
                        'compare', '--json', '--limit', '13']
 
             def run(*args):
@@ -84,9 +211,11 @@ class GitCompare(unittest.TestCase):
                     observed.append(status+'\t'+(file['after_path'] or file['before_path']))
             self.assertEqual(observed, expected.splitlines())
             by_path = {(f['after_path'] or f['before_path']): f for f in files}
-            self.assertNotIn('changes', by_path['Check.java']['declarations'])
-            for name in ('main.go', 'main.py', 'main.rs', 'main.ts', 'main.js'):
-                self.assertEqual(by_path[name]['declarations']['changes'][0]['change'], 'header_changed')
+            for name in ('Check.java', 'main.go', 'main.py', 'main.rs', 'main.ts', 'main.js'):
+                delta = by_path[name]['declarations']
+                self.assertEqual(delta['state'], 'syntax_unavailable')
+                self.assertEqual(delta['reason'], 'worker_missing')
+                self.assertNotIn('changes', delta)
             self.assertIn('+new', by_path['file-000.txt']['patch'])
             self.assertEqual(by_path['New Name.txt']['git_diff'][-2:], ['Old Name.txt', 'New Name.txt'])
 
@@ -165,7 +294,7 @@ class GitCompare(unittest.TestCase):
             self.assertLessEqual(len(bounded.encode()), 2048)
             self.assertIn('file-evidence-omitted: 1', bounded)
             self.assertIn('evidence-omitted: patch (response_byte_limit)', bounded)
-            self.assertIn('syntax: checked', bounded)
+            self.assertRegex(bounded, r'declarations (unchanged|unavailable)')
             self.assertIn('patch: use patch-argv', bounded)
             self.assertNotIn('cursor:', bounded)
             self.assertTrue(bounded.endswith('end\n'))

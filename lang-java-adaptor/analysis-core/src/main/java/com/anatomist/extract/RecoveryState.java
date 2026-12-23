@@ -47,6 +47,10 @@ final class RecoveryState {
         return expectedOverrides.get(site);
     }
 
+    boolean probingCandidate() {
+        return !provisionalResults.isEmpty();
+    }
+
     InferenceScope provisionalScope() {
         provisionalResults.push(new HashMap<>());
         return provisionalResults::pop;

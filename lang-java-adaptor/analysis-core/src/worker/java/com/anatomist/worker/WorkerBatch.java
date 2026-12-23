@@ -9,7 +9,7 @@ import java.util.concurrent.*;
 /** Java 8 batch transport. Only this thread owns the protocol streams. */
 final class WorkerBatch {
     static final int MAGIC = 0x414A4231;
-    static final int VERSION = 2;
+    static final int VERSION = 4;
     static final int TASK_END = 0x414A5445;
     static final int BATCH_END = 0x414A4245;
 

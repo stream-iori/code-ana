@@ -98,13 +98,18 @@ async fn run(args: Args) -> Result<i32> {
         }
         Err(error) => return Err(error),
     };
+    let partial = !result.dependency_failures.is_empty()
+        && result
+            .modules
+            .iter()
+            .any(|m| m.classpath.values().any(|c| !c.is_empty()));
     let value = serde_json::json!({
         "manifest": args.output,
         "modules": result.modules.len(),
-        "analysis_mode": if result.resolved_classpath { "semantic" } else { "source_only" },
-        "classpath_status": if result.resolved_classpath { "available" } else { "unavailable" },
+        "analysis_mode": if result.resolved_classpath || partial { "semantic" } else { "source_only" },
+        "classpath_status": if partial {"partial"} else if result.resolved_classpath { "available" } else { "unavailable" },
         "dependency_mode": result.dependency_mode,
-        "dependency_failure": result.dependency_failure,
+        "dependency_failures": result.dependency_failures,
     });
     local_response("java-inputs-export", &value, &args.response)
 }

@@ -31,7 +31,6 @@ impl InputLease {
             _blobs: blobs,
         }
     }
-    #[cfg(test)]
     pub fn directory(directory: Arc<tempfile::TempDir>) -> Self {
         Self {
             _directories: vec![directory],

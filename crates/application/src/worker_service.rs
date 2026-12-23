@@ -26,9 +26,10 @@ pub(super) struct IdleJava {
     id: String,
     pub worker: worker::Worker,
 }
+#[derive(Clone)]
 pub(super) struct WorkerService {
     sampler: Arc<worker_budget::Sampler>,
-    capacity: worker_capacity::WorkerCapacity,
+    capacity: Arc<worker_capacity::WorkerCapacity>,
     home: PathBuf,
     mock: Option<PathBuf>,
     user: codeana_config::UserConfig,
@@ -43,7 +44,9 @@ impl WorkerService {
     ) -> Self {
         Self {
             sampler: Arc::default(),
-            capacity: worker_capacity::WorkerCapacity::new(user.limits.max_worker_processes),
+            capacity: Arc::new(worker_capacity::WorkerCapacity::new(
+                user.limits.max_worker_processes,
+            )),
             home,
             mock,
             user,
@@ -125,6 +128,9 @@ impl WorkerSession<'_> {
 }
 
 impl WorkerService {
+    pub(super) fn declaration_jdk(&self, version: &str, alias: &str) -> Result<PathBuf> {
+        java::declaration_jdk(&self.user, version, alias)
+    }
     pub(super) fn is_mock(&self) -> bool {
         self.mock.is_some()
     }

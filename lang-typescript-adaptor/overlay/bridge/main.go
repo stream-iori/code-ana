@@ -178,3 +178,25 @@ func codeana_ts_publish_ack(handle C.uint64_t) C.int32_t {
 func codeana_ts_session_close(handle C.uint64_t, timeout C.uint32_t) C.int32_t {
 	return with(handle, func(s *session) int32 { return closeSession(uint64(handle), s, uint32(timeout)) })
 }
+
+// Inputs and output are borrowed only for the duration of this synchronous call.
+//
+//export codeana_ts_declarations
+func codeana_ts_declarations(path *C.uint8_t, pathLen C.uint32_t, text *C.uint8_t, textLen C.uint32_t, output *C.uint8_t, capacity C.uint32_t) (written C.int32_t) {
+	defer func() {
+		if recover() != nil {
+			written = -3
+		}
+	}()
+	if path == nil || text == nil || output == nil || pathLen > 65536 || textLen > 524288 || capacity > 8388608 {
+		return -3
+	}
+	data, status := engine.SyntaxDeclarations(string(unsafe.Slice((*byte)(unsafe.Pointer(path)), int(pathLen))), string(unsafe.Slice((*byte)(unsafe.Pointer(text)), int(textLen))))
+	if status != 0 {
+		return C.int32_t(status)
+	}
+	if len(data) > int(capacity) {
+		return -2
+	}
+	return C.int32_t(copy(unsafe.Slice((*byte)(unsafe.Pointer(output)), int(capacity)), data))
+}

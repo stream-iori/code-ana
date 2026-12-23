@@ -119,6 +119,10 @@ public final class JavaCommentRelations {
         charge(n * (n == 0 ? 1 : 64 - Long.numberOfLeadingZeros(n)), 0, 32L + 16L * n);
         values.sort(order);
     }
+    long cacheWeight() {
+        return 256L + 128L * (owned.size() + syntax.nodes().size());
+    }
+
     private void charge(long work, long nodes, long bytes) {
         var analysis = model.analysisContext();
         if (analysis != null) analysis.charge(work, nodes, bytes);

@@ -37,6 +37,10 @@ enum codeana_ts_state {
 };
 
 uint32_t codeana_ts_abi_version(void);
+/* Synchronous, borrowed buffers. Returns bytes or -1 syntax, -2 limit, -3 failure. */
+int32_t codeana_ts_declarations(uint8_t *path, uint32_t path_len,
+                               uint8_t *source, uint32_t source_len,
+                               uint8_t *output, uint32_t capacity);
 /* RuntimeIdentity protobuf. Chunk reads do not allocate caller-owned memory. */
 int32_t codeana_ts_runtime_identity(uint64_t offset, uint8_t *destination,
                                    uint32_t capacity, uint32_t *written);

@@ -190,6 +190,7 @@ struct EntryPreparation<'a> {
 enum PreparationOutcome {
     Semantic,
     SourceOnlyRequested,
+    ClasspathPartial,
     ClasspathUnavailable,
     PythonDependencyMissing,
     FilesOnly,
@@ -198,7 +199,9 @@ enum PreparationOutcome {
 impl PreparationOutcome {
     fn mode(self) -> InputMode {
         match self {
-            Self::Semantic | Self::PythonDependencyMissing => InputMode::Semantic,
+            Self::Semantic | Self::ClasspathPartial | Self::PythonDependencyMissing => {
+                InputMode::Semantic
+            }
             Self::SourceOnlyRequested | Self::ClasspathUnavailable => InputMode::SourceOnly,
             Self::FilesOnly => InputMode::FilesOnly,
         }
@@ -209,6 +212,7 @@ impl PreparationOutcome {
             Self::Semantic => return None,
             Self::SourceOnlyRequested => "SOURCE_ONLY_REQUESTED",
             Self::ClasspathUnavailable => "CLASSPATH_UNAVAILABLE",
+            Self::ClasspathPartial => "CLASSPATH_PARTIAL",
             Self::PythonDependencyMissing => "PYTHON_DEPENDENCY_ROOT_MISSING",
             Self::FilesOnly => "INPUT_CONTEXT_UNAVAILABLE",
         })
@@ -312,10 +316,15 @@ impl EntryPreparation<'_> {
                         }
                     }
                 }
-                if let Some(failure) = &mut inputs.dependency_failure {
+                for failure in &mut inputs.dependency_failures {
                     failure.module = names[&failure.module].clone();
                 }
-                let outcome = if inputs.resolved_classpath {
+                inputs.seal_classpaths();
+                let outcome = if inputs.dependency_mode
+                    == codeana_config::java_inputs::DependencyMode::Partial
+                {
+                    PreparationOutcome::ClasspathPartial
+                } else if inputs.resolved_classpath {
                     PreparationOutcome::Semantic
                 } else if inputs.dependency_mode
                     == codeana_config::java_inputs::DependencyMode::SourceOnlyRequested

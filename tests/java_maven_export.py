@@ -46,7 +46,7 @@ with tempfile.TemporaryDirectory(prefix='codeana-maven-fixture-') as tmp:
             if process.poll() is None:
                 process.kill()
     value=json.loads(output.read_text())
-    assert value['schema_version']==4
+    assert value['schema_version']==5
     assert value['controls']['pom.xml']==hashlib.sha256(pom.read_bytes()).hexdigest()
     assert len(value['effective_model_sha256'])==64
     assert len(value['active_profiles_sha256'])==64

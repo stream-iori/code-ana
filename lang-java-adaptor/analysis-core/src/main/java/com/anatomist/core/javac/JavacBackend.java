@@ -19,7 +19,7 @@ import java.util.*;
 /** Target-JDK javac worker backend. Trees are detached before compiler resources are released. */
 public final class JavacBackend implements JavaSemanticBackend {
     private final JavacModelConsumer modelConsumer = new JavacModelConsumer(this);
-    public static final String MODEL_VERSION = "javac-model-v51";
+    public static final String MODEL_VERSION = "javac-model-v52";
     final Path projectRoot;
     private final List<SourceRoot> sourceRoots;
     final JavacToolchain toolchain;
@@ -455,6 +455,17 @@ public final class JavacBackend implements JavaSemanticBackend {
                                 .sum());
     }
 
+    private Map<Path, Integer> sourceRoles(JavacContexts.Context context) {
+        if (context.scope() != SourceScope.TEST) return Map.of();
+        var identities = SourceIdentityResolver.fromRoots(projectRoot, sourceRoots);
+        var roles = new HashMap<Path, Integer>();
+        for (var file : context.sources()) {
+            if (JavacContexts.compilerModule(file, identities, mavenInputs).equals(context.module()))
+                roles.put(file, identities.compilationScope(file) == SourceScope.TEST ? 2 : 1);
+        }
+        return roles;
+    }
+
     private final class WorkerScope implements AutoCloseable {
         private boolean closed;
 
@@ -468,15 +479,9 @@ public final class JavacBackend implements JavaSemanticBackend {
                                                 ? config.cacheDirectory()
                                                 : config.cacheDirectory().resolve(".runtime"))
                                 .toString();
-                List<String> command =
-                        new ArrayList<>(
-                                List.of(
-                                        toolchain.home().resolve("bin/java").toString(),
-                                        "-Xmx" + config.workerHeapMb() + "m"));
-                if (toolchain.release() == 8)
-                    workerPath += File.pathSeparator + toolchain.home().resolve("lib/tools.jar");
-                command.addAll(JavacToolchain.compilerAccessOptions(toolchain.release()));
-                command.addAll(List.of("-cp", workerPath, "com.anatomist.worker.JavacWorker", "1"));
+                List<String> command = JavacToolchain.bridgeCommand(toolchain.home(),
+                        toolchain.release(), config.workerHeapMb(), workerPath, "com.anatomist.worker.JavacWorker");
+                command.add("1");
                 activeWorkers =
                         new JavacWorkerPool(
                                 command,
@@ -935,6 +940,19 @@ public final class JavacBackend implements JavaSemanticBackend {
             }
 
             @Override
+            public long admissionWeight(JavacAnalysisPlanner.Task task) throws IOException {
+                long limit = Math.min(decodeBudgetBytes, (long) config.workerHeapMb() << 20);
+                long estimate = 0;
+                for (Path source : task.context().sources()) {
+                    JavacCancellation.check();
+                    // Reserve per-file compiler state in addition to decoded tree space.
+                    estimate += (64L << 10) + 20L * Math.min(Files.size(source), limit);
+                    if (estimate >= limit / 2) return JavacAnalysisCoordinator.CAPACITY;
+                }
+                return Math.max(1, estimate * JavacAnalysisCoordinator.CAPACITY / limit);
+            }
+
+            @Override
             public boolean canAdmit(JavacAnalysisPlanner.Task task) {
                 return signatures.canAdmit(task.context());
             }
@@ -950,12 +968,40 @@ public final class JavacBackend implements JavaSemanticBackend {
                     @Override
                     public void compile() throws IOException {
                         if (checkpointId != null && checkpoint.restore(checkpointId, attempt)) return;
-                        workers.compile(lane, attempt);
+                        try {
+                            workers.compile(lane, attempt);
+                        } catch (IOException failure) {
+                            throw contextFailure(failure, "COMPILE");
+                        }
+                    }
+
+                    private IOException contextFailure(IOException failure, String phase) {
+                        var progress = attempt.directory().resolve("javac.progress");
+                        String state = "phase=" + phase;
+                        try {
+                            if (phase.equals("COMPILE") && Files.isRegularFile(progress)
+                                    && Files.size(progress) <= 4096)
+                                state = Files.readString(progress);
+                        } catch (IOException secondary) {
+                            failure.addSuppressed(secondary);
+                        }
+                        String kind = failure.toString();
+                        for (Throwable diagnostic : failure.getSuppressed()) {
+                            if (diagnostic.toString().contains("AssertionError")) kind = "JAVAC_ASSERTION";
+                        }
+                        return new IOException("javac task=" + task.id() + " attempt=" + attempt.request().attemptId()
+                                + " module=" + task.context().module() + " scope=" + task.context().scope()
+                                + " jdk=" + toolchain.release() + " " + state + " " + kind, failure);
                     }
 
                     @Override
                     public boolean consume() throws IOException {
-                        boolean accepted = modelConsumer.consumeAttempt(task, attempt, signatures, consumer, inventory);
+                        boolean accepted;
+                        try {
+                            accepted = modelConsumer.consumeAttempt(task, attempt, signatures, consumer, inventory);
+                        } catch (IOException failure) {
+                            throw contextFailure(failure, "DECODE_OR_EXTRACT");
+                        }
                         if (accepted && checkpointId != null) checkpoint.complete(checkpointId, attempt);
                         return accepted;
                     }
@@ -990,7 +1036,7 @@ public final class JavacBackend implements JavaSemanticBackend {
                     cache.lease(
                             input.context().sources(),
                             task.context().publish(),
-                            checkpoint == null && declarationViews(),
+                            checkpoint == null && declarationViews() && input.context().scope() != SourceScope.TEST,
                             environmentFingerprint());
             directory =
                     new JavacCompilationCache.Directory(
@@ -998,6 +1044,7 @@ public final class JavacBackend implements JavaSemanticBackend {
             var lease = declarations;
             var scratch = directory.path();
             var sources = input.context().sources();
+            var lookup = fullSource || config.lombokCompile() ? Map.<Path,String>of() : signatures.lookup(input);
             var compilerClasspath = input.classpath();
             Path processor = null;
             Path target = null;
@@ -1054,7 +1101,7 @@ public final class JavacBackend implements JavaSemanticBackend {
                                             selectedProcessor,
                                             classes,
                                             scratch,
-                                            lease, analysisContext),
+                                            lease, analysisContext, sourceRoles(input.context()), lookup),
                             scratch.resolve("received.bin"));
             var prepared =
                     new JavacAnalysisAttempt(input, declarations, catalogues, directory, request);
@@ -1138,7 +1185,7 @@ public final class JavacBackend implements JavaSemanticBackend {
                                     .lease(
                                             files,
                                             context.publish(),
-                                            declarationViews(),
+                                            declarationViews() && context.scope() != SourceScope.TEST,
                                             environmentFingerprint());
                     var scratch =
                             new JavacCompilationCache.Directory(
@@ -1163,7 +1210,7 @@ public final class JavacBackend implements JavaSemanticBackend {
                                                         processor,
                                                         destination,
                                                         scratch.path(),
-                                                        declarations, analysisContext),
+                                                        declarations, analysisContext, sourceRoles(context)),
                                         frames,
                                         declarations,
                                         transcript);

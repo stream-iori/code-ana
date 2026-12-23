@@ -16,6 +16,74 @@ import java.util.*;
 
 class JavacSignaturePlanIT {
     @Test
+    void capturedJava8MavenPlanLooksUpOnlyUnambiguousUpstreamSources(@TempDir Path project)
+            throws Exception {
+        Path library = source(project, "lib", "main", "Library.java",
+                "public class Library { public Missing missing; public int known(){return 1;} }");
+        Path extra = source(project, "lib", "main", "Extra.java", "class Extra {} class Another {}");
+        Path usage = source(project, "app", "main", "Use.java",
+                "class Use { int run(Library lib){return lib.known();} }");
+        pom(project, "lib", "", 8);
+        pom(project, "app", "lib", 8);
+        var roots = List.of(new SourceRoot(library.getParent(), "lib", SourceScope.MAIN),
+                            new SourceRoot(usage.getParent(), "app", SourceScope.MAIN));
+        var upstream = List.of(library, extra);
+        var units = run(project, roots, upstream, JavacBackendIT.home(8), 8, false)
+                .contexts().getFirst().units();
+        List<JavacMavenInputs.Dependency> deps =
+                List.of(new JavacMavenInputs.ReactorDependency("g:lib:1", "lib"));
+        var modules = List.of(
+                new JavacMavenInputs.Module("lib", project.resolve("lib"), "g:lib:1", 8,
+                        List.of(library.getParent()), List.of(), List.of(), List.of(), "lib"),
+                new JavacMavenInputs.Module("app", project.resolve("app"), "g:app:1", 8,
+                        List.of(usage.getParent()), List.of(), deps, deps, "app"));
+        var maven = new JavacMavenInputs(modules, Map.of(), "frozen", true);
+        try (var plan = new JavacSignaturePlan(project, roots, project.resolve("cache"),
+                "captured", 8, List.of(), true, maven)) {
+            var lib = new JavacContexts.Context("lib", SourceScope.MAIN, upstream, Set.of(), Set.of());
+            var app = new JavacContexts.Context("app", SourceScope.MAIN,
+                    List.of(library, extra, usage), Set.of(usage), Set.of("lib"));
+            plan.capturedContexts(List.of(lib, app));
+            plan.completed(lib, plan.input(lib), units, "");
+            assertEquals(1, plan.fallbackModules());
+            assertEquals(Map.of(library, "Library"), plan.lookup(plan.input(app)));
+            assertTrue(plan.lookup(plan.fullSource(app)).isEmpty());
+            assertTrue(plan.lookup(plan.input(lib)).isEmpty());
+        }
+    }
+
+    @Test
+    void testTypesShadowOnlyMatchingMainDeclarations(@TempDir Path directory) throws Exception {
+        for (int release : List.of(8,17,25)) {
+            Path project = Files.createDirectory(directory.resolve("shadow" + release));
+            Path main = source(project,"app","main","Dup.java",
+                    "package p; public class Dup { public void mainOnly() {} } class Keep { void kept() {} }");
+            Path other = source(project,"app","test","Dup.java",
+                    "package other; class Dup { void run(p.Dup d) { d.mainOnly(); } }");
+            pom(project,"app","",release);
+            var roots = List.of(new SourceRoot(main.getParent(),"app",SourceScope.MAIN),
+                    new SourceRoot(other.getParent(),"app",SourceScope.TEST));
+            Path home = Objects.requireNonNull(JavacBackendIT.home(release));
+            for (boolean signatures : List.of(false,true)) {
+                var separate = run(project, roots, List.of(main,other), home, release, signatures);
+                assertTrue(canonical(separate).get(other).contains("p.Dup#mainOnly()"));
+            }
+            Files.delete(other);
+            for (String name : List.of("Dup.java","Different.java")) {
+                Path test = source(project,"app","test",name,
+                        "package p; class Dup { void testOnly() {} void run(Keep k){ testOnly(); k.kept(); } }");
+                for (boolean signatures : List.of(false,true)) {
+                    var run = run(project, roots, List.of(main,test),home,release,signatures);
+                    String facts = canonical(run).get(test);
+                    assertTrue(facts.contains("p.Dup#testOnly()") && facts.contains("p.Keep#kept()"),facts);
+                    assertFalse(canonical(run).get(main).contains("testOnly"));
+                }
+                Files.delete(test);
+            }
+        }
+    }
+
+    @Test
     void sourceChangingBetweenFingerprintAndCompilerOutputRejectsTheSession(@TempDir Path project)
             throws Exception {
         Path source =

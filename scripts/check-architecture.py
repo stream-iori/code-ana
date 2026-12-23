@@ -252,8 +252,8 @@ def dependency_violations(graph):
     grammars = {name for dependencies in graph.values() for name in dependencies
                 if name.startswith(('tree-sitter', 'tree_sitter'))}
     for name, dependencies in graph.items():
-        if name != 'codeana-syntax' and dependencies & grammars:
-            failures.append(f'{name}: tree-sitter dependencies belong in codeana-syntax')
+        if dependencies & grammars:
+            failures.append(f'{name}: tree-sitter dependencies are forbidden')
     if 'codeana-worker-runtime' in graph:
         constraints['codeana-worker-runtime'] = {'codeana-application', 'codeana-storage', 'libloading'} | compilers
     for missing in sorted(constraints.keys()-graph.keys()):
@@ -343,6 +343,10 @@ def check_rust_sources(root, graph):
 def check(root):
     graph, manifest_count = dependency_graph(root)
     failures = dependency_violations(graph) + check_rust_sources(root, graph)
+    for lock in (root/'Cargo.lock', root/'lang-python-adaptor/Cargo.lock'):
+        for package in tomllib.loads(lock.read_text())['package']:
+            if package['name'].startswith(('tree-sitter', 'tree_sitter')):
+                failures.append(f"{lock.relative_to(root)}: forbidden dependency {package['name']}")
     java_files = list((root/'lang-java-adaptor').glob('*/src/main/java/**/*.java'))
     for path in sorted(java_files):
         failures.extend(f'{path.relative_to(root)}: {message}' for message in java_violations(path.relative_to(root), path.read_text()))

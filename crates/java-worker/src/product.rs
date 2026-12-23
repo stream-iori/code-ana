@@ -147,6 +147,7 @@ impl WorkerSession<'_> {
     ) -> Result<FrameAction> {
         match body.context(DomainError::new(ErrorCode::EmptyFrame, ""))? {
             Body::Hello(hello) => self.hello(attempt, hello).await?,
+            Body::ExtractDeclarations(batch) => return self.extract(attempt, batch).await,
             Body::Discover(discover) => self.discover(attempt, discover).await?,
             Body::Analyze(analyze) => return self.analyze(attempt, analyze).await,
             Body::Ack(ack) => self.acknowledge(ack).await?,
@@ -176,6 +177,43 @@ impl WorkerSession<'_> {
         )
         .await?;
         Ok(())
+    }
+
+    async fn extract(
+        &mut self,
+        attempt: &str,
+        batch: w::ExtractDeclarations,
+    ) -> Result<FrameAction> {
+        let deadline = codeana_worker_runtime::analysis::task_deadline(batch.deadline_ms)?
+            .context("DECLARATION_DEADLINE")?;
+        let (mut input, mut output) = tokio::io::split(&mut self.ipc);
+        let work = async {
+            if self.native.is_none() {
+                self.native = Some(
+                    ProductEngine::load(self.library, 256 << 20, self.backend, Default::default())
+                        .await?,
+                );
+            }
+            let engine = self.native.as_mut().context("DECLARATION_ENGINE")?;
+            let results = crate::declarations::extract(engine, &self.bridge, batch).await?;
+            for result in results {
+                write_frame(
+                    &mut output,
+                    &envelope(attempt, Body::DeclarationResult(result)),
+                )
+                .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::select! {
+            frame = self.frame_reader.next_cancel(&mut input) => {
+                codeana_worker_runtime::analysis::expect_cancel(frame?, attempt)?;
+                return Ok(FrameAction::Cancelled);
+            }
+            result = tokio::time::timeout_at(deadline.into(), work) => result??,
+        }
+        self.control_state.extracted()?;
+        Ok(FrameAction::Continue)
     }
 
     async fn discover(&mut self, attempt: &str, d: w::Discover) -> Result<()> {

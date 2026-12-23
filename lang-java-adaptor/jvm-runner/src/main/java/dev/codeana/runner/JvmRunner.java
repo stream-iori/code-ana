@@ -15,6 +15,10 @@ public final class JvmRunner {
         Path resultPath = Path.of(args[1]);
         if (Files.exists(resultPath)) throw new IllegalArgumentException("RESULT_ALREADY_EXISTS");
         Map<String, Object> request = Json.map(Json.parse(Files.readAllBytes(Path.of(args[0]))));
+        if ("declarations".equals(request.get("operation"))) {
+            dev.codeana.adapter.DeclarationBatch.run(request, resultPath);
+            return;
+        }
         request.put("defer_fact_dedup", true);
         AnalysisTelemetry telemetry = new AnalysisTelemetry();
         int terminalState = -1;

@@ -9,7 +9,7 @@ import java.util.*;
 /** Versioned completion receipts for host-owned result files; the pipe carries no model payload. */
 final class JavacBatchProtocol {
     static final int MAGIC = 0x414A4231;
-    static final int VERSION = 2;
+    static final int VERSION = 4;
     static final int TASK_END = 0x414A5445;
     static final int BATCH_END = 0x414A4245;
     static final long DISK_BYTES = 768L * 1024 * 1024;

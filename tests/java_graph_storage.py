@@ -11,6 +11,34 @@ from sdk_manifest import java
 from graph_product_support import read_graph_snapshot
 
 class GraphStorage(JavaProductHarness):
+    def test_javac_constants_and_invocation_evidence(self):
+        (self.project/'src/p/Evidence.java').write_text('''package p;
+class Base {
+    Base(String x) {} Base(int x) {}
+    static final int COUNT = 40 + 2;
+    static final long DYNAMIC = System.nanoTime();
+}
+class Evidence {
+    Object create(){ return new Base("x") {}; }
+    void unavailable(){ noSuchCall(); }
+}
+''')
+        self.cli('index', 'build', '--full', timeout=180)
+        count = self.cli_record('resolve', 'p.Base#COUNT')['attributes']
+        self.assertEqual((count['constant_type'], count['constant_value']), ('int', '42'))
+        dynamic = self.cli_record('resolve', 'p.Base#DYNAMIC')['attributes']
+        self.assertNotIn('constant_value', dynamic)
+        method = self.cli_record('resolve', 'p.Evidence#create()')
+        sites = self.cli('call-sites', method['id'])[0]
+        self.assertEqual(len(sites), 1)
+        self.assertEqual(sites[0]['attributes']['delegated_constructor'],
+                         'p.Base#<init>(Ljava/lang/String;)V')
+        missing = self.cli_record('resolve', 'p.Evidence#unavailable()')
+        gap = self.cli_record('call-sites', missing['id'])['attributes']
+        self.assertIs(gap['bindingResolved'], False)
+        self.assertIs(gap['evidenceComplete'], False)
+        self.assertTrue(gap['compiler_reason'])
+
     def test_native_visibility_alias_and_frozen_no_match_evidence(self):
         path = 'src/p/VisibilityProbe.java'
         source = self.project / path
@@ -172,9 +200,24 @@ enabled=false
         _,frozen=self.cli('search', 'text','dep','--path','.code-ana/inputs/*.jar','--source-mode', 'archive', '--revision',first['revision'])
         self.assertFalse(frozen['evidence']['enumeration'])
         self.assertIn('body_not_archived',frozen['evidence']['reasons'])
+        pom=self.project/'app/pom.xml'
+        complete=pom.read_text()
+        pom.write_text(complete.replace('</dependencies>',
+            '<dependency><groupId>fixture</groupId><artifactId>missing</artifactId><version>1</version></dependency></dependencies>'))
+        partial=export()
+        self.assertEqual(partial['dependency_mode'],'partial')
+        rows,warning=self.cli('index', 'build',timeout=180)
+        self.assertEqual(rows[0]['classpath_status'],'partial')
+        self.assertIn('CLASSPATH_PARTIAL',warning['evidence']['reasons'])
+        self.assertIn('dep.External#work()',targets(warning['revision']))
+        self.cli('index','build','--strict',code=3,timeout=180)
+        self.assertEqual(self.cli('overview')[1]['revision'],warning['revision'])
+        pom.write_text(complete)
         jar.rename(jar.with_suffix('.unavailable'))
         manifest=export()
         self.assertEqual(manifest['dependency_mode'],'source_only_fallback')
+        self.assertEqual(next(m for m in manifest['modules'] if m['id']=='app')['classpath_status']['MAIN'],
+                         'unavailable')
         records,degraded=self.cli('index', 'build',timeout=180)
         self.assertEqual(records[0]['mode'],'full')
         self.assertEqual(records[0]['analysis_mode'],'source_only')
@@ -456,6 +499,7 @@ enabled=false
 # Explicit suite avoids inheriting the legacy capability matrix.
 def load_tests(loader,tests,pattern):
     names = [
+        'test_javac_constants_and_invocation_evidence',
         'test_native_visibility_alias_and_frozen_no_match_evidence',
         'test_blob_compression_switch_preserves_active_archives_and_refresh',
         'test_maven_fallback_transitions_preserve_source_and_strict_head',

@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub const ADAPTER: &str = "anatomist-4a903272-codeana-graph7-analysis17";
+pub const ADAPTER: &str = "anatomist-4a903272-codeana-graph7-analysis19";
 
 pub fn validate_identity(
     manifest: &crate::bundle::BundleManifest,
@@ -13,8 +13,8 @@ pub fn validate_identity(
     anyhow::ensure!(
         java.runtime.kind() == runtime
             && java.analysis_request == codeana_model::JAVA_ANALYSIS_VERSION
-            && java.compiler_batch_protocol == 2
-            && java.java_model == "javac-model-v51"
+            && java.compiler_batch_protocol == 4
+            && java.java_model == "javac-model-v52"
             && manifest.adapter == ADAPTER
             && manifest.graph_schema == codeana_model::GRAPH_SCHEMA_VERSION
             && java.has_current_compiler_bridges()

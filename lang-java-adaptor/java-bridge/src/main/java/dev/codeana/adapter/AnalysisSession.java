@@ -17,8 +17,8 @@ import java.util.*;
 
 /** Task lifetime at the native boundary. All semantics belong to the migrated core. */
 public final class AnalysisSession implements AutoCloseable {
-    public static final int REQUEST_VERSION = 17;
-    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-analysis17";
+    public static final int REQUEST_VERSION = 19;
+    public static final String IDENTITY = "anatomist-4a903272-codeana-graph7-analysis19";
     private final AnalysisRequest request;
     private final Path taskRoot;
     private GraphArchive output;
@@ -122,40 +122,38 @@ public final class AnalysisSession implements AutoCloseable {
         projection.row(
                 dev.codeana.graph.GraphRecords.Table.PROJECT_META,
                 "analysis_mode",
-                project.dependencyMode.equals("resolved") ? "semantic" : "source_only");
+                project.dependencyMode.startsWith("source_only") ? "source_only" : "semantic");
         projection.row(
                 dev.codeana.graph.GraphRecords.Table.PROJECT_META,
                 "classpath_status",
-                project.dependencyMode.equals("resolved") ? "available" : "unavailable");
+                project.dependencyMode.equals("partial") ? "partial" : project.dependencyMode.equals("resolved") ? "available" : "unavailable");
         projection.row(
                 dev.codeana.graph.GraphRecords.Table.PROJECT_META,
                 "dependency_mode",
                 project.dependencyMode);
-        if (project.dependencyMode.equals("source_only_fallback")) {
-            var failure = project.dependencyFailure;
-            String sample =
-                    "Maven external dependency resolution failed; continuing source analysis"
-                            + " without external classpath. Type and call relationships may be"
-                            + " incomplete. Module: "
-                            + failure.module()
-                            + "; POM: "
-                            + failure.pom()
-                            + "; dependency: "
-                            + failure.coordinate()
-                            + "; "
-                            + failure.reason();
-            for (var c : project.contexts)
-                projection.diagnostic(
-                        new IndexDiagnostic(
-                                "warning",
-                                "CLASSPATH_UNAVAILABLE",
-                                "CLASSPATH",
-                                null,
-                                c.module(),
-                                c.scope().name(),
-                                failure.coordinate(),
-                                1,
-                                sample));
+        for (var failure : project.dependencyFailures) {
+            // A TEST gap cannot contaminate MAIN. Reactor prerequisites consume MAIN only.
+            Set<String> affected = new HashSet<>();
+            if ("MAIN".equals(failure.scope())) {
+                affected.add(failure.module());
+                boolean changed;
+                do {
+                    changed = false;
+                    for (var c : project.contexts)
+                        if (c.scope().name().equals("MAIN") && c.dependencies().stream().anyMatch(affected::contains))
+                            changed |= affected.add(c.module());
+                } while (changed);
+            }
+            for (var c : project.contexts) {
+                if (!(c.module().equals(failure.module()) && c.scope().name().equals(failure.scope()))
+                        && !affected.contains(c.module()) && c.dependencies().stream().noneMatch(affected::contains))
+                    continue;
+                projection.diagnostic(new IndexDiagnostic(
+                        "warning", c.classpath().isEmpty() ? "CLASSPATH_UNAVAILABLE" : "CLASSPATH_PARTIAL",
+                        "CLASSPATH", null, c.module(), c.scope().name(), failure.coordinate(), 1,
+                        "Maven " + failure.reason() + " in " + failure.pom() + " (" + failure.scope()
+                                + ") " + failure.coordinate()));
+            }
         }
         ProjectView view = new ProjectView(project);
         for (var c : project.contexts) {

@@ -160,6 +160,13 @@ async fn session(socket: UnixStream, owner: &Owner<Native>) -> Result<()> {
                     )
                     .await?;
                 }
+                Some(Body::ExtractDeclarations(request)) => {
+                    let results = owner.call(move |n| n.declarations(request)).await?;
+                    codeana_worker_runtime::declarations::deliver(&mut output, &attempt, results)
+                        .await?;
+                    state.extracted()?;
+                    return Ok(true);
+                }
                 Some(Body::Discover(d)) => {
                     analysis::task_deadline(d.deadline_ms)?;
                     let languages = codeana_contracts::build_context::discovery(

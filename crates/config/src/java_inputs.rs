@@ -25,7 +25,7 @@ pub struct JavaInputs {
     pub resolved_classpath: bool,
     pub dependency_mode: DependencyMode,
     #[serde(default)]
-    pub dependency_failure: Option<DependencyFailure>,
+    pub dependency_failures: Vec<DependencyFailure>,
     #[serde(default)]
     pub receipt: Option<ExportReceipt>,
     pub modules: Vec<InputModule>,
@@ -47,12 +47,23 @@ pub struct ExportReceipt {
 pub enum DependencyMode {
     #[default]
     Resolved,
+    Partial,
     SourceOnlyRequested,
     SourceOnlyFallback,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClasspathStatus {
+    Resolved,
+    Partial,
+    Unavailable,
+    SourceOnlyRequested,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DependencyFailure {
+    pub scope: String,
     pub module: String,
     pub pom: String,
     pub coordinate: String,
@@ -62,6 +73,8 @@ pub struct DependencyFailure {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InputModule {
+    #[serde(default)]
+    pub classpath_status: BTreeMap<String, ClasspathStatus>,
     pub id: String,
     pub root: String,
     #[serde(default)]
@@ -155,10 +168,140 @@ pub fn root_path(module: &str, path: &str) -> Result<PathBuf> {
     Ok(result)
 }
 impl JavaInputs {
+    pub fn failure_digest(&self) -> Option<String> {
+        let receipt = self.receipt.as_ref()?;
+        (!self.dependency_failures.is_empty()).then(|| {
+            digest(&(
+                &receipt.nonce,
+                &receipt.metadata_sha256,
+                &receipt.inputs_sha256,
+                &receipt.extension_sha256,
+                receipt.prerequisite_classpath_rounds,
+                &self.controls,
+                &self.modules,
+                &self.dependency_failures,
+            ))
+        })
+    }
+    pub fn seal_classpaths(&mut self) {
+        let proof = self.failure_digest();
+        if let Some(r) = &mut self.receipt {
+            r.dependency_failure_sha256 = proof;
+        }
+    }
+    fn validate_classpaths(&self) -> Result<()> {
+        let requested = self.dependency_mode == DependencyMode::SourceOnlyRequested;
+        let has_external = self.modules.iter().any(|m| {
+            m.classpath.values().any(|cp| !cp.is_empty())
+                || m.dependency_order
+                    .values()
+                    .flatten()
+                    .any(|d| !matches!(d, DependencyInput::Reactor { .. }))
+        });
+        let degraded = !self.dependency_failures.is_empty();
+        if requested {
+            ensure!(
+                !has_external && !degraded && self.modules.iter().all(|m| !m.resolved_classpath),
+                "JAVA_SOURCE_ONLY_CLASSPATH"
+            );
+        }
+        let expected = if requested {
+            DependencyMode::SourceOnlyRequested
+        } else if !degraded {
+            DependencyMode::Resolved
+        } else if has_external {
+            DependencyMode::Partial
+        } else {
+            DependencyMode::SourceOnlyFallback
+        };
+        ensure!(
+            self.dependency_mode == expected
+                && self.resolved_classpath == (expected == DependencyMode::Resolved),
+            "JAVA_DEPENDENCY_MODE"
+        );
+        let proof = self
+            .receipt
+            .as_ref()
+            .and_then(|r| r.dependency_failure_sha256.as_ref());
+        ensure!(
+            proof.is_some() == degraded && proof == self.failure_digest().as_ref(),
+            "JAVA_DEPENDENCY_FAILURE_RECEIPT"
+        );
+        let mut gaps = BTreeSet::new();
+        for gap in &self.dependency_failures {
+            let module = self
+                .modules
+                .iter()
+                .find(|m| m.id == gap.module)
+                .context("JAVA_DEPENDENCY_FAILURE")?;
+            ensure!(
+                safe_path(&gap.pom)
+                    && self.controls.contains_key(&gap.pom)
+                    && Path::new(&gap.pom)
+                        .parent()
+                        .is_some_and(|p| p == Path::new(&module.root)
+                            || (module.root == "." && p.as_os_str().is_empty()))
+                    && matches!(gap.scope.as_str(), "MAIN" | "TEST")
+                    && gap.round <= self.receipt.as_ref().unwrap().prerequisite_classpath_rounds
+                    && matches!(
+                        gap.reason.as_str(),
+                        "artifact_missing" | "collection_failed"
+                    )
+                    && !gap.coordinate.is_empty()
+                    && gap.coordinate.len() <= 4096
+                    && module.classpath_status.contains_key(&gap.scope)
+                    && (gap.reason != "collection_failed"
+                        || module.classpath.get(&gap.scope).is_none_or(Vec::is_empty)),
+                "JAVA_DEPENDENCY_FAILURE"
+            );
+            gaps.insert((&gap.module, &gap.scope));
+        }
+        for module in &self.modules {
+            ensure!(
+                requested || !module.selected || module.resolved_classpath,
+                "JAVA_SELECTED_CLASSPATH_REQUIRED"
+            );
+            if self.receipt.is_some() && !self.scopes.is_empty() {
+                let mut required = BTreeSet::new();
+                if module.selected || module.resolved_classpath {
+                    required.insert("MAIN");
+                }
+                if module.selected && self.scopes.iter().any(|s| s == "TEST") {
+                    required.insert("TEST");
+                }
+                ensure!(
+                    module
+                        .classpath_status
+                        .keys()
+                        .map(String::as_str)
+                        .collect::<BTreeSet<_>>()
+                        == required,
+                    "JAVA_SCOPE_INVENTORY"
+                );
+            }
+            for (scope, status) in &module.classpath_status {
+                let expected = if requested {
+                    ClasspathStatus::SourceOnlyRequested
+                } else if !gaps.contains(&(&module.id, scope)) {
+                    ClasspathStatus::Resolved
+                } else if module.classpath.get(scope).is_some_and(|cp| !cp.is_empty()) {
+                    ClasspathStatus::Partial
+                } else {
+                    ClasspathStatus::Unavailable
+                };
+                ensure!(*status == expected, "JAVA_SCOPE_STATUS");
+            }
+        }
+        Ok(())
+    }
+
     /// Receipts authenticate a preparation run; dependency order and content define semantics.
     pub fn semantic_digest(&self) -> String {
         let mut normalized = self.clone();
         normalized.receipt = None;
+        for gap in &mut normalized.dependency_failures {
+            gap.round = 0;
+        }
         for module in &mut normalized.modules {
             for artifact in module.classpath.values_mut().flatten() {
                 artifact.path = format!("sha256:{}", artifact.sha256);
@@ -192,10 +335,10 @@ impl JavaInputs {
         let (bytes, digest) = reader.read_with_digest(&root.join(path), 32 * 1024 * 1024)?;
         let raw: serde_json::Value = serde_json::from_slice(&bytes)?;
         ensure!(
-            raw.get("schema_version").and_then(|v| v.as_u64()) == Some(4),
+            raw.get("schema_version").and_then(|v| v.as_u64()) == Some(5),
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::JavaInputsSchema,
-                "regenerate inputs with the schema 4 exporter"
+                "regenerate inputs with the schema 5 exporter"
             )
         );
         ensure!(
@@ -204,68 +347,14 @@ impl JavaInputs {
         );
         let value: Self = serde_json::from_value(raw)?;
         ensure!(
-            value.schema_version == 4 && !value.modules.is_empty() && value.modules.len() <= 256,
+            value.schema_version == 5 && !value.modules.is_empty() && value.modules.len() <= 256,
             codeana_model::DomainError::new(
                 codeana_model::ErrorCode::JavaInputsSchema,
-                "regenerate inputs with the schema 4 exporter".to_string()
+                "regenerate inputs with the schema 5 exporter".to_string()
             )
         );
-        ensure!(
-            value.resolved_classpath == (value.dependency_mode == DependencyMode::Resolved)
-                && value.dependency_failure.is_some()
-                    == (value.dependency_mode == DependencyMode::SourceOnlyFallback),
-            "JAVA_DEPENDENCY_MODE"
-        );
-        if value.dependency_mode == DependencyMode::Resolved {
-            ensure!(
-                value
-                    .modules
-                    .iter()
-                    .filter(|m| m.selected)
-                    .all(|m| m.resolved_classpath),
-                "JAVA_SELECTED_CLASSPATH_REQUIRED"
-            );
-        }
-        if value.dependency_mode != DependencyMode::Resolved {
-            ensure!(
-                value.modules.iter().all(|m| !m.resolved_classpath
-                    && m.classpath.values().all(Vec::is_empty)
-                    && m.dependency_order
-                        .values()
-                        .flatten()
-                        .all(|d| matches!(d, DependencyInput::Reactor { .. }))),
-                "JAVA_SOURCE_ONLY_CLASSPATH"
-            );
-        }
-        if let Some(failure) = &value.dependency_failure {
-            ensure!(
-                value.modules.iter().any(|m| m.id == failure.module)
-                    && safe_path(&failure.pom)
-                    && value.controls.contains_key(&failure.pom)
-                    && failure.round <= 256
-                    && failure.reason.len() <= 4096
-                    && failure.coordinate.len() <= 4096,
-                "JAVA_DEPENDENCY_FAILURE"
-            );
-        }
-        let failure_hash = value
-            .receipt
-            .as_ref()
-            .and_then(|r| r.dependency_failure_sha256.as_ref());
-        ensure!(
-            failure_hash.is_some() == value.dependency_failure.is_some()
-                && failure_hash
-                    .is_none_or(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())),
-            "JAVA_DEPENDENCY_FAILURE_RECEIPT"
-        );
+        value.validate_classpaths()?;
         if let Some(receipt) = &value.receipt {
-            if let Some(failure) = &value.dependency_failure {
-                ensure!(
-                    receipt.inputs_sha256 == receipt.metadata_sha256
-                        && receipt.prerequisite_classpath_rounds == failure.round,
-                    "JAVA_DEPENDENCY_FAILURE_RECEIPT"
-                );
-            }
             ensure!(
                 receipt.maven_processes == 1
                     && receipt.prerequisite_classpath_rounds <= 256
@@ -572,7 +661,7 @@ mod tests {
     use super::*;
     fn input(root: &Path) -> serde_json::Value {
         std::fs::write(root.join("pom.xml"), b"<project/>").unwrap();
-        serde_json::json!({"schema_version":4,"resolved_classpath":true,"dependency_mode":"resolved","controls":{"pom.xml":hash(b"<project/>")},"effective_model_sha256":hash(b"effective"),"active_profiles_sha256":hash(b"profiles"),"modules":[{"id":"app","root":".","source_version":"8","source_roots":[{"path":"src","scope":"MAIN"}]}]})
+        serde_json::json!({"schema_version":5,"resolved_classpath":true,"dependency_mode":"resolved","controls":{"pom.xml":hash(b"<project/>")},"effective_model_sha256":hash(b"effective"),"active_profiles_sha256":hash(b"profiles"),"modules":[{"id":"app","root":".","source_version":"8","source_roots":[{"path":"src","scope":"MAIN"}]}]})
     }
     #[test]
     fn semantic_identity_ignores_export_nonce_and_jar_location_but_preserves_classpath_order() {
@@ -650,7 +739,9 @@ mod tests {
         value["modules"][0]["classpath"] = serde_json::json!({});
         value["dependency_mode"] = serde_json::json!("source_only_fallback");
         assert!(check(&value).is_err());
-        value["dependency_failure"] = serde_json::json!({"module":"app","pom":"pom.xml","coordinate":"fixture:missing:1","reason":"offline","round":0});
+        value["modules"][0]["resolved_classpath"] = serde_json::json!(true);
+        value["modules"][0]["classpath_status"] = serde_json::json!({"MAIN":"unavailable"});
+        value["dependency_failures"] = serde_json::json!([{"module":"app","scope":"MAIN","pom":"pom.xml","coordinate":"fixture:missing:1","reason":"artifact_missing","round":0}]);
         assert!(
             check(&value)
                 .unwrap_err()
@@ -658,16 +749,19 @@ mod tests {
                 .contains("JAVA_DEPENDENCY_FAILURE_RECEIPT")
         );
         value["receipt"] = serde_json::json!({"nonce":"n".repeat(36),"maven_processes":1,"metadata_sha256":hash(b"m"),"inputs_sha256":hash(b"m"),"extension_sha256":hash(b"e"),"dependency_failure_sha256":hash(b"f"),"prerequisite_classpath_rounds":0});
+        let mut valid: JavaInputs = serde_json::from_value(value).unwrap();
+        valid.seal_classpaths();
+        let mut value = serde_json::to_value(valid).unwrap();
         assert!(check(&value).is_ok());
-        value["dependency_failure"]["pom"] = serde_json::json!("unknown.xml");
+        value["dependency_failures"][0]["pom"] = serde_json::json!("unknown.xml");
         assert!(check(&value).is_err());
-        value["schema_version"] = serde_json::json!(3);
+        value["schema_version"] = serde_json::json!(4);
         value.as_object_mut().unwrap().remove("dependency_mode");
         assert!(
             check(&value)
                 .unwrap_err()
                 .to_string()
-                .contains("schema 4 exporter")
+                .contains("schema 5 exporter")
         );
     }
     #[test]

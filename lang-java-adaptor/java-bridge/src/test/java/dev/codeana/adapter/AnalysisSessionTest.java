@@ -241,8 +241,8 @@ class AnalysisSessionTest {
     @Test void dependencyFallbackDisclosesGapEvenWithoutMissingSymbols() throws Exception {
         var req=request("class A { String value(){return \"ok\".trim();} }");
         req.put("dependency_mode", "source_only_fallback");
-        req.put("dependency_failure", Json.object("module", ".", "pom", "pom.xml",
-                "coordinate", "fixture:missing:1", "reason", "offline", "round", 0));
+        req.put("dependency_failures", java.util.List.of(Json.object("scope","MAIN","module", ".", "pom", "pom.xml",
+                "coordinate", "fixture:missing:1", "reason", "offline", "round", 0)));
         var rows=run(req);
         assertTrue(rows.stream().anyMatch(r->r.getTable()==dev.codeana.graph.GraphRecords.Table.PROJECT_META
                 && text(r,0).equals("analysis_mode") && text(r,1).equals("source_only")));

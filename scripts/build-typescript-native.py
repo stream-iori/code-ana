@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-from sdk_manifest import validate_manifest
+from sdk_manifest import VERSION, validate_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTOR = ROOT/'lang-typescript-adaptor'
@@ -207,7 +207,7 @@ def main():
                        go_mod_sha256=sha(module_file), go_sum_sha256=sha(evidence/'production.sum'), runtime_values=values)
         (output/'build-provenance.json').write_text(json.dumps(receipt, indent=2)+'\n')
         files = {str(p.relative_to(output)):sha(p) for p in output.rglob('*') if p.is_file()}
-        manifest = dict(version=5, worker_protocol=worker, graph_model_version=graph_model, adapter=adapter, graph_schema=schema,
+        manifest = dict(version=VERSION, worker_protocol=worker, graph_model_version=graph_model, adapter=adapter, graph_schema=schema,
                         graph_encoding='GRA1-protobuf-row-v1', os='Darwin', arch='arm64', files=files,
                         backend=dict(kind='typescript', abi=1, analysis_request=int(re.search(r'pub const ANALYSIS_VERSION: u32 = (\d+)', (ROOT/'crates/model/src/typescript.rs').read_text())[1]), upstream_commit=lock['commit'],
                             typescript_commit=lock['typescript']['commit'], compiler_version=compiler_version,

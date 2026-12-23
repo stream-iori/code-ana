@@ -22,7 +22,7 @@ mod protocol;
 
 use model::assemble_export;
 use process::Session;
-use protocol::{attr, children, dependency_failure, parse, response, write_utf};
+use protocol::{attr, children, parse, response, write_utf};
 
 #[derive(Debug, thiserror::Error)]
 enum MavenFailure {
@@ -230,7 +230,8 @@ fn unique(values: &[String]) -> Vec<String> {
         .collect()
 }
 
-pub(crate) use crate::input_process::failure_details;
+#[cfg(test)]
+use crate::input_process::failure_details;
 
 fn controls(root: &Path) -> Result<BTreeMap<String, String>> {
     let mut out = BTreeMap::new();
@@ -290,7 +291,6 @@ struct ExportDiscovery {
     metadata_hash: String,
     inputs: String,
     inputs_hash: String,
-    failed: Option<(DependencyFailure, String)>,
     classpath_rounds: u32,
 }
 pub fn export(options: &ExportOptions, cancel: &AtomicBool) -> Result<JavaInputs> {
@@ -530,27 +530,21 @@ fn discover_export(
     }
     session.selection(&selection, cancel)?;
     let mut classpath_rounds = 0;
-    let mut attempted = selected.clone();
-    let mut failed = None;
+    let mut final_hash = String::new();
     for round in 0..=256 {
-        if !session.classpath_ready(round, cancel)? {
-            ensure!(!options.source_only, "MAVEN_UNEXPECTED_DEPENDENCY_FAILURE");
-            failed = Some(dependency_failure(
-                tmp.path(),
-                nonce,
-                round,
-                &metadata_hash,
-                root,
-                &names,
-                &attempted,
-            )?);
-            break;
-        }
-        let (candidate, _) = response(tmp.path(), "inputs", nonce)?;
         ensure!(
-            attr(parse(&candidate)?.root_element(), "round")?.parse::<usize>()? == round,
+            session.classpath_ready(round, cancel)?,
+            "MAVEN_UNEXPECTED_DEPENDENCY_FAILURE"
+        );
+        let (candidate, checksum) = response(tmp.path(), "inputs", nonce)?;
+        let doc = parse(&candidate)?;
+        let node = doc.root_element();
+        ensure!(
+            attr(node, "metadata-sha256")? == metadata_hash
+                && attr(node, "round")?.parse::<usize>()? == round,
             "MAVEN_RESPONSE_ROUND"
         );
+        final_hash = checksum;
         let pending = if options.source_only {
             BTreeSet::new()
         } else {
@@ -562,7 +556,6 @@ fn discover_export(
         for directory in &pending {
             write_utf(&mut frame, &directory.to_string_lossy())?;
         }
-        attempted.extend(pending.iter().cloned());
         session.selection(&frame, cancel)?;
         if pending.is_empty() {
             break;
@@ -577,45 +570,17 @@ fn discover_export(
         classpath_rounds += 1;
     }
     session.finish(cancel)?;
+    let (inputs, inputs_hash) = response(tmp.path(), "inputs", nonce)?;
     ensure!(
-        failed.is_some() || !tmp.path().join("dependency-failure.xml").exists(),
-        "MAVEN_UNEXPECTED_DEPENDENCY_FAILURE"
+        inputs_hash == final_hash && response(tmp.path(), "metadata", nonce)?.1 == metadata_hash,
+        "MAVEN_INPUTS_CHANGED"
     );
-    if let Some((failure, digest)) = &failed {
-        let (confirmed, confirmed_digest) = dependency_failure(
-            tmp.path(),
-            nonce,
-            failure.round as usize,
-            &metadata_hash,
-            root,
-            &names,
-            &attempted,
-        )?;
-        ensure!(
-            confirmed_digest == *digest
-                && serde_json::to_vec(&confirmed)? == serde_json::to_vec(failure)?,
-            "MAVEN_FAILURE_CHANGED"
-        );
-    }
-    let (inputs, inputs_hash) = response(
-        tmp.path(),
-        if failed.is_some() {
-            "metadata"
-        } else {
-            "inputs"
-        },
-        nonce,
-    )?;
-    if failed.is_some() {
-        ensure!(inputs_hash == metadata_hash, "MAVEN_METADATA_CHANGED");
-    }
     Ok(ExportDiscovery {
         names,
         selected,
         metadata_hash,
         inputs,
         inputs_hash,
-        failed,
         classpath_rounds,
     })
 }
@@ -642,119 +607,6 @@ fn write_export(
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
-    #[test]
-    fn dependency_receipt_requires_current_model_scope_and_round() {
-        let temporary = tempfile::tempdir().unwrap();
-        let root = temporary.path().canonicalize().unwrap();
-        let directory = root.join("receipt");
-        fs::create_dir(&directory).unwrap();
-        let pom = root.join("pom.xml");
-        fs::write(&pom, "<project/>").unwrap();
-        let metadata = format!(
-            "<maven-inputs format=\"maven-inputs-v2\" nonce=\"ok\"><module directory=\"{}\" pom=\"{1}\"><model-input path=\"{}\"/></module></maven-inputs>",
-            root.display(),
-            pom.display()
-        );
-        let write = |name: &str, text: &str| {
-            fs::write(directory.join(format!("{name}.xml")), text).unwrap();
-            fs::write(directory.join(format!("{name}.sha256")), hash(text)).unwrap();
-        };
-        write("metadata", &metadata);
-        let receipt = format!(
-            "<maven-dependency-failure format=\"maven-inputs-v2\" nonce=\"ok\" round=\"1\" metadata-sha256=\"{}\" directory=\"{}\" pom=\"{}\" coordinate=\"fixture:missing:1\">offline</maven-dependency-failure>",
-            hash(&metadata),
-            root.display(),
-            pom.display()
-        );
-        let names = BTreeMap::from([(root.clone(), "app".into())]);
-        let attempted = BTreeSet::from([root.clone()]);
-        write("dependency-failure", &receipt);
-        write(
-            "inputs",
-            "<maven-inputs format=\"maven-inputs-v2\" nonce=\"ok\" round=\"0\"/>",
-        );
-        assert_eq!(
-            dependency_failure(
-                &directory,
-                "ok",
-                1,
-                &hash(&metadata),
-                &root,
-                &names,
-                &attempted
-            )
-            .unwrap()
-            .0
-            .module,
-            "app"
-        );
-        for changed in [
-            receipt.replace("nonce=\"ok\"", "nonce=\"wrong\""),
-            receipt.replace("round=\"1\"", "round=\"0\""),
-            receipt.replace(&hash(&metadata), &"0".repeat(64)),
-            receipt.replace("pom.xml", "other.xml"),
-        ] {
-            write("dependency-failure", &changed);
-            assert!(
-                dependency_failure(
-                    &directory,
-                    "ok",
-                    1,
-                    &hash(&metadata),
-                    &root,
-                    &names,
-                    &attempted
-                )
-                .is_err()
-            );
-        }
-        write("dependency-failure", &receipt);
-        assert!(
-            dependency_failure(
-                &directory,
-                "ok",
-                1,
-                &hash(&metadata),
-                &root,
-                &names,
-                &BTreeSet::new()
-            )
-            .is_err()
-        );
-        write(
-            "inputs",
-            "<maven-inputs format=\"maven-inputs-v2\" nonce=\"ok\" round=\"1\"/>",
-        );
-        assert!(
-            dependency_failure(
-                &directory,
-                "ok",
-                1,
-                &hash(&metadata),
-                &root,
-                &names,
-                &attempted
-            )
-            .is_err()
-        );
-        write(
-            "metadata",
-            &metadata.replace("module directory", "module changed=\"true\" directory"),
-        );
-        assert!(
-            dependency_failure(
-                &directory,
-                "ok",
-                1,
-                &hash(&metadata),
-                &root,
-                &names,
-                &attempted
-            )
-            .is_err()
-        );
-    }
-
     #[test]
     fn dependency_failure_text_is_bounded_and_sanitized() {
         let value = failure_details(&format!(
@@ -868,7 +720,7 @@ mod tests {
     #[test]
     fn response_rejects_drift_identity_and_entities() {
         let tmp = tempfile::tempdir().unwrap();
-        let raw = b"<maven-inputs format=\"maven-inputs-v2\" nonce=\"ok\"/>";
+        let raw = b"<maven-inputs format=\"maven-inputs-v3\" nonce=\"ok\"/>";
         fs::write(tmp.path().join("inputs.xml"), raw).unwrap();
         fs::write(tmp.path().join("inputs.sha256"), hash(raw)).unwrap();
         assert!(response(tmp.path(), "inputs", "ok").is_ok());

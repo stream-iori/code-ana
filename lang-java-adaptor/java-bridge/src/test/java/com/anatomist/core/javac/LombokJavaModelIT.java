@@ -22,6 +22,46 @@ import java.util.*;
 
 class LombokJavaModelIT {
     @Test
+    void nestedLambdaParametersUseConcreteJavacTypes(@TempDir Path directory) throws Exception {
+        for (int release : List.of(8, 17, 25)) {
+            Path project = Files.createDirectory(directory.resolve("nested-" + release));
+            Path source = Files.writeString(project.resolve("Use.java"), """
+                    import java.util.*;
+                    import java.util.stream.Collectors;
+                    @lombok.Getter class Config { private String text; }
+                    class Use {
+                        void run(Map<String, Config> values) {
+                            values.entrySet().stream().sorted(
+                                Comparator.comparing(o -> o.getValue().getText()));
+                            values.values().stream().collect(
+                                Collectors.toMap(c -> c.getText(), c -> c));
+                        }
+                    }
+                    """);
+            var facts = new ArrayList<JavaModelExtractor.UnitFacts>();
+            try (var binaries =
+                    JavaBinarySources.open(
+                            List.of(LOMBOK),
+                            Objects.requireNonNull(JavacBackendIT.home(release)),
+                            release,
+                            8L * 1024 * 1024)) {
+                var extractor = new JavaModelExtractor(project, binaries);
+                backend(project, release, List.of(new SourceRoot(project, ".", SourceScope.MAIN)))
+                        .analyzeFiles(
+                                List.of(source), context -> extractor.extract(context, facts::add));
+            }
+            var result = facts.getFirst().facts();
+            var calls = result.edges.stream()
+                    .filter(edge -> "CALLS".equals(edge.relation) && "INFERRED".equals(edge.confidence))
+                    .map(edge -> edge.targetId == null ? edge.externalTargetFqn : edge.targetId)
+                    .toList();
+            assertEquals(1, calls.stream().filter(name -> name.endsWith("#getValue()")).count(),
+                    "JDK " + release + " " + calls);
+            assertEquals(2, Collections.frequency(calls, "Config#getText()"), "JDK " + release + " " + calls);
+        }
+    }
+
+    @Test
     void modeledCallbackTargetsRestoreReferencesWithoutInventingCompilerBindings(
             @TempDir Path directory) throws Exception {
         for (int release : List.of(8, 17, 25)) {

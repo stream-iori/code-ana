@@ -10,7 +10,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
-from sdk_manifest import validate_manifest
+from sdk_manifest import VERSION, validate_manifest
 
 ROOT = Path(__file__).resolve().parents[1]
 ADAPTER = ROOT / 'lang-go-adaptor'
@@ -61,7 +61,7 @@ def build(home, destination):
                    for p in sorted((sdk/'toolchain/src').rglob('*.go')) if p.is_file()}
         (sdk/'stdlib.json').write_text(json.dumps(sources,sort_keys=True,separators=(',',':')))
         files={name:sha(sdk/name) for name in ['codeana-go-prepare','libcodeana_go.dylib','libcodeana_go.h','toolchain/bin/go','toolchain/go.env','toolchain/VERSION','toolchain.lock.json','stdlib.json']}
-        body=dict(version=5,worker_protocol=version('WORKER_PROTOCOL_VERSION'),
+        body=dict(version=VERSION,worker_protocol=version('WORKER_PROTOCOL_VERSION'),
                   graph_schema=version('GRAPH_SCHEMA_VERSION'),graph_model_version=version('GRAPH_MODEL_VERSION'),
                   adapter='go-types-v1',graph_encoding='GRA1-protobuf-row-v1',os=system,arch=arch,
                   files=files,backend=dict(kind='go',abi=1,analysis_request=1,go_version=LOCK['distribution']['version'],

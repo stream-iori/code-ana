@@ -23,7 +23,23 @@ message BuildContext {
  repeated string source_languages = 14;
 }
 message BuildAdvice { repeated string missing = 1; string cwd = 2; repeated string argv = 3; string purpose = 4; repeated string expected = 5; string impact = 6; string retry = 7; string capture = 8; string module = 9; string world = 10; }
-message Hello { uint32 protocol = 1; uint32 graph_model_version = 2; string producer = 3; reserved 4; optional uint64 deadline_ms = 5; reserved 6; }
+message Hello { uint32 protocol = 1; uint32 graph_model_version = 2; string producer = 3; reserved 4; optional uint64 deadline_ms = 5; reserved 6; bool extract_declarations = 7; }
+
+// Each request is a page-local batch, independent of Discover and graph publication.
+// Results are one file per frame. The final flag seals the entire batch.
+message DeclarationSource { uint32 id = 1; string path = 2; string language = 3; string text = 4; }
+message ExtractDeclarations {
+ string backend = 1; string version = 2; optional uint64 deadline_ms = 3;
+ repeated DeclarationSource files = 4; string java_home = 5; string scratch = 6;
+}
+message SyntaxDeclaration {
+ repeated string scope = 1; string kind = 2; string name = 3; string header = 4;
+ string digest = 5; uint32 line = 6; uint32 start_byte = 7; uint32 end_byte = 8;
+}
+message DeclarationResult {
+ uint32 id = 1; string parser = 2; string version = 3; string reason = 4;
+ repeated SyntaxDeclaration declarations = 5; bool last = 6;
+}
 message JavaSource { SourceUnit unit = 1; string input = 2; bool publish = 3; }
 message JavaContext {
  string id = 1; string module = 2; string world = 3; string scope = 4;
@@ -39,9 +55,9 @@ message JavaContext {
  bool external_policy_configured = 24;
  reserved 25;
 }
-enum JavaDependencyMode { RESOLVED = 0; SOURCE_ONLY_REQUESTED = 1; SOURCE_ONLY_FALLBACK = 2; }
+enum JavaDependencyMode { RESOLVED = 0; SOURCE_ONLY_REQUESTED = 1; SOURCE_ONLY_FALLBACK = 2; PARTIAL = 3; }
 message MavenDependencyFailure {
- string module = 1; string pom = 2; string coordinate = 3; string reason = 4; uint32 round = 5;
+ string module = 1; string pom = 2; string coordinate = 3; string reason = 4; uint32 round = 5; string scope = 6;
 }
 message JavaConfig {
  string java_home = 1; string toolchain_digest = 2; string bridge = 3;
@@ -54,7 +70,7 @@ message JavaConfig {
  uint64 native_heap_bytes = 15;
  reserved 16, 17;
  JavaDependencyMode dependency_mode = 18;
- MavenDependencyFailure dependency_failure = 19;
+ reserved 19; repeated MavenDependencyFailure dependency_failures = 23;
  uint32 target_java = 20;
  string actual_java_version = 21; repeated string toolchain_aliases = 22;
 }
@@ -88,4 +104,4 @@ message Cancel {}
 message Ack { string revision = 1; }
 message Acked { string revision = 1; }
 message Failure { string code = 1; string message = 2; reserved 3; }
-message Envelope { reserved 14, 15; string attempt = 1; oneof body { Hello hello = 2; Discover discover = 3; BuildContext context = 4; Analyze analyze = 5; Begin begin = 6; Chunk chunk = 7; End end = 8; Replan replan = 9; Cancel cancel = 10; Ack ack = 11; Failure failure = 12; BuildAdvice advice = 13; Acked acked = 16; Reuse reuse = 17; Reused reused = 18; } }
+message Envelope { reserved 14, 15; string attempt = 1; oneof body { Hello hello = 2; Discover discover = 3; BuildContext context = 4; Analyze analyze = 5; Begin begin = 6; Chunk chunk = 7; End end = 8; Replan replan = 9; Cancel cancel = 10; Ack ack = 11; Failure failure = 12; BuildAdvice advice = 13; Acked acked = 16; Reuse reuse = 17; Reused reused = 18; ExtractDeclarations extract_declarations = 19; DeclarationResult declaration_result = 20; } }

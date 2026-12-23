@@ -27,7 +27,8 @@ public record JavaBinding(
         boolean evidenceComplete,
         String binaryOwner,
         String ownerKind,
-        boolean declarationResolved) {
+        boolean declarationResolved,
+        String delegatedConstructor) {
     public JavaBinding {
         parameters = List.copyOf(parameters);
         flags = List.copyOf(flags);

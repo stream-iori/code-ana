@@ -76,10 +76,18 @@ public final class ProcessConversation implements AutoCloseable {
             if (failedProcess != null) {
                 String exit = failedProcess.isAlive() ? "running" : Integer.toString(failedProcess.exitValue());
                 failure.addSuppressed(new IOException("PROCESS_DIAGNOSTIC: pid="
-                        + failedProcess.pid() + "; exit=" + exit + "; stderr=" + tail.text()));
+                        + failedProcess.pid() + "; exit=" + exit + "; stderr=" + redactedTail(tail.text())));
             }
             throw failure;
         }
+    }
+
+    static String redactedTail(String text) {
+        String safe = text.substring(Math.max(0,text.length()-8192))
+                .replaceAll("(?i)(?:https?|file)://\\S+", "<uri>")
+                .replaceAll("(?i)(token|password|authorization|secret)\\s*[:=]\\s*[^\\r\\n]+", "$1=<redacted>")
+                .replaceAll("(?<![\\w.])/(?:[^\\s/]+/)+", "<dir>/");
+        return safe.substring(Math.max(0,safe.length()-4096));
     }
 
     private void start() throws IOException {

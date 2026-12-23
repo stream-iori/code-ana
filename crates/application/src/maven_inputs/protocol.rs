@@ -1,10 +1,6 @@
-use super::{
-    BTreeSet, DependencyFailure, Document, MAX_RESPONSE, Node, ParsingOptions, Read,
-    failure_details, fs, hash, inside, relative,
-};
+use super::{Document, MAX_RESPONSE, Node, ParsingOptions, Read, fs, hash};
 use anyhow::{Context, Result, ensure};
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 pub(super) fn parse(text: &str) -> Result<Document<'_>> {
     ensure!(
@@ -64,11 +60,8 @@ pub(super) fn response(directory: &Path, name: &str, nonce: &str) -> Result<(Str
     let document = parse(&text)?;
     let root = document.root_element();
     ensure!(
-        root.has_tag_name(if name == "dependency-failure" {
-            "maven-dependency-failure"
-        } else {
-            "maven-inputs"
-        }) && root.attribute("format") == Some("maven-inputs-v2")
+        root.has_tag_name("maven-inputs")
+            && root.attribute("format") == Some("maven-inputs-v3")
             && root.attribute("nonce") == Some(nonce),
         codeana_model::DomainError::new(codeana_model::ErrorCode::MavenReceiptIdentity, "")
     );
@@ -96,60 +89,4 @@ pub(super) fn write_utf(out: &mut Vec<u8>, text: &str) -> Result<()> {
     out.extend((bytes.len() as u16).to_be_bytes());
     out.extend(bytes);
     Ok(())
-}
-#[allow(clippy::too_many_arguments)] // Receipt identity spans the immutable export attempt and its current selection.
-pub(super) fn dependency_failure(
-    directory: &Path,
-    nonce: &str,
-    round: usize,
-    metadata_hash: &str,
-    root: &Path,
-    names: &BTreeMap<PathBuf, String>,
-    attempted: &BTreeSet<PathBuf>,
-) -> Result<(DependencyFailure, String)> {
-    let (text, digest) = response(directory, "dependency-failure", nonce)?;
-    let document = parse(&text)?;
-    let node = document.root_element();
-    ensure!(
-        attr(node, "round")?.parse::<usize>()? == round
-            && attr(node, "metadata-sha256")? == metadata_hash,
-        "MAVEN_FAILURE_IDENTITY"
-    );
-    let (metadata, current_hash) = response(directory, "metadata", nonce)?;
-    ensure!(current_hash == metadata_hash, "MAVEN_METADATA_CHANGED");
-    let path = inside(root, attr(node, "directory")?)?;
-    ensure!(attempted.contains(&path), "MAVEN_FAILURE_MODULE");
-    let module = names.get(&path).context("MAVEN_FAILURE_MODULE")?.clone();
-    let pom = inside(root, attr(node, "pom")?)?;
-    let model = parse(&metadata)?;
-    let owner = children(model.root_element(), "module")
-        .find(|m| m.attribute("directory") == path.to_str())
-        .context("MAVEN_FAILURE_MODULE")?;
-    ensure!(owner.attribute("pom") == pom.to_str(), "MAVEN_FAILURE_POM");
-    // Do not assume the effective POM is literally <module>/pom.xml.
-    ensure!(
-        children(owner, "model-input").any(|i| i.attribute("path") == pom.to_str()),
-        "MAVEN_FAILURE_POM"
-    );
-    if directory.join("inputs.xml").exists() {
-        let (inputs, _) = response(directory, "inputs", nonce)?;
-        let inputs = parse(&inputs)?;
-        ensure!(
-            attr(inputs.root_element(), "round")?
-                .parse::<usize>()?
-                .checked_add(1)
-                == Some(round),
-            "MAVEN_CONFLICTING_TERMINAL"
-        );
-    }
-    Ok((
-        DependencyFailure {
-            module,
-            pom: relative(root, &pom)?,
-            coordinate: failure_details(attr(node, "coordinate")?),
-            reason: failure_details(node.text().unwrap_or_default()),
-            round: round as u32,
-        },
-        digest,
-    ))
 }

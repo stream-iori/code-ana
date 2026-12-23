@@ -751,7 +751,7 @@ mod tests {
             let pom = format!(".code-ana/{id}-pom.xml");
             artifact(&root, &pom, id.as_bytes())?;
             let metadata = serde_json::json!({
-                "schema_version":4, "resolved_classpath":true, "dependency_mode":"resolved",
+                "schema_version":5, "resolved_classpath":true, "dependency_mode":"resolved",
                 "controls":{pom:hash(id)}, "effective_model_sha256":hash(b"model"), "active_profiles_sha256":hash(b"profiles"),
                 "modules":[{"id":id,"root":".","source_version":"8",
                     "source_roots":[{"path":"src","scope":"MAIN"}],

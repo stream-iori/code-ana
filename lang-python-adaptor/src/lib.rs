@@ -5,6 +5,7 @@
 pub use codeana_model::python::BACKEND_COMMIT;
 pub const BACKEND_VERSION: &str = "1.4.0";
 
+pub mod declarations;
 mod facade;
 pub mod frozen;
 pub mod records;

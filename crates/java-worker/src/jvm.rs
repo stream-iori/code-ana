@@ -87,7 +87,21 @@ impl Jvm {
             self.task.is_none() && request.len() <= codeana_model::MAX_RESULT,
             codeana_model::DomainError::new(codeana_model::ErrorCode::JvmTaskState, "")
         );
-        let mut value: crate::engine_request::EngineRequest = serde_json::from_slice(request)?;
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Request {
+            Declarations(crate::declarations::Request),
+            Index(Box<crate::engine_request::EngineRequest>),
+        }
+        let mut value = match serde_json::from_slice(request)? {
+            Request::Index(value) => value,
+            Request::Declarations(value) => {
+                let task = tempfile::Builder::new()
+                    .prefix("jvm-host-")
+                    .tempdir_in(value.scratch)?;
+                return self.spawn(task, request);
+            }
+        };
         let scratch = value.scratch.clone();
         let task = tempfile::Builder::new()
             .prefix("jvm-host-")
@@ -105,10 +119,10 @@ impl Jvm {
             file.path = destination;
         }
         value.scratch = task_scratch;
-        std::fs::write(
-            task.path().join("request.json"),
-            serde_json::to_vec(&value)?,
-        )?;
+        self.spawn(task, &serde_json::to_vec(&value)?)
+    }
+    fn spawn(&mut self, task: tempfile::TempDir, bytes: &[u8]) -> Result<()> {
+        std::fs::write(task.path().join("request.json"), bytes)?;
         let java_home = codeana_contracts::java::jvm_host_home()?;
         let child = Command::new(java_home.join("bin/java"))
             .arg(format!("-Xmx{}m", self.heap / (1 << 20)))
@@ -242,5 +256,36 @@ impl Jvm {
 impl Drop for Jvm {
     fn drop(&mut self) {
         let _ = self.finish();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn declarations_require_private_scratch_before_launch() -> Result<()> {
+        let parent = tempfile::tempdir()?;
+        let missing = parent.path().join("absent");
+        let request = serde_json::to_vec(&serde_json::json!({
+            "operation":"declarations", "version":codeana_model::JAVA_ANALYSIS_VERSION,
+            "scratch":missing,"release":17,"bridge":"compiler-bridge17.jar",
+            "java_home":parent.path(),"timeout_ms":1000,
+            "files":[{"id":17,"language":"java","path":"A.java","text":"class A {}"}]
+        }))?;
+        let mut jvm = Jvm {
+            runner: parent.path().join("unused.jar"),
+            heap: 256 << 20,
+            child: RefCell::new(None),
+            task: None,
+        };
+        let failure = jvm.start(&request).unwrap_err();
+        assert_eq!(
+            failure.downcast_ref::<std::io::Error>().unwrap().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert!(jvm.task.is_none() && jvm.child.borrow().is_none());
+        assert!(!missing.exists());
+        Ok(())
     }
 }

@@ -422,7 +422,7 @@ root = "app"
             "adapter":codeana_contracts::java::sdk::ADAPTER,
             "files":{"native/library.dylib":"0".repeat(64)},
             "backend":{"kind":"java", "analysis_request":JAVA_ANALYSIS_VERSION,
-                "compiler_batch_protocol":2, "java_model":"javac-model-v51", "target_java":[8,17,25],
+                "compiler_batch_protocol":4, "java_model":"javac-model-v52", "target_java":[8,17,25],
                 "compiler_bridges":{"8":"compiler-bridge.jar", "17":"compiler-bridge17.jar",
                                     "25":"compiler-bridge25.jar"},
                 "runtime":{"kind":"native", "abi":4, "gc":"G1", "build_mode":"fixture"}}});

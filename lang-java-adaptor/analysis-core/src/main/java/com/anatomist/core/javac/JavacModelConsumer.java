@@ -224,8 +224,11 @@ final class JavacModelConsumer {
                         context.module(),
                         "scope",
                         context.scope().name(),
+                        "total", diagnostics.size(),
+                        "shown", Math.min(diagnostics.size(), IndexDiagnosticRetention.LIMIT),
+                        "omitted", Math.max(0,diagnostics.size()-IndexDiagnosticRetention.LIMIT),
                         "diagnostics",
-                        diagnostics.stream()
+                        diagnostics.stream().limit(IndexDiagnosticRetention.LIMIT)
                                 .map(
                                         diagnostic ->
                                                 Map.of(

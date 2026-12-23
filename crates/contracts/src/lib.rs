@@ -408,7 +408,7 @@ pub fn validate_envelope_wire(bytes: &[u8]) -> Result<()> {
     wire_fields(bytes, |tag, body| {
         if tag == 1 {
             attempts += 1;
-        } else if (2..=13).contains(&tag) || (16..=18).contains(&tag) {
+        } else if (2..=13).contains(&tag) || (16..=20).contains(&tag) {
             bodies += 1;
             let mut repeated = 0;
             let mut discovery_configs = 0;
@@ -463,7 +463,19 @@ pub fn validate_envelope_wire(bytes: &[u8]) -> Result<()> {
                 if tag == 3 && field == 2 {
                     validate_java_config(value)?;
                 }
+                if tag == 20 && field == 5 {
+                    let mut depth = 0;
+                    wire_fields(value, |key, _| {
+                        if key == 1 {
+                            depth += 1;
+                            ensure!(depth <= 128, "DECLARATION_SCOPE_LIMIT");
+                        }
+                        Ok(())
+                    })?;
+                }
                 let limit = match (tag, field) {
+                    (19, 4) => 128,
+                    (20, 5) => 8192,
                     (7, 3) => 64,
                     (13, 1) | (13, 3) | (13, 5) => 1000,
 

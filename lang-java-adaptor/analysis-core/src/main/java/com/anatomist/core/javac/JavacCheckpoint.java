@@ -85,14 +85,16 @@ final class JavacCheckpoint {
 
     static JavacProtocol.Result read(Path archive, Path root, Consumer<JavaUnit> consumer,
             JavacDeclarationCache.Lease declarations, long budget, AnalysisContext resources) throws IOException {
-        try (var in = new DataInputStream(new BufferedInputStream(Files.newInputStream(archive)))) {
+        try (var channel = java.nio.channels.FileChannel.open(archive);
+                var in = new DataInputStream(java.nio.channels.Channels.newInputStream(channel))) {
             if (in.readInt() != MAGIC) throw new IOException("invalid javac checkpoint version");
             Path previous = Path.of(in.readUTF());
             if (!previous.isAbsolute() || !Path.of("anatomist-inputs").equals(previous.getFileName()))
                 throw new IOException("invalid javac checkpoint source root");
             String prefix = previous + "/";
             return JavacProtocol.response(in, consumer, declarations, 0, true, budget, resources,
-                    value -> value.replace(prefix, root + "/"));
+                    value -> value.replace(prefix, root + "/"),
+                    channel.size() > JavacProtocol.SEGMENT_THRESHOLD ? archive : null, channel.position());
         }
     }
 }

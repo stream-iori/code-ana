@@ -203,6 +203,18 @@ async fn session(socket: UnixStream) -> Result<()> {
                 )
                 .await?;
             }
+            Some(Body::ExtractDeclarations(request)) => {
+                let results = codeana_worker_runtime::declarations::parse(
+                    request,
+                    "ruff",
+                    AnalysisBackend::Python,
+                    codeana_python_adaptor::declarations::extract,
+                )?;
+                codeana_worker_runtime::declarations::deliver(&mut writer, &attempt, results)
+                    .await?;
+                control.extracted()?;
+                return Ok(());
+            }
             Some(Body::Discover(d)) => {
                 let discovered: Result<_> = async {
                     let context_languages =

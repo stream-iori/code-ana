@@ -24,15 +24,16 @@ record AnalysisRequest(
         boolean signatureCache,
         boolean deferFactDedup,
         String dependencyMode,
-        DependencyFailure dependencyFailure,
+        List<DependencyFailure> dependencyFailures,
         List<ContextInput> contexts,
         BaselineDescriptor.Input baseline) {
-    record DependencyFailure(String module, String pom, String coordinate, String reason) {
+    record DependencyFailure(String module, String scope, String pom, String coordinate, String reason) {
         static DependencyFailure parse(Object raw) {
-            if (!(raw instanceof Map<?, ?>) || Json.map(raw).isEmpty()) return null;
+
             var row = Json.map(raw);
             return new DependencyFailure(
                     Json.string(row, "module"),
+                    Json.string(row, "scope"),
                     Json.string(row, "pom"),
                     Json.string(row, "coordinate"),
                     Json.string(row, "reason"));
@@ -141,7 +142,7 @@ record AnalysisRequest(
                 !Boolean.FALSE.equals(raw.get("signature_cache")),
                 ContextOptions.flag(raw, "defer_fact_dedup"),
                 Objects.toString(raw.get("dependency_mode"), "resolved"),
-                DependencyFailure.parse(raw.get("dependency_failure")),
+                CapturedProject.list(raw.get("dependency_failures")).stream().map(DependencyFailure::parse).toList(),
                 List.copyOf(contexts),
                 new BaselineDescriptor.Input(raw.get("baseline_summary"), diagnostic));
     }

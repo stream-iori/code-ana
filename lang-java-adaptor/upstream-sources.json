@@ -298,7 +298,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/java/JavaBinding.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/java/JavaBinding.java",
       "sha256": "c7ff6fe9916a45ff09103bd10810d4ab1c2d7d93d3eaa50ff67ce4fc969ad159",
-      "migrated_sha256": "c7ff6fe9916a45ff09103bd10810d4ab1c2d7d93d3eaa50ff67ce4fc969ad159"
+      "migrated_sha256": "32169831033d0e8da5ee2ecb48850e80544bbb4c22449ac87029d6967d5fca25",
+      "adaptation": "code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/java/JavaClasspathEntry.java",
@@ -364,7 +365,7 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/java/JavaModel.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/java/JavaModel.java",
       "sha256": "14844030e4945b0d09f6645839752a14f585bcdf6aa6dca203d7cd13d2b6e02e",
-      "migrated_sha256": "52272fd810594870999f4268b45be39f38dd7acf16e2c1bb88a2a321852f79d7",
+      "migrated_sha256": "79d98f2774a747f62da1b4d1f0dc9f41421c26f2608d810ea510aa95a8b50041",
       "adaptation": "; Explicit shared task ledger in model/extension fact retention and semantic lookup. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },
     {
@@ -428,7 +429,7 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/java/JavaUnit.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/java/JavaUnit.java",
       "sha256": "daa51b25edc190af851d4461bf0cb82fd196b5f871b2f7cca572d11cf50d728e",
-      "migrated_sha256": "2d535ad489e22078d55708807e9ba763309b25b194553cc2aff8caba6114c37c",
+      "migrated_sha256": "2451a43e8f6095d8857b43b7cafb2319d162beb70fdb1ca68fc3d1a94f4bb664",
       "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; target JDK 25 and compiler bridge identity"
     },
     {
@@ -448,7 +449,7 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacAnalysisCoordinator.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacAnalysisCoordinator.java",
       "sha256": "4f47cde50e1e8cfe41d78e9eb60c4138e8c06a7c8803a57d0343b4830e662477",
-      "migrated_sha256": "b3a3d6f30922600d628dda87f15b3a5c89cd892c296e89c1b7396dd192c2ebb5",
+      "migrated_sha256": "5b9099b15adc17b058f249e6e3e6d53a9e62286bb2035592b513a1c90aca945f",
       "adaptation": "Admit dependency-ready javac contexts on the next free lane and consume successful models before releasing dependents."
     },
     {
@@ -462,8 +463,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacBackend.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacBackend.java",
       "sha256": "6290581902cb59f869e72e215a5e015b02b4f02e222e7a3a4f49acefb52fc67d",
-      "migrated_sha256": "b64fb8fae0b1c3558c9593be719b2fade7c5b81436ec43ddfb15b9588755e9b5",
-      "adaptation": "Explicit captured inputs and budgets; stable capture-relative support fingerprint; private worker extraction excluded from committed signature entries.; Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured diagnostics describe the actual ordered compiler classpath, including generated NoCode archive/directory content. Standalone upstream metadata path is unchanged.; Empty consumer publication returns before auxiliary compiler planning; explicit 64 KiB–2 GiB decode admission does not change semantic rules or fingerprints.; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。; explicit shared task admission for Lombok, extension freeze and captured configuration; hard failure propagation C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; frozen Java 8/17 compiler selection and symbol-only comment associations; target JDK 25 and compiler bridge identity Consume each completed javac attempt at the task boundary and retry invalid cached inputs on its lane. Seal accepted compiler contexts and replay verified results through the same model consumer.",
+      "migrated_sha256": "110da97d60b98e0faed17da5add5a6200124b8228b1c6ae7da5e0e38cbf8fd72",
+      "adaptation": "Explicit captured inputs and budgets; stable capture-relative support fingerprint; private worker extraction excluded from committed signature entries.; Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured diagnostics describe the actual ordered compiler classpath, including generated NoCode archive/directory content. Standalone upstream metadata path is unchanged.; Empty consumer publication returns before auxiliary compiler planning; explicit 64 KiB–2 GiB decode admission does not change semantic rules or fingerprints.; task-local semantic collaborators, immutable captured run configuration and model consumption boundaries; logical output unchanged; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。; explicit shared task admission for Lombok, extension freeze and captured configuration; hard failure propagation C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; frozen Java 8/17 compiler selection and symbol-only comment associations; target JDK 25 and compiler bridge identity Consume each completed javac attempt at the task boundary and retry invalid cached inputs on its lane. Seal accepted compiler contexts and replay verified results through the same model consumer. code-ana: Share target compiler launch settings with the parse-only declaration operation and align the bridge version. code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52.",
       "adaptation_origin": "9c2ab6c465b7944530bced67b49f1cf7c0aa2adc"
     },
     {
@@ -476,8 +477,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacBatchProtocol.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacBatchProtocol.java",
       "sha256": "73d15fdd0f6d4ae028decabba5d705884c0f29cdfca6ef8b23e05b0f6e909f18",
-      "migrated_sha256": "3f3f9fc3fedb142f5e8b0a08f6c8251976e7bef2e7a49864441a1e68bd99a36c",
-      "adaptation": "Check task identity, result length and digest without imposing a total result quota."
+      "migrated_sha256": "39850b7537050f45d17e24b610d0fff3bc4f41df8eb9738ea4d5ba3cd74bd186",
+      "adaptation": "Check task identity, result length and digest without imposing a total result quota. code-ana: Share target compiler launch settings with the parse-only declaration operation and align the bridge version."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacCancellation.java",
@@ -549,8 +550,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacProtocol.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacProtocol.java",
       "sha256": "6213e41a39e1f5420c9f24fd5cf9b1a6896879d04d3d31300e9dad8874a162bb",
-      "migrated_sha256": "3ef6a15018924344013f93e6a5a83e8e9ab5fa3db7cb9e57097db40f88ac1717",
-      "adaptation": "Count actual response bytes for tracing and retain per-frame structural limits. Relocate captured source and diagnostic paths during checkpoint replay."
+      "migrated_sha256": "53dbc4b60d918c8e2f19a835b606e0a233118207277ad6272cd464ca3a8b00f4",
+      "adaptation": "Count actual response bytes for tracing and retain per-frame structural limits. Relocate captured source and diagnostic paths during checkpoint replay. code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacSignatureCache.java",
@@ -571,7 +572,7 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacSignaturePlan.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacSignaturePlan.java",
       "sha256": "424ee87cb9d303bc4461b509d635dd981da63adf9b8ae95cda40d83abf97b1f8",
-      "migrated_sha256": "36a002c8922f1cde2e220f5dbb7fad71a15426dce351dd66294918d42a86d6ae",
+      "migrated_sha256": "9ca7be2ed4d4b53d9c87ef2abd33c27ce1e882f10037514ec98b9e807c57222b",
       "adaptation": "Sealed source/dependency contexts and capture-relative cache identity; relocate validated cached units into the current capture.; Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged. 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Task-owned admission before signature/declaration projections, ASM emission and semantic JSON/coverage; SOFA SAX input/metadata uses the shared XML/task ledger; legacy diagnostic overloads remain explicit.",
       "adaptation_origin": "9c2ab6c465b7944530bced67b49f1cf7c0aa2adc"
     },
@@ -585,8 +586,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacToolchain.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacToolchain.java",
       "sha256": "21fc92f082c92d395760abc50988c8a1d2bf5601897fca5ef2edd29916350cc7",
-      "migrated_sha256": "07309d9ffeea36db75f0f239a18c9d11180e0d84e1867e8ad3a8a1d9d8aa950a",
-      "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
+      "migrated_sha256": "cc964b7b7c6e8ddf66b32cfb971959cb73883de369bb3bf94d508696b19f00bc",
+      "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. code-ana: Share target compiler launch settings with the parse-only declaration operation and align the bridge version."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/core/javac/JavacWorkerSession.java",
@@ -624,7 +625,7 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/process/ProcessConversation.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/process/ProcessConversation.java",
       "sha256": "8f2ca3b960d28ab1a0c685efab6a5545618b6dd29540b7a798eac8cfb210aac6",
-      "migrated_sha256": "939e6b30b02eec969b1f4ca2b3bf6285918c1926c27b43fa9a0ec0f2eb206d9c",
+      "migrated_sha256": "ac05335137718c80ddb49f61dcb2f52a4950cc92510332e70a3fe5da155e4e1c",
       "adaptation": "Process boundary evidence only: wait at most 1s for the existing bounded stderr drain and attach real PID/exit/stderr as a suppressed diagnostic when an exchange fails. Original exception type/cause and parser/protocol behavior retained. RED: JVM product compiler OOM returned EOF with no child error."
     },
     {
@@ -658,15 +659,15 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "sha256": "4b96b2e4fa92c663a86b3dbb21e92cb23329e264e20db0dd56cd0f4745cae5b8",
-      "migrated_sha256": "e323b7279df368f01875485ac5ec6bde6fbe8bc18cb5b0707bc9628c40d3b0ad",
-      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external call targets. Separate javac selection from evidence and serialize call metadata once."
+      "migrated_sha256": "f87653d504d352732549dc6032a28bc74d6b644f2850adf157f26077acb6add5",
+      "adaptation": "统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external call targets. Separate javac selection from evidence and serialize call metadata once. code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaDeclarationFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaDeclarationFacts.java",
       "sha256": "32ffa0146ec397e68d6d8f128166aed73a61d663952706ccc8e25bc81f26cc44",
-      "migrated_sha256": "5a762adc66607abbd0bb65f797217380db62ba029c95b8afacebbf64a9101276",
-      "adaptation": " 统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。"
+      "migrated_sha256": "57e832ebb07a9a9a0426c175ae67125371282c54c48bf0d8525318a081aebaf6",
+      "adaptation": "统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaFieldFacts.java",
@@ -679,8 +680,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModelExtractor.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaModelExtractor.java",
       "sha256": "8ccba92ad5cb745c10ba613d2ab686e55098d36a7cb82f7def5a6e9cce09cdee",
-      "migrated_sha256": "c54e22fbecc4a6611f2fc56e6efa14e8ccdc744c6555d6c67a6a956eb79a784b",
-      "adaptation": "Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured binary provider and unreadable-entry evidence uses the same ordered content identity as the compiler classpath; physical paths remain execution inputs. Standalone provider paths are unchanged.; Explicit shared task ledger in model/extension fact retention and semantic lookup. Task-owned admission before signature/declaration projections, ASM emission and semantic JSON/coverage; SOFA SAX input/metadata uses the shared XML/task ledger; legacy diagnostic overloads remain explicit. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. Attach typed external target evidence before sealing source facts."
+      "migrated_sha256": "0b89b0deced26fa2a8bd941fd81084c6b557b748c89eea0277c82411de9240bd",
+      "adaptation": "Captured classpath provenance separates physical execution paths from ordered content identity; captured NoCode directory digests use relative child paths. Standalone upstream path identity remains unchanged.; Captured binary provider and unreadable-entry evidence uses the same ordered content identity as the compiler classpath; physical paths remain execution inputs. Standalone provider paths are unchanged.; Explicit shared task ledger in model/extension fact retention and semantic lookup. Task-owned admission before signature/declaration projections, ASM emission and semantic JSON/coverage; SOFA SAX input/metadata uses the shared XML/task ledger; legacy diagnostic overloads remain explicit. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. Attach typed external target evidence before sealing source facts. code-ana: Group diagnostics in encounter order once per extraction context."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java",
@@ -1083,8 +1084,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacProtocolTest.java",
       "destination": "analysis-core/src/test/java/com/anatomist/core/javac/JavacProtocolTest.java",
       "sha256": "4a5f3dd53eb2a851472ad20efafb1e58d74a719805685c63a3b5b2b8460e9542",
-      "migrated_sha256": "1e1d5423ad95089338e4767942a9d02abd88a0b057487f0faf81043426523b71",
-      "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
+      "migrated_sha256": "f3a62857367d195c81c569934e24c5bb7fac908d6d42332aa381f308458593a3",
+      "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. code-ana: Include delegated constructor string reference in binding fixtures."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacSourceLexemesTest.java",
@@ -1096,8 +1097,8 @@
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/JavacWorker.java",
       "destination": "analysis-core/src/worker/java/com/anatomist/worker/JavacWorker.java",
       "sha256": "d42d7c73080db18252f22e10fdb7320e0d39f31da68f69468ee49d16815685dd",
-      "migrated_sha256": "b99de7c9b2a390ae097fa72c886e256dc176b5043a60af497b28edf49bcf33ad",
-      "adaptation": "Enforce per-frame sizes and preserve diagnostics without a cumulative response cap."
+      "migrated_sha256": "27c925861ffc47de170c6e6fd6084ca30f1e207163432bd676a7660b4788a8b4",
+      "adaptation": "Enforce per-frame sizes and preserve diagnostics without a cumulative response cap. code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
     },
     {
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerAnnotations.java",
@@ -1109,8 +1110,8 @@
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerBatch.java",
       "destination": "analysis-core/src/worker/java/com/anatomist/worker/WorkerBatch.java",
       "sha256": "f01170f2e6e2cd2c9a61b0afa7b0c18dec7442f2d84f8e4d01b6f70cb2be5f73",
-      "migrated_sha256": "acc158fbc08faf7acb19923223f8ba8703bf003d76bea7d7fa928af2e5d05cfe",
-      "adaptation": "Report actual result size and checksum without enforcing a cumulative byte cap."
+      "migrated_sha256": "729af3e1b5c919ddc7da1b8c77ebcc285670eaf2664153a0c348ff5dca909c53",
+      "adaptation": "Report actual result size and checksum without enforcing a cumulative byte cap. code-ana: Share target compiler launch settings with the parse-only declaration operation and align the bridge version."
     },
     {
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerDeclarations.java",
@@ -1122,7 +1123,8 @@
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerOverloadEvidence.java",
       "destination": "analysis-core/src/worker/java/com/anatomist/worker/WorkerOverloadEvidence.java",
       "sha256": "8d5921936c034ab3b1e8c7401a192e76d004340a6f7532eec7aacf354a8bfa46",
-      "migrated_sha256": "8d5921936c034ab3b1e8c7401a192e76d004340a6f7532eec7aacf354a8bfa46"
+      "migrated_sha256": "862d4ab80b2e14d0184f5d03bd3947624691c1a2e726af49f9df16990062d664",
+      "adaptation": "code-ana: Cross-check source overloads and discard unrelated static imports during recovery."
     },
     {
       "source": "anatomist-core/src/worker/java/com/anatomist/worker/WorkerSignatures.java",
@@ -1295,20 +1297,21 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacSignaturePlanIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavacSignaturePlanIT.java",
       "sha256": "c9bb6472336cab552e8b53351e8e0c3ec364c635ae5bec064be6d34e4c8eac33",
-      "migrated_sha256": "c9bb6472336cab552e8b53351e8e0c3ec364c635ae5bec064be6d34e4c8eac33"
+      "migrated_sha256": "e967aeb262d5441d0373e4b2110496f2486c53271a1721c951b39eb0ac7a29e0",
+      "adaptation": "code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/LombokJavaModelIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/LombokJavaModelIT.java",
       "sha256": "5ac8f10c889734f32a9d11bf826a3d844df34f5462ff5871545e9558dec1d5ec",
-      "migrated_sha256": "7258d59bd6e0dec6a832cdbffdd3ea10f063df62d6ae660f16bc230e0ee2d311",
-      "adaptation": "Separate overload fixtures, javac execution and parity assertions while retaining the original test cases and JDK 8, 17 and 25 coverage."
+      "migrated_sha256": "b7bad68b00fd665b908d1c12508f47574190cee183efa7d125d1511cd755b5fa",
+      "adaptation": "Separate overload fixtures, javac execution and parity assertions while retaining the original test cases and JDK 8, 17 and 25 coverage. code-ana: Cover nested implicit lambda parameters on all supported compilers."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavacParallelWorkerIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavacParallelWorkerIT.java",
       "sha256": "b8a98af848f13565f1214f51e009277c69c686b50d07c72a3c4e1cb3447cd438",
-      "migrated_sha256": "afbb2ad352d553e222a3d8c748cb83467a8ef53f520bd35258d7d7321e61a9b8",
+      "migrated_sha256": "069fd9bd1a527ef7d587827f70a7e474186c0f3e53575ab19d16f8cd968af51b",
       "adaptation": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },
     {
@@ -1411,8 +1414,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaBindingEvidenceIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavaBindingEvidenceIT.java",
       "sha256": "e9a0969034432e76df96b934159d20978492178fb32c18104bcf8d1d40147393",
-      "migrated_sha256": "eb4f8df1c80b85128980b29db5ba2feb467fea89172cc9303d1f907a02b391cf",
-      "adaptation": "保留上游用例 ID，按现行 javac 诊断契约验证大量错误后的歧义绑定和修正后的再次分析。"
+      "migrated_sha256": "9065d624cde248edfbdd5c84a6c0eb6f2dbe59bd776b390bf15dc468ef91ee6c",
+      "adaptation": "保留上游用例 ID，按现行 javac 诊断契约验证大量错误后的歧义绑定和修正后的再次分析。 code-ana: Exercise missing overloads in both source orders and static imports."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaCallEvidenceIT.java",
@@ -3004,7 +3007,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/process/ProcessRunnerTest.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/process/ProcessRunnerTest.java",
       "sha256": "42baaf71ef2cd696ae644d193aa1ce81268cc5a7136896d612471e989c77ba2a",
-      "migrated_sha256": "42baaf71ef2cd696ae644d193aa1ce81268cc5a7136896d612471e989c77ba2a"
+      "migrated_sha256": "77e4019cd462dfc10ffb9188caf2946f41ebdc4722cf6b02b79c1e83d9e8ffd8",
+      "adaptation": "Bounded javac model consumption and failure attribution"
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/extract/AnnotationExtractorTest.java",
@@ -3052,7 +3056,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/extract/DeclarationMetadataContractIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/extract/DeclarationMetadataContractIT.java",
       "sha256": "900dcd911df340f7b1babeeabd00c1d0f4363e188cb950f6a041c778e095c110",
-      "migrated_sha256": "900dcd911df340f7b1babeeabd00c1d0f4363e188cb950f6a041c778e095c110"
+      "migrated_sha256": "8b23d65f441fa639b651ee5e82f602d10826d8cd1e75748dd4f34d7193ac8716",
+      "adaptation": "code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/extract/ExtractorPipelineTest.java",
@@ -3414,7 +3419,7 @@
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacModelConsumer.java",
       "origin": "codeana",
       "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Task-owned admission before signature/declaration projections, ASM emission and semantic JSON/coverage; SOFA SAX input/metadata uses the shared XML/task ledger; legacy diagnostic overloads remain explicit. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. Consume detached checkpoints through the same bounded model path.",
-      "migrated_sha256": "e97af865aad518744e885a5ddddfbb8c1ea7844e2145f76cebec14ec6afb5d4a",
+      "migrated_sha256": "dbd13fdeaee181fb47e7a9c600cfa0185dcb7ea8e57a1b8c990d7a7671e579b9",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/core/javac/JavacBackend.java"
     },
     {
@@ -3442,7 +3447,7 @@
       "destination": "analysis-core/src/main/java/com/anatomist/extract/ModeledInference.java",
       "origin": "codeana",
       "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Cycle-aware generic formal lookup and bounded recovery for incomplete evidence. Use the shared modeled-call work counter and direct same-class calls. Delegate scoped expected types and result caches to the recovery context. Share explicit per-unit recovery state and pass only the operations needed for recursive inference.",
-      "migrated_sha256": "b73f4f2b4572188848536efa4fecff9df997a98ffc406441244101b39be20fb1",
+      "migrated_sha256": "cd1a7c86fd8ef85ba11b0badb516ebe4a8e5fc926d5ddfabadfa384960609139",
       "extracted_from": "analysis-core/src/main/java/com/anatomist/extract/JavaModeledCallRecovery.java"
     },
     {
@@ -3484,7 +3489,7 @@
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisRequest.java",
       "origin": "codeana",
       "reason": "Architecture hardening: named task-local collaborator extracted from the recorded migrated implementation; preserve semantics and source lineage. Java11生产请求必填grant/seed/deadline，明确用量已知状态，并在旧请求构造阶段拒绝。 C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. Accept the task-scoped checkpoint exchange directory.",
-      "migrated_sha256": "0ddcf76feb851213659b3ae48dc496091706be50d18569e7d27bbfe6524ef0a0"
+      "migrated_sha256": "b9ff5bbd57ef07b60b1f341e2c011ff402ba068db8a2da6a0cea93c8afca05ea"
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisResult.java",
@@ -3584,7 +3589,7 @@
     },
     {
       "destination": "analysis-core/src/main/java/com/anatomist/core/java/JavaCommentRelations.java",
-      "migrated_sha256": "437b06eeb85e704aa08f6ec67f9eeaad87cabe82ce44a846b3afabb6be081e00",
+      "migrated_sha256": "03a02b28ca599edebe890e35df28a1ec22a47701ea2a86df613f943f63355f68",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },
@@ -3626,7 +3631,7 @@
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisSession.java",
-      "migrated_sha256": "059b625f685fa2e00a4af7774388b6cfb07ae6fe3566d401072f02bc89b5c4e0",
+      "migrated_sha256": "ce121ae680c1b0342e18c21e932ce2065d2e0128f649278b915311a84b77066a",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Advance adapter identity to graph7 for shared graph model 7 / logical schema 37; Java analysis 13 and ABI 4 unchanged. Order resource-resolution inputs by source identity across parallel javac completions. Java analysis 16 delivers typed external target evidence. Pass the task checkpoint directory into the captured javac run."
     },
@@ -3644,25 +3649,25 @@
     },
     {
       "destination": "java-bridge/src/test/java/dev/codeana/adapter/AnalysisSessionTest.java",
-      "migrated_sha256": "6c77862c7e9478c38e38cf85aa1390d920a8c65022b71074aff6ed9e74223458",
+      "migrated_sha256": "6a231dd933c5ef63400d121e112cf0160173d53632a60fd7d7a84d9f623557fc",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Verify identical facts and diagnostics after replay in a fresh scratch directory."
     },
     {
       "destination": "jvm-runner/src/main/java/dev/codeana/runner/JvmRunner.java",
-      "migrated_sha256": "15738e8568f9fb287b296cecbadc69e5682409d5d2afc75c159960ea0d02b81a",
+      "migrated_sha256": "a45a461a2eba6aac5560d5940f1be5e9ed0cfcdf704fec32c943309ed96defb5",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },
     {
       "destination": "jvm-runner/src/test/java/dev/codeana/runner/JvmRunnerTest.java",
       "origin": "codeana",
-      "reason": "An outdated request returns a current failure receipt with the original usage seed.",
-      "migrated_sha256": "91043f738556ef098c8b7c10ab1b016a0cc3a8766e4161166b8751e16bc5776e"
+      "reason": "Reject outdated requests and verify isolated parse-only batches without classpath resolution or graph output.",
+      "migrated_sha256": "b7c65c34922dfc4d84f02211da02f953654431e7d5a743caf6bbbede8fabdb7e"
     },
     {
       "destination": "native-bridge/src/main/java/dev/codeana/bridge/NativeBridge.java",
-      "migrated_sha256": "6af4e4351622c333a86652b4beb73f901a6ab4a4517aa490c5af793a105bb9b9",
+      "migrated_sha256": "4921c5092f72536fc5947f2dd9f96942a111335d6e6dd9fd5e6853f14e512ee4",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },
@@ -3700,13 +3705,31 @@
       "destination": "analysis-core/src/main/java/com/anatomist/core/javac/JavacCheckpoint.java",
       "origin": "codeana",
       "reason": "Exchange detached javac model archives with the daemon checkpoint store.",
-      "migrated_sha256": "85f5cbcc1c5adc989af8a723a5a04ba9ae598b48b761bda5f951b775ec721a05"
+      "migrated_sha256": "ffb05dbc39fd3f9f76bee91f0f74a336f73bb95a9cc1b7caeb87f994b5ca0dcc"
     },
     {
       "destination": "analysis-core/src/main/java/com/anatomist/extract/RecoveryState.java",
       "origin": "codeana",
       "reason": "Own per-unit result caches, nested inference scopes and the shared step budget.",
-      "migrated_sha256": "88d41ee8d7705b6f3dd6e29115a93a9255058b969d7cbd812c9f792c93794a72"
+      "migrated_sha256": "92ffdcab7a1773dabbd5b1059c065668ec834dcbfc8280a6b16723db43feadb6"
+    },
+    {
+      "destination": "analysis-core/src/worker/java/com/anatomist/worker/DeclarationParser.java",
+      "origin": "codeana",
+      "reason": "Standalone parse-only declaration traversal for pinned Git sources.",
+      "migrated_sha256": "054eae5e2529776736f87823fdf90d9529a1dca933665cf44761dca1814b562e"
+    },
+    {
+      "origin": "codeana",
+      "destination": "analysis-core/src/main/java/com/anatomist/core/java/JavaFileCache.java",
+      "reason": "Bounded javac model consumption and failure attribution",
+      "migrated_sha256": "c8f8bad6cc24fdf409a93fd2db990bba6d105dc19c3c2975c6fd87347610c233"
+    },
+    {
+      "origin": "codeana",
+      "destination": "analysis-core/src/worker/java/com/anatomist/worker/FrozenSources.java",
+      "reason": "Bounded javac model consumption and failure attribution",
+      "migrated_sha256": "cdda18f7d051852a6fb2e4292c15abadacb082d35f8c2c8c58a12bb5cdfcdd3c"
     }
   ],
   "supplemental_references": [

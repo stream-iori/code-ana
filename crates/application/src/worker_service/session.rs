@@ -104,7 +104,11 @@ impl WorkerSession<'_> {
         self.cancel.clone()
     }
 
-    pub(super) fn slot(&mut self) -> Result<OwnedSemaphorePermit> {
+    pub(crate) fn declaration_budget(&self) -> Option<Arc<worker_budget::Budget>> {
+        self.budget.clone()
+    }
+
+    pub(crate) fn slot(&mut self) -> Result<OwnedSemaphorePermit> {
         self.remaining
             .split(1)
             .context("worker reservation exhausted")

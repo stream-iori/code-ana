@@ -4,6 +4,7 @@ use super::{
     hash, hash_file, inside, parse, relative, relative_root, resolve,
 };
 use anyhow::{Context, Result, bail, ensure};
+use codeana_config::java_inputs::ClasspathStatus;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -33,7 +34,6 @@ pub(super) fn assemble_export(
         metadata_hash,
         inputs,
         inputs_hash,
-        failed,
         classpath_rounds,
     } = discovered;
     let doc = parse(&inputs)?;
@@ -43,6 +43,7 @@ pub(super) fn assemble_export(
         codeana_model::DomainError::new(codeana_model::ErrorCode::MavenModuleInventoryChanged, "")
     );
     let mut observed = BTreeSet::new();
+    let mut failures = Vec::new();
     let mut records = Vec::new();
     let mut active = Vec::new();
     let mut model_hashes = Vec::new();
@@ -174,11 +175,13 @@ pub(super) fn assemble_export(
         }
         let mut dependencies = BTreeMap::new();
         let mut classpath = BTreeMap::new();
+        let mut classpath_status = BTreeMap::new();
         let mut order = BTreeMap::new();
         for (scope, tag) in [("MAIN", "main-dependencies"), ("TEST", "test-dependencies")] {
             if !(scopes.iter().any(|s| s == scope) || scope == "MAIN" && tests) {
                 continue;
             }
+            let before = failures.len();
             let mut deps = Vec::new();
             let mut cp = Vec::new();
             let mut sequence = Vec::new();
@@ -202,6 +205,32 @@ pub(super) fn assemble_export(
                                 coordinate: attr(item, "coordinate")?.into(),
                                 classifier: attr(item, "classifier")?.into(),
                                 extension: attr(item, "extension")?.into(),
+                            });
+                        }
+                        "missing" => {
+                            ensure!(
+                                node.attribute("resolved") == Some("true")
+                                    && !options.source_only
+                                    && (scope == "MAIN" || selected.contains(&directory)),
+                                "MAVEN_UNEXPECTED_DEPENDENCY_FAILURE"
+                            );
+                            let pom = inside(&root, attr(node, "pom")?)?;
+                            ensure!(
+                                pom.parent() == Some(directory.as_path()),
+                                "MAVEN_FAILURE_POM"
+                            );
+                            let reason = attr(item, "reason")?;
+                            ensure!(
+                                matches!(reason, "collection_failed" | "artifact_missing"),
+                                "MAVEN_FAILURE_REASON"
+                            );
+                            failures.push(super::DependencyFailure {
+                                module: module.clone(),
+                                scope: scope.to_owned(),
+                                pom: relative(&root, &pom)?,
+                                coordinate: attr(item, "coordinate")?.into(),
+                                reason: reason.into(),
+                                round: classpath_rounds,
                             });
                         }
                         "external" => {
@@ -239,6 +268,20 @@ pub(super) fn assemble_export(
                     }
                 }
             }
+            if selected.contains(&directory)
+                || scope == "MAIN" && node.attribute("resolved") == Some("true")
+            {
+                let status = if options.source_only {
+                    ClasspathStatus::SourceOnlyRequested
+                } else if failures.len() == before {
+                    ClasspathStatus::Resolved
+                } else if cp.is_empty() {
+                    ClasspathStatus::Unavailable
+                } else {
+                    ClasspathStatus::Partial
+                };
+                classpath_status.insert(scope.to_owned(), status);
+            }
             dependencies.insert(scope.into(), deps);
             classpath.insert(scope.into(), cp);
             order.insert(scope.into(), sequence);
@@ -264,6 +307,7 @@ pub(super) fn assemble_export(
             resource_roots,
             output_roots: outputs,
             dependencies,
+            classpath_status,
             classpath,
             dependency_order: order,
             effective_model_sha256: model_hash,
@@ -299,23 +343,33 @@ pub(super) fn assemble_export(
             )
         );
     }
-    let result = JavaInputs {
-        schema_version: 4,
+    failures.sort_by(|a, b| {
+        (&a.module, &a.scope, &a.coordinate, &a.reason).cmp(&(
+            &b.module,
+            &b.scope,
+            &b.coordinate,
+            &b.reason,
+        ))
+    });
+    let mut result = JavaInputs {
+        schema_version: 5,
         controls: control,
         external_controls: external,
         effective_model_sha256: hash(serde_json::to_vec(&model_hashes)?),
         active_profiles_sha256: hash(serde_json::to_vec(&active)?),
         selected_profiles: profiles,
         scopes,
-        resolved_classpath: !options.source_only && failed.is_none(),
+        resolved_classpath: !options.source_only && failures.is_empty(),
         dependency_mode: if options.source_only {
             DependencyMode::SourceOnlyRequested
-        } else if failed.is_some() {
+        } else if !failures.is_empty() && !artifact_hashes.is_empty() {
+            DependencyMode::Partial
+        } else if !failures.is_empty() {
             DependencyMode::SourceOnlyFallback
         } else {
             DependencyMode::Resolved
         },
-        dependency_failure: failed.as_ref().map(|(failure, _)| failure.clone()),
+        dependency_failures: failures,
         receipt: Some(ExportReceipt {
             nonce,
             metadata_sha256: metadata_hash,
@@ -323,9 +377,10 @@ pub(super) fn assemble_export(
             extension_sha256: hash_file(&extension)?,
             maven_processes: 1,
             prerequisite_classpath_rounds: classpath_rounds,
-            dependency_failure_sha256: failed.map(|(_, digest)| digest),
+            dependency_failure_sha256: None,
         }),
         modules: records,
     };
+    result.seal_classpaths();
     Ok((result, tmp))
 }

@@ -124,7 +124,9 @@ class MavenAlignment(unittest.TestCase):
         self.assertEqual(set(app['classpath']), {'MAIN'})
         self.assertFalse(next(m for m in result['modules'] if m['id'] == 'lib')['selected'])
         failed = self.export(modules=('app',), scopes=('MAIN', 'TEST'))
-        self.assertEqual(failed['dependency_mode'], 'source_only_fallback')
+        self.assertEqual(failed['dependency_mode'], 'partial')
+        self.assertEqual(self.app(failed)['classpath_status'], {'MAIN':'resolved','TEST':'partial'})
+        self.assertEqual({f['scope'] for f in failed['dependency_failures']}, {'TEST'})
         self.assertFalse(failed['resolved_classpath'])
 
     def test_selected_consumer_preserves_provider_own_provided_and_optional_classpath(self):
@@ -191,35 +193,50 @@ class MavenAlignment(unittest.TestCase):
         self.assertEqual(result['receipt']['prerequisite_classpath_rounds'], 2)
         self.assertFalse(list(self.project.rglob('*.class')))
 
-    def test_dependency_failure_discards_all_successful_classpaths(self):
-        # lib resolves first; a missing app archive must discard lib's successful jars.
+    def test_missing_jar_keeps_mediated_classpaths(self):
         pom = self.project / 'app/pom.xml'
         pom.write_text(pom.read_text().replace('</dependencies>', dependency('missing-app') + '</dependencies>'))
         result = self.export(scopes=('MAIN',))
-        self.assertEqual(result['dependency_mode'], 'source_only_fallback')
-        self.assertEqual(result['dependency_failure']['module'], 'app')
-        self.assertEqual(result['dependency_failure']['pom'], 'app/pom.xml')
-        self.assertEqual(result['dependency_failure']['round'], 0)
-        self.assertIn('missing-app', result['dependency_failure']['coordinate'])
+        self.assertEqual(result['dependency_mode'], 'partial')
+        self.assertEqual(result['dependency_failures'][0]['module'], 'app')
+        self.assertEqual(result['dependency_failures'][0]['pom'], 'app/pom.xml')
+        self.assertEqual(result['dependency_failures'][0]['round'], 0)
+        self.assertIn('missing-app', result['dependency_failures'][0]['coordinate'])
         self.assertEqual(len(result['receipt']['dependency_failure_sha256']), 64)
-        self.assertEqual(result['receipt']['inputs_sha256'], result['receipt']['metadata_sha256'])
+        self.assertNotEqual(result['receipt']['inputs_sha256'], result['receipt']['metadata_sha256'])
         self.assertEqual(self.app(result)['dependencies']['MAIN'], ['lib'])
-        for module in result['modules']:
-            self.assertFalse(module['resolved_classpath'])
-            self.assertTrue(all(not jars for jars in module['classpath'].values()))
+        lib = next(m for m in result['modules'] if m['id']=='lib')
+        self.assertEqual(lib['classpath_status']['MAIN'],'resolved')
+        self.assertTrue(self.artifacts(lib,'MAIN'))
+        self.assertTrue(self.artifacts(self.app(result),'MAIN'))
         self.assertFalse(list(self.project.rglob('*.class')))
+
+    def test_unresolved_version_range_discards_only_untrusted_graph(self):
+        pom = self.project/'app/pom.xml'
+        pom.write_text(pom.read_text().replace('</dependencies>',
+                       dependency('missing-range', '[99,100)') + '</dependencies>'))
+        result = self.export(scopes=('MAIN',))
+        app = self.app(result)
+        self.assertEqual(app['dependencies']['MAIN'], ['lib'])
+        self.assertEqual(app['classpath_status'], {'MAIN':'unavailable'})
+        self.assertEqual(app['classpath']['MAIN'], [])
+        self.assertEqual(result['dependency_mode'], 'partial')
+        self.assertEqual([gap['reason'] for gap in result['dependency_failures']], ['collection_failed'])
+        lib = next(m for m in result['modules'] if m['id']=='lib')
+        self.assertEqual(lib['classpath_status'], {'MAIN':'resolved'})
+        self.assertTrue(self.artifacts(lib,'MAIN'))
 
     def test_prerequisite_failure_uses_verified_original_topology(self):
         # provided is invisible to the consumer, so failure occurs in round 1.
         (self.repo / 'fixture/external/provided/1/provided-1.jar').unlink()
         result = self.export(modules=('app',), scopes=('MAIN',))
-        self.assertEqual(result['dependency_mode'], 'source_only_fallback')
-        self.assertEqual(result['dependency_failure']['module'], 'lib')
-        self.assertEqual(result['dependency_failure']['pom'], 'lib/pom.xml')
-        self.assertEqual(result['dependency_failure']['round'], 1)
+        self.assertEqual(result['dependency_mode'], 'partial')
+        self.assertEqual(result['dependency_failures'][0]['module'], 'lib')
+        self.assertEqual(result['dependency_failures'][0]['pom'], 'lib/pom.xml')
+        self.assertEqual(result['dependency_failures'][0]['round'], 1)
         self.assertEqual(result['receipt']['prerequisite_classpath_rounds'], 1)
         self.assertEqual(self.app(result)['dependencies']['MAIN'], ['lib'])
-        self.assertTrue(all(not jars for m in result['modules'] for jars in m['classpath'].values()))
+        self.assertTrue(self.artifacts(self.app(result),'MAIN'))
         self.assertEqual(result['receipt']['maven_processes'], 1)
 
     def test_model_failure_does_not_degrade_or_create_output(self):
@@ -235,7 +252,7 @@ class MavenAlignment(unittest.TestCase):
         result = self.export(source_only=True, scopes=('MAIN',))
         self.assertFalse(result['resolved_classpath'])
         self.assertEqual(result['dependency_mode'], 'source_only_requested')
-        self.assertIsNone(result['dependency_failure'])
+        self.assertEqual(result['dependency_failures'],[])
         self.assertEqual(self.app(result)['dependencies']['MAIN'], ['lib'])
         self.assertEqual(self.app(result)['classpath']['MAIN'], [])
 

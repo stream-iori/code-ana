@@ -129,6 +129,13 @@ async fn main() -> Result<()> {
                 Some(Body::Hello(h)) => {
                     codeana_worker_runtime::session::hello_reply(&h, go::PRODUCER)?
                 }
+                Some(Body::ExtractDeclarations(request)) => {
+                    let results = native.declarations(request)?;
+                    codeana_worker_runtime::declarations::deliver(&mut output, &attempt, results)
+                        .await?;
+                    state.extracted()?;
+                    return Ok(true);
+                }
                 Some(Body::Discover(d)) => {
                     let (s, c) = discover(d, &adapter)?;
                     selected = Some(s);

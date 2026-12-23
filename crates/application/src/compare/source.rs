@@ -126,12 +126,24 @@ pub(super) fn anchor_source(
     path: &str,
     check: &dyn Fn() -> bool,
 ) -> Result<(String, String)> {
+    optional_source(repo, sha, path, check)?.context("ANCHOR_SOURCE_UNAVAILABLE")
+}
+
+pub(super) fn optional_source(
+    repo: &Repo,
+    sha: &str,
+    path: &str,
+    check: &dyn Fn() -> bool,
+) -> Result<Option<(String, String)>> {
     let git_path = repo.git_path(path);
     let raw = repo.output(
         &["ls-tree", "-z", "--full-tree", sha, "--", &git_path],
         64 << 10,
         check,
     )?;
+    if raw.is_empty() {
+        return Ok(None);
+    }
     let (header, found) = std::str::from_utf8(&raw)?
         .strip_suffix('\0')
         .context("ANCHOR_SOURCE_UNAVAILABLE")?
@@ -144,5 +156,5 @@ pub(super) fn anchor_source(
         "ANCHOR_SOURCE_UNAVAILABLE"
     );
     let oid = parts.next().context("ANCHOR_SOURCE_UNAVAILABLE")?;
-    Ok((oid.into(), blob(repo, oid, check)?))
+    Ok(Some((oid.into(), blob(repo, oid, check)?)))
 }

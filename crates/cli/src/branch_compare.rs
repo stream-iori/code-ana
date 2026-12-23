@@ -135,7 +135,7 @@ pub(super) async fn execute(cli: &Cli, args: &Args) -> Result<i32> {
     let token = cancel.clone();
     let request = req.clone();
     let mut work = tokio::task::spawn_blocking(move || {
-        codeana_application::compare_source(&project, &request, &token)
+        codeana_application::compare_source(&project, &home, &request, &token)
     });
     let deadline = tokio::time::sleep(Duration::from_secs(req.deadline_seconds));
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;

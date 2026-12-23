@@ -125,10 +125,17 @@ pub fn validate(config: &w::JavaConfig) -> Result<()> {
     let mode =
         w::JavaDependencyMode::try_from(config.dependency_mode).context("JAVA_DEPENDENCY_MODE")?;
     ensure!(
-        config.dependency_failure.is_some() == (mode == w::JavaDependencyMode::SourceOnlyFallback),
+        config.dependency_failures.is_empty()
+            != matches!(
+                mode,
+                w::JavaDependencyMode::SourceOnlyFallback | w::JavaDependencyMode::Partial
+            ),
         "JAVA_DEPENDENCY_FAILURE"
     );
-    if mode != w::JavaDependencyMode::Resolved {
+    if matches!(
+        mode,
+        w::JavaDependencyMode::SourceOnlyRequested | w::JavaDependencyMode::SourceOnlyFallback
+    ) {
         ensure!(
             config.classpath_table.is_empty()
                 && config
@@ -138,9 +145,10 @@ pub fn validate(config: &w::JavaConfig) -> Result<()> {
             "JAVA_SOURCE_ONLY_CLASSPATH"
         );
     }
-    if let Some(failure) = &config.dependency_failure {
+    for failure in &config.dependency_failures {
         ensure!(
             !failure.module.is_empty()
+                && matches!(failure.scope.as_str(), "MAIN" | "TEST")
                 && !failure.pom.is_empty()
                 && failure.reason.len() <= 4096
                 && failure.coordinate.len() <= 4096

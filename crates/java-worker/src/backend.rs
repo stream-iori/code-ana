@@ -256,8 +256,8 @@ mod bundle_tests {
                 files,
                 backend: BackendIdentity::Java(Identity {
                     analysis_request: JAVA_ANALYSIS_VERSION,
-                    compiler_batch_protocol: 2,
-                    java_model: "javac-model-v51".into(),
+                    compiler_batch_protocol: 4,
+                    java_model: "javac-model-v52".into(),
                     target_java: vec![8, 17, 25],
                     compiler_bridges: JAVA_COMPILER_BRIDGES
                         .map(|(release, name)| (release.to_string(), name.to_string()))

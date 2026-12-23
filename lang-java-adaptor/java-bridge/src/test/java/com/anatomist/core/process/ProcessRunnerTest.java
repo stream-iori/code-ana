@@ -12,6 +12,15 @@ import java.util.concurrent.*;
 
 class ProcessRunnerTest {
     @Test
+    void compilerTailDropsSecretsAndLongPrefixes() {
+        String value = ProcessConversation.redactedTail("p".repeat(9000)
+                + " https://private.example/repo token=secret\n/Users/me/private/Test.java");
+        assertTrue(value.length() <= 4096);
+        assertFalse(value.contains("secret") || value.contains("private"));
+        assertTrue(value.endsWith("Test.java"));
+    }
+
+    @Test
     void restrictedScanningDoesNotFailQueriesOrRetry() throws Exception {
         for (RuntimeException restricted :
                 List.of(

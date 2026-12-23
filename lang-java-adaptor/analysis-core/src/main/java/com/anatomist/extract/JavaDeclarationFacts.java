@@ -305,6 +305,11 @@ public final class JavaDeclarationFacts {
                     fieldType = model.source(unit.path()).slice(written.span());
             }
             metadata.put("type", fieldType);
+            if (kind.equals("FIELD") && value.symbol().modifiers().containsAll(List.of("static", "final"))
+                    && value.constant() instanceof JavaBinaryType.Scalar scalar) {
+                metadata.put("constant_type", fieldType);
+                metadata.put("constant_value", scalar.value().toString());
+            }
             metadata.put("isStatic", value.symbol().modifiers().contains("static"));
             metadata.put(
                     "isFinal",

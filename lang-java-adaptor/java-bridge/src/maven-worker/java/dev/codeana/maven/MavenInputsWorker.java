@@ -173,7 +173,7 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
                 }
             }
             int round = 0;
-            try {
+            {
                 writeResponse(
                         output,
                         "inputs",
@@ -207,11 +207,6 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
                                 resolve, includeTests, selected, prerequisites, round);
                     }
                 }
-            } catch (DependencyInputFailure failure) {
-                if (!resolve || !interactive) throw failure;
-                writeDependencyFailure(output, nonce, failure, round);
-                System.out.println("CODEANA_MAVEN_DEPENDENCY_FAILED:" + nonce + ":" + round);
-                System.out.flush();
             }
         } catch (Exception failure) {
             throw new MavenExecutionException(
@@ -242,29 +237,22 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
             try {
                 xml.writeStartDocument("UTF-8", "1.0");
                 xml.writeStartElement("maven-inputs");
-                xml.writeAttribute("format", "maven-inputs-v2");
+                xml.writeAttribute("format", "maven-inputs-v3");
                 xml.writeAttribute("nonce", nonce);
+                if ("inputs".equals(name)) xml.writeAttribute("metadata-sha256", hash(output.resolve("metadata.xml")));
                 xml.writeAttribute("resolved", Boolean.toString(resolve));
                 xml.writeAttribute("round", Integer.toString(round));
                 for (MavenProject project : projects) {
                     String directory = project.getBasedir().getCanonicalPath();
                     boolean isSelected = selected == null || selected.contains(directory);
-                    try {
-                        module(
+                    module(
                                 xml,
                                 project,
                                 reactor,
                                 repository,
                                 resolve && (isSelected || prerequisites.contains(directory)),
                                 includeTests && isSelected);
-                    } catch (DependencyResolutionException failure) {
-                        String coordinate = "";
-                        if (failure.getResult() != null && !failure.getResult().getUnresolvedDependencies().isEmpty())
-                            coordinate = failure.getResult().getUnresolvedDependencies().get(0).getArtifact().toString();
-                        throw new DependencyInputFailure(project, coordinate, failure);
-                    } catch (MissingExternalArtifact failure) {
-                        throw new DependencyInputFailure(project, failure.coordinate, failure);
-                    }
+
                 }
                 xml.writeEndElement();
                 xml.writeEndDocument();
@@ -286,56 +274,6 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
     }
 
     // Borrowed from Anatomist e8a940557c9365084cdd5318ed2be3d147697113;
-    // code-ana additionally identifies the prerequisite round and metadata snapshot.
-    private static final class MissingExternalArtifact extends IOException {
-        final String coordinate;
-        MissingExternalArtifact(String coordinate) {
-            super("unresolved external artifact: " + coordinate);
-            this.coordinate = coordinate;
-        }
-    }
-
-    private static final class DependencyInputFailure extends Exception {
-        final MavenProject project;
-        final String coordinate;
-        DependencyInputFailure(MavenProject project, String coordinate, Exception cause) {
-            super(cause.getMessage(), cause);
-            this.project = project;
-            this.coordinate = coordinate;
-        }
-    }
-
-    private void writeDependencyFailure(Path output, String nonce, DependencyInputFailure failure, int round)
-            throws Exception {
-        for (Map.Entry<Path, String> snapshot : snapshots.entrySet())
-            if (!snapshot.getValue().equals(hash(snapshot.getKey())))
-                throw new IOException("Maven model changed during resolution: " + snapshot.getKey());
-        Path pending = output.resolve("dependency-failure.xml.part");
-        try (OutputStream bytes = new BoundedOutput(Files.newOutputStream(pending))) {
-            XMLStreamWriter xml = XMLOutputFactory.newFactory().createXMLStreamWriter(bytes, "UTF-8");
-            try {
-                xml.writeStartDocument("UTF-8", "1.0");
-                xml.writeStartElement("maven-dependency-failure");
-                xml.writeAttribute("format", "maven-inputs-v2");
-                xml.writeAttribute("nonce", nonce);
-                xml.writeAttribute("round", Integer.toString(round));
-                xml.writeAttribute("metadata-sha256", hash(output.resolve("metadata.xml")));
-                xml.writeAttribute("directory", failure.project.getBasedir().getCanonicalPath());
-                xml.writeAttribute("pom", pomPath(failure.project));
-                xml.writeAttribute("coordinate", failure.coordinate);
-                String reason = String.valueOf(failure.getMessage())
-                        .replaceAll("\\u001B\\[[;\\d]*m", "")
-                        .replaceAll("(?i)(https?|file)://\\S+", "<repository>");
-                xml.writeCharacters(reason.substring(0, Math.min(4096, reason.length())));
-                xml.writeEndElement();
-                xml.writeEndDocument();
-            } finally { xml.close(); }
-        }
-        Path response = output.resolve("dependency-failure.xml");
-        Files.move(pending, response, StandardCopyOption.ATOMIC_MOVE);
-        Files.write(output.resolve("dependency-failure.sha256"), hash(response).getBytes(StandardCharsets.US_ASCII));
-    }
-
     private void module(
             XMLStreamWriter xml,
             MavenProject project,
@@ -390,24 +328,42 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
             element(xml, "main-resource", resource.getDirectory());
         for (org.apache.maven.model.Resource resource : project.getTestResources())
             element(xml, "test-resource", resource.getDirectory());
-        DependencyResolutionResult resolved = resolveGraph(project, repository, resolve, includeTests);
+
         for (String scope :
                 includeTests
                         ? Arrays.asList("compile", "test")
                         : Collections.singletonList("compile")) {
             xml.writeStartElement(
                     scope.equals("compile") ? "main-dependencies" : "test-dependencies");
+            boolean test = scope.equals("test");
+            DependencyResolutionResult resolved;
+            boolean trusted = resolve;
+            try {
+                resolved = resolveGraph(project, repository, resolve, test);
+            } catch (DependencyResolutionException failure) {
+                resolved = failure.getResult();
+                if (!resolve || resolved == null || Thread.currentThread().isInterrupted())
+                    throw failure;
+                if (!resolved.getCollectionErrors().isEmpty() || resolved.getDependencyGraph() == null) {
+                    // Re-collect only reactor edges, never infer mediation from the local cache.
+                    missing(xml, project.getId(), "collection_failed");
+                    resolved = resolveGraph(project, repository, false, test);
+                    trusted = false;
+                } else if (resolved.getUnresolvedDependencies().isEmpty()) {
+                    throw failure;
+                }
+            }
             PreorderNodeListGenerator visitor = new PreorderNodeListGenerator();
             resolved.getDependencyGraph()
                     .accept(
                             new FilteringDependencyVisitor(
                                     visitor, DependencyFilterUtils.classpathFilter(scope)));
             List<org.eclipse.aether.graph.Dependency> dependencies =
-                    visitor.getDependencies(!resolve);
+                    visitor.getDependencies(true);
             if (dependencies.size() > 100000)
                 throw new IOException("module dependency budget exceeded");
             for (org.eclipse.aether.graph.Dependency dependency : dependencies)
-                dependency(xml, dependency.getArtifact(), reactor, resolve);
+                dependency(xml, dependency.getArtifact(), reactor, trusted);
             xml.writeEndElement();
         }
         if (!includeTests) xml.writeEmptyElement("test-dependencies");
@@ -446,6 +402,13 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
         return resolved;
     }
 
+    private static void missing(XMLStreamWriter xml, String coordinate, String reason)
+            throws javax.xml.stream.XMLStreamException {
+        xml.writeEmptyElement("missing");
+        xml.writeAttribute("coordinate", coordinate);
+        xml.writeAttribute("reason", reason);
+    }
+
     private static void dependency(
             XMLStreamWriter xml,
             Artifact artifact,
@@ -461,6 +424,10 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
                         + artifact.getBaseVersion();
         MavenProject target = reactor.get(coordinate);
         if (target == null && !resolve) return;
+        if (target == null && (artifact.getFile() == null || !artifact.getFile().isFile())) {
+            missing(xml, artifact.toString(), "artifact_missing");
+            return;
+        }
         xml.writeEmptyElement(target == null ? "external" : "reactor");
         xml.writeAttribute("coordinate", coordinate);
         xml.writeAttribute("classifier", artifact.getClassifier());
@@ -470,8 +437,6 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
                 throw new IOException("reactor classifier/type is not supported: " + artifact);
             xml.writeAttribute("directory", target.getBasedir().getCanonicalPath());
         } else {
-            if (artifact.getFile() == null || !artifact.getFile().isFile())
-                throw new MissingExternalArtifact(artifact.toString());
             xml.writeAttribute("path", artifact.getFile().getCanonicalPath());
         }
     }
@@ -500,7 +465,7 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
     }
 
     private static void element(XMLStreamWriter xml, String name, String value)
-            throws XMLStreamException {
+            throws javax.xml.stream.XMLStreamException {
         xml.writeStartElement(name);
         xml.writeCharacters(value);
         xml.writeEndElement();

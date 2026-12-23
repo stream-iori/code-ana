@@ -1,7 +1,9 @@
 mod analysis;
+mod declarations;
 pub(super) use analysis::{AnalysisRequest, complete_stream};
 use anyhow::{Context, Result, bail, ensure};
 use codeana_graph_io::archive::{Builder as GraphArchiveBuilder, GraphArchive};
+use declarations::Connection;
 pub struct SpooledAnalysis {
     pub header: AnalysisHeader,
     pub records: GraphArchive,
@@ -251,38 +253,28 @@ impl Worker {
         Ok(())
     }
 
-    pub(super) async fn start_language(
-        spec: LaunchSpec<'_>,
+    async fn connect(
+        connection: Connection<'_>,
         cancel: &CancellationToken,
         unit: &AnalysisUnitId,
         deadline: Option<std::time::Instant>,
     ) -> Result<Self> {
-        let LaunchSpec {
+        let Connection {
             budget,
             slot,
-            fixtures,
-            language,
-            checkout,
-            manifest,
             inputs,
-            publication,
+            fixtures,
+            backend,
+            arguments,
             diagnostics,
-        } = spec;
+            declarations,
+        } = connection;
         crate::supervisor::admit_launch()?;
-        let java = match language {
-            Language::Java(j) => j,
-            _ => None,
-        };
-        let backend = language.backend();
         let backend_spec = backend_spec(backend);
         let expected_producer = if fixtures.is_some() {
             "mock-fixture-v1"
         } else {
             backend_spec.producer
-        };
-        let source_languages = match language {
-            Language::TypeScript(input) => input.languages.clone(),
-            _ => backend.source_languages().collect(),
         };
         let (a, b) = std::os::unix::net::UnixStream::pair()?;
         a.set_nonblocking(true)?;
@@ -326,15 +318,7 @@ impl Worker {
         if let Some(fixtures) = fixtures {
             cmd.arg("--fixtures").arg(fixtures);
         }
-        if let Some(java) = java {
-            cmd.arg(&java.library).arg("--backend").arg(java.backend);
-        }
-        if let Language::Go(input) = language {
-            cmd.arg("--sdk").arg(&input.sdk);
-        }
-        if let Language::TypeScript(input) = language {
-            cmd.arg("--sdk").arg(&input.sdk);
-        }
+        cmd.args(arguments);
         cmd.arg("--fd")
             .arg("3")
             .stdin(std::process::Stdio::null())
@@ -439,8 +423,8 @@ impl Worker {
         });
         drop(b);
         let mut worker = Self {
-            previous_sources: publication.previous.to_vec(),
-            publication_modules: publication.modules,
+            previous_sources: Vec::new(),
+            publication_modules: Vec::new(),
             fixture: fixtures.is_some(),
             deadline,
 
@@ -466,6 +450,7 @@ impl Worker {
         let initialized: Result<()> = async {
             worker
                 .send(Body::Hello(w::Hello {
+                    extract_declarations: declarations,
                     protocol: WORKER_PROTOCOL_VERSION,
                     graph_model_version: GRAPH_MODEL_VERSION,
                     producer: "daemon".into(),
@@ -478,7 +463,8 @@ impl Worker {
                     ensure!(
                         h.protocol == WORKER_PROTOCOL_VERSION
                             && h.graph_model_version == GRAPH_MODEL_VERSION
-                            && h.producer == expected_producer,
+                            && h.producer == expected_producer
+                            && (!declarations || h.extract_declarations),
                         codeana_model::DomainError::new(
                             codeana_model::ErrorCode::WorkerVersionMismatch,
                             ""
@@ -490,6 +476,82 @@ impl Worker {
                     ""
                 )),
             };
+            Ok(())
+        }
+        .await;
+        if let Err(error) = initialized {
+            worker.shutdown().await?;
+            return Err(error);
+        }
+        Ok(worker)
+    }
+    pub(super) async fn start_language(
+        spec: LaunchSpec<'_>,
+        cancel: &CancellationToken,
+        unit: &AnalysisUnitId,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Self> {
+        let LaunchSpec {
+            budget,
+            slot,
+            fixtures,
+            language,
+            checkout,
+            manifest,
+            inputs,
+            publication,
+            diagnostics,
+        } = spec;
+        let java = match language {
+            Language::Java(j) => j,
+            _ => None,
+        };
+        let backend = language.backend();
+        let backend_spec = backend_spec(backend);
+        let expected_producer = if fixtures.is_some() {
+            "mock-fixture-v1"
+        } else {
+            backend_spec.producer
+        };
+        let source_languages = match language {
+            Language::TypeScript(input) => input.languages.clone(),
+            _ => backend.source_languages().collect(),
+        };
+        let mut arguments = Vec::new();
+        if let Some(java) = java {
+            arguments.extend([
+                java.library.as_os_str().to_owned(),
+                "--backend".into(),
+                java.backend.into(),
+            ]);
+        }
+        let sdk = match language {
+            Language::Go(input) => Some(&input.sdk),
+            Language::TypeScript(input) => Some(&input.sdk),
+            _ => None,
+        };
+        if let Some(sdk) = sdk {
+            arguments.extend(["--sdk".into(), sdk.as_os_str().to_owned()]);
+        }
+        let mut worker = Self::connect(
+            Connection {
+                budget,
+                slot,
+                inputs,
+                fixtures,
+                backend,
+                arguments,
+                diagnostics,
+                declarations: false,
+            },
+            cancel,
+            unit,
+            deadline,
+        )
+        .await?;
+        worker.previous_sources = publication.previous.to_vec();
+        worker.publication_modules = publication.modules;
+        let initialized: Result<()> = async {
             worker
                 .send(Body::Discover(w::Discover {
                     unit: unit.to_string(),
@@ -793,6 +855,7 @@ impl Worker {
         self.publication_modules = publication.modules;
         self.deadline = deadline;
         self.send(Body::Hello(w::Hello {
+            extract_declarations: false,
             protocol: WORKER_PROTOCOL_VERSION,
             graph_model_version: GRAPH_MODEL_VERSION,
             producer: "daemon".into(),

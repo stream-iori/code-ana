@@ -69,9 +69,23 @@ final class WorkerOverloadEvidence {
         List<ExecutableElement> methods = members.get(owner);
         if (methods == null) {
             methods = new ArrayList<ExecutableElement>();
+            // getAllMembers can discard a source overload as an apparent override
+            // when one of its parameters is an error type. Retain the original declarations.
+            Set<Element> seen = Collections.newSetFromMap(new IdentityHashMap<Element, Boolean>());
             for (Element member : elements.getAllMembers(owner)) {
-                if (member instanceof ExecutableElement) methods.add((ExecutableElement) member);
+                if (member instanceof ExecutableElement && seen.add(member))
+                    methods.add((ExecutableElement) member);
                 if (methods.size() > 16384) return false;
+            }
+            TreePath source = trees.getPath(owner);
+            if (source != null && source.getLeaf() instanceof ClassTree) {
+                for (Tree member : ((ClassTree) source.getLeaf()).getMembers()) {
+                    if (!(member instanceof MethodTree)) continue;
+                    Element symbol = trees.getElement(new TreePath(source, member));
+                    if (!(symbol instanceof ExecutableElement)) return false;
+                    if (seen.add(symbol)) methods.add((ExecutableElement) symbol);
+                    if (methods.size() > 16384) return false;
+                }
             }
             members.put(owner, methods);
         }
@@ -128,8 +142,11 @@ final class WorkerOverloadEvidence {
         String imported = null;
         boolean wildcard = false;
         for (ImportTree entry : source.getCompilationUnit().getImports()) {
-            if (entry.isStatic()) return null;
             String qualified = entry.getQualifiedIdentifier().toString();
+            if (entry.isStatic()) {
+                if (qualified.endsWith(".*") || qualified.endsWith("." + head)) return null;
+                continue;
+            }
             if (qualified.endsWith(".*")) {
                 wildcard = true;
                 continue;

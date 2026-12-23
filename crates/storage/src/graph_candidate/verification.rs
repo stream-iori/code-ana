@@ -93,12 +93,17 @@ pub(in crate::staged) fn verify_candidate(
         )
         .optional()?;
     let fallback: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM project_meta WHERE key='dependency_mode' AND value='source_only_fallback')", [], |r| r.get(0))?;
-    if fallback {
+    let partial = summary.classpath_status.as_deref() == Some("partial");
+    if fallback || partial {
         summary.evidence.semantic = false;
-        summary
-            .evidence
-            .reasons
-            .push("CLASSPATH_UNAVAILABLE".into());
+        summary.evidence.reasons.push(
+            if partial {
+                "CLASSPATH_PARTIAL"
+            } else {
+                "CLASSPATH_UNAVAILABLE"
+            }
+            .into(),
+        );
     }
     summary.diagnostic_rows = counts[FactKind::Diagnostic.name()];
     if summary.diagnostic_rows == 0 {

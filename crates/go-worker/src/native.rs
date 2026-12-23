@@ -78,3 +78,30 @@ impl Task {
         Ok(msg.into_owned())
     }
 }
+
+impl Native {
+    pub fn declarations(
+        &self,
+        request: codeana_contracts::worker::ExtractDeclarations,
+    ) -> Result<Vec<codeana_contracts::worker::DeclarationResult>> {
+        use codeana_worker_runtime::declarations;
+        // SAFETY: SDK identity is checked before loading. The library remains
+        // mapped on the worker's owner thread for the entire synchronous batch.
+        let parse = unsafe {
+            *self
+                ._library
+                .get::<declarations::ParseSource>(b"CodeanaGoDeclarations")?
+        };
+        declarations::parse(
+            request,
+            "go/parser",
+            codeana_model::AnalysisBackend::Go,
+            |file, version| {
+                ensure!(version == "1.26.2", "unsupported_version");
+                // SAFETY: the SDK retains no pointers and writes only the returned prefix.
+                let bytes = unsafe { declarations::native_bytes(parse, file)? };
+                Ok(serde_json::from_slice(&bytes)?)
+            },
+        )
+    }
+}

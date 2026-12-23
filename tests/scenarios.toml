@@ -241,6 +241,20 @@ exclusive = true
 selector = "live_index_e2e.WorktreeIndex.test_cancelled_transfer_keeps_owner_across_restart"
 
 [[scenario]]
+id = "compare-java-per-endpoint"
+group = "smoke"
+level = "e2e"
+selector = "branch_compare_e2e.BackendCompare.test_java_parser_is_pinned_to_each_commit"
+backends = ["java"]
+
+[[scenario]]
+id = "compare-backend-declarations"
+group = "smoke"
+level = "e2e"
+selector = "branch_compare_e2e.BackendCompare.test_mixed_declarations_isolate_each_blob"
+backends = ["java", "rust", "python", "typescript", "go"]
+
+[[scenario]]
 id = "compare-verify-java-overload"
 group = "smoke"
 level = "e2e"
@@ -303,6 +317,13 @@ group = "smoke"
 level = "e2e"
 selector = "git_worktree_e2e.TypeScriptWorktree.test_pair"
 backends = ["typescript"]
+
+[[scenario]]
+id = "java-constant-and-invocation-evidence"
+group = "smoke"
+level = "e2e"
+selector = "java_graph_storage.GraphStorage.test_javac_constants_and_invocation_evidence"
+backends = ["java"]
 
 [[scenario]]
 id = "archive-java-jar"

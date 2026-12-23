@@ -1,6 +1,6 @@
 //! Render compact comparison rows from typed evidence.
 use super::{Endpoint, FileRecord, Summary, Verified, binding, source};
-use crate::presentation::{fenced_body, position, scalar, value_text};
+use crate::presentation::{fenced_body, position, scalar};
 use anyhow::{Result, bail};
 use codeana_model::{
     Record,
@@ -115,10 +115,43 @@ fn render_file(out: &mut String, record: &FileRecord) -> Result<()> {
     out.push('\n');
     if let Some(delta) = &record.declarations {
         if delta.changes.is_empty() {
-            writeln!(out, "  syntax: {}", delta.state.as_str())?;
+            if let Some(reason) = &delta.reason {
+                write!(out, "  declarations unavailable · {}", scalar(reason))?;
+                if let Some(side) = delta.endpoint {
+                    write!(out, " ({})", endpoint(side))?;
+                }
+                if let Some(component) = &delta.component {
+                    write!(out, " · install or update {}", scalar(component))?;
+                } else {
+                    out.push_str(" · check --patch");
+                }
+                out.push('\n');
+            } else if matches!(
+                delta.state,
+                SyntaxState::Checked | SyntaxState::UnchangedSource
+            ) {
+                writeln!(out, "  = declarations unchanged")?;
+            } else {
+                writeln!(out, "  syntax: {}", delta.state.as_str())?;
+            }
         } else {
-            writeln!(out, "  declarations")?;
-            value_text(out, &serde_json::to_value(delta)?, 4);
+            for change in &delta.changes {
+                match (&change.before, &change.after) {
+                    (Some(a), Some(b)) => writeln!(
+                        out,
+                        "  ~ {} → {}  L{}",
+                        scalar(&a.header),
+                        scalar(&b.header),
+                        b.line
+                    )?,
+                    (Some(a), None) => writeln!(out, "  - {}  L{}", scalar(&a.header), a.line)?,
+                    (None, Some(b)) => writeln!(out, "  + {}  L{}", scalar(&b.header), b.line)?,
+                    _ => bail!("empty declaration change"),
+                }
+            }
+            if matches!(delta.state, SyntaxState::Limited) {
+                writeln!(out, "  declarations limited · check --patch")?;
+            }
         }
     }
     if let Some(current) = &record.current {

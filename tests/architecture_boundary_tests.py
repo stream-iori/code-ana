@@ -123,11 +123,13 @@ class Boundaries(unittest.TestCase):
             self.assertTrue(architecture.rust_violations(path, 'use codeana_storage::IndexCheckpoint as Handle;'))
             self.assertFalse(architecture.rust_violations(path, 'use crate::ports::Checkpoint;'))
 
-    def test_tree_sitter_is_confined_to_the_syntax_component(self):
+    def test_tree_sitter_is_rejected_everywhere(self):
         graph, _ = architecture.dependency_graph(architecture.ROOT)
         graph['codeana-application'].add('tree-sitter-java')
+        graph['codeana-syntax'].add('tree_sitter')
         violations = architecture.dependency_violations(graph)
-        self.assertIn('codeana-application: tree-sitter dependencies belong in codeana-syntax', violations)
+        self.assertIn('codeana-application: tree-sitter dependencies are forbidden', violations)
+        self.assertIn('codeana-syntax: tree-sitter dependencies are forbidden', violations)
         graph['codeana-syntax'].add('codeana-config')
         self.assertTrue(any('codeana-syntax -> codeana-config' in failure
                             for failure in architecture.dependency_violations(graph)))

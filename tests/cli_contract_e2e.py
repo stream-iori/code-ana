@@ -668,7 +668,7 @@ class CliContract(MockProductHarness):
         status = json.loads(self.invoke('daemon', 'status', '--json', project=False).stdout)
         self.assertEqual(set(status), {'version', 'operation', 'context', 'status', 'data',
                                        'delivery', 'evidence', 'error'})
-        self.assertEqual((status['version'], status['operation']), (10, 'daemon-status'))
+        self.assertEqual((status['version'], status['operation']), (11, 'daemon-status'))
         self.assertEqual(status['status']['exit_code'], 0)
         self.assertIsNone(status['error'])
         self.assertIn('records', status['data'])

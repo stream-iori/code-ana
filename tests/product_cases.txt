@@ -1,5 +1,7 @@
 # Independent product inventory. Each selector has one isolation policy across all suites.
 # suites | lane | isolation reason | unittest selector
+smoke | exclusive | shared-runtime | branch_compare_e2e.BackendCompare.test_java_parser_is_pinned_to_each_commit
+smoke | exclusive | shared-runtime | branch_compare_e2e.BackendCompare.test_mixed_declarations_isolate_each_blob
 fast | exclusive | timing | branch_compare_e2e.GitCompare.test_cancellation_and_git_only_verification_evidence
 fast | exclusive | shared-runtime | branch_compare_e2e.GitCompare.test_compact_git_paths_pagination_and_missing_patch
 fast | exclusive | shared-runtime | branch_compare_e2e.GitCompare.test_pinned_source_pages_without_daemon
@@ -88,6 +90,7 @@ fast | exclusive | shared-runtime | java_compact_single_tests.StableRuntime.test
 fast | exclusive | shared-runtime | java_compact_single_tests.StableRuntime.test_relocated_executable_directory_is_rejected
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_blob_compression_switch_preserves_active_archives_and_refresh
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_graph_full_delta_delete_and_rebuild_in_place
+smoke,full | heavy | worker-memory | java_graph_storage.GraphStorage.test_javac_constants_and_invocation_evidence
 smoke,full | exclusive | shared-maven | java_graph_storage.GraphStorage.test_maven_fallback_transitions_preserve_source_and_strict_head
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_mixed_java_rust_delta_full_and_strict_preserve_both_languages
 full | exclusive | timing | java_graph_storage.GraphStorage.test_native_heap_exhaustion_preserves_head_and_restarts_worker
@@ -97,7 +100,7 @@ full | heavy | worker-memory | java_graph_storage.GraphStorage.test_search_calls
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_unchanged_index_preserves_graph_and_fts
 full | exclusive | timing | java_graph_storage.GraphStorage.test_worker_cancel_crash_and_restart_preserves_graph
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_xml_resource_identity_and_incremental_equivalence
-full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_dependency_failure_discards_all_successful_classpaths
+full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_missing_jar_keeps_mediated_classpaths
 full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_direct_provided_and_runtime_scope_visibility
 full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_external_classifier_identity_and_interleaved_resolver_order
 full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_external_dependency_can_reveal_a_reactor_prerequisite_after_resolution
@@ -117,6 +120,7 @@ full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_selec
 full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_source_only_needs_no_external_archives
 full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_test_only_preserves_main_prerequisite_roots_and_scope_classpaths
 full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_unrelated_module_with_missing_external_dependency_is_not_resolved
+full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_unresolved_version_range_discards_only_untrusted_graph
 full | exclusive | shared-maven | java_maven_alignment.MavenAlignment.test_wide_deep_reactor_preserves_physical_inventory_without_lifecycle
 full | exclusive | fixed-paths | java_native_environment.JavaEnvironment.test_wrong_jdk
 full | exclusive | timing | java_native_lifecycle.NativeLifecycle.test_cancelled_task_can_close_and_next_task_can_succeed
@@ -158,6 +162,7 @@ full | heavy | worker-memory | multilang_analysis_e2e.PreparedTypeScriptMatrix.t
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_all_unavailable_keeps_text_and_reports_capture_failure
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_disabling_all_units_removes_semantics_without_a_fallback_worker
 full | exclusive | shared-maven | prepared_inputs_e2e.PreparedInputs.test_independent_maven_reactors_and_three_languages
+full | exclusive | shared-maven | prepared_inputs_e2e.PreparedInputs.test_partial_maven_unit_reuses_frozen_jars_and_retains_head
 full | exclusive | timing | prepared_inputs_e2e.PreparedInputs.test_late_preparation_failure_reaps_started_units_and_retains_head
 full | heavy | worker-memory | prepared_inputs_e2e.PreparedInputs.test_meta_annotations_do_not_cross_independent_java_contexts
 full | normal | isolated-home | prepared_inputs_e2e.PreparedInputs.test_multiple_cargo_workspaces_and_unavailable_dependency_graph

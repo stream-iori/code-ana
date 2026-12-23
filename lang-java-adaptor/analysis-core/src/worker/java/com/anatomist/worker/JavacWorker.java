@@ -24,6 +24,28 @@ import javax.tools.*;
 
 /** Standalone Java 8 bytecode. Compiler internals, including comment tokens, stay in this process. */
 public final class JavacWorker {
+    private static final class Progress implements com.sun.source.util.TaskListener {
+        final Path path;
+        String last = "-";
+        Progress(Path spool) { path = spool.resolve("javac.progress"); }
+        public void started(com.sun.source.util.TaskEvent e) {
+            if (e.getSourceFile() != null) mark(e.getKind().name(), e.getSourceFile().getName(), false);
+        }
+        public void finished(com.sun.source.util.TaskEvent e) {
+            if (e.getSourceFile() != null) mark(e.getKind().name(), e.getSourceFile().getName(), true);
+        }
+        void mark(String phase, String name, boolean done) {
+            String file = new File(name).getName().replaceAll("[\\p{Cntrl}]","_");
+            if (done) last = file;
+            String state = "phase=" + phase + " current=" + (done ? "-" : file) + " last=" + last;
+            try {
+                Files.write(path, state.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException error) {
+                throw new UncheckedIOException("javac progress write failed", error);
+            }
+        }
+    }
+
     private static final int MAGIC = 0x414A4341;
     private static final int LIMIT = 32 * 1024 * 1024;
     private final IdentityHashMap<Tree, Integer> ids = new IdentityHashMap<Tree, Integer>();
@@ -69,11 +91,24 @@ public final class JavacWorker {
         String destination = read(in);
         Path spool = Paths.get(read(in));
         int count = bounded(in.readInt(), 100000);
+        Map<String, Integer> roles = new HashMap<String, Integer>();
         List<File> sources = new ArrayList<File>();
+        Map<String,File> lookup = new LinkedHashMap<String,File>();
         for (int i = 0; i < count; i++) {
             String path = read(in);
-            sources.add(new File(path));
             if (in.readBoolean()) declarationSources.add(path);
+            int role = in.readUnsignedByte();
+            if (role == 3) {
+                String binary = read(in);
+                File file = new File(path);
+                if (release != 8 || compile || !file.toPath().endsWith(binary.replace('.', '/') + ".java")
+                        || lookup.put(binary,file) != null)
+                    throw new IOException("invalid frozen source lookup");
+                declarationSources.add(path);
+            } else if (role <= 2) {
+                roles.put(path, role);
+                sources.add(new File(path));
+            } else throw new IOException("invalid source role");
             sourceTokens.put(path, read(in));
             long[] comment = new long[] {in.readLong(), in.readLong(), in.readLong()};
             for (long limit : comment) if (limit < 0) throw new IOException("negative comment reservation");
@@ -128,19 +163,22 @@ public final class JavacWorker {
             JavacTask task =
                             ((com.sun.tools.javac.api.JavacTool) compiler).getTask(
                                     new PrintWriter(System.err),
-                                    manager,
+                                    lookup.isEmpty() ? manager : new FrozenSources(manager, lookup),
                                     diagnostics,
                                     options,
                                     null,
                                     manager.getJavaFileObjectsFromFiles(sources), commentRecorder.context);
+            Progress progress = new Progress(spool);
+            task.addTaskListener(progress);
             trees = Trees.instance(task);
             List<CompilationUnitTree> units = new ArrayList<CompilationUnitTree>();
             List<Path> syntax = new ArrayList<Path>();
             timings.put("javac_setup", Long.valueOf(System.nanoTime() - workerStarted));
             long parseStarted = System.nanoTime();
             parseBegin = parseStarted;
-            for (CompilationUnitTree unit : task.parse()) {
-                units.add(unit);
+            for (CompilationUnitTree unit : task.parse()) units.add(unit);
+            applyTestVisibility(units, roles);
+            for (CompilationUnitTree unit : units) {
                 declarationOnly =
                         declarationSources.contains(
                                 new File(unit.getSourceFile().toUri()).getAbsolutePath());
@@ -172,6 +210,7 @@ public final class JavacWorker {
             try {
                 task.analyze();
             } catch (RuntimeException ex) {
+                if (!compile) throw ex;
                 failure = ex.getClass().getName() + ": " + ex.getMessage();
             }
             analyzeEnd = System.nanoTime();
@@ -233,6 +272,7 @@ public final class JavacWorker {
             long bindingNanos = 0, emitNanos = 0, declarationNanos = 0;
             for (final CompilationUnitTree unit : units) {
                 String path = new File(unit.getSourceFile().toUri()).getAbsolutePath();
+                progress.mark("BIND",path,false);
                 declarationOnly = declarationSources.contains(path);
                 long bindingStarted = System.nanoTime();
                 final WorkerTypes semanticTypes = new WorkerTypes(elements);
@@ -397,7 +437,10 @@ public final class JavacWorker {
                                             enclosing instanceof TypeElement
                                                     ? enclosing.getKind().name()
                                                     : "",
-                                            declarationResolved));
+                                            declarationResolved,
+                                            declarationResolved && complete
+                                                    ? delegatedConstructor(node, path, types, elements)
+                                                    : ""));
                         } catch (WorkerTypes.BudgetExceeded exceeded) {
                             throw exceeded;
                         } catch (RuntimeException ignored) {
@@ -455,6 +498,7 @@ public final class JavacWorker {
                     for (Integer owner : comment.documentOwners) out.writeInt(owner.intValue());
                 }
                 emitNanos += System.nanoTime() - emitStarted;
+                progress.mark("EMIT",path,true);
             }
             if (compile && success) {
                 try {
@@ -715,7 +759,63 @@ public final class JavacWorker {
         }
     }
 
+    // javac enters top-level symbols after parse. Filter just the colliding definitions,
+    // never a whole source file or a same-named type in a dependency module.
+    private static void applyTestVisibility(List<CompilationUnitTree> units, Map<String, Integer> roles) {
+        if (!roles.containsValue(2)) return;
+        Set<String> declared = new HashSet<String>();
+        for (CompilationUnitTree unit : units) {
+            if (roles.get(new File(unit.getSourceFile().toUri()).getAbsolutePath()) != 2) continue;
+            for (Tree type : unit.getTypeDecls())
+                if (type instanceof com.sun.source.tree.ClassTree)
+                    declared.add(unit.getPackageName() + "." + ((com.sun.source.tree.ClassTree) type).getSimpleName());
+        }
+        for (CompilationUnitTree unit : units) {
+            if (roles.get(new File(unit.getSourceFile().toUri()).getAbsolutePath()) != 1) continue;
+            com.sun.tools.javac.tree.JCTree.JCCompilationUnit tree =
+                    (com.sun.tools.javac.tree.JCTree.JCCompilationUnit) unit;
+            com.sun.tools.javac.util.ListBuffer<com.sun.tools.javac.tree.JCTree> kept =
+                    new com.sun.tools.javac.util.ListBuffer<com.sun.tools.javac.tree.JCTree>();
+            for (com.sun.tools.javac.tree.JCTree item : tree.defs) {
+                if (item instanceof com.sun.source.tree.ClassTree && declared.contains(
+                        unit.getPackageName() + "." + ((com.sun.source.tree.ClassTree) item).getSimpleName())) continue;
+                kept.append(item);
+            }
+            tree.defs = kept.toList();
+        }
+    }
+
+    private String delegatedConstructor(Tree node, com.sun.source.util.TreePath path,
+                                        Types types, Elements elements) {
+        if (!(node instanceof com.sun.source.tree.NewClassTree)) return "";
+        com.sun.source.tree.ClassTree body = ((com.sun.source.tree.NewClassTree) node).getClassBody();
+        if (body == null) return "";
+        for (Tree member : body.getMembers()) {
+            if (!(member instanceof com.sun.source.tree.MethodTree) || originalTrees.contains(member)) continue;
+            com.sun.source.tree.MethodTree method = (com.sun.source.tree.MethodTree) member;
+            if (method.getReturnType() != null || method.getBody() == null
+                    || method.getBody().getStatements().isEmpty()) continue;
+            Tree statement = method.getBody().getStatements().get(0);
+            if (!(statement instanceof com.sun.source.tree.ExpressionStatementTree)) continue;
+            Tree expr = ((com.sun.source.tree.ExpressionStatementTree) statement).getExpression();
+            if (!(expr instanceof com.sun.source.tree.MethodInvocationTree)) continue;
+            String select = ((com.sun.source.tree.MethodInvocationTree) expr).getMethodSelect().toString();
+            if (!select.equals("super") && !select.endsWith(".super")) continue;
+            try {
+                Element target = trees.getElement(com.sun.source.util.TreePath.getPath(path, expr));
+                if (target != null && target.getKind() == ElementKind.CONSTRUCTOR
+                        && target.getEnclosingElement() instanceof TypeElement)
+                    return elements.getBinaryName((TypeElement) target.getEnclosingElement())
+                            + "#<init>" + new WorkerSignatures(types, elements).descriptor(target);
+            } catch (IllegalArgumentException unavailable) {
+                return "";
+            }
+        }
+        return "";
+    }
+
     private static final class Binding {
+        final String delegatedConstructor;
         final int id, expressionType, declaredType, selectedType;
         final String kind, owner, name, returns, type, descriptor, binaryOwner, ownerKind;
         final List<String> params, flags, thrown;
@@ -739,7 +839,8 @@ public final class JavacWorker {
                 boolean evidenceComplete,
                 String binaryOwner,
                 String ownerKind,
-                boolean declarationResolved) {
+                boolean declarationResolved, String delegatedConstructor) {
+            this.delegatedConstructor = delegatedConstructor;
             this.declarationResolved = declarationResolved;
             this.evidenceComplete = evidenceComplete;
             this.binaryOwner = binaryOwner;
@@ -763,7 +864,7 @@ public final class JavacWorker {
         void intern(Map<String, Integer> dictionary) {
             for (String value :
                     Arrays.asList(
-                            kind, owner, name, returns, type, descriptor, binaryOwner, ownerKind))
+                            kind, owner, name, returns, type, descriptor, binaryOwner, ownerKind, delegatedConstructor))
                 intern(dictionary, value);
             for (String value : params) intern(dictionary, value);
             for (String value : flags) intern(dictionary, value);
@@ -797,6 +898,7 @@ public final class JavacWorker {
             out.writeInt(dictionary.get(binaryOwner).intValue());
             out.writeInt(dictionary.get(ownerKind).intValue());
             out.writeBoolean(declarationResolved);
+            out.writeInt(dictionary.get(delegatedConstructor));
         }
     }
 

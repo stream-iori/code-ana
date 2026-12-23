@@ -53,13 +53,21 @@ final class JavacProtocol {
             Path spool,
             JavacDeclarationCache.Lease declarations)
             throws IOException {
-        request(output, toolchain, files, classpath, compile, processor, destination, spool, declarations, null);
+        request(output, toolchain, files, classpath, compile, processor, destination, spool, declarations, null, Map.of());
     }
 
     static void request(OutputStream output, JavacToolchain toolchain, List<Path> files,
                         List<Path> classpath, boolean compile, Path processor, Path destination,
                         Path spool, JavacDeclarationCache.Lease declarations,
-                        com.anatomist.core.AnalysisContext analysis) throws IOException {
+                        com.anatomist.core.AnalysisContext analysis, Map<Path, Integer> roles) throws IOException {
+        request(output,toolchain,files,classpath,compile,processor,destination,spool,declarations,analysis,roles,Map.of());
+    }
+
+    static void request(OutputStream output, JavacToolchain toolchain, List<Path> files,
+                        List<Path> classpath, boolean compile, Path processor, Path destination,
+                        Path spool, JavacDeclarationCache.Lease declarations,
+                        com.anatomist.core.AnalysisContext analysis, Map<Path, Integer> roles,
+                        Map<Path,String> lookup) throws IOException {
         DataOutputStream out = new DataOutputStream(output);
         out.writeInt(MAGIC);
         out.writeInt(toolchain.release());
@@ -76,8 +84,10 @@ final class JavacProtocol {
         for (Path file : files) {
             string(out, file.toString());
             out.writeBoolean(declarations.declarations(file));
+            out.writeByte(lookup.containsKey(file) ? 3 : roles.getOrDefault(file, 0));
+            if (lookup.containsKey(file)) string(out, lookup.get(file));
             string(out, compile ? "" : declarations.token(file));
-            long bytes = declarations.declarations(file) ? 0 : java.nio.file.Files.size(file);
+            long bytes = lookup.containsKey(file) || declarations.declarations(file) ? 0 : java.nio.file.Files.size(file);
             long possible = bytes == 0 ? 0 : commentPotential(file, bytes, commentScan, analysis);
             long work = possible == 0 ? 0 : Math.addExact(64, Math.multiplyExact(bytes, 8));
             long nodes = possible == 0 ? 0 : Math.addExact(64, Math.multiplyExact(bytes, 4));
@@ -151,7 +161,9 @@ final class JavacProtocol {
                                     java.nio.file.Files.newInputStream(result.request().result()),
                                     digest),
                             65536)) {
-                decoded = response(input, units::add, cache, 0, true, decodeBudgetBytes, analysis);
+                decoded = response(input, units::add, cache, 0, true, decodeBudgetBytes, analysis,
+                        java.util.function.UnaryOperator.identity(),
+                        result.bytes() > SEGMENT_THRESHOLD ? result.request().result() : null, 0);
             }
             if (decoded.bytes() != result.bytes()
                     || !HexFormat.of().formatHex(digest.digest()).equals(result.sha256()))
@@ -207,6 +219,15 @@ final class JavacProtocol {
     }
 
     static Result response(InputStream input, java.util.function.Consumer<JavaUnit> consumer, JavacDeclarationCache.Lease cache, long launchedNanos, boolean requireEof, long decodeBudgetBytes, com.anatomist.core.AnalysisContext analysis, java.util.function.UnaryOperator<String> relocate) throws IOException {
+        return response(input,consumer,cache,launchedNanos,requireEof,decodeBudgetBytes,analysis,relocate,null,0);
+    }
+
+    static final long SEGMENT_THRESHOLD = 8L << 20;
+
+    static Result response(InputStream input, java.util.function.Consumer<JavaUnit> consumer,
+            JavacDeclarationCache.Lease cache, long launchedNanos, boolean requireEof,
+            long decodeBudgetBytes, com.anatomist.core.AnalysisContext analysis,
+            java.util.function.UnaryOperator<String> relocate, Path archive, long base) throws IOException {
         if (decodeBudgetBytes < (64L << 10) || decodeBudgetBytes > (2L << 30))
             throw new IllegalArgumentException("JAVA_MODEL_DECODE_BYTES_RANGE");
         long receiveStarted = System.nanoTime(), consumerNanos = 0;
@@ -216,7 +237,11 @@ final class JavacProtocol {
                                 ? input
                                 : new BufferedInputStream(input, 65536));
         var budget = new JavacDecodeBudget(decodeBudgetBytes, analysis);
-        DataInputStream in = new JavacDecodeBudget.Input(measured, budget);
+        var files = new JavaFileCache();
+        var segmentDigest = archive == null ? null : sha256();
+        var hashing = archive == null ? null : new java.security.DigestInputStream(measured, segmentDigest);
+        if (hashing != null) hashing.on(false);
+        DataInputStream in = new JavacDecodeBudget.Input(hashing == null ? measured : hashing, budget);
         if (in.readInt() != MAGIC)
             throw new IOException("JAVAC_PROTOCOL_INVALID: worker protocol mismatch");
         String version = string(in);
@@ -234,69 +259,21 @@ final class JavacProtocol {
             boolean declarations = in.readBoolean();
             if (declarations && (cache == null || !cache.declarations(path)))
                 throw new IOException("JAVAC_PROTOCOL_INVALID: unexpected declaration view");
-            budget.section(JavacDecodeBudget.Section.SOURCE_TREE, path.toString());
-            JavaNode tree = readFrame(in, path, declarations ? cache : null);
-            if (tree == null) throw new IOException("missing source tree");
-            JavaProcessingState processing =
-                    switch (in.readUnsignedByte()) {
-                        case 0 -> JavaProcessingState.NONE;
-                        case 1 -> JavaProcessingState.LOMBOK;
-                        default -> throw new IOException("invalid processor execution state");
-                    };
-            budget.section(JavacDecodeBudget.Section.SEMANTICS, path.toString());
-            Map<Integer, JavaBinding> bindings = new LinkedHashMap<>();
-            List<String> dictionary = strings(in);
-            JavaTypes types = types(in, dictionary);
-            int bindingCount = count(in, MAX_COUNT);
-            for (int j = 0; j < bindingCount; j++) {
-                int id = in.readInt();
-                if (id < 0) throw new IOException("negative syntax identity");
-                String kind = reference(in, dictionary),
-                        owner = reference(in, dictionary),
-                        name = reference(in, dictionary);
-                List<String> params = new ArrayList<>();
-                int paramsCount = count(in, MAX_COUNT);
-                for (int p = 0; p < paramsCount; p++) params.add(reference(in, dictionary));
-                JavaBinding binding =
-                        new JavaBinding(
-                                id,
-                                kind,
-                                owner,
-                                name,
-                                List.copyOf(params),
-                                reference(in, dictionary),
-                                reference(in, dictionary),
-                                in.readBoolean(),
-                                references(in, dictionary),
-                                references(in, dictionary),
-                                reference(in, dictionary),
-                                in.readInt(),
-                                in.readInt(),
-                                in.readInt(),
-                                in.readBoolean(),
-                                reference(in, dictionary),
-                                reference(in, dictionary),
-                                in.readBoolean());
-                if (bindings.putIfAbsent(id, binding) != null)
-                    throw new IOException("duplicate binding id");
+            long offset = measured.bytes;
+            long allocated = budget.usage().total();
+            if (segmentDigest != null) {
+                segmentDigest.reset();
+                hashing.on(!declarations);
             }
-            budget.section(JavacDecodeBudget.Section.DECLARATIONS, path.toString());
-            JavaUnit unit;
-            try {
-                unit =
-                        new JavaUnit(
-                                path,
-                                tree,
-                                processing,
-                                bindings,
-                                types,
-                                declarations,
-                                JavacDeclarations.readFrame(in),
-                                sourceHash,
-                                JavaExtensionData.EMPTY,
-                                comments(in));
-            } catch (IllegalArgumentException invalid) {
-                throw new IOException("invalid unit semantics", invalid);
+            JavaUnit unit = readPayload(in, budget, path, sourceHash, declarations, cache);
+            if (segmentDigest != null && !declarations) {
+                hashing.on(false);
+                long length = measured.bytes - offset;
+                byte[] checksum = segmentDigest.digest();
+                long weight = Math.max(4L * length, budget.usage().total() - allocated);
+                var view = new JavaUnit.Segment(files, weight, () -> reload(archive, base + offset,
+                        length, checksum, path, sourceHash, budget));
+                unit = unit.deferred(view);
             }
             long consumerStarted = System.nanoTime();
             consumer.accept(unit);
@@ -343,6 +320,120 @@ final class JavacProtocol {
                 measured.bytes,
                 Collections.unmodifiableMap(timings),
                 budget.usage());
+    }
+
+    private static JavaUnit readPayload(DataInputStream in, JavacDecodeBudget budget,
+            Path path, String sourceHash, boolean declarations, JavacDeclarationCache.Lease cache)
+            throws IOException {
+        budget.section(JavacDecodeBudget.Section.SOURCE_TREE, path.toString());
+        JavaNode tree = readFrame(in, path, declarations ? cache : null);
+        if (tree == null) throw new IOException("missing source tree");
+        JavaProcessingState processing =
+                switch (in.readUnsignedByte()) {
+                    case 0 -> JavaProcessingState.NONE;
+                    case 1 -> JavaProcessingState.LOMBOK;
+                    default -> throw new IOException("invalid processor execution state");
+                };
+        budget.section(JavacDecodeBudget.Section.SEMANTICS, path.toString());
+        Map<Integer, JavaBinding> bindings = new LinkedHashMap<>();
+        List<String> dictionary = strings(in);
+        JavaTypes types = types(in, dictionary);
+        int bindingCount = count(in, MAX_COUNT);
+        for (int j = 0; j < bindingCount; j++) {
+            int id = in.readInt();
+            if (id < 0) throw new IOException("negative syntax identity");
+            String kind = reference(in, dictionary),
+                    owner = reference(in, dictionary),
+                    name = reference(in, dictionary);
+            List<String> params = new ArrayList<>();
+            int paramsCount = count(in, MAX_COUNT);
+            for (int p = 0; p < paramsCount; p++) params.add(reference(in, dictionary));
+            JavaBinding binding =
+                    new JavaBinding(
+                            id,
+                            kind,
+                            owner,
+                            name,
+                            List.copyOf(params),
+                            reference(in, dictionary),
+                            reference(in, dictionary),
+                            in.readBoolean(),
+                            references(in, dictionary),
+                            references(in, dictionary),
+                            reference(in, dictionary),
+                            in.readInt(),
+                            in.readInt(),
+                            in.readInt(),
+                            in.readBoolean(),
+                            reference(in, dictionary),
+                            reference(in, dictionary),
+                            in.readBoolean(),
+                            reference(in, dictionary));
+            if (bindings.putIfAbsent(id, binding) != null)
+                throw new IOException("duplicate binding id");
+        }
+        budget.section(JavacDecodeBudget.Section.DECLARATIONS, path.toString());
+        JavaUnit unit;
+        try {
+            unit =
+                    new JavaUnit(
+                            path,
+                            tree,
+                            processing,
+                            bindings,
+                            types,
+                            declarations,
+                            JavacDeclarations.readFrame(in),
+                            sourceHash,
+                            JavaExtensionData.EMPTY,
+                            comments(in));
+        } catch (IllegalArgumentException invalid) {
+            throw new IOException("invalid unit semantics", invalid);
+        }
+        return unit;
+    }
+
+    private static java.security.MessageDigest sha256() {
+        try {
+            return java.security.MessageDigest.getInstance("SHA-256");
+        } catch (java.security.NoSuchAlgorithmException impossible) {
+            throw new IllegalStateException(impossible);
+        }
+    }
+
+    private static JavaUnit reload(Path archive, long offset, long length, byte[] expected,
+            Path path, String sourceHash, JavacDecodeBudget budget) {
+        JavacCancellation.check();
+        try (var channel = java.nio.channels.FileChannel.open(archive,
+                java.nio.file.StandardOpenOption.READ, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            if (offset < 0 || length <= 0 || length > channel.size() - offset)
+                throw new EOFException("JAVAC_PROTOCOL_INVALID: truncated segment " + path);
+            channel.position(offset);
+            var digest = sha256();
+            var limited = new InputStream() {
+                long remaining = length;
+                final InputStream source = java.nio.channels.Channels.newInputStream(channel);
+                public int read(byte[] data, int from, int size) throws IOException {
+                    if (remaining == 0) return -1;
+                    int n = source.read(data, from, (int)Math.min(remaining,size));
+                    if (n > 0) remaining -= n;
+                    return n;
+                }
+                public int read() throws IOException {
+                    if (remaining == 0) return -1;
+                    remaining--;
+                    return source.read();
+                }
+            };
+            var in = new JavacDecodeBudget.Input(new BufferedInputStream(
+                    new java.security.DigestInputStream(limited, digest)), budget);
+            var unit = readPayload(in, budget, path, sourceHash, false, null);
+            if (in.read() != -1 || !java.security.MessageDigest.isEqual(digest.digest(),expected))
+                throw new IOException("JAVAC_PROTOCOL_INVALID: segment checksum " + path);
+            return unit;
+        } catch (IOException failure) {
+            throw new UncheckedIOException(failure);
+        }
     }
 
     private static List<JavaComment> comments(DataInputStream in) throws IOException {

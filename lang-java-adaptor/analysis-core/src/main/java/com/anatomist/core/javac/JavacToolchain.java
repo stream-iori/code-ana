@@ -14,6 +14,17 @@ import java.util.List;
 
 /** Validated, content-addressed target compiler; never resolves an environment fallback. */
 public record JavacToolchain(Path home, int release, String fingerprint) {
+    public static int batchVersion() { return JavacBatchProtocol.VERSION; }
+
+    public static List<String> bridgeCommand(
+            Path home, int release, long heapMb, String bridge, String entryPoint) {
+        var command = new ArrayList<>(List.of(home.resolve("bin/java").toString(), "-Xmx" + heapMb + "m"));
+        if (release == 8) bridge += java.io.File.pathSeparator + home.resolve("lib/tools.jar");
+        command.addAll(compilerAccessOptions(release));
+        command.addAll(List.of("-cp", bridge, entryPoint));
+        return command;
+    }
+
     public static List<String> compilerAccessOptions(int compilerRelease) {
         return compilerRelease <= 8 ? List.of() : List.of("--add-modules", "jdk.compiler",
                 "--add-exports=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED",

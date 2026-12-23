@@ -14,6 +14,14 @@ pub fn hello_reply(request: &codeana_contracts::worker::Hello, producer: &str) -
         protocol: WORKER_PROTOCOL_VERSION,
         graph_model_version: GRAPH_MODEL_VERSION,
         producer: producer.to_owned(),
+        extract_declarations: matches!(
+            producer,
+            "javac-v3"
+                | codeana_model::rust::PRODUCER
+                | codeana_model::python::PRODUCER
+                | codeana_model::go::PRODUCER
+                | codeana_model::typescript::PRODUCER
+        ),
         ..Default::default()
     }))
 }
@@ -27,6 +35,7 @@ pub enum ReusePolicy {
 pub enum Phase {
     Idle,
     Hello,
+    Extracting,
     Discovering,
     Ready,
     Analyzing,
@@ -107,6 +116,21 @@ impl Session {
                 ensure!(self.phase == Phase::Idle, "DUPLICATE_HELLO");
                 Phase::Hello
             }
+            Body::ExtractDeclarations(request) => {
+                ensure!(
+                    self.phase == Phase::Hello && self.attempt.as_deref() == Some(&frame.attempt),
+                    "DECLARATION_STATE"
+                );
+                let mut ids = std::collections::BTreeSet::new();
+                ensure!(
+                    (1..=128).contains(&request.files.len())
+                        && request.files.iter().all(|file| file.text.len() <= 512 << 10
+                            && ids.insert(file.id)
+                            && codeana_model::safe_path(&file.path)),
+                    "DECLARATION_INPUT"
+                );
+                Phase::Extracting
+            }
             Body::Discover(_) => {
                 ensure!(self.phase == Phase::Hello, "DISCOVER_STATE");
                 Phase::Discovering
@@ -139,6 +163,11 @@ impl Session {
         };
         self.attempt = Some(frame.attempt.clone());
         self.phase = next;
+        Ok(())
+    }
+    pub fn extracted(&mut self) -> Result<()> {
+        ensure!(self.phase == Phase::Extracting, "DECLARATION_RESULT_STATE");
+        self.retire();
         Ok(())
     }
     pub fn discovered(&mut self) -> Result<()> {
@@ -193,6 +222,7 @@ mod tests {
             graph_model_version: GRAPH_MODEL_VERSION,
             producer: "caller".into(),
             deadline_ms: Some(42),
+            extract_declarations: false,
         };
         let Body::Hello(reply) = hello_reply(&request, "backend").unwrap() else {
             panic!()
@@ -260,6 +290,57 @@ mod tests {
                 revision: revision.into(),
             }),
         )
+    }
+    #[test]
+    fn declaration_batches_bind_the_attempt_and_skip_index_phases() {
+        let file = w::DeclarationSource {
+            path: "lib.rs".into(),
+            language: "rust".into(),
+            ..Default::default()
+        };
+        let request = |id: &str, files| {
+            envelope(
+                id,
+                Body::ExtractDeclarations(w::ExtractDeclarations {
+                    files,
+                    backend: "rust".into(),
+                    version: "2024".into(),
+                    deadline_ms: Some(5000),
+                    ..Default::default()
+                }),
+            )
+        };
+        for (policy, end) in [
+            (ReusePolicy::FreshProcess, Phase::Closed),
+            (ReusePolicy::HealthyReuse, Phase::Idle),
+        ] {
+            let mut session = Session::new(policy);
+            assert!(session.admit(&request("h", vec![file.clone()])).is_err());
+            session.admit(&hello("h")).unwrap();
+            assert!(session.admit(&request("x", vec![file.clone()])).is_err());
+            assert!(
+                session
+                    .admit(&request("h", vec![file.clone(), file.clone()]))
+                    .is_err()
+            );
+            assert!(
+                session
+                    .admit(&request(
+                        "h",
+                        vec![w::DeclarationSource {
+                            text: "x".repeat((512 << 10) + 1),
+                            ..file.clone()
+                        }]
+                    ))
+                    .is_err()
+            );
+            assert_eq!(session.phase(), Phase::Hello);
+            session.admit(&request("h", vec![file.clone()])).unwrap();
+            assert!(session.admit(&discover("h")).is_err());
+            assert!(session.admit(&ack("h", "revision")).is_err());
+            session.extracted().unwrap();
+            assert_eq!(session.phase(), end);
+        }
     }
     #[test]
     fn illegal_requests_are_atomic_and_never_default_a_context_or_attempt() {

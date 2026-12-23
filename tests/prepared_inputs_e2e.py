@@ -305,6 +305,52 @@ source_roots=[{path=".",scope="MAIN"}]
         self.assertFalse(report['global']['measurements_available'])
 
     @requires_backends('java', 'python')
+    def test_partial_maven_unit_reuses_frozen_jars_and_retains_head(self):
+        import zipfile
+        repo = self.root/'repo'
+        dep = repo/'fixture/kept/1'
+        dep.mkdir(parents=True)
+        (dep/'kept-1.pom').write_text('<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId>'
+                                     '<artifactId>kept</artifactId><version>1</version></project>')
+        with zipfile.ZipFile(dep/'kept-1.jar', 'w') as jar:
+            jar.writestr('META-INF/fixture', 'kept')
+        settings = self.root/'settings.xml'
+        settings.write_text(f'<settings><localRepository>{repo}</localRepository></settings>')
+        path = self.project/'nested'
+        (path/'src/main/java').mkdir(parents=True)
+        (path/'src/main/java/Example.java').write_text('public class Example { public void local(){} }')
+        deps = ''.join(f'<dependency><groupId>fixture</groupId><artifactId>{name}</artifactId>'
+                       '<version>1</version></dependency>' for name in ('kept','absent'))
+        (path/'pom.xml').write_text('<project><modelVersion>4.0.0</modelVersion><groupId>fixture</groupId>'
+            '<artifactId>original</artifactId><version>1</version><properties><maven.compiler.source>8'
+            f'</maven.compiler.source></properties><dependencies>{deps}</dependencies></project>')
+        self.config += f"""
+[languages.java]
+enabled=true
+[languages.java.analysis]
+source_version="8"
+toolchain="java8"
+classpath="existing"
+vm_classpath=true
+[[inputs.entries]]
+id="renamed"
+language="java"
+root="nested"
+[inputs.entries.java]
+offline=true
+settings={json.dumps(str(settings))}
+"""
+        self.write_config()
+        _, initial = self.cli('index','build','--prepare',timeout=180)
+        self.assertIn('CLASSPATH_PARTIAL',initial['evidence']['reasons'])
+        self.assertFalse(initial['evidence']['semantic'])
+        self.assertEqual(next(u for u in self.catalog()['units'] if u['id']=='renamed')['mode'],'semantic')
+        self.assertTrue(self.cli('resolve','Example#local()')[0])
+        _, strict = self.cli('index','build','--strict',code=3,timeout=180)
+        self.assertEqual(strict['publication'],'retained')
+        self.assertEqual(self.cli('overview')[1]['revision'],initial['revision'])
+
+    @requires_backends('java', 'python')
     def test_late_preparation_failure_reaps_started_units_and_retains_head(self):
         self.config += '\n[languages.java]\nenabled=true\n[languages.java.analysis]\nsource_version="8"\ntoolchain="java8"\nclasspath="existing"\nvm_classpath=true\n'
         for name, kind, method in [('java-first','First','first'), ('java-last','Last','last')]:

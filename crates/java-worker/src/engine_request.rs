@@ -11,6 +11,7 @@ pub enum EngineDependencyMode {
     Resolved,
     SourceOnlyRequested,
     SourceOnlyFallback,
+    Partial,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -38,7 +39,7 @@ pub struct EngineRequest {
     pub compiler_heap_bytes: u64,
     pub compiler_timeout_seconds: u32,
     pub dependency_mode: EngineDependencyMode,
-    pub dependency_failure: Option<w::MavenDependencyFailure>,
+    pub dependency_failures: Vec<w::MavenDependencyFailure>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
@@ -136,11 +137,12 @@ impl EngineRequest {
                 w::JavaDependencyMode::SourceOnlyRequested => {
                     EngineDependencyMode::SourceOnlyRequested
                 }
+                w::JavaDependencyMode::Partial => EngineDependencyMode::Partial,
                 w::JavaDependencyMode::SourceOnlyFallback => {
                     EngineDependencyMode::SourceOnlyFallback
                 }
             },
-            dependency_failure: config.dependency_failure.clone(),
+            dependency_failures: config.dependency_failures.clone(),
         })
     }
     pub fn rebase(&mut self, before: &std::path::Path, after: &std::path::Path) {
