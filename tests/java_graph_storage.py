@@ -59,6 +59,12 @@ class Consumer {
                 self.assertEqual(bool(support['matching_bean']), expected in candidate['target'], candidate)
             return sorted((r['id'], r['target']) for r in wires)
         original = verify('--full')
+        fresh = self.cli_record('doctor', '--verify-content', '--verify-inventory')['verification']
+        self.assertEqual(fresh['state'], 'verified', fresh)
+        site = next(r for r in self.cli('call-sites', 'execute')[0] if r['name'] == 'a.run')
+        rendered = self.cli('dispatch', site['id'], raw=True, text=True)
+        self.assertIn('injection p.Consumer#a via', rendered)
+        self.assertIn('matching bean', rendered)
         path.write_text(path.read_text().replace('"left"', '"right"'))
         changed = verify()
         self.assertNotEqual(original, changed)

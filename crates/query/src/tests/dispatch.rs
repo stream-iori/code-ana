@@ -629,3 +629,45 @@ fn dispatch_distinguishes_exact_and_open_world_targets() {
     );
     assert!(!virtual_call.evidence.semantic);
 }
+
+#[test]
+fn wiring_requires_matching_field_and_bean_in_the_same_world() {
+    let mut reader = navigation_fixture();
+    let mut site = reader.facts[3].clone();
+    let lookup = |reader: &MemoryReader, site: &Fact| {
+        crate::java_dispatch::wiring::lookup(reader, site, &BTreeMap::new()).unwrap()
+    };
+    site.attributes.receiver_field = Field::Value("missing".into());
+    assert!(lookup(&reader, &site).is_empty());
+    site.attributes.receiver_field = Field::Value("owner#field".into());
+    assert!(lookup(&reader, &site).is_empty());
+    reader.facts[0].signature = "owner".into();
+    let mut wire = reader.facts[0].clone();
+    wire.kind = FactKind::Relation;
+    wire.id = "wire".into();
+    wire.parent = "caller".into();
+    wire.target = "implementation".into();
+    wire.relation = "wires_possible".into();
+    wire.attributes.injection_point = Field::Value("owner#field".into());
+    wire.attributes.qualifier = Field::Value("preferred".into());
+    let mut definition = wire.clone();
+    definition.parent = "bean".into();
+    definition.id = "definition".into();
+    definition.relation = "defined_by".into();
+    let mut bean = reader.facts[1].clone();
+    bean.id = "bean".into();
+    bean.attributes.qualifier = Field::Value("preferred".into());
+    reader.facts.extend([wire, definition, bean]);
+    assert!(
+        lookup(&reader, &site)["implementation"][0]
+            .matching_bean
+            .is_none()
+    );
+    reader.facts.last_mut().unwrap().owner.world = site.owner.world.clone();
+    assert_eq!(
+        lookup(&reader, &site)["implementation"][0]
+            .matching_bean
+            .as_deref(),
+        Some("bean")
+    );
+}

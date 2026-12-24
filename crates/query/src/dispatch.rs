@@ -96,7 +96,10 @@ pub(super) fn run(
         }
         use codeana_model::CandidateEnumeration;
         let candidates = &mut records[start..];
-        let empty=!candidates.iter().any(|row|matches!(row,Record::Dispatch(candidate) if candidate.target.is_some() && candidate.executable!=Some(false)));
+        let empty = !candidates.iter().any(|row| {
+            matches!(row, Record::Dispatch(candidate)
+                if candidate.target.is_some() && candidate.executable != Some(false))
+        });
         if empty {
             local.semantic = false;
             local.reasons.push(format!("no_candidates:{}", root.id));

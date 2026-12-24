@@ -45,6 +45,10 @@ class TypeScriptProduct(TypeScriptHarness):
         self.assertIn('function exercise', self.cli('source',site,'--owner',raw=True))
         plan = self.root/'pipeline.txt'
         plan.write_text('call-sites exercise\ndispatch\nsource --from target\n')
+        rendered = self.cli('query', 'pipeline', plan, raw=True, text=True)
+        self.assertEqual(rendered.count('origin ['), 5)
+        self.assertEqual(rendered.count('fragment '), 2)
+        self.assertIn('next: refine the selector', rendered)
         rows, result = self.cli('query','pipeline',plan,'--limit','1')
         while result.get('cursor'):
             more,result=self.cli('query','pipeline','--cursor',result['cursor'])

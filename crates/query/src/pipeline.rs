@@ -446,6 +446,8 @@ pub(super) fn run(
                     if out.records.is_empty()
                         && (source.fragments.is_empty() || r.resource_exhausted())
                     {
+                        evidence.semantic = false;
+                        stage_evidence.semantic = false;
                         for mut link in incoming {
                             link.reason = Some(
                                 out.evidence

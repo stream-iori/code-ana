@@ -2,7 +2,7 @@
 use super::{BTreeMap, Fact, FactFilter, FactKind, GraphAccess, Result, select};
 use codeana_model::WiringEvidence;
 
-pub(super) fn lookup(
+pub(crate) fn lookup(
     reader: &dyn GraphAccess,
     site: &Fact,
     types: &BTreeMap<String, Fact>,

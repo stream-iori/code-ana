@@ -269,3 +269,32 @@ pub(crate) fn run(
         ..Default::default()
     }))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Checks;
+    use std::io::{Error, ErrorKind};
+
+    #[test]
+    fn changed_paths_and_unreadable_inputs_are_counted_independently() {
+        let mut checks = Checks::default();
+        checks.check(
+            "private",
+            Err(Error::from(ErrorKind::PermissionDenied).into()),
+        );
+        assert_eq!(checks.state(), "unverified");
+        checks.check("removed", Err(Error::from(ErrorKind::NotFound).into()));
+        for i in (0..22).rev() {
+            checks.check(&format!("pkg/{i:02}"), Ok(true));
+        }
+        let summary = checks.summary();
+        assert_eq!(summary["state"], "stale");
+        assert_eq!(summary["changed"]["count"], 23);
+        assert_eq!(summary["changed"]["truncated"], true);
+        assert_eq!(summary["changed"]["paths"].as_array().unwrap().len(), 20);
+        assert_eq!(summary["changed"]["paths"][0], "pkg/00");
+        assert_eq!(summary["unverified"]["count"], 1);
+        assert_eq!(summary["unverified"]["paths"][0], "private");
+        assert_eq!(summary["unverified"]["truncated"], false);
+    }
+}

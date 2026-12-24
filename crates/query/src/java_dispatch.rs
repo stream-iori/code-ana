@@ -8,7 +8,7 @@ use codeana_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
-mod wiring;
+pub(super) mod wiring;
 
 fn kind(fact: &Fact) -> &str {
     fact.attributes

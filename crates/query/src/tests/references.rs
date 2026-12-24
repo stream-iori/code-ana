@@ -100,3 +100,24 @@ fn overview_rejects_unknown_relation_before_reading() {
     };
     assert!(preflight(&request).is_err());
 }
+
+#[test]
+fn explicit_edge_names_and_aliases_use_the_same_filter() {
+    assert_eq!(
+        overview_relations("IMPLEMENTS").unwrap(),
+        vec!["implements"]
+    );
+    for (alias, canonical) in [
+        ("INJECTS", "injects_possible"),
+        ("WIRES", "wires_possible"),
+        ("handles_possible", "handles"),
+        ("BINDS_TO", "binds_to,config_member"),
+    ] {
+        assert_eq!(
+            reference_relations(alias).unwrap(),
+            reference_relations(canonical).unwrap()
+        );
+    }
+    assert!(reference_relations("IMPLEMENTS").is_err());
+    assert!(reference_relations("reads,unknown").is_err());
+}

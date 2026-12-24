@@ -268,3 +268,113 @@ fn invalid_pipeline_fails_before_read() {
     };
     assert!(preflight(&r).is_err());
 }
+
+#[test]
+fn source_scopes_reject_unsafe_expansions_before_loading_text() {
+    let mut reader = navigation_fixture();
+    let mut request = OperationArgs {
+        operation: Operation::Source,
+        selector: "site1".into(),
+        owner: true,
+        ..Default::default()
+    };
+    let reject = |reader: &MemoryReader, request: &OperationArgs| {
+        let error = run(reader, request, &|_| {
+            panic!("invalid scopes must not read bytes")
+        })
+        .unwrap_err();
+        assert!(error.downcast_ref::<DomainError>().is_some());
+    };
+    for selector in ["caller", "a/Api.java"] {
+        request.selector = selector.into();
+        reject(&reader, &request);
+    }
+    request.selector = "site1".into();
+    request.after = Some(0);
+    reject(&reader, &request);
+    request.owner = false;
+    request.before = Some(101);
+    reject(&reader, &request);
+    request.before = None;
+    request.after = None;
+    request.owner = true;
+    for parent in ["", "missing", "callee"] {
+        reader.facts[3].parent = parent.into();
+        reject(&reader, &request);
+    }
+    reader.facts[3].parent = "caller".into();
+    reader.facts[0].span = None;
+    reject(&reader, &request);
+    request.owner = false;
+    reader.facts[3].span = None;
+    reject(&reader, &request);
+}
+
+#[test]
+fn two_site_ids_sharing_a_fragment_retain_both_origins() {
+    let mut reader = navigation_fixture();
+    let mut second = reader.facts[3].clone();
+    second.id = "sibling".into();
+    reader.facts.push(second);
+    let request = OperationArgs {
+        operation: Operation::Pipeline,
+        stages: vec![
+            Stage {
+                operation: Operation::CallSites,
+                selector: "caller".into(),
+                ..Default::default()
+            },
+            Stage {
+                operation: Operation::Source,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let out = run(&reader, &request, &|_| Ok(b"class Api {}".to_vec())).unwrap();
+    let [
+        Record::Source(body),
+        Record::SourceLink(a),
+        Record::SourceLink(b),
+    ] = out.records.as_slice()
+    else {
+        panic!("{out:?}")
+    };
+    assert_ne!(a.call_site, b.call_site);
+    assert_ne!(a.input_rows, b.input_rows);
+    assert!(body.fragment.is_some());
+    assert_eq!(a.fragment, body.fragment);
+    assert_eq!(b.fragment, body.fragment);
+    let limited = run(&reader, &request, &|_| Err(ResourceBudget::error().into())).unwrap();
+    assert_eq!(limited.records.len(), 2);
+    assert!(limited.records.iter().all(|r|matches!(r,Record::SourceLink(l) if l.reason.is_some() && l.fragment.is_none() && l.next.is_some())));
+}
+
+#[test]
+fn dispatch_without_an_endpoint_keeps_the_site_and_reason() {
+    let mut reader = navigation_fixture();
+    reader.facts[4].target.clear();
+    reader.facts[4].status = "unresolved".into();
+    reader.facts[4].declaration_resolved = false;
+    let request = OperationArgs {
+        operation: Operation::Pipeline,
+        stages: vec![
+            Stage {
+                operation: Operation::Dispatch,
+                selector: "site1".into(),
+                ..Default::default()
+            },
+            Stage {
+                operation: Operation::Source,
+                endpoint: Endpoint::Target,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let out = run(&reader, &request, &|_| panic!("unbound target")).unwrap();
+    assert!(!out.evidence.semantic);
+    assert!(
+        matches!(out.records.as_slice(),[Record::SourceLink(link)] if link.call_site.as_deref()==Some("site1") && link.reason.is_some() && link.next.is_some())
+    );
+}
