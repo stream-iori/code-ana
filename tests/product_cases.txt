@@ -285,6 +285,7 @@ full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_ne
 smoke,full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_package_declaration_is_bound_without_archiving_its_body
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_reprepare_and_ordinary_input_reuse_equal_full_and_delete_to_zero
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_source_reuses_legacy_scan_and_checks_the_selected_origin
+full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_source_origins_and_scoped_reads
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_strict_failure_retains_head
 full | exclusive | timing | typescript_resources_e2e.TypeScriptResources.test_captured_source_file_budget_retains_head
 full | exclusive | timing | typescript_resources_e2e.TypeScriptResources.test_single_graph_row_limit_is_independent_of_total_archive_limit

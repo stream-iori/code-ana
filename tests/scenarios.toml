@@ -710,3 +710,10 @@ id = "retry-before-git"
 group = "fast"
 level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_retry_before_git"
+
+[[scenario]]
+id = "typescript-scoped-source"
+group = "full"
+level = "e2e"
+selector = "typescript_product_e2e.TypeScriptProduct.test_source_origins_and_scoped_reads"
+backends = ["typescript"]

@@ -11,6 +11,7 @@ pub enum Record {
     Trace(TracePath),
     Dispatch(DispatchCandidate),
     Source(SourceSnippet),
+    SourceLink(SourceLink),
     Text(TextMatch),
     Comment(Box<crate::CommentMatch>),
     Project(ProjectOverview),
@@ -87,6 +88,7 @@ impl Record {
                 Ok(value)
             }
             Self::Source(v) => serde_json::to_value(v),
+            Self::SourceLink(v) => serde_json::to_value(v),
             Self::Text(v) => serde_json::to_value(v),
             Self::Comment(v) => serde_json::to_value(v),
             Self::Project(v) => serde_json::to_value(v),
@@ -111,6 +113,7 @@ impl Record {
             Self::Comment(_) => RecordEndpoints::Comment,
             Self::Project(_)
             | Self::Group(_)
+            | Self::SourceLink(_)
             | Self::Source(_)
             | Self::Text(_)
             | Self::Display(_)
@@ -164,6 +167,7 @@ impl Record {
                 Record::Trace(_) => 2,
                 Record::Dispatch(_) => 3,
                 Record::Source(_) => 4,
+                Record::SourceLink(_) => 11,
                 Record::Text(_) => 5,
                 Record::Project(_) => 6,
                 Record::Group(_) => 7,
@@ -210,9 +214,8 @@ impl Record {
                     &b.candidate,
                     &b.algorithm,
                 )),
-            (Self::Source(a), Self::Source(b)) => {
-                (&a.path, a.span.start, a.span.end).cmp(&(&b.path, b.span.start, b.span.end))
-            }
+            (Self::Source(a), Self::Source(b)) => (&a.path, &a.fragment, a.span.start, a.span.end)
+                .cmp(&(&b.path, &b.fragment, b.span.start, b.span.end)),
             (Self::Comment(a), Self::Comment(b)) => (
                 &a.comment.source_file,
                 a.comment.range.byte_start,
@@ -350,7 +353,19 @@ pub struct ModeledBinding {
     pub recovery_phase: Option<u32>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SourceLink {
+    pub input_rows: Vec<u32>,
+    pub call_site: Option<String>,
+    pub target: String,
+    pub fragment: Option<String>,
+    pub reason: Option<String>,
+    pub next: Option<crate::QueryAction>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceSnippet {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fragment: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<crate::SourceRange>,
     #[serde(default, skip_serializing_if = "String::is_empty")]

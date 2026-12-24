@@ -5,11 +5,12 @@ use super::{
 };
 use anyhow::Context;
 use anyhow::{Result, bail, ensure};
+use codeana_model::SourceLink;
 use codeana_model::{
     Direction, DomainError, Endpoint, ErrorCode, Evidence, GraphReader, Operation, QueryAction,
     Record, RecordEndpoints, SearchIn, Stage, StageEvidence,
 };
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::fmt;
 
 /// Zero-based stage index, mapped to a physical line by the CLI.
@@ -279,22 +280,69 @@ pub(super) fn run(
 ) -> Result<Vec<Record>> {
     let mut input: Vec<Record> = Vec::new();
     let mut records = Vec::new();
+    let mut origins: Vec<Vec<SourceLink>> = Vec::new();
+    let mut links = Vec::new();
+    let trace = stages.len() > 1
+        && stages
+            .last()
+            .is_some_and(|s| s.operation == Operation::Source);
     for (i, stage) in stages.iter().enumerate() {
-        let selectors = if i == 0 {
-            vec![stage.query.selection.selector.clone()]
+        let mut selectors = BTreeMap::<String, Vec<SourceLink>>::new();
+        if i == 0 {
+            selectors.insert(stage.query.selection.selector.clone(), vec![]);
         } else {
-            let mut selectors = BTreeSet::new();
-            for record in &input {
-                selectors.extend(
-                    record
-                        .endpoint(stage.endpoint)?
-                        .into_iter()
-                        .map(str::to_owned),
-                );
+            for (index, record) in input.iter().enumerate() {
+                let endpoints = match record.endpoint(stage.endpoint) {
+                    Ok(ids) => ids,
+                    Err(e) if trace && e.code == ErrorCode::PipelineEndpointUnavailable => {
+                        evidence.semantic = false;
+                        evidence.reasons.push("missing_endpoint".into());
+                        vec![""]
+                    }
+                    Err(e) => return Err(e.into()),
+                };
+                for id in endpoints {
+                    if !trace {
+                        selectors.entry(id.to_owned()).or_default();
+                        continue;
+                    }
+                    let site = match record {
+                        Record::Fact(f) if f.fact.kind == codeana_model::FactKind::CallSite => {
+                            Some(f.fact.id.as_str())
+                        }
+                        Record::Dispatch(d) => Some(d.call_site.as_str()),
+                        Record::Call(_) if stage.endpoint == Endpoint::Site => Some(id),
+                        _ => None,
+                    };
+                    for origin in &origins[index] {
+                        let site = site.or(origin.call_site.as_deref());
+                        r.charge(
+                            1,
+                            (192 + id.len() + site.map_or(0, str::len) + 4 * i) as u64,
+                        )?;
+                        let mut rows = origin.input_rows.clone();
+                        rows.push((index + 1) as u32);
+                        let mut link = SourceLink {
+                            input_rows: rows,
+                            call_site: site.map(str::to_owned),
+                            target: id.to_owned(),
+                            fragment: None,
+                            reason: None,
+                            next: None,
+                        };
+                        if id.is_empty() {
+                            link.reason = Some("missing_endpoint".into());
+                            link.next = Some(QueryAction::RefineBranch);
+                            links.push(Record::SourceLink(link));
+                        } else {
+                            selectors.entry(id.to_owned()).or_default().push(link);
+                        }
+                    }
+                }
             }
-            selectors.into_iter().collect()
-        };
+        }
         records.clear();
+        origins.clear();
         if selectors.is_empty() {
             evidence.stages.push(StageEvidence {
                 stage: (i + 1) as u32,
@@ -311,16 +359,104 @@ pub(super) fn run(
         }
         let mut stage_evidence = Evidence::complete();
         let mut selection = stage.query.selection.clone();
-        for selector in selectors {
+        for (selector, mut incoming) in selectors {
+            if trace && i == 0 {
+                incoming.push(SourceLink {
+                    input_rows: vec![],
+                    call_site: None,
+                    target: selector.clone(),
+                    fragment: None,
+                    reason: None,
+                    next: None,
+                });
+            }
             if r.charge(1, selector.len() as u64).is_err() {
                 break;
             }
             selection.selector = selector;
-            let out = resource_output(
+            source.track = trace && stage.operation == Operation::Source;
+            source.fragments.clear();
+            let result = resource_output(
                 r,
                 super::run_query_inner(r, &stage.query, &selection, source),
-            )
-            .with_context(|| PipelineStageIndex(i))?;
+            );
+            let out = match result {
+                Ok(output) => output,
+                Err(error)
+                    if i > 0
+                        && trace
+                        && error.downcast_ref::<DomainError>().is_some_and(|e| {
+                            matches!(
+                                e.code,
+                                ErrorCode::SourceUnavailable
+                                    | ErrorCode::SourceHashMismatch
+                                    | ErrorCode::SymbolNotFound
+                                    | ErrorCode::SourceRangeInvalid
+                                    | ErrorCode::SourceRangeLine
+                                    | ErrorCode::SourceRangeColumn
+                                    | ErrorCode::InvalidSourceSpan
+                            )
+                        }) =>
+                {
+                    let reason = error.downcast_ref::<DomainError>().unwrap().code.as_str();
+                    stage_evidence.semantic = false;
+                    evidence.semantic = false;
+                    evidence.reasons.push(reason.to_owned());
+                    stage_evidence.reasons.push(reason.to_owned());
+                    for mut link in incoming {
+                        link.reason = Some(reason.to_owned());
+                        link.next = Some(QueryAction::RefineBranch);
+                        links.push(Record::SourceLink(link));
+                    }
+                    continue;
+                }
+                Err(e) => return Err(e.context(PipelineStageIndex(i))),
+            };
+            if trace {
+                if source.track {
+                    for fragment in &source.fragments {
+                        for item in &incoming {
+                            r.charge(
+                                1,
+                                (256 + item.target.len()
+                                    + item.call_site.as_ref().map_or(0, String::len))
+                                    as u64,
+                            )?;
+                            let mut link = item.clone();
+                            link.fragment = Some(fragment.clone());
+                            links.push(Record::SourceLink(link));
+                        }
+                    }
+                } else if out.records.is_empty() && stage.operation == Operation::Dispatch {
+                    evidence.semantic = false;
+                    stage_evidence.semantic = false;
+                    for mut link in incoming {
+                        link.call_site = Some(selection.selector.clone());
+                        link.reason = Some(
+                            out.evidence
+                                .reasons
+                                .first()
+                                .cloned()
+                                .unwrap_or_else(|| "no_candidates".into()),
+                        );
+                        link.next = Some(QueryAction::RefineBranch);
+                        links.push(Record::SourceLink(link));
+                    }
+                } else {
+                    let size = incoming
+                        .iter()
+                        .map(|o| {
+                            192 + o.target.len()
+                                + o.call_site.as_ref().map_or(0, String::len)
+                                + 4 * i
+                        })
+                        .sum::<usize>();
+                    for _ in &out.records {
+                        r.charge(incoming.len() as u64, size as u64)?;
+                        origins.push(incoming.clone());
+                    }
+                }
+            }
             stage_evidence.merge(&out.evidence);
             evidence.merge(&out.evidence);
             let remaining = 10000usize.saturating_sub(records.len());
@@ -356,6 +492,7 @@ pub(super) fn run(
         record_stage(evidence, &stage_evidence, i, stage.operation);
         input = std::mem::take(&mut records);
     }
+    input.extend(links);
     Ok(input)
 }
 

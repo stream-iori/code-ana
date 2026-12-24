@@ -136,7 +136,7 @@ fn guidance(name: &str) -> String {
         "query-batch" => {
             r#"Run 1 to 8 independent branches with a shared scope and revision. Save this as PLAN.json and run codeana-cli query batch PLAN.json.
   {"branches":[{"name":"sites","operation":"call-sites","selector":"main"},{"name":"body","operation":"source","selector":"main"}]}
-Use resolve, one-hop calls, call-sites or source. Exit 0 can include failed branches. Check partial, then each result, evidence, delivery and next. --strict exits 3 for partial results. No cursor. Refine and rerun at the returned revision. On REVISION_CHANGED, rerun dependent reads."#
+Use resolve, one-hop calls, call-sites, references, dispatch or source. Exit 0 can include failed branches. Check partial, then each result, evidence, delivery and next. --strict exits 3 for partial results. No cursor. Refine and rerun at the returned revision. On REVISION_CHANGED, rerun dependent reads."#
         }
         "report" => {
             "Copy REPORT_ID from the index result (report). Use report compare BASE REPORT_ID to compare reports.\n  codeana-cli report show REPORT_ID --markdown --export NEWPATH"
@@ -306,9 +306,9 @@ fn configure_command(
         "call-sites" => {
             sub = sub.after_help("Read exact site text with codeana-cli source SITE_ID.")
         }
-        "query-batch" => {
-            sub = sub.after_help("Branches support resolve, one-hop calls, call-sites and source.")
-        }
+        "query-batch" => sub = sub.after_help(
+            "Branches support resolve, one-hop calls, call-sites, references, dispatch and source.",
+        ),
         "compare" => {
             sub = sub.override_usage("codeana-cli compare BEFORE AFTER [OPTIONS]\n       codeana-cli compare BEFORE AFTER --verify REQUEST.json [OPTIONS]\n       codeana-cli compare --verify-ref REF [OPTIONS]\n       codeana-cli compare --cursor CURSOR [OPTIONS]");
         }

@@ -15,6 +15,34 @@ from backend_test_support import run_cases, select_cases
 
 
 class TypeScriptProduct(TypeScriptHarness):
+    def test_source_origins_and_scoped_reads(self):
+        self.b.write_text(self.b.read_text().replace('greet(1); greet(2);', 'greet(1); greet(2); greet(3); second(); missing();'))
+        with self.b.open('a') as f:
+            f.write('\nfunction second() { return 2; }\n')
+        self.index('--prepare')
+        sites = self.cli('call-sites','exercise')[0]
+        self.assertEqual(len(sites),5)
+        site = sites[0]['id']
+        self.assertIn('function exercise', self.cli('source',site,'--owner',raw=True))
+        plan = self.root/'pipeline.txt'
+        plan.write_text('call-sites exercise\ndispatch\nsource --from target\n')
+        rows, result = self.cli('query','pipeline',plan,'--limit','1')
+        while result.get('cursor'):
+            more,result=self.cli('query','pipeline','--cursor',result['cursor'])
+            rows.extend(more)
+        bodies = [r for r in rows if 'text' in r]
+        links = [r for r in rows if 'input_rows' in r]
+        self.assertEqual(len(bodies),2,rows)
+        self.assertEqual({r['call_site'] for r in links},{s['id'] for s in sites})
+        self.assertEqual(sum(bool(r.get('reason')) for r in links),1)
+        self.assertEqual({r['fragment'] for r in links if r.get('fragment')},{r['fragment'] for r in bodies})
+        plan.write_text(json.dumps({'branches':[
+            {'name':'site','operation':'source','selector':site,'before':1},
+            {'name':'callee','operation':'dispatch','selector':site},
+            {'name':'refs','operation':'references','selector':'greet','relation':'all'}]}))
+        batch = json.loads(self.cli('query','batch',plan,'--json',raw=True))
+        self.assertEqual([b['name'] for b in batch['data']['branches']],['site','callee','refs'])
+
     def test_installed_worker_checks_abi_input_bounds(self):
         sdk = BIN.parent / 'lib/typescript/current'
         probe = subprocess.run([BIN / 'codeana-typescript-worker', '--sdk', sdk, '--abi-check'],

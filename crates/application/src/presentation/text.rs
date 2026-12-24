@@ -67,6 +67,22 @@ pub(super) fn text_body(
             Record::Fact(row) => {
                 groups.fact(&mut out, request, row, &label, compact, batch_world)?;
             }
+            Record::SourceLink(link) => {
+                let _ = writeln!(
+                    out,
+                    "origin {:?} {} -> {} {}",
+                    link.input_rows,
+                    scalar(link.call_site.as_deref().unwrap_or("")),
+                    scalar(&link.target),
+                    link.fragment
+                        .as_deref()
+                        .or(link.reason.as_deref())
+                        .unwrap_or("unavailable")
+                );
+                if link.next.is_some() {
+                    out.push_str("  next: refine the selector at this revision\n");
+                }
+            }
             Record::Source(s) => {
                 source(&mut out, s, &mut records);
             }
@@ -368,11 +384,15 @@ impl<'a> FactGroups<'a> {
 }
 
 fn source(out: &mut String, s: &SourceSnippet, records: &mut Rows<'_>) {
+    if let Some(id) = &s.fragment {
+        let _ = writeln!(out, "fragment {id}");
+    }
     let mut body = s.text.clone();
     let mut end = s.span.end;
     let mut range = s.range.clone();
     while let Some(Record::Source(next)) = records.peek() {
-        if next.path != s.path
+        if next.fragment != s.fragment
+            || next.path != s.path
             || next.hash != s.hash
             || next.span.start != end
             || next.language != s.language
@@ -658,6 +678,7 @@ mod tests {
     fn adjacent_source_snippets_keep_their_range_and_stop_at_a_hash_change() -> Result<()> {
         let snippet = |start, hash: &str, text: &str| {
             Record::Source(SourceSnippet {
+                fragment: None,
                 path: "p.rs".into(),
                 hash: hash.into(),
                 language: "rust".into(),

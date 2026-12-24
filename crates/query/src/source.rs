@@ -135,11 +135,20 @@ struct PreparedSource {
 pub(super) struct SourceSession<'a> {
     pub(super) input: Input<'a>,
     last: Option<PreparedSource>,
+    pub(super) track: bool,
+    pub(super) delivered: std::collections::BTreeSet<String>,
+    pub(super) fragments: Vec<String>,
 }
 
 impl<'a> SourceSession<'a> {
     pub(super) fn new(input: Input<'a>) -> Self {
-        Self { input, last: None }
+        Self {
+            input,
+            last: None,
+            track: false,
+            delivered: Default::default(),
+            fragments: Vec::new(),
+        }
     }
 
     fn prepare(
@@ -367,6 +376,7 @@ pub(super) fn snippets(
 ) -> Result<Vec<Record>> {
     let mut records = Vec::new();
     for (s, selected) in sources {
+        let track = session.track;
         let file = match session.prepare(r, &s, &selected, options.mode) {
             Ok(file) => file,
             Err(error)
@@ -409,11 +419,34 @@ pub(super) fn snippets(
                 Err(e) => return Err(e.into()),
             };
         }
+        let fragment = if track {
+            r.charge(1, 128)?;
+            Some(codeana_model::digest(&(
+                r.revision().id.as_str(),
+                &s,
+                &range,
+                options.mode,
+            )))
+        } else {
+            None
+        };
+        if let Some(id) = &fragment {
+            session.fragments.push(id.clone());
+            if !session.delivered.insert(id.clone()) {
+                session.release_large();
+                continue;
+            }
+        }
+        let file = session
+            .last
+            .as_ref()
+            .expect("prepared source is held until release");
         let text = file
             .text
             .get(range.start as usize..range.end as usize)
             .ok_or_else(|| DomainError::new(ErrorCode::InvalidSourceSpan, ""))?;
         let admit = &|w, p| r.charge(w, p);
+        let start = records.len();
         append_snippets(
             &mut records,
             &s,
@@ -426,6 +459,13 @@ pub(super) fn snippets(
             },
             admit,
         )?;
+        if let Some(id) = fragment {
+            for record in &mut records[start..] {
+                if let Record::Source(s) = record {
+                    s.fragment = Some(id.clone());
+                }
+            }
+        }
         session.release_large();
         if r.resource_exhausted() {
             break;
@@ -465,6 +505,7 @@ fn append_snippets(
         let (begin_line, begin_column) = position(offset)?;
         let (end_line, end_column) = position(end)?;
         records.push(Record::Source(SourceSnippet {
+            fragment: None,
             range: Some(SourceRange {
                 begin_line: Some(begin_line.into()),
                 begin_column: Some(begin_column.into()),
