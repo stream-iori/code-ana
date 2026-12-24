@@ -151,7 +151,8 @@ public final class SpringBeanParser {
     public List<ParsedBean> parse(Reader reader) { return parseDocument(reader, new XmlResourceBudget(analysis), true).beans(); }
     private ParsedXml parseDocument(Reader reader, XmlResourceBudget budget, boolean logRecovery) {
         Handler h = new Handler(budget);
-        try { localParser().parse(new InputSource(reader), h); budget.check(); if (h.platformFailure != null) throw h.platformFailure; }
+        h.positions = new ElementReader(reader);
+        try { localParser().parse(new InputSource(h.positions), h); budget.check(); if (h.platformFailure != null) throw h.platformFailure; }
         catch (Exception e) {
             budget.check();
             if (h.platformFailure != null) throw h.platformFailure;
@@ -224,7 +225,48 @@ public final class SpringBeanParser {
         return c >= 0 ? qName.substring(c + 1) : qName;
     }
 
+    // SAX reports the position after the opening tag. Keep a bounded look-behind
+    // for the last literal '<' before that position, including multiline attributes.
+    private static final class ElementReader extends java.io.FilterReader {
+        record Position(int line, int column) {}
+        final Deque<Position> starts = new ArrayDeque<>();
+        int line = 1, column = 1;
+        boolean cr;
+        ElementReader(Reader reader) { super(reader); }
+        private void take(char c) {
+            if (c == '<') {
+                if (starts.size() == 8192) starts.removeFirst();
+                starts.addLast(new Position(line, column));
+            }
+            if (c == '\r' || c == '\n') {
+                if (!cr || c != '\n') line++;
+                column = 1;
+            } else column++;
+            cr = c == '\r';
+        }
+        @Override public int read() throws java.io.IOException {
+            int c = super.read();
+            if (c >= 0) take((char)c);
+            return c;
+        }
+        @Override public int read(char[] chars, int offset, int length) throws java.io.IOException {
+            int count = super.read(chars, offset, Math.min(length, 4096));
+            for (int i = 0; i < count; i++) take(chars[offset + i]);
+            return count;
+        }
+        Position start(int line, int column) {
+            Position found = null;
+            while (!starts.isEmpty()) {
+                Position next = starts.peekFirst();
+                if (next.line > line || (next.line == line && next.column >= column)) break;
+                found = starts.removeFirst();
+            }
+            return found;
+        }
+    }
+
     private static final class Handler extends DefaultHandler {
+        private ElementReader positions;
         final List<ParsedBean> beans = new ArrayList<>();
         boolean rootIsBeans = false;
         private boolean seenRoot = false;
@@ -421,7 +463,13 @@ public final class SpringBeanParser {
                 XmlConfigNode n = state.openNodes.pop();
                 if ("value".equals(n.kind)) { budget.text(n.text); n.finishTextValue(); }
                 n.endLine = locator != null ? locator.getLineNumber() : n.line;
-                n.endColumn = locator != null ? locator.getColumnNumber() : n.column;
+                n.endColumn = locator != null ? Math.max(1, locator.getColumnNumber() - 1) : n.column;
+                for (var child : n.children) {
+                    if (child.endLine == 0 && child.line == n.line && child.column == n.column) {
+                        child.endLine = n.endLine;
+                        child.endColumn = n.endColumn;
+                    }
+                }
             }
             if (depth > 0) depth--;
         }
@@ -440,6 +488,11 @@ public final class SpringBeanParser {
         private XmlConfigNode nodeFor(String tag, Attributes a, BeanState state) {
             int line = locator != null ? locator.getLineNumber() : 0;
             int col = locator != null ? locator.getColumnNumber() : 0;
+            var start = positions == null ? null : positions.start(line, col);
+            if (start != null) {
+                line = start.line();
+                col = start.column();
+            }
             XmlConfigNode n =
                     switch (tag) {
                         case "property" -> new XmlConfigNode("property", line, col);

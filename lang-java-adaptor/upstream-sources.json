@@ -659,8 +659,8 @@
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "destination": "analysis-core/src/main/java/com/anatomist/extract/JavaCallFacts.java",
       "sha256": "4b96b2e4fa92c663a86b3dbb21e92cb23329e264e20db0dd56cd0f4745cae5b8",
-      "migrated_sha256": "f87653d504d352732549dc6032a28bc74d6b644f2850adf157f26077acb6add5",
-      "adaptation": "统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external call targets. Separate javac selection from evidence and serialize call metadata once. code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52."
+      "migrated_sha256": "a5c83782faee0a0bf9e450e5dff46b3a46e4d32d7df460ecf1f9b6057bacf4c6",
+      "adaptation": "统一任务资源账本：局部作用域原子预留、缓存冷暖读取与codec计费、源码保留复制和语义JSON传递上下文。 Carry the compiler-bound owner and kind of external call targets. Separate javac selection from evidence and serialize call metadata once. code-ana: Preserve TEST declaration visibility, delegated constructor evidence and scalar metadata in javac v52. Preserve source locations and compiler-confirmed navigation identities for evidence queries."
     },
     {
       "source": "anatomist-core/src/main/java/com/anatomist/extract/JavaDeclarationFacts.java",
@@ -1173,8 +1173,8 @@
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/core/SpringBeanParser.java",
       "destination": "framework-spring/src/main/java/com/anatomist/core/SpringBeanParser.java",
       "sha256": "d5fa4967aa93ab83138ba4cc3f7d938867c3ce4e3010aa3e30acd1fc37768f66",
-      "migrated_sha256": "e66bf87cfbbf715799ec836100d294dfcc93bcd3e0212eb95e53e12040e5c8a4",
-      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding.; Record the stricter Xerces depth rejection in the shared task receipt without raising platform limits. Keep factory signatures for cross-file inference and log XML recovery once across two passes."
+      "migrated_sha256": "c34745de12c7f1de7baa7751dc26e91208a8af9c7cf109ca737cdcacd4b0f886",
+      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding.; Record the stricter Xerces depth rejection in the shared task receipt without raising platform limits. Keep factory signatures for cross-file inference and log XML recovery once across two passes. Preserve source locations and compiler-confirmed navigation identities for evidence queries."
     },
     {
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/extract/XmlBeanExtractor.java",
@@ -1204,7 +1204,8 @@
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/framework/spring/SpringJavaModelComponents.java",
       "destination": "framework-spring/src/main/java/com/anatomist/framework/spring/SpringJavaModelComponents.java",
       "sha256": "d49ee9c876eb48b31bae205d776f3dafc73cee279a2d857d2bbd9f9c27519381",
-      "migrated_sha256": "d49ee9c876eb48b31bae205d776f3dafc73cee279a2d857d2bbd9f9c27519381"
+      "migrated_sha256": "eaf00248a402d48de74c81aa78eed96475e540d0f517b45465d804bc978f1484",
+      "adaptation": " Preserve source locations and compiler-confirmed navigation identities for evidence queries."
     },
     {
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/framework/spring/SpringJavaModelHandlers.java",
@@ -1235,8 +1236,8 @@
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/framework/spring/XmlBeanGraphExtractor.java",
       "destination": "framework-spring/src/main/java/com/anatomist/framework/spring/XmlBeanGraphExtractor.java",
       "sha256": "b666ab9da18e2c7fa2984bf8ba71b117384d4cc1e1c6237cbe207700ba3123e4",
-      "migrated_sha256": "896c2e77065f63c4f32ff455053cf530221ff9c03c396a10fc4ea6cd8af86d12",
-      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction."
+      "migrated_sha256": "96755cf3522030c010a2502cc4ed64ede201060b956807252e047842320c7a17",
+      "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction. Preserve source locations and compiler-confirmed navigation identities for evidence queries."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/JavaFactsTestSupport.java",
@@ -3631,7 +3632,7 @@
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisSession.java",
-      "migrated_sha256": "ce121ae680c1b0342e18c21e932ce2065d2e0128f649278b915311a84b77066a",
+      "migrated_sha256": "ad918e33e6eeca2a06697d23461103c3525ff52e2141018d46a7c1ab09c41e13",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Advance adapter identity to graph7 for shared graph model 7 / logical schema 37; Java analysis 13 and ABI 4 unchanged. Order resource-resolution inputs by source identity across parallel javac completions. Java analysis 16 delivers typed external target evidence. Pass the task checkpoint directory into the captured javac run."
     },

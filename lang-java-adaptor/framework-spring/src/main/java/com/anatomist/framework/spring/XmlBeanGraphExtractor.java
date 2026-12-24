@@ -498,6 +498,7 @@ public final class XmlBeanGraphExtractor {
             if (targetClass == null && target != null) targetClass = target.className();
             if (targetClass == null) continue;
             Edge w = baseEdge(GraphConstants.Relation.WIRES, sourceFile, ref.line);
+            referenceRange(w, ref);
             w.sourceId = ownerClass;
             if (knownIds.contains(targetClass)) {
                 w.targetId = targetClass;
@@ -511,6 +512,14 @@ public final class XmlBeanGraphExtractor {
         }
     }
 
+    private static void referenceRange(Edge edge, XmlConfigNode ref) {
+        if (ref.column <= 0 || ref.endColumn <= 0) return;
+        edge.beginColumn = ref.column;
+        edge.endLine = ref.endLine;
+        edge.endColumn = ref.endColumn;
+        edge.sourceOrdinal = ref.ordinal;
+    }
+
     private static Edge refEdge(
             String sourceId,
             XmlConfigNode ref,
@@ -519,6 +528,7 @@ public final class XmlBeanGraphExtractor {
             Map<String, BeanRefTarget> existingBeans,
             Set<String> knownIds) {
         Edge e = baseEdge(GraphConstants.Relation.XML_REFERS_TO, sourceFile, ref.line);
+        referenceRange(e, ref);
         e.sourceId = sourceId;
         String xmlTarget =
                 xmlBeanClass.containsKey(ref.bean) ? beanNodeId(ref.bean, sourceFile) : null;

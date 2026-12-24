@@ -164,6 +164,7 @@ public final class JavaCallFacts {
         edge.syntaxTarget = syntax;
         edge.context = sites.control(path, site);
         sites.coordinates(edge, path, site.span());
+        navigationEvidence(unit, site, evidence.metadata);
         if (!evidence.metadata.isEmpty())
             edge.metadata = Json.writeCompact(evidence.metadata, model.analysisContext());
         result.edges.add(edge);
@@ -561,6 +562,37 @@ public final class JavaCallFacts {
                         + "."
                         + select.text("getIdentifier")
                 : select.text("getName");
+    }
+
+    // These are navigation links only. They never replace the selected constructor or method.
+    private void navigationEvidence(JavaUnit unit, JavaNode site, Map<String, Object> metadata) {
+        if (site.kind().equals("NEW_CLASS")) {
+            JavaNode body = site.tree("getClassBody");
+            if (body == null || !body.span().present()) return;
+            var types = model.declarationsAt(unit.path(), body.span()).stream()
+                    .filter(r -> JavaModel.matches(body, model.declaration(r).symbol())).toList();
+            if (types.size() != 1) return;
+            var type = types.getFirst();
+            metadata.put("anonymous_implementation", identities.declaration(type));
+            metadata.put("anonymous_overrides", model.members(type).stream()
+                    .filter(r -> model.declaration(r).symbol().kind().equals("METHOD"))
+                    .filter(r -> !model.declaration(r).overrides().targets().isEmpty())
+                    .map(identities::declaration).toList());
+        } else if (site.kind().equals("METHOD_INVOCATION")) {
+            var select = site.tree("getMethodSelect");
+            if (select == null || !select.kind().equals("MEMBER_SELECT")) return;
+            var receiver = select.tree("getExpression");
+            var field = receiver == null ? null : unit.bindings().get(receiver.id());
+            if (field == null || !field.declarationResolved() || !field.kind().equals("FIELD")) return;
+            if (model.type(field.binaryOwner().isEmpty() ? field.owner() : field.binaryOwner())
+                    instanceof JavaModel.FoundType owner) {
+                var fields = model.members(owner.declaration()).stream().filter(ref -> {
+                    var symbol = model.declaration(ref).symbol();
+                    return symbol.kind().equals("FIELD") && symbol.name().equals(field.name());
+                }).toList();
+                if (fields.size() == 1) metadata.put("receiver_field", identities.declaration(fields.getFirst()));
+            }
+        }
     }
 
     private String receiver(JavaUnit unit, JavaNode site, JavaBinding target) {

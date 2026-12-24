@@ -75,7 +75,7 @@ pub(super) fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) ->
          JOIN graph_nodes p ON p.node_pk=w.source_pk JOIN nodes n ON n.id=p.id
          WHERE w.target_pk=?1 AND {visible} ORDER BY p.id"
     ))?;
-    let mut statement=db.prepare("SELECT e.source_id,e.target_id,e.source_file,e.source_location,e.world,g.unit_pk,g.target_id FROM edges e JOIN graph_edges g ON g.id=e.id WHERE e.relation='INJECTS' AND e.language='java' AND e.is_external=0 AND e.source_id IS NOT NULL AND e.target_id IS NOT NULL ORDER BY e.id")?;
+    let mut statement=db.prepare("SELECT e.source_id,e.target_id,e.source_file,e.source_location,e.world,g.unit_pk,g.target_id,e.metadata,e.begin_line,e.begin_column,e.end_line,e.end_column,e.source_ordinal,e.fact_hash,e.fact_ordinal FROM edges e JOIN graph_edges g ON g.id=e.id WHERE e.relation='INJECTS' AND e.language='java' AND e.is_external=0 AND e.source_id IS NOT NULL AND e.target_id IS NOT NULL ORDER BY e.id")?;
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         check()?;
@@ -100,41 +100,46 @@ pub(super) fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) ->
         let file: Option<String> = row.get(2)?;
         let location: Option<String> = row.get(3)?;
         let world: String = row.get(4)?;
-        let metadata = format!(
-            "{{\"via\":\"injection\",\"source\":{},\"candidates\":{}}}",
-            serde_json::to_string(&target)?,
-            serde_json::to_string(&candidates)?
-        );
+        let raw: Option<String> = row.get(7)?;
+        let range = [
+            row.get::<_, Option<i64>>(8)?,
+            row.get(9)?,
+            row.get(10)?,
+            row.get(11)?,
+            row.get(12)?,
+        ];
+        let incoming: Option<Vec<u8>> = row.get(13)?;
+        let ordinal: i64 = row.get(14)?;
+        let mut details = match raw {
+            Some(raw) => serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(&raw)?,
+            None => serde_json::Map::new(),
+        };
+        details.insert("via".into(), "injection".into());
+        details.insert("source".into(), target.clone().into());
+        details.insert("candidates".into(), serde_json::json!(candidates));
+        let metadata = serde_json::to_string(&details)?;
+        // The public identity must survive a full rebuild. Physical row and unit keys cannot
+        // distinguish occurrences, nor can a line number identify a parameter.
+        let mut hash = sha2::Sha256::new();
+        hash.update(serde_json::to_vec(&(
+            "derived-wiring",
+            &world,
+            &source,
+            &file,
+            &location,
+            range,
+            incoming,
+            &metadata,
+        ))?);
         for candidate in &candidates {
-            let already_delivered: bool = db.query_row(
-                "SELECT EXISTS(
-                    SELECT 1 FROM graph_edges g
-                    WHERE g.relation='WIRES'
-                      AND g.source_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
-                      AND g.target_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
-                      AND g.external_pk IS NULL AND g.call_kind IS NULL
-                      AND g.source_location IS ? AND g.unit_pk=?
-                      AND (g.host_derived=0 OR g.id IN(SELECT id FROM wanted_wires))
-                )",
-                params![source, candidate, location, unit],
-                |r| r.get(0),
-            )?;
-            if already_delivered {
-                continue;
-            }
+            check()?;
+            let digest = hash.clone().chain_update(candidate.as_bytes()).finalize();
+            let identity = &digest[..16];
             let retained: Option<i64> = db
                 .query_row(
-                    "SELECT g.id FROM graph_edges g
-                 LEFT JOIN metadata_values m ON m.value_pk=g.metadata_pk
-                 WHERE g.host_derived=1 AND g.relation='WIRES'
-                   AND g.source_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
-                   AND g.target_id=(SELECT node_pk FROM graph_nodes WHERE id=?)
-                   AND g.source_location IS ? AND g.unit_pk=? AND g.world=(SELECT world_pk FROM worlds WHERE value=?)
-                   AND g.source_file IS (SELECT file_pk FROM source_files WHERE path=?)
-                   AND g.confidence=? AND coalesce(g.metadata,m.value)=? LIMIT 1",
-                    params![
-                        source, candidate, location, unit, world, file, confidence, metadata
-                    ],
+                    "SELECT id FROM graph_edges WHERE relation='WIRES' AND host_derived=1
+                 AND fact_hash=? AND fact_ordinal=? AND unit_pk=?",
+                    params![identity, ordinal, unit],
                     |r| r.get(0),
                 )
                 .optional()?;
@@ -142,10 +147,12 @@ pub(super) fn rebuild_wiring(db: &Connection, check: &dyn Fn() -> Result<()>) ->
                 id
             } else {
                 db.execute(
-                    "INSERT INTO graph_edges(source_id,target_id,relation,confidence,source_file,source_location,metadata,producer_id,world,unit_pk,host_derived)
-                     VALUES((SELECT node_pk FROM graph_nodes WHERE id=?),(SELECT node_pk FROM graph_nodes WHERE id=?),
-                            'WIRES',?,(SELECT file_pk FROM source_files WHERE path=?),?,?,'derived-wiring',(SELECT world_pk FROM worlds WHERE value=?),?,1)",
-                    params![source, candidate, confidence, file, location, metadata, world, unit],
+                    "INSERT INTO graph_edges(source_id,target_id,relation,confidence,source_file,source_location,metadata,producer_id,world,unit_pk,host_derived,
+                    language,begin_line,begin_column,end_line,end_column,source_ordinal,fact_hash,fact_ordinal)
+                    VALUES((SELECT node_pk FROM graph_nodes WHERE id=?),(SELECT node_pk FROM graph_nodes WHERE id=?),
+                            'WIRES',?,(SELECT file_pk FROM source_files WHERE path=?),?,?,'derived-wiring',(SELECT world_pk FROM worlds WHERE value=?),?,1,
+                            'java',?,?,?,?,?,?,?)",
+                    params![source,candidate,confidence,file,location,metadata,world,unit,range[0],range[1],range[2],range[3],range[4],identity,ordinal],
                 )?;
                 db.last_insert_rowid()
             };

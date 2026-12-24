@@ -65,6 +65,7 @@ class Evidence {
         method = self.cli_record('resolve', 'p.Evidence#create()')
         sites = self.cli('call-sites', method['id'])[0]
         self.assertEqual(len(sites), 1)
+        self.assertTrue(sites[0]['attributes']['anonymous_implementation'])
         self.assertEqual(sites[0]['attributes']['delegated_constructor'],
                          'p.Base#<init>(Ljava/lang/String;)V')
         missing = self.cli_record('resolve', 'p.Evidence#unavailable()')

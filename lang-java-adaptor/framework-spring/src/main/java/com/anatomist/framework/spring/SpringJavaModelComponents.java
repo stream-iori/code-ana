@@ -327,6 +327,22 @@ public final class SpringJavaModelComponents implements JavaModelAnalyzer {
             Map<String, Object> metadata = new LinkedHashMap<>();
             metadata.put("injectedType", described);
             metadata.put("injectionSite", site);
+            boolean field = site.startsWith("field:");
+            int parameter = field ? -1 : SpringDetachedSupport.parameters(unit, injectionDeclaration).indexOf(reference);
+            String declarationId = identities.declaration(injectionDeclaration);
+            metadata.put("injectionPoint", field ? declarationId : declarationId + "@parameter:" + parameter);
+            if (!field) metadata.put("parameterIndex", parameter);
+            var span = declaration.span();
+            if (span.present() && span.end() > span.start()) {
+                var source = unit.model().source(reference.source());
+                var begin = source.position(span.start());
+                var end = source.position(span.end() - 1);
+                edge.beginLine = begin.line();
+                edge.beginColumn = begin.column();
+                edge.endLine = end.line();
+                edge.endColumn = end.column();
+                edge.sourceOrdinal = Math.max(0, parameter);
+            }
             metadata.putAll(SpringDetachedSupport.shape(types, typeRef));
             metadata.put("injectionPointName", site.substring(site.lastIndexOf(':') + 1));
             metadata.put("injectionPointNameAvailable", site.startsWith("field:"));
