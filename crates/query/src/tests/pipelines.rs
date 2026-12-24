@@ -35,7 +35,14 @@ fn typed_pipeline_can_resolve_call_endpoint_then_read_source() {
         )
         .unwrap();
     assert_eq!(COMPILES.with(|n| n.get()), 4);
-    assert_eq!(output.records.len(), 1);
+    assert_eq!(output.records.len(), 2);
+    let link = output.records[1].wire().unwrap();
+    assert_eq!(link["input_rows"], json!([1, 1]));
+    assert_eq!(link["call_site"], "site1");
+    assert_eq!(
+        link["fragment"],
+        output.records[0].wire().unwrap()["fragment"]
+    );
     assert_eq!(output.records[0].wire().unwrap()["path"], "b/Api.java");
     assert_eq!(output.records[0].wire().unwrap()["text"], "class Api {}");
 }

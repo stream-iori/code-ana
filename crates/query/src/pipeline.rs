@@ -291,7 +291,7 @@ pub(super) fn run(
         if i == 0 {
             selectors.insert(stage.query.selection.selector.clone(), vec![]);
         } else {
-            for (index, record) in input.iter().enumerate() {
+            'rows: for (index, record) in input.iter().enumerate() {
                 let endpoints = match record.endpoint(stage.endpoint) {
                     Ok(ids) => ids,
                     Err(e) if trace && e.code == ErrorCode::PipelineEndpointUnavailable => {
@@ -306,6 +306,12 @@ pub(super) fn run(
                         selectors.entry(id.to_owned()).or_default();
                         continue;
                     }
+                    let grouped = match record {
+                        Record::Call(call) if stage.endpoint != Endpoint::Site => {
+                            call.sites.as_slice()
+                        }
+                        _ => &[],
+                    };
                     let site = match record {
                         Record::Fact(f) if f.fact.kind == codeana_model::FactKind::CallSite => {
                             Some(f.fact.id.as_str())
@@ -314,12 +320,22 @@ pub(super) fn run(
                         Record::Call(_) if stage.endpoint == Endpoint::Site => Some(id),
                         _ => None,
                     };
-                    for origin in &origins[index] {
+                    let sites = grouped
+                        .iter()
+                        .map(|s| Some(s.as_str()))
+                        .chain(grouped.is_empty().then_some(site));
+                    for (site, origin) in sites
+                        .flat_map(|site| origins[index].iter().map(move |origin| (site, origin)))
+                    {
                         let site = site.or(origin.call_site.as_deref());
-                        r.charge(
+                        if r.charge(
                             1,
                             (192 + id.len() + site.map_or(0, str::len) + 4 * i) as u64,
-                        )?;
+                        )
+                        .is_err()
+                        {
+                            break 'rows;
+                        }
                         let mut rows = origin.input_rows.clone();
                         rows.push((index + 1) as u32);
                         let mut link = SourceLink {
@@ -343,7 +359,7 @@ pub(super) fn run(
         }
         records.clear();
         origins.clear();
-        if selectors.is_empty() {
+        if selectors.is_empty() && !r.resource_exhausted() {
             evidence.stages.push(StageEvidence {
                 stage: (i + 1) as u32,
                 operation: stage.operation,
@@ -359,7 +375,7 @@ pub(super) fn run(
         }
         let mut stage_evidence = Evidence::complete();
         let mut selection = stage.query.selection.clone();
-        for (selector, mut incoming) in selectors {
+        'selectors: for (selector, mut incoming) in selectors {
             if trace && i == 0 {
                 incoming.push(SourceLink {
                     input_rows: vec![],
@@ -414,17 +430,47 @@ pub(super) fn run(
             };
             if trace {
                 if source.track {
-                    for fragment in &source.fragments {
-                        for item in &incoming {
-                            r.charge(
-                                1,
-                                (256 + item.target.len()
-                                    + item.call_site.as_ref().map_or(0, String::len))
-                                    as u64,
-                            )?;
-                            let mut link = item.clone();
-                            link.fragment = Some(fragment.clone());
+                    if out.records.is_empty()
+                        && (source.fragments.is_empty() || r.resource_exhausted())
+                    {
+                        for mut link in incoming {
+                            link.reason = Some(
+                                out.evidence
+                                    .limits
+                                    .first()
+                                    .cloned()
+                                    .or_else(|| out.evidence.reasons.first().cloned())
+                                    .unwrap_or_else(|| "source_unavailable".into()),
+                            );
+                            link.next = Some(QueryAction::RefineBranch);
                             links.push(Record::SourceLink(link));
+                        }
+                    } else {
+                        for fragment in &source.fragments {
+                            // Lineage was admitted when the selector was built. Reuse those
+                            // allocations for the common one-fragment case.
+                            if source.fragments.len() == 1 {
+                                for mut link in incoming.drain(..) {
+                                    link.fragment = Some(fragment.clone());
+                                    links.push(Record::SourceLink(link));
+                                }
+                                break;
+                            }
+                            for item in &incoming {
+                                if r.charge(
+                                    1,
+                                    (256 + item.target.len()
+                                        + item.call_site.as_ref().map_or(0, String::len))
+                                        as u64,
+                                )
+                                .is_err()
+                                {
+                                    break 'selectors;
+                                }
+                                let mut link = item.clone();
+                                link.fragment = Some(fragment.clone());
+                                links.push(Record::SourceLink(link));
+                            }
                         }
                     }
                 } else if out.records.is_empty() && stage.operation == Operation::Dispatch {
@@ -452,7 +498,9 @@ pub(super) fn run(
                         })
                         .sum::<usize>();
                     for _ in &out.records {
-                        r.charge(incoming.len() as u64, size as u64)?;
+                        if r.charge(incoming.len() as u64, size as u64).is_err() {
+                            break 'selectors;
+                        }
                         origins.push(incoming.clone());
                     }
                 }
@@ -470,9 +518,10 @@ pub(super) fn run(
                 record_stage(evidence, &stage_evidence, i, stage.operation);
                 skip_after(evidence, stages, i);
                 return Ok(if i + 1 == stages.len() {
+                    records.extend(links);
                     records
                 } else {
-                    Vec::new()
+                    links
                 });
             }
         }
@@ -484,9 +533,10 @@ pub(super) fn run(
             record_stage(evidence, &stage_evidence, i, stage.operation);
             skip_after(evidence, stages, i);
             return Ok(if i + 1 == stages.len() {
+                records.extend(links);
                 records
             } else {
-                Vec::new()
+                links
             });
         }
         record_stage(evidence, &stage_evidence, i, stage.operation);
