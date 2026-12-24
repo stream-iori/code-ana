@@ -89,6 +89,28 @@ pub struct FactAttributes {
     #[serde(default, skip_serializing_if = "Field::is_missing")]
     pub receiver_static_type: Field<String>,
     #[serde(default, skip_serializing_if = "Field::is_missing")]
+    pub receiver_field: Field<String>,
+    #[serde(
+        default,
+        rename = "injectionPoint",
+        skip_serializing_if = "Field::is_missing"
+    )]
+    pub injection_point: Field<String>,
+    #[serde(
+        default,
+        rename = "resourceName",
+        skip_serializing_if = "Field::is_missing"
+    )]
+    pub resource_name: Field<String>,
+    #[serde(default, skip_serializing_if = "Field::is_missing")]
+    pub qualifier: Field<String>,
+    #[serde(
+        default,
+        rename = "className",
+        skip_serializing_if = "Field::is_missing"
+    )]
+    pub class_name: Field<String>,
+    #[serde(default, skip_serializing_if = "Field::is_missing")]
     pub binary_class: Field<BinaryClass>,
     #[serde(default, skip_serializing_if = "Field::is_missing")]
     pub mechanism: Field<String>,

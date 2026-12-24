@@ -114,6 +114,17 @@ pub(super) fn dispatch(out: &mut String, rows: &[&DispatchCandidate]) -> Result<
         if let Some(target) = &row.target {
             let label = if row.possible { "possible" } else { "target" };
             writeln!(out, "    {label}: {}", scalar(target))?;
+            for support in &row.wiring {
+                writeln!(
+                    out,
+                    "      injection {} via {}",
+                    scalar(&support.injection_point),
+                    scalar(&support.wire)
+                )?;
+                if let Some(bean) = &support.matching_bean {
+                    writeln!(out, "      matching bean {}", scalar(bean))?;
+                }
+            }
         }
         for (role, id) in proofs(row) {
             if let Some(index) = references.get(&(role, id)) {

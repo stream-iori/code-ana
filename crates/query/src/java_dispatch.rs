@@ -8,6 +8,8 @@ use codeana_model::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 
+mod wiring;
+
 fn kind(fact: &Fact) -> &str {
     fact.attributes
         .element_kind
@@ -335,6 +337,7 @@ pub(super) fn candidates(
             )
         );
     }
+    let support = wiring::lookup(reader, site, &cache)?;
     let mut output = BTreeMap::new();
     for (runtime_id, runtime_proof) in runtime {
         if cache
@@ -470,7 +473,7 @@ pub(super) fn candidates(
             type_proof.extend(ancestry[&implementation.parent].clone());
             let mut unique = BTreeSet::new();
             type_proof.retain(|edge| unique.insert(edge.clone()));
-            output
+            let record = output
                 .entry(implementation.id.to_string())
                 .or_insert(Record::Dispatch(DispatchCandidate {
                     call_site: site.id.to_string(),
@@ -489,6 +492,9 @@ pub(super) fn candidates(
                     world: implementation.owner.world.to_string(),
                     ..Default::default()
                 }));
+            if let (Record::Dispatch(candidate), Some(wires)) = (record, support.get(&runtime_id)) {
+                candidate.wiring.extend_from_slice(wires);
+            }
         }
     }
     Ok(output.into_values().collect())

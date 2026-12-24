@@ -18,12 +18,15 @@ class GraphStorage(JavaProductHarness):
         annotation.mkdir(parents=True, exist_ok=True)
         for name, body in [('Autowired', ''), ('Qualifier', 'String value();')]:
             (annotation/(name+'.java')).write_text('package org.springframework.beans.factory.annotation; public @interface '+name+' {'+body+'}')
+        component = self.project/'src/org/springframework/stereotype/Component.java'
+        component.parent.mkdir(parents=True, exist_ok=True)
+        component.write_text('package org.springframework.stereotype; public @interface Component { String value(); }')
         path = self.project/'src/p/Consumer.java'
         path.write_text("""package p;
 import org.springframework.beans.factory.annotation.*;
 interface Port { void run(); }
-class Left implements Port { public void run() {} }
-class Right implements Port { public void run() {} }
+@org.springframework.stereotype.Component("left") class Left implements Port { public void run() {} }
+@org.springframework.stereotype.Component("right") class Right implements Port { public void run() {} }
 class Consumer {
     @Autowired @Qualifier("left") Port a; @Autowired Port b;
     @Autowired void init(Port c, Port d) {}
@@ -38,6 +41,16 @@ class Consumer {
             results = self.cli('references','p.Consumer','--direction','out','--relation','config','--max-bytes','1048576')[0]
             wires = [r for r in results if r['relation']=='wires_possible']
             self.assertEqual(len({r['id'] for r in wires}), 8)
+            site = next(r for r in self.cli('call-sites', 'execute')[0] if r['name'] == 'a.run')
+            candidates = [r for r in self.cli('dispatch', site['id'])[0] if r.get('executable')]
+            self.assertEqual(len(candidates), 2)
+            expected = 'Left' if '@Qualifier("left")' in path.read_text() else 'Right'
+            for candidate in candidates:
+                self.assertEqual(len(candidate.get('wiring', [])), 1, candidate)
+                support = candidate['wiring'][0]
+                self.assertEqual(support['injection_point'], 'p.Consumer#a')
+                self.assertIn(support['wire'], {r['id'] for r in wires})
+                self.assertEqual(bool(support['matching_bean']), expected in candidate['target'], candidate)
             return sorted((r['id'], r['target']) for r in wires)
         original = verify('--full')
         path.write_text(path.read_text().replace('"left"', '"right"'))

@@ -322,7 +322,18 @@ pub struct TracePath {
     pub hops: Vec<CallRelation>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct WiringEvidence {
+    pub injection_point: String,
+    pub wire: String,
+    pub qualifier: Option<String>,
+    pub resource_name: Option<String>,
+    pub matching_bean: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DispatchCandidate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub wiring: Vec<WiringEvidence>,
     pub call_site: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<String>,

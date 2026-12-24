@@ -980,6 +980,7 @@ mod tests {
     #[test]
     fn graph_text_expands_within_each_path_and_world() -> Result<()> {
         let first = DispatchCandidate {
+            wiring: vec![],
             call_site: "call-site:fixture".into(),
             world: "world-a".into(),
             algorithm: Some("CHA".into()),
