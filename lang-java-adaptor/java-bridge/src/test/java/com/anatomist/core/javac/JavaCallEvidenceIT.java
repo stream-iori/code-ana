@@ -18,6 +18,38 @@ import java.util.*;
 
 class JavaCallEvidenceIT {
     @Test
+    void fieldAndAnonymousEvidenceAcrossReleases(@TempDir Path directory) throws Exception {
+        for (int release : List.of(8, 17, 25)) {
+            var project = Files.createDirectory(directory.resolve("jdk" + release));
+            var source = Files.writeString(project.resolve("Use.java"), """
+                    package p;
+                    interface Port { void go(); }
+                    class Use {
+                        Port service;
+                        void invoke() { service.go(); }
+                        Port create() { return new Port() { public void go() {} }; }
+                    }
+                    """);
+            var config = new ProjectConfig();
+            config.setJavaHome(Objects.requireNonNull(JavacBackendIT.home(release)).toString());
+            var backend = new JavacBackend(
+                    JavacToolchain.resolve(config.javacOptions(), release, null),
+                    List.of(), List.of(project), config.javacOptions());
+            var units = new ArrayList<JavaModelExtractor.UnitFacts>();
+            var extractor = new JavaModelExtractor(project, null);
+            assertTrue(backend.analyzeFiles(
+                    List.of(source), context -> extractor.extract(context, units::add)).complete());
+            var evidence = units.getFirst().facts().edges.stream()
+                    .filter(e -> "CALLS".equals(e.relation) && e.metadata != null)
+                    .map(e -> (Map<?, ?>) Json.parseTree(e.metadata)).toList();
+            assertTrue(evidence.stream().anyMatch(e -> "p.Use#service".equals(e.get("receiver_field"))));
+            var anonymous = evidence.stream().filter(e -> e.containsKey("anonymous_implementation")).toList();
+            assertEquals(1, anonymous.size());
+            assertEquals(1, ((List<?>) anonymous.getFirst().get("anonymous_overrides")).size());
+        }
+    }
+
+    @Test
     void unresolvedCallLinksItsCompilerDiagnostic(@TempDir Path project) throws Exception {
         Path source =
                 Files.writeString(

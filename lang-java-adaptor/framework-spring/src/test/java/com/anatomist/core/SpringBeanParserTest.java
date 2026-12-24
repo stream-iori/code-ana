@@ -20,6 +20,19 @@ class SpringBeanParserTest {
     }
 
     @Test
+    void attributeReferencesUseTheWholeElement() {
+        String prefix = "<beans><!-- 中文😀 --><bean id='a' class='p.A'>";
+        String lastLine = " ref='b'/>";
+        var property = parse(prefix + "<property name='peer'\r\n" + lastLine + "</bean></beans>")
+                .getFirst().children().getFirst();
+        var ref = property.children.getFirst();
+        assertEquals(1, ref.line);
+        assertEquals(prefix.length() + 1, ref.column);
+        assertEquals(2, ref.endLine);
+        assertEquals(lastLine.length() + 1, ref.endColumn);
+    }
+
+    @Test
     void externalDtdDoesNotPreventLocalExtraction(
             @org.junit.jupiter.api.io.TempDir java.nio.file.Path dir) throws Exception {
         var file = dir.resolve("beans.xml");

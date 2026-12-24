@@ -1363,7 +1363,8 @@
       "source": "anatomist-framework-spring/src/test/java/com/anatomist/core/SpringBeanParserTest.java",
       "destination": "framework-spring/src/test/java/com/anatomist/core/SpringBeanParserTest.java",
       "sha256": "e99fcb3554ef0330bf63a94893f6c78bce8fe12490603abb8c78b5364d708ee2",
-      "migrated_sha256": "e99fcb3554ef0330bf63a94893f6c78bce8fe12490603abb8c78b5364d708ee2"
+      "migrated_sha256": "2bf8f4892e2feb83b4fb26210dda6b7f174fa055e610db62df1ea5bcc7a467cf",
+      "adaptation": "Verify exclusive XML end coordinates for attribute references on multiline elements."
     },
     {
       "source": "anatomist-framework-spring/src/test/java/com/anatomist/extract/XmlBeanExtractorTest.java",
@@ -1422,7 +1423,8 @@
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaCallEvidenceIT.java",
       "destination": "java-bridge/src/test/java/com/anatomist/core/javac/JavaCallEvidenceIT.java",
       "sha256": "3db4073efe143359684a5bf66460c95cc5d561b0476f5861c220945811884e05",
-      "migrated_sha256": "3db4073efe143359684a5bf66460c95cc5d561b0476f5861c220945811884e05"
+      "migrated_sha256": "9fdf6b0425bf6b7d5115de9d09fea5ae9f3205d932113e81ef5ca4d6784b2849",
+      "adaptation": "Check receiver and anonymous implementation evidence using each target javac."
     },
     {
       "source": "anatomist-app/src/test/java/com/anatomist/core/javac/JavaModelAnalyzerIT.java",

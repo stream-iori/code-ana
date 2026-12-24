@@ -545,7 +545,8 @@ class GateTests(unittest.TestCase):
         self.assertEqual(backend_scope(['lang-python-adaptor/worker/src/main.rs']), {'python'})
         self.assertEqual(backend_scope(['docs/delivery.md']), set())
         cases, excluded = group_cases(scenarios(), {'smoke'}, {'typescript'})
-        self.assertEqual([case.id for case in cases], ['backend-js-ts', 'typescript-abi-input-bounds', 'archive-typescript-package'])
+        self.assertEqual([case.id for case in cases], ['backend-js-ts', 'typescript-abi-input-bounds', 'archive-typescript-package',
+                                                         'typescript-scoped-source', 'typescript-reference-roles'])
         self.assertIn('backend-mixed-worktree', excluded)
 
     def test_coverage_counts_exact_boundaries_per_module(self):
