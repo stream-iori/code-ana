@@ -1,6 +1,6 @@
 # 公共契约：身份、图记录与协议
 
-> 当前 worker 30 使用带期限的任务协议。Java analysis 19、Go analysis 1 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
+> 当前 worker 30 使用带期限的任务协议。Java analysis 20、Go analysis 2 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
 
 本页定义现行契约。已执行的验收与产物见 [当前实现](current-state.md)。
 
@@ -20,22 +20,22 @@
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 20 |
+| daemon | 21 |
 | worker | 30 |
 | graph model | 7 |
 | 图库物理 schema | 22 |
 | 图库逻辑 schema | 38 |
-| graph semantics | 31 |
+| graph semantics | 32 |
 | catalog | 13 |
 | SDK manifest | 6 |
-| 公开投影 | 11 |
+| 公开投影 | 12 |
 | 索引报告 | 7 |
-| Java analysis | 19 |
+| Java analysis | 20 |
 | Java C ABI | 4 |
 | javac model | javac-model-v52 |
 | compiler batch | 4 |
 | Go C ABI | 1 |
-| Go analysis | 1 |
+| Go analysis | 2 |
 | Go Inputs | 1 |
 | Go FrozenInputs | 1 |
 | TypeScript adapter | inputs8 |
@@ -44,9 +44,9 @@
 | TypeScript Inputs | 1 |
 | TypeScript FrozenInputs | 2 |
 
-Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis19`。protobuf 的 graph 枚举号 6 和 Delivery 字段号 11、13 保留为 reserved。
+Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis20`。protobuf 的 graph 枚举号 6 和 Delivery 字段号 11、13 保留为 reserved。
 
-catalog 13 使用空应用 home 重建。任务登记只保留操作、项目路径及规范化请求的摘要用于查询和幂等，不保存整份请求。daemon 20 在管理回执中返回 `graph_issues`。任务状态 `recovery_pending` 表示发布结果待核实，保留原请求 ID、事件和检查点，`result` 和 `finished` 仍为空。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影保留稳定符号 ID、正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 38。
+catalog 13 使用空应用 home 重建。任务登记只保留操作、项目路径及规范化请求的摘要用于查询和幂等，不保存整份请求。daemon 21 在管理回执中返回 `graph_issues`。任务状态 `recovery_pending` 表示发布结果待核实，保留原请求 ID、事件和检查点，`result` 和 `finished` 仍为空。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影保留稳定符号 ID、正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 38。
 
 旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/graph_model_version/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
@@ -62,7 +62,7 @@ catalog 13 使用空应用 home 重建。任务登记只保留操作、项目路
 
 声明提取通过 `Hello.extract_declarations` 协商。请求 `ExtractDeclarations` 只在同一 attempt 的 Hello 后接受。每批 1–128 份源码，ID 唯一。每份结果回传 ID、解析器、版本、错误原因或声明列表，最后一份标记 `last`。未知、重复、缺失 ID 或无效范围使整批证据不可用。声明包含作用域、种类、名称、规范化声明头及其摘要、一基起始行、UTF-8 字节半开范围。该操作不发布图。
 
-公开投影 11 的 `declarations` 保留 `state`、`changes`，增加可选 `before_parser`、`after_parser`、`reason`、`endpoint` 和 `component`。分组和失败处理见[版本对比](modules/versioning.md#对比两个提交)。
+公开投影 12 的 `declarations` 保留 `state`、`changes`，增加可选 `before_parser`、`after_parser`、`reason`、`endpoint` 和 `component`。分组和失败处理见[版本对比](modules/versioning.md#对比两个提交)。
 
 SDK 使用 `graph_model_version` 记录模型版本。混装 bundle/worker/ABI 在分析前拒绝。
 

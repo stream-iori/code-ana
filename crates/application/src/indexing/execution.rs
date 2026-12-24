@@ -403,6 +403,15 @@ impl IndexTask {
                 Self::checkpoint_request_identity(req, capture),
             )?;
         }
+        capture.index_source.java_toolchains = sessions
+            .units
+            .iter()
+            .filter_map(|unit| {
+                unit.input
+                    .java()
+                    .map(|java| (unit.unit.clone(), java.config.toolchain_digest.clone()))
+            })
+            .collect();
         self.task.phase("publication");
         let (revision, summary, publishing) = match self
             .publish_candidate(

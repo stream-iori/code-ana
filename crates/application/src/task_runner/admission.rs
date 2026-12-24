@@ -23,6 +23,13 @@ impl TaskRunner {
         periodic: bool,
         deadline: Instant,
     ) -> Result<Registration> {
+        ensure!(
+            !req.command.verify_inventory && !req.command.verify_content,
+            DomainError::new(
+                ErrorCode::UnsupportedOperation,
+                "verification requires a foreground query"
+            )
+        );
         if periodic {
             let normalized = req.project.as_str();
             let Some((project, checkout)) = runtime.store.known_project_path(normalized)? else {
@@ -190,6 +197,13 @@ fn bind_project(
     cancel: &CancellationToken,
 ) -> Result<String> {
     let path = req.project.as_str();
+    if req.command.operation == Operation::Doctor {
+        return Ok(runtime
+            .store
+            .known_project_path(path)?
+            .map(|v| v.0)
+            .unwrap_or_default());
+    }
     let identity = || {
         let value = codeana_config::identity(root, &|| {
             cancel.is_cancelled() || Instant::now() >= deadline

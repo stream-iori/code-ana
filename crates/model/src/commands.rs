@@ -7,6 +7,8 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OperationArgs {
+    pub verify_inventory: bool,
+    pub verify_content: bool,
     pub before: Option<u32>,
     pub after: Option<u32>,
     pub owner: bool,

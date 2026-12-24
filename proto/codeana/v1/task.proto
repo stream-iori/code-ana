@@ -101,6 +101,8 @@ message MaintenanceCommand {
   bool execute = 1;
 }
 message DoctorCommand {
+  bool verify_inventory = 4;
+  bool verify_content = 5;
   optional string source_version = 1;
   optional string toolchain = 2;
   optional bool suggestions = 3;

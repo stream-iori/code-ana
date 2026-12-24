@@ -876,6 +876,10 @@ pub enum InputWitness {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct IndexSource {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inventory_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub java_toolchains: BTreeMap<AnalysisUnitId, String>,
     pub capture_policy: String,
     pub git_ref: Option<String>,
     pub git_commit: Option<String>,

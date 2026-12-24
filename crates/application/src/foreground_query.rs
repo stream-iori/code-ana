@@ -20,6 +20,8 @@ pub(super) async fn direct_query(
     ensure!(
         !req.background
             && (req.command.operation == Operation::Compare
+                || (req.command.operation == Operation::Doctor
+                    && (req.command.verify_inventory || req.command.verify_content))
                 || codeana_query::OPERATIONS.contains(&req.command.operation.as_str())),
         DomainError::new(ErrorCode::UnsupportedOperation, "foreground query required")
     );
@@ -101,22 +103,34 @@ pub(super) async fn direct_query(
         let check = cancel.clone();
         let worker_trace = trace.clone();
         let store = execution.queries.clone();
+        let workers = execution.workers.clone();
         let live_text = query_service::live_text(&command).cloned();
         let live_source = matches!(
             command,
             TaskCommand::Query(query_service::Route::WorktreeSource)
         );
-        let capture_permit = if live_text.is_some() || live_source {
-            Some(runtime.scheduler.capture(&cancel).await?)
-        } else {
-            None
-        };
+        let capture_permit =
+            if live_text.is_some() || live_source || request.command.operation == Operation::Doctor
+            {
+                Some(runtime.scheduler.capture(&cancel).await?)
+            } else {
+                None
+            };
         let user_query_limits = execution.user_query_limits;
         let blocking = Clock::start();
         let mut result = tokio::task::spawn_blocking(move || {
             worker_trace.phase("blocking_wait", blocking);
             timings::source_scope(worker_trace, || {
                 if let Some(_capture_permit) = capture_permit {
+                    if worker_request.command.operation == Operation::Doctor {
+                        return crate::doctor::verification::run(
+                            &workers,
+                            store.as_ref(),
+                            &worker_request,
+                            &check,
+                            deadline.into_std(),
+                        );
+                    }
                     if let Some(selection) = worker_request.worktree_source.as_ref() {
                         let budget = ResourceBudget::new(user_query_limits);
                         let token = check.clone();

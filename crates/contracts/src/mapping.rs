@@ -710,6 +710,8 @@ impl TryFrom<&v1::MaintenanceCommand> for m::TaskInput {
 impl From<&m::TaskInput> for v1::DoctorCommand {
     fn from(value: &m::TaskInput) -> Self {
         Self {
+            verify_inventory: value.command.verify_inventory,
+            verify_content: value.command.verify_content,
             source_version: value.overrides.source_version.clone(),
             toolchain: value.overrides.toolchain.clone(),
             suggestions: value.overrides.suggestions,
@@ -720,6 +722,11 @@ impl TryFrom<&v1::DoctorCommand> for m::TaskInput {
     type Error = m::DomainError;
     fn try_from(value: &v1::DoctorCommand) -> Result<Self, Self::Error> {
         Ok(Self {
+            command: m::OperationArgs {
+                verify_inventory: value.verify_inventory,
+                verify_content: value.verify_content,
+                ..Default::default()
+            },
             overrides: m::BuildOverrides {
                 source_version: value.source_version.clone(),
                 toolchain: value.toolchain.clone(),

@@ -40,6 +40,9 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
             }
             Operation::Doctor => {
                 return Some(vec![
+                    "verify_inventory",
+                    "verify_content",
+                    "deadline_seconds",
                     "source_version",
                     "toolchain",
                     "suggestions",
@@ -118,6 +121,8 @@ pub(crate) fn validate(request: &TaskInput) -> Result<()> {
                 .is_some_and(|c| c.verify.is_some()),
             "verify",
         ),
+        (request.command.verify_inventory, "verify_inventory"),
+        (request.command.verify_content, "verify_content"),
         (request.execute, "execute"),
         (!request.base.is_empty(), "base"),
         (!request.command.target.is_empty(), "target"),

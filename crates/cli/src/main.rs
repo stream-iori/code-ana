@@ -385,6 +385,8 @@ async fn run() -> Result<i32> {
         deadline_seconds: args.execution.deadline_seconds,
         expected_revision: args.build.expected_revision,
         command: codeana_model::OperationArgs {
+            verify_inventory: args.verify_inventory,
+            verify_content: args.verify_content,
             before: args.source.before,
             after: args.source.after,
             owner: args.source.owner,
@@ -485,6 +487,33 @@ async fn run() -> Result<i32> {
     }
     if req.command.operation == codeana_model::Operation::Doctor {
         let home = codeana_application::inspect_home(&home)?.unwrap_or(home);
+        if req.command.verify_inventory || req.command.verify_content {
+            if let Ok(mut conn) = connect(&home, false).await {
+                return direct_query::execute(
+                    &mut conn.client,
+                    &conn.endpoint,
+                    p::QueryInput {
+                        plan: Some(p::query_input::Plan::Query(map(&req)?)),
+                    },
+                    &req,
+                    args.delivery.export.as_deref(),
+                )
+                .await;
+            }
+            let runtime = operations::doctor_runtime(&home).await;
+            let output = codeana_model::Output {
+                records: vec![codeana_model::Record::display(&serde_json::json!({
+                    "verification":{"state":"unverified","reason":runtime.state,"next":"codeana-cli daemon status"}
+                }))?],
+                ..Default::default()
+            };
+            return codeana_cli::emit_local(
+                "doctor",
+                &req,
+                codeana_model::TaskResult::success(output),
+                args.delivery.export.as_deref(),
+            );
+        }
         let runtime = operations::doctor_runtime(&home).await;
         let output =
             codeana_application::doctor(&home, Path::new(&req.project), &req.overrides, &runtime)?;

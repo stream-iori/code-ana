@@ -15,7 +15,7 @@ mod blob;
 pub use blob::CapturedBlob;
 mod freshness;
 mod java;
-pub use freshness::{inputs_changed, python_inventory_changed};
+pub use freshness::{check_witness, inputs_changed, python_inventory_changed};
 mod reader;
 mod revision_proof;
 pub use reader::{
@@ -647,6 +647,8 @@ fn capture_metered(
     let (project, checkout) = identity(&root, &cancelled_capture)?;
     let target = codeana_model::project_target(&project);
     let mut index_source = codeana_model::IndexSource {
+        inventory_digest: (request.purpose == CapturePurpose::Index)
+            .then(|| freshness::inventory_digest(&root, &effective, &observations)),
         capture_policy: effective.capture_digest.clone(),
         inputs: if request.purpose == CapturePurpose::Index {
             freshness::witnesses(&root, &effective, &manifest, &observations)

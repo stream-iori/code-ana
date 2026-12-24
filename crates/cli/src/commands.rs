@@ -150,6 +150,10 @@ pub(super) struct QueryArgs {
     pub(super) selector: String,
     #[arg(long = "apply")]
     pub(super) execute: bool,
+    #[arg(long)]
+    pub(super) verify_inventory: bool,
+    #[arg(long)]
+    pub(super) verify_content: bool,
     #[arg(long, default_value = "")]
     pub(super) name: String,
 }

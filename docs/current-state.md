@@ -4,7 +4,7 @@
 
 | 边界 | 当前实现 | 核查入口 |
 |---|---|---|
-| 协议 | daemon 20、worker 30、SDK 6、catalog 13、公开投影 11。使用空 home 建库。[历史回执](measurements.md)沿用实测版本。 | [现行版本](contracts.md#现行版本) |
+| 协议 | daemon 21、worker 30、SDK 6、catalog 13、公开投影 12。使用空 home 建库。[历史回执](measurements.md)沿用实测版本。 | [现行版本](contracts.md#现行版本) |
 | 分支对比 | Git 独立交付文件、重命名及补丁。五个 worker 可在无 daemon、无索引时提取六种语言的声明。 | [对比边界](modules/versioning.md#对比两个提交) |
 | 故障隔离 | catalog 记录发布意图与已确认版本。故障项目隔离，待核实任务保留为 `recovery_pending`，暂停共享正文删除。完整构建可按摘要修复正文。 | [图库与归档](modules/storage.md#图库恢复与正文保护) |
 | 资源 | 每个 daemon 默认最多 16 个 worker 进程，按任务整组排队。可配置每任务 RSS 阈值，默认关闭。主库、阶段库和检查点不预查磁盘余量。 | [稳定性验证](../todo/robustness-stability-plan.md)、[配置示例](examples/user-config.toml) |

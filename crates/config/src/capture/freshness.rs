@@ -50,6 +50,68 @@ pub(super) fn directory_digest(entries: &[(String, String)]) -> String {
     digest(&entries)
 }
 
+pub(super) fn inventory_digest(
+    root: &Path,
+    effective: &Effective,
+    observations: &ObservationSet,
+) -> String {
+    let external = observations
+        .iter()
+        .filter_map(|obs| match obs {
+            ResolutionObservation::File { path, sha256, .. } if !path.starts_with(root) => {
+                Some((path, sha256))
+            }
+            _ => None,
+        })
+        .collect::<BTreeSet<_>>();
+    digest(&(
+        visible_controls(effective)
+            .map(|c| &c.config_digest)
+            .collect::<Vec<_>>(),
+        external,
+    ))
+}
+
+pub fn check_witness(
+    root: &Path,
+    reader: &mut CaptureReader,
+    witness: &InputWitness,
+    cancel: &CaptureCancellation,
+) -> Result<bool> {
+    let relative = match witness {
+        InputWitness::File { path, .. }
+        | InputWitness::Directory { path, .. }
+        | InputWitness::Entry { path, .. }
+        | InputWitness::Link { path, .. }
+        | InputWitness::PythonInventory { path, .. } => path,
+    };
+    ensure!(
+        relative.is_empty() || safe_path(relative),
+        "INVALID_INPUT_WITNESS"
+    );
+    let path = root.join(relative);
+    Ok(match witness {
+        InputWitness::File { sha256, .. } => reader.digest(&path, 32 << 20)? != *sha256,
+        InputWitness::Directory { entries, .. } => {
+            directory_digest(&reader.directory_copy(&path)?) != *entries
+        }
+        InputWitness::Entry { expected, .. } => {
+            reader.entry_kind(&path)?.map(|v| format!("{v:?}")) != *expected
+        }
+        InputWitness::Link { target, .. } => {
+            let parent = path.parent().context("INPUT_LINK_PARENT")?;
+            ensure!(
+                parent.canonicalize()? == parent && parent.starts_with(root),
+                "INPUT_LINK_PARENT"
+            );
+            std::fs::read_link(path)? != Path::new(target)
+        }
+        InputWitness::PythonInventory { files, .. } => {
+            python_inventory(root, &path, cancel)? != *files
+        }
+    })
+}
+
 pub(super) fn witnesses(
     root: &Path,
     effective: &Effective,
@@ -201,53 +263,10 @@ pub fn inputs_changed(
         if cancel() {
             return Ok(false);
         }
-        let relative = match witness {
-            InputWitness::File { path, .. }
-            | InputWitness::Directory { path, .. }
-            | InputWitness::Entry { path, .. }
-            | InputWitness::Link { path, .. }
-            | InputWitness::PythonInventory { path, .. } => path,
-        };
-        ensure!(
-            relative.is_empty() || safe_path(relative),
-            "INVALID_INPUT_WITNESS"
-        );
-        let path = root.join(relative);
-        let missing = |error: &anyhow::Error| {
-            error
-                .downcast_ref::<std::io::Error>()
-                .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-        };
-        let changed = match witness {
-            InputWitness::File { sha256, .. } => match reader.digest(&path, 32 << 20) {
-                Ok(actual) => actual != *sha256,
-                Err(error) => missing(&error),
-            },
-            InputWitness::Directory { entries, .. } => match reader.directory_copy(&path) {
-                Ok(actual) => directory_digest(&actual) != *entries,
-                Err(error) => missing(&error),
-            },
-            InputWitness::Entry { expected, .. } => reader
-                .entry_kind(&path)
-                .is_ok_and(|kind| kind.map(|kind| format!("{kind:?}")) != *expected),
-            InputWitness::Link { target, .. } => {
-                // Check the link itself after the anchored parent is verified.
-                let parent = path.parent().context("INPUT_LINK_PARENT")?;
-                parent
-                    .canonicalize()
-                    .is_ok_and(|p| p == parent && p.starts_with(&root))
-                    && match std::fs::read_link(&path) {
-                        Ok(actual) => actual != Path::new(target),
-                        Err(error) => error.kind() == std::io::ErrorKind::NotFound,
-                    }
-            }
-            InputWitness::PythonInventory { files, .. } => {
-                match python_inventory(&root, &path, cancel) {
-                    Ok(actual) => actual != *files,
-                    Err(error) => missing(&error),
-                }
-            }
-        };
+        let changed = check_witness(&root, &mut reader, witness, cancel).unwrap_or_else(|err| {
+            err.downcast_ref::<std::io::Error>()
+                .is_some_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        });
         if changed && !cancel() {
             return Ok(true);
         }

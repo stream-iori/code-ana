@@ -48,6 +48,32 @@ func Bump() { Total += 2; Total++; Total = 0 }
             with self.subTest(group):
                 self.assertEqual(len(refs('Total', group)), expected)
 
+    def test_read_only_verification(self):
+        revision = self.cli('index', 'build', '--prepare', timeout=90)[1]['revision']
+        def verify(*options):
+            return self.cli_record('doctor', *options)['verification']
+        both = ('--verify-inventory', '--verify-content')
+        initial = verify(*both)
+        self.assertEqual(initial['state'], 'verified', initial)
+        self.assertEqual(initial['revision'], revision)
+        file = self.project/'client/client.go'
+        file.write_text(file.read_text() + '// changed')
+        content = verify('--verify-content')
+        self.assertNotIn('inventory', content)
+        self.assertEqual(content['content']['changed']['paths'], ['client/client.go'])
+        (self.project/'lib/added.go').write_text('package lib')
+        self.assertEqual(verify('--verify-inventory')['state'], 'stale')
+        report = verify(*both)
+        self.assertEqual(report['state'], 'stale')
+        self.assertEqual(report['inventory']['changed']['paths'], ['lib'])
+        self.assertGreater(report['inventory']['unverified']['count'], 0)
+        self.assertEqual(set(active_revisions(self.home)), {revision})
+        self.stop()
+        for _ in range(2):
+            stopped = verify(*both)
+            self.assertEqual(stopped['state'], 'unverified')
+            self.assertEqual(stopped['reason'], 'stopped')
+
     def test_go_program(self):
         self.config += '[scan]\nscopes=["MAIN","TEST"]\n'
         self.write_config()
@@ -60,7 +86,8 @@ func Bump() { Total += 2; Total++; Total = 0 }
         for name in ('Run', 'Tagged', 'TestInner', 'TestOuter'):
             self.assertEqual(len(self.cli('resolve', name)[0]), 1, name)
         self.assertIn('os_linux.go', self.cli('resolve', 'Platform', raw=True))
-        self.assertIn('client/client.go', self.cli('references', 'Run', raw=True))
+        self.assertEqual(self.cli('references', 'Run')[0], [])
+        self.assertIn('client/client.go', self.cli('references', 'Run', '--direction', 'out', '--relation', 'type', raw=True))
         self.assertIn('client/client.go', self.cli('search', 'comments', '索引示例', raw=True))
         sites = [r['attributes'] for r in self.cli('call-sites', 'Run')[0]]
         self.assertEqual(len(sites), 7)

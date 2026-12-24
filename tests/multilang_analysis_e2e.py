@@ -253,6 +253,9 @@ class PreparedTypeScriptMatrix(PreparedMixedHarness):
         self.assertEqual(len(self.catalog()['units']), len(self.required_backends))
         self.assertTrue(all(u['mode']=='semantic' for u in self.catalog()['units']),self.catalog())
         self.assert_delivery(first, self.required_backends, 'publication')
+        proof = self.cli_record('doctor', '--verify-inventory', '--verify-content')['verification']
+        self.assertEqual(proof['state'], 'verified', proof)
+        self.assertEqual(proof['revision'], first['revision'])
         expected = read_graph_snapshot(self.home, first['revision'])
         repeated = self.cli('index', 'build', '--prepare', timeout=180)[1]
         self.assertEqual(read_graph_snapshot(self.home, repeated['revision']),expected)

@@ -24,6 +24,7 @@ pub(crate) trait GraphLeaseReader: Home {
     ) -> Result<ReadContext>;
 }
 pub(crate) trait QueryRepository: GraphLeaseReader + ProjectCatalog {
+    fn verification_source(&self, id: &str) -> Result<IndexSource>;
     fn pin_query_revision(
         &self,
         project: &str,
@@ -143,6 +144,9 @@ mod storage {
         }
     }
     impl QueryRepository for Store {
+        fn verification_source(&self, id: &str) -> Result<IndexSource> {
+            Store::index_source(self, id)
+        }
         fn pin_query_revision(
             &self,
             project: &str,

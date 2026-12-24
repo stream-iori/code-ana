@@ -461,6 +461,10 @@ fn configure_arg(
         "expected_revision" => arg.help("Require this revision before replacing the index"),
         "source_version" => arg.help("Override the Java source version"),
         "toolchain" => arg.help("Select a configured Java JDK"),
+        "verify_inventory" => {
+            arg.help("Check published paths, controls and environment using an existing daemon")
+        }
+        "verify_content" => arg.help("Check indexed file hashes using an existing daemon"),
         "suggestions" => arg.help("Enable or suppress build suggestions"),
         "algorithm" => arg
             .hide_possible_values(true)

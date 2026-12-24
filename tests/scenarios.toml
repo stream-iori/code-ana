@@ -717,3 +717,10 @@ group = "full"
 level = "e2e"
 selector = "typescript_product_e2e.TypeScriptProduct.test_source_origins_and_scoped_reads"
 backends = ["typescript"]
+
+[[scenario]]
+id = "go-read-only-verification"
+group = "full"
+level = "e2e"
+selector = "go_product_e2e.GoProduct.test_read_only_verification"
+backends = ["go"]

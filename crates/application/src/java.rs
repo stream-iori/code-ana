@@ -304,7 +304,7 @@ pub(super) struct ToolchainEvidence {
     actual_java_version: String,
     aliases: Vec<String>,
     home: PathBuf,
-    sha256: String,
+    pub(crate) sha256: String,
 }
 pub(super) fn toolchain_evidence(
     user: &UserConfig,

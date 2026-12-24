@@ -1,4 +1,5 @@
 //! Read-only product readiness projection from typed configuration and bundle metadata.
+pub(crate) mod verification;
 use super::{go, java, python, typescript, worker, worker_service};
 use anyhow::{Context, Result, ensure};
 use codeana_model::{
