@@ -319,6 +319,13 @@ selector = "git_worktree_e2e.TypeScriptWorktree.test_pair"
 backends = ["typescript"]
 
 [[scenario]]
+id = "java-wiring-occurrences"
+group = "smoke"
+level = "e2e"
+selector = "java_graph_storage.GraphStorage.test_wiring_occurrences"
+backends = ["java"]
+
+[[scenario]]
 id = "java-constant-and-invocation-evidence"
 group = "smoke"
 level = "e2e"
@@ -542,6 +549,13 @@ id = "publication-keeps-graph-file"
 group = "fast"
 level = "integration"
 selector = "rust_graph_e2e.GraphProduct.test_typed_graph_delta_and_full_update_the_same_file"
+
+[[scenario]]
+id = "go-reference-roles"
+group = "smoke"
+level = "e2e"
+selector = "go_product_e2e.GoProduct.test_reference_roles"
+backends = ["go"]
 
 [[scenario]]
 id = "backend-go"

@@ -19,6 +19,7 @@ mod external;
 pub use external::{
     ExternalOrigin, ExternalOriginKind, ExternalTargetEvidence, ExternalTargetKind,
 };
+pub mod relations;
 pub mod source_metrics;
 pub mod source_positions;
 pub use source_positions::SourcePositions;
@@ -59,7 +60,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub const GRAPH_MODEL_VERSION: u32 = 7;
 pub const GRAPH_SCHEMA_VERSION: u32 = 38;
-pub const GRAPH_SEMANTICS_VERSION: u32 = 31;
+pub const GRAPH_SEMANTICS_VERSION: u32 = 32;
 pub const WORKER_PROTOCOL_VERSION: u32 = 30;
 pub const JAVA_ANALYSIS_VERSION: u32 = 19;
 pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [

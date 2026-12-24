@@ -1,12 +1,12 @@
 //! The host owns source paths. The compiler consumes a sealed package graph and blobs.
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
-pub const PRODUCER: &str = "go-types-v1";
+pub const PRODUCER: &str = "go-types-v2";
 pub const TOOLCHAIN: &str = "go1.26.2";
 pub const INPUT_SCHEMA: u32 = 1;
 pub const FROZEN_INPUT_SCHEMA: u32 = 1;
 pub const ABI: u32 = 1;
-pub const ANALYSIS: u32 = 1;
+pub const ANALYSIS: u32 = 2;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

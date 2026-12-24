@@ -67,6 +67,24 @@ fn overview_relation_groups_follow_the_copied_graph_mapping() {
     assert!(!selected.contains(&"contains".into()));
     let all = overview_relations("all").unwrap();
     assert!(all.contains(&"writes".into()));
+    assert_eq!(reference_relations("").unwrap(), all);
+    for name in [
+        "references",
+        "reads_writes",
+        "xml_refers_to",
+        "handles",
+        "uses_type",
+    ] {
+        assert!(all.iter().any(|s| s == name));
+    }
+    assert_eq!(
+        reference_relations("reads,writes")
+            .unwrap()
+            .iter()
+            .filter(|v| v.as_str() == "reads_writes")
+            .count(),
+        1
+    );
     assert!(!all.contains(&"calls".into()));
     assert!(!all.contains(&"extends".into()));
     assert!(overview_relations("calls,").is_err());

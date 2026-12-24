@@ -224,6 +224,7 @@ impl Source<'_> {
         let relation = match (v.relation.as_str(), v.role.as_str()) {
             ("CALLS", "go" | "defer" | "call") => "CALLS",
             ("CONTAINS", "method") => "CONTAINS",
+            ("REFERENCES", "read_write") => "READS_WRITES",
             ("REFERENCES", "write") => "WRITES",
             ("REFERENCES", "read") => "READS",
             ("REFERENCES", "type") => "USES_TYPE",

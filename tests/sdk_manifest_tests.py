@@ -25,7 +25,7 @@ class SdkContract(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'BACKEND_MISMATCH'):
             java(jvm, 'native')
         go = copy.deepcopy(jvm)
-        go['backend'] = dict(kind='go', abi=1, analysis_request=1, go_version='go1.26.2',
+        go['backend'] = dict(kind='go', abi=1, analysis_request=2, go_version='go1.26.2',
                              analysis_proto_sha256='d' * 64)
         validate_manifest(go)
         for name, value in [('abi',2),('analysis_request',0),('go_version','other'),

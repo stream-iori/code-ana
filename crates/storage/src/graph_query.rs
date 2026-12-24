@@ -72,6 +72,19 @@ fn upstream_relation(raw: &str) -> String {
     .into()
 }
 
+// Raw names stay on the public facts. Only filtering needs producer-specific roles.
+fn relation_predicate(name: &str, values: &mut Vec<String>) -> &'static str {
+    match name {
+        "type_reference" => "(e.relation='TYPE_REFERENCE' OR (e.relation='REFERENCES' AND
+            (e.semantic='type' OR (e.language='java' AND e.producer_id IN ('java-core','java-semantics')
+            AND coalesce(json_extract(e.metadata,'$.via'),'')<>'reflection'))))",
+        "reflection_lookup" => "(e.relation='REFLECTION_LOOKUP' OR (e.relation='REFERENCES' AND e.language='java' AND json_extract(e.metadata,'$.via')='reflection'))",
+        "type_import" => "(e.relation='IMPORTS' AND e.semantic IN ('imports_type','imports_module_type'))",
+        "type_export" => "(e.relation='EXPORTS' AND e.semantic IN ('exports_type','exports_module_type'))",
+        _ => {values.push(upstream_relation(name)); "e.relation=?"}
+    }
+}
+
 #[derive(Default)]
 pub(super) struct WorldSources {
     files: BTreeMap<String, String>,
@@ -429,12 +442,17 @@ impl ReadContext {
         if let Some(r) = &f.relation
             && p.kind != FactKind::Declaration
         {
-            sql.push_str(&format!(" AND {}=?", p.relation));
-            values.push(if p.kind == FactKind::Facet {
-                r.clone()
+            if p.kind == FactKind::Relation {
+                sql.push_str(" AND ");
+                sql.push_str(relation_predicate(r, &mut values));
             } else {
-                upstream_relation(r)
-            });
+                sql.push_str(&format!(" AND {}=?", p.relation));
+                values.push(if p.kind == FactKind::Facet {
+                    r.clone()
+                } else {
+                    upstream_relation(r)
+                });
+            }
         }
         for (column, ids) in [
             (p.id, &f.ids),
@@ -1553,9 +1571,12 @@ impl OverviewReader for ReadContext {
             let sql = if section == "dependencies" {
                 let mut relation_sql = String::new();
                 if !relations.is_empty() {
-                    let placeholders = vec!["?"; relations.len()].join(",");
-                    relation_sql = format!(" AND e.relation IN({placeholders})");
-                    values.extend(relations.iter().map(|r| upstream_relation(r)));
+                    let alternatives = relations
+                        .iter()
+                        .map(|r| relation_predicate(r, &mut values))
+                        .collect::<Vec<_>>()
+                        .join(" OR ");
+                    relation_sql = format!(" AND ({alternatives})");
                 }
                 let (near, far) = if direction == "in" {
                     ("e.target_id", "e.source_id")

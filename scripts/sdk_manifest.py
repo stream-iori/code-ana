@@ -82,7 +82,7 @@ def validate_manifest(manifest):
         _keys(backend, ('kind','abi','analysis_request','go_version','analysis_proto_sha256'))
         _positive(backend['abi'])
         _positive(backend['analysis_request'])
-        if (backend['abi'] != 1 or backend['analysis_request'] != 1 or
+        if (backend['abi'] != 1 or backend['analysis_request'] != 2 or
                 backend['go_version'] != 'go1.26.2' or not _digest(backend['analysis_proto_sha256'])):
             raise ValueError('GO_SDK_IDENTITY')
     elif kind == 'typescript':

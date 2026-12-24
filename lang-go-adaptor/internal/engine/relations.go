@@ -4,6 +4,7 @@ import (
 	pb "codeana.local/go-adaptor/internal/wire"
 	"fmt"
 	"go/ast"
+	"go/token"
 	"go/types"
 	"strings"
 )
@@ -73,6 +74,15 @@ func (s *session) relations(u unit) error {
 	fileID := s.ids[u.file.Pos()]
 	stack := []frame{{fileID, nil}}
 	calls := map[*ast.Ident]bool{}
+	writes := map[*ast.Ident]string{}
+	mark := func(x ast.Expr, role string) {
+		switch x := ast.Unparen(x).(type) {
+		case *ast.Ident:
+			writes[x] = role
+		case *ast.SelectorExpr:
+			writes[x.Sel] = role
+		}
+	}
 	docs := map[*ast.CommentGroup]string{}
 	var functions []ast.Node
 	ast.Inspect(u.file, func(n ast.Node) bool {
@@ -125,6 +135,21 @@ func (s *session) relations(u unit) error {
 			}
 		case *ast.Field:
 			docs[v.Doc] = s.ids[v.Pos()]
+		case *ast.AssignStmt:
+			role := "write"
+			if v.Tok != token.ASSIGN && v.Tok != token.DEFINE {
+				role = "read_write"
+			}
+			for _, lhs := range v.Lhs {
+				mark(lhs, role)
+			}
+		case *ast.IncDecStmt:
+			mark(v.X, "read_write")
+		case *ast.RangeStmt:
+			if v.Tok == token.ASSIGN {
+				mark(v.Key, "write")
+				mark(v.Value, "write")
+			}
 		case *ast.CallExpr:
 			id, sel := callee(v.Fun)
 			if u.info.Types[v.Fun].IsType() {
@@ -160,12 +185,8 @@ func (s *session) relations(u unit) error {
 			if _, ok := obj.(*types.TypeName); ok {
 				r.Role = "type"
 			}
-			if a, ok := parent.n.(*ast.AssignStmt); ok {
-				for _, lhs := range a.Lhs {
-					if lhs == v {
-						r.Role = "write"
-					}
-				}
+			if role, ok := writes[v]; ok {
+				r.Role = role
 			}
 			sel, _ := parent.n.(*ast.SelectorExpr)
 			s.bind(u, v, sel, r)

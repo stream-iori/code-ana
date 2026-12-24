@@ -67,56 +67,39 @@ fn overview_relations(value: &str) -> Result<Vec<String>> {
     }
     let mut selected = BTreeSet::new();
     for item in value.split(',').map(str::trim) {
+        use codeana_model::relations;
         let relations: &[&str] = match item {
-            "type" | "REFERENCES" => &["type_reference", "reflection_lookup"],
-            "reads" | "READS" => &["reads"],
-            "writes" | "WRITES" => &["writes"],
-            "config" => &[
-                "defined_by",
-                "config",
-                "unresolved_config",
-                "parent_bean",
-                "config_member",
-                "binds_to",
-                "injects",
-                "wires_possible",
-                "handles_possible",
-            ],
-            "all" => &[
-                "type_reference",
-                "reflection_lookup",
-                "reads",
-                "writes",
-                "defined_by",
-                "config",
-                "unresolved_config",
-                "parent_bean",
-                "config_member",
-                "binds_to",
-                "injects",
-                "wires_possible",
-                "handles_possible",
-            ],
-            "calls" | "CALLS" => &["calls"],
-            "INHERITS" => &["extends"],
-            "IMPLEMENTS" => &["implements"],
-            "DEFINED_BY" => &["defined_by"],
-            "XML_REFERS_TO" => &["config", "unresolved_config"],
-            "PARENT_BEAN" => &["parent_bean"],
-            "BINDS_TO" => &["binds_to", "config_member"],
-            "INJECTS" => &["injects"],
-            "WIRES" => &["wires_possible"],
-            "HANDLES" => &["handles_possible"],
-            "extends" | "implements" | "type_reference" | "reflection_lookup" | "defined_by"
-            | "unresolved_config" | "parent_bean" | "config_member" | "binds_to" | "injects"
-            | "wires_possible" | "handles_possible" => {
-                selected.insert(item.to_owned());
+            "type" => relations::TYPES,
+            "reads" | "READS" => relations::READS,
+            "writes" | "WRITES" => relations::WRITES,
+            "config" => relations::CONFIG,
+            "all" => {
+                selected.extend(
+                    relations::GROUPS
+                        .iter()
+                        .flat_map(|g| g.iter().copied())
+                        .map(str::to_owned),
+                );
                 continue;
             }
-            _ => bail!(codeana_model::DomainError::new(
-                codeana_model::ErrorCode::OverviewRelationInvalid,
-                item.to_string()
-            )),
+            "calls" | "CALLS" => &["calls"],
+            "INHERITS" | "extends" => &["extends"],
+            "IMPLEMENTS" | "implements" => &["implements"],
+            "injects" | "INJECTS" => &["injects_possible"],
+            "WIRES" => &["wires_possible"],
+            "handles_possible" => &["handles"],
+            "BINDS_TO" => &["binds_to", "config_member"],
+            _ => {
+                let name = item.to_ascii_lowercase();
+                ensure!(
+                    relations::GROUPS
+                        .iter()
+                        .any(|group| group.contains(&name.as_str())),
+                    DomainError::new(ErrorCode::OverviewRelationInvalid, item.to_owned())
+                );
+                selected.insert(name);
+                continue;
+            }
         };
         selected.extend(relations.iter().map(|relation| (*relation).to_owned()));
     }
@@ -132,7 +115,8 @@ fn reference_relations(value: &str) -> Result<Vec<String>> {
             ),
         )
     };
-    let relations = overview_relations(value).map_err(|_| invalid())?;
+    let relations =
+        overview_relations(if value.is_empty() { "all" } else { value }).map_err(|_| invalid())?;
     ensure!(
         relations
             .iter()

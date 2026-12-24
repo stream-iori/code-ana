@@ -87,7 +87,7 @@ mod tests {
             ),
             (
                 AnalysisBackend::Go,
-                "go-types-v1",
+                "go-types-v2",
                 &[SourceLanguage::Go],
                 false,
                 Reuse::Retire,

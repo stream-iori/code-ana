@@ -90,6 +90,7 @@ fast | exclusive | shared-runtime | java_compact_single_tests.StableRuntime.test
 fast | exclusive | shared-runtime | java_compact_single_tests.StableRuntime.test_relocated_executable_directory_is_rejected
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_blob_compression_switch_preserves_active_archives_and_refresh
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_graph_full_delta_delete_and_rebuild_in_place
+smoke,full | heavy | worker-memory | java_graph_storage.GraphStorage.test_wiring_occurrences
 smoke,full | heavy | worker-memory | java_graph_storage.GraphStorage.test_javac_constants_and_invocation_evidence
 smoke,full | exclusive | shared-maven | java_graph_storage.GraphStorage.test_maven_fallback_transitions_preserve_source_and_strict_head
 full | heavy | worker-memory | java_graph_storage.GraphStorage.test_mixed_java_rust_delta_full_and_strict_preserve_both_languages
@@ -287,6 +288,7 @@ full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_so
 full | normal | isolated-home | typescript_product_e2e.TypeScriptProduct.test_strict_failure_retains_head
 full | exclusive | timing | typescript_resources_e2e.TypeScriptResources.test_captured_source_file_budget_retains_head
 full | exclusive | timing | typescript_resources_e2e.TypeScriptResources.test_single_graph_row_limit_is_independent_of_total_archive_limit
+full,smoke | normal | isolated-home | go_product_e2e.GoProduct.test_reference_roles
 full,smoke | normal | isolated-home | go_product_e2e.GoProduct.test_go_program
 full | normal | isolated-home | go_product_e2e.GoProduct.test_inventory_and_replacement
 full | normal | isolated-home | go_product_e2e.GoProduct.test_strict_and_corrupt_graph_preserve_revision

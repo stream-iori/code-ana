@@ -24,17 +24,7 @@ pub(super) fn contains((start, end): Range, at: Position) -> bool {
 }
 
 pub(super) fn is_reference(relation: &str) -> bool {
-    matches!(
-        relation,
-        "reads"
-            | "writes"
-            | "reads_writes"
-            | "references"
-            | "type_reference"
-            | "imports"
-            | "uses"
-            | "instantiates"
-    )
+    codeana_model::relations::static_reference(relation)
 }
 
 pub(super) fn binding_coverage(capability: &str, kind: BindingKind) -> bool {

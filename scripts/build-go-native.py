@@ -63,8 +63,8 @@ def build(home, destination):
         files={name:sha(sdk/name) for name in ['codeana-go-prepare','libcodeana_go.dylib','libcodeana_go.h','toolchain/bin/go','toolchain/go.env','toolchain/VERSION','toolchain.lock.json','stdlib.json']}
         body=dict(version=VERSION,worker_protocol=version('WORKER_PROTOCOL_VERSION'),
                   graph_schema=version('GRAPH_SCHEMA_VERSION'),graph_model_version=version('GRAPH_MODEL_VERSION'),
-                  adapter='go-types-v1',graph_encoding='GRA1-protobuf-row-v1',os=system,arch=arch,
-                  files=files,backend=dict(kind='go',abi=1,analysis_request=1,go_version=LOCK['distribution']['version'],
+                  adapter='go-types-v2',graph_encoding='GRA1-protobuf-row-v1',os=system,arch=arch,
+                  files=files,backend=dict(kind='go',abi=1,analysis_request=2,go_version=LOCK['distribution']['version'],
                   analysis_proto_sha256=sha(ROOT/'proto/codeana/go/v1/analysis.proto')))
         validate_manifest(body)
         manifest=sdk/'manifest.json'

@@ -533,6 +533,7 @@ enabled=false
 # Explicit suite avoids inheriting the legacy capability matrix.
 def load_tests(loader,tests,pattern):
     names = [
+        'test_wiring_occurrences',
         'test_javac_constants_and_invocation_evidence',
         'test_native_visibility_alias_and_frozen_no_match_evidence',
         'test_blob_compression_switch_preserves_active_archives_and_refresh',

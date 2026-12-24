@@ -14,7 +14,7 @@ ADAPTOR = ROOT/'lang-go-adaptor'
 CASES = {
     'inputs': ['go_product_e2e.GoProduct.test_inventory_and_replacement',
                'go_product_e2e.GoProduct.test_reject_unsupported_inputs'],
-    'graph': ['go_product_e2e.GoProduct.test_go_program'],
+    'graph': ['go_product_e2e.GoProduct.test_go_program', 'go_product_e2e.GoProduct.test_reference_roles'],
     'faults': ['go_product_e2e.GoProduct.test_cancel_worker_preserves_head',
                'go_product_e2e.GoProduct.test_strict_and_corrupt_graph_preserve_revision',
                'index_checkpoint_e2e.BackendBatchCheckpoint.test_go_unit'],
