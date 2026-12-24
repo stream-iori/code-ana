@@ -4,6 +4,7 @@
 
 | 任务清单 | 工作范围 |
 |---|---|
+| [多语言语义准确性与源码取证](multilang-semantic-evidence-plan.md) | 待实施。S0–S5 修复引用筛选和 Spring 装配证据，六语言共用 `source` 局部读取、批量查询、来源追踪和只读新鲜度核验 |
 | [compare 声明对比与 tree-sitter 移除](compare-declaration-refactor-plan.md) | 五后端已接入，macOS arm64 分发及混装通过。六文件耗时单独跟踪 |
 | [javac 优化与语义增强](javac-optimization-plan.md) | 已接入 Maven 部分依赖、故障定位与分段模型。增量耗时和分发证据见实施记录 |
 | [可靠性与局部重构](reliability-governance-refactor.md) | 任务、并发、五后端与 Rust 规范，按阶段验收 |
