@@ -724,3 +724,10 @@ group = "full"
 level = "e2e"
 selector = "go_product_e2e.GoProduct.test_read_only_verification"
 backends = ["go"]
+
+[[scenario]]
+id = "typescript-reference-roles"
+group = "full"
+level = "e2e"
+selector = "typescript_product_e2e.TypeScriptProduct.test_reference_roles"
+backends = ["typescript"]

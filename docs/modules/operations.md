@@ -5,6 +5,10 @@ JSON 和 Markdown 使用同一份全局报告摘要，索引报告版本见[公�
 
 > 对齐 2026-11-24。现行版本与支持范围见 [当前实现](../current-state.md)。
 
+`doctor --verify-inventory` 核对已发布清单、配置、目录与链接等输入证明、外部文件和 Java 工具链。`--verify-content` 按路径核对已索引文件摘要。可组合使用，共用同一 revision、期限和资源预算。核验只连接现有 daemon，不启动 worker、准备输入或写入 stale 标记。没有运行中的 daemon 或缺少可读版本时返回 `unverified`。
+
+`verification` 分项列出检查数、变化和未核验条数、各自前 20 个路径或检查项及截断标志。已知变化优先返回 `stale`，同时保留未完成项。缺少证明、输入已失效导致无法重新捕获等情形返回 `unverified`，只有请求的检查都通过才返回 `verified`。超时和取消可能直接终止请求。
+
 `doctor` 前台读取项目和应用配置，探测 CLI 附近的安装文件。已有 daemon 时通过认证握手确认其状态。`--detail` 展开 daemon 实例和 CLI 检查路径、配置及字段来源。缺清单时显示路径和 `codeana-cli index build --prepare`。Java 版本取自已识别的 SDK 清单。`present_unverified` 表示发现 SDK 元数据，真正的就绪性由索引核验。
 
 报告保存全局诊断计数、分组和可比指标差值。`report compare BASE_REPORT_ID REPORT_ID` 比较兼容的报告。`report show REPORT_ID --markdown --export NEWPATH` 将单份报告写入新路径。真实 javac 诊断进入图与报告。

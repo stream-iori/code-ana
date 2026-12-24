@@ -15,6 +15,25 @@ from backend_test_support import run_cases, select_cases
 
 
 class TypeScriptProduct(TypeScriptHarness):
+    def test_reference_roles(self):
+        with self.a.open('a') as source:
+            source.write('export type Counter = number; export let count: Counter = 0; '
+                         'count += 1; count++; count--; count = 2;\n')
+        with self.b.open('a') as source:
+            source.write('let total = 0; total += 1; total++; total--; total = 2;\n')
+        self.index('--prepare')
+        def refs(name, group):
+            return self.cli('references', name, '--relation', group)[0]
+        self.assertEqual([r['relation'] for r in refs('Counter', 'type')], ['uses_type'])
+        for variable in ('count', 'total'):
+            reads = refs(variable, 'reads')
+            writes = refs(variable, 'writes')
+            combined = refs(variable, 'reads,writes')
+            self.assertEqual([r['relation'] for r in reads], ['reads_writes'] * 3)
+            self.assertEqual(len(writes), 4)
+            self.assertEqual(len(combined), 4)
+            self.assertEqual({r['id'] for r in combined}, {r['id'] for r in reads + writes})
+
     def test_source_origins_and_scoped_reads(self):
         self.b.write_text(self.b.read_text().replace('greet(1); greet(2);', 'greet(1); greet(2); greet(3); second(); missing();'))
         with self.b.open('a') as f:
@@ -22,7 +41,7 @@ class TypeScriptProduct(TypeScriptHarness):
         self.index('--prepare')
         sites = self.cli('call-sites','exercise')[0]
         self.assertEqual(len(sites),5)
-        site = sites[0]['id']
+        site = next(s['id'] for s in sites if s.get('call_targets') and s['call_targets'][0].get('target'))
         self.assertIn('function exercise', self.cli('source',site,'--owner',raw=True))
         plan = self.root/'pipeline.txt'
         plan.write_text('call-sites exercise\ndispatch\nsource --from target\n')
@@ -42,6 +61,17 @@ class TypeScriptProduct(TypeScriptHarness):
             {'name':'refs','operation':'references','selector':'greet','relation':'all'}]}))
         batch = json.loads(self.cli('query','batch',plan,'--json',raw=True))
         self.assertEqual([b['name'] for b in batch['data']['branches']],['site','callee','refs'])
+        self.assertTrue(batch['data']['partial'])
+        for branch in batch['data']['branches']:
+            self.assertIsNone(branch['error'])
+            self.assertTrue(branch['data']['records'])
+            self.assertEqual(branch['delivery']['state'], 'complete')
+        with self.a.open('a') as source:
+            source.write('// changed')
+        plan.write_text('call-sites exercise\ndispatch\nsource --from target\n')
+        partial = self.cli('query', 'pipeline', plan)[0]
+        self.assertEqual(sum('text' in r for r in partial), 1)
+        self.assertEqual(sum(r.get('reason') == 'SOURCE_HASH_MISMATCH' for r in partial), 3, partial)
 
     def test_installed_worker_checks_abi_input_bounds(self):
         sdk = BIN.parent / 'lib/typescript/current'

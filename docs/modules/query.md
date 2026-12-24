@@ -116,7 +116,7 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 
 | 项目 | 约束 |
 |---|---|
-| 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、`source`。单批最多两个分支并发，共享重查执行槽、截止时间和预分配的 work／payload。默认一次执行一支，至少三个查询槽时可同时执行两支。 |
+| 分支 | 1–8 个唯一名称，支持 `resolve`、一跳 `calls`、`call-sites`、`dispatch`、`references`、`source`。单批最多两个分支并发，共享重查执行槽、截止时间和预分配的 work／payload。默认一次执行一支，至少三个查询槽时可同时执行两支。 |
 | 交付 | 文本头共享 revision、world 和 stale，分支按声明顺序列出记录、证据及状态。单分支超时、失败或受限时，仍交付其他已完成分支，并标记批次 partial。 |
 | 部分结果 | 默认退出 0。指定 `--strict` 时，分支失败、证据不全或最终交付截断都退出 3，保留可用分支。检查 `partial` 及各分支的 `result`、`evidence`、`delivery`、`next`。无 cursor。 |
 | 根级失败 | 活动图不存在或版本换代时，CLI 退出 1，文本给出错误和可用的版本冲突详情。 |
@@ -128,6 +128,17 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 前台 `call-sites SELECTOR` 默认按 world、文件和 caller 分组，并合并现场及绑定中值相同的已知字段。组头 `site-fields` 共享连续现场中的完全同值字段。每次调用仍有独立 ID、位置和绑定状态。`--detail` 展开证明。续页恢复初始投影，可按页导出。
 
 ## 4. pipeline 与证据
+
+| 读取方式 | 证据与边界 |
+|---|---|
+| `source SITE --before 10 --after 5` | 从调用首行向前、末行向后取整行。每侧 0–100，缺省为 0，到文件边界停止 |
+| `source SITE --owner` | 取同一 world 和文件中的所属声明。与窗口互斥，缺少精确范围时报告缺口 |
+| `source --path FILE --lines 1:8` | 读取当前工作区，不绑定图版本 |
+| `call-sites` → `dispatch` → `source --from target` | 按 revision、包含 world 和摘要的源码身份、范围、模式自动合并相同片段。正文和来源通过 `fragment` 对应，长正文仍可分块 |
+
+来源行记录从 1 开始的各阶段 `input_rows`、`call_site` 和 `target`。未解析或无法读取时查看 `reason` 和 `next`。正文与来源共同冻结，读完所有页再关联。交付是否完整看 delivery，计算限制看 evidence。单查和批次也接受调用点窗口与所属声明选项。图上读取工作区正文始终校验整文件哈希，显式 archive 缺失时返回缺口。
+
+Java 的 `wiring` 按接收者字段关联注入点、装配边和匹配的 Bean。限定符只提供支持证据，CHA 仍枚举其他合法实现。匿名创建保留构造目标，`anonymous_implementation` 与 `anonymous_overrides` 提供导航线索，不能据此判断回调执行。
 
 `calls main` 返回调用关系。下一行 `source --from site` 展开关系上的现场。`call-sites main` 已逐条返回现场，下一行直接写 `source`。单独查询派发时，把现场 ID 传给 `dispatch SITE_ID`。工作区文本和概览没有可供下游导航的端点，只能单独成行使用。
 
@@ -195,9 +206,9 @@ Rust 和 Python 的声明、调用点和注释由原始 UTF-8 字节换算为一
 
 外部符号使用稳定的 `external:` ID。`resolve`、调用关系、调用点的目标，以及普通关系在有外部目标时返回 `target_kind` 和 `target_origin`。来源包括 Java 的 JAR 和 JDK、Rust crate、Python 模块和桩、JS/TS 包和声明。Java JAR 来源带原始 SHA-256，有唯一 Maven 坐标时也返回坐标。限定 world 或 module 时，解析汇总该范围内的证据。证据缺失或互相冲突的字段返回 `unknown`。
 
-`overview` 直接查询项目摘要或用 `--section modules|packages|dependencies` 聚合索引。所有视图可用 scope、world、module。分组视图可用 `--package` 或 `--package-prefix`，其中 packages 和 dependencies 可用 `--package-depth`。packages 的默认文本将包名和声明数放在同一行，例如 `package app.storage declarations 12`。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 按冻结定义只合并 type/reads/writes/config；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
+`overview` 直接查询项目摘要或用 `--section modules|packages|dependencies` 聚合索引。所有视图可用 scope、world、module。分组视图可用 `--package` 或 `--package-prefix`，其中 packages 和 dependencies 可用 `--package-depth`。packages 的默认文本将包名和声明数放在同一行，例如 `package app.storage declarations 12`。包依赖按已发布的引用、调用目标和关系 occurrence 计数，支持 `--direction in|out|both`、`--package-depth N`，以及逗号分隔的 `--relation`：type/reads/writes/config/all/calls、原关系名或 Fact IR 名。all 合并普通引用、type、reads、writes 和 config，排除调用与继承。复合读写同时命中 reads 和 writes，组合筛选只计一次；未知组或空项报错。最多 10000 个聚合组，超限明确拒绝，不把部分计数冒充完整。当前 dependency 的 module/scope/world 选择约束事实来源；包方向过滤选择源包/目标包。
 
-`references` 默认读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 支持 `type,reads,writes,config,all` 等引用分组，不接受调用和继承关系。用 `calls` 查调用，用 `relations type` 查继承。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
+`references` 默认按 all 读取 incoming occurrence；`--direction out|in` 显式选择方向，`--relation` 支持 `type,reads,writes,config,all` 等引用分组，不接受调用和继承关系。用 `calls` 查调用，用 `relations type` 查继承。显式 config 查询同时读取 Reference 与 StructuralRelation，保留配置关系 occurrence；incoming 不裁掉其他模块的调用方。CLI 通过 `reference-options-v1` 检查服务端能力。
 
 Bean、Spring/SOFA XML、MVC 和 handler 的公开配置节点保留 Facet 类型，可按名字/签名定位、search-code、structure 和 source 读取。语法、绑定、类型辅助 facet 不参与实体发现或结构树。配置节点的选择范围和属性从当前 Anatomist 逻辑投影读取；旧物理 schema 需要空 home 重建。raw type/binding/syntax 图查询不支持。
 

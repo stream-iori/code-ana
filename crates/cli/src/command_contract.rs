@@ -104,7 +104,7 @@ fn guidance(name: &str) -> String {
             "Typed references exclude calls and inheritance. Use calls for invocations and type-relations for inheritance.\n  codeana-cli references main --relation reads"
         }
         "source" => {
-            "A selector (symbol, site ID, reference ID or captured path) requires a graph. Verify worktree hashes by default or read archived bytes with --source-mode archive. --revision guards either read.\n  codeana-cli source main\nRead current worktree lines without an index. Omit graph options and --background.\n  codeana-cli source --path src/App.java --lines 1:3"
+            "Use --before and --after (0-100) for lines around a call site, or --owner for its enclosing declaration. A selector (symbol, site ID, reference ID or captured path) requires a graph. Verify worktree hashes by default or read archived bytes with --source-mode archive. --revision guards either read.\n  codeana-cli source main\nRead current worktree lines without an index. Omit graph options and --background.\n  codeana-cli source --path src/App.java --lines 1:3"
         }
         "annotations" => {
             "Java annotation occurrences on the selected declaration. --meta includes meta-annotation paths."
