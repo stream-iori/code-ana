@@ -454,7 +454,6 @@ pub(super) fn run(
                                     .limits
                                     .first()
                                     .cloned()
-                                    .or_else(|| out.evidence.reasons.first().cloned())
                                     .unwrap_or_else(|| "source_unavailable".into()),
                             );
                             link.next = Some(QueryAction::RefineBranch);
@@ -491,17 +490,18 @@ pub(super) fn run(
                 } else if out.records.is_empty() && stage.operation == Operation::Dispatch {
                     evidence.semantic = false;
                     stage_evidence.semantic = false;
+                    // Aggregate reasons also contain unrelated file coverage.
+                    // Only this selector's limits and result describe its empty dispatch.
+                    let limited = r.resource_exhausted() || !out.evidence.limits.is_empty();
                     for mut link in incoming {
                         link.call_site = Some(selection.selector.clone());
-                        link.reason = Some(
-                            out.evidence
-                                .reasons
-                                .first()
-                                .cloned()
-                                .unwrap_or_else(|| "no_candidates".into()),
-                        );
+                        link.reason = Some(if limited {
+                            "computation_limit".into()
+                        } else {
+                            "no_candidates".into()
+                        });
                         if let Some(site) = &mut link.site_evidence {
-                            site.enumeration = if r.resource_exhausted() {
+                            site.enumeration = if limited {
                                 codeana_model::CandidateEnumeration::Limited
                             } else {
                                 codeana_model::CandidateEnumeration::Partial

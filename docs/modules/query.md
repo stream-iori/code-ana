@@ -132,13 +132,13 @@ Rust 中的 Java 策略负责解释已解析类型关系和静态派发规则，
 | 读取方式 | 证据与边界 |
 |---|---|
 | `source SITE --before 10 --after 5` | 从调用首行向前、末行向后取整行。每侧 0–100，缺省为 0，到文件边界停止 |
-| `source SITE --owner` | 取同一 world 和文件中的所属声明。与窗口互斥，缺少精确范围时报告缺口 |
+| `source SITE --owner` | 取同一 world 和文件中已记录的所属声明范围。部分 Python 声明只含名称，需查看正文时用行窗口。与窗口互斥，缺少精确范围时报告缺口 |
 | `source --path FILE --lines 1:8` | 读取当前工作区，不绑定图版本 |
 | `call-sites` → `dispatch` → `source --from target` | 按 revision、包含 world 和摘要的源码身份、范围、模式自动合并相同片段。正文和来源通过 `fragment` 对应，长正文仍可分块 |
 
 现场与候选记录的 `site_evidence` 分开列出静态绑定、绑定证据是否完整、候选枚举状态和原因。只查现场时枚举为 `not_requested`。派发的 `complete` 仅表示所选策略内枚举完成。开放世界、动态目标和计算受限仍可能存在未知候选。
 
-来源行记录从 1 开始的各阶段 `input_rows`、`call_site` 和 `target`。未解析或无法读取时查看 `reason` 和 `next`。正文与来源共同冻结，读完所有页再关联。交付是否完整看 delivery，计算限制看 evidence。单查和批次也接受调用点窗口与所属声明选项。图上读取工作区正文始终校验整文件哈希，显式 archive 缺失时返回缺口。
+来源行记录从 1 开始的各阶段 `input_rows`、`call_site` 和 `target`。未解析或无法读取时查看 `reason` 和 `next`。派发结果为空时，现场记录 `no_candidates` 或 `computation_limit`。其他文件覆盖不全的原因留在汇总里。正文与来源共同冻结，读完所有页再关联。交付是否完整看 delivery，计算限制看 evidence。单查和批次也接受调用点窗口与所属声明选项。图上读取工作区正文始终校验整文件哈希，显式 archive 缺失时返回缺口。
 
 Java 的 `wiring` 按接收者字段关联注入点、装配边和匹配的 Bean。限定符只提供支持证据，CHA 仍枚举其他合法实现。匿名创建保留构造目标，`anonymous_implementation` 与 `anonymous_overrides` 提供导航线索，不能据此判断回调执行。
 

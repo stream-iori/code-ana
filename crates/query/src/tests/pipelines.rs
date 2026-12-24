@@ -378,3 +378,54 @@ fn dispatch_without_an_endpoint_keeps_the_site_and_reason() {
         matches!(out.records.as_slice(),[Record::SourceLink(link)] if link.call_site.as_deref()==Some("site1") && link.reason.is_some() && link.next.is_some())
     );
 }
+
+#[test]
+fn unbound_site_does_not_inherit_unrelated_file_coverage() {
+    let mut reader = navigation_fixture();
+    let mut coverage = reader.facts.remove(4);
+    coverage.kind = FactKind::Coverage;
+    coverage.source = "b/Api.java".into();
+    coverage.status = "partial".into();
+    coverage.evidence_complete = false;
+    reader.facts.push(coverage);
+    reader.facts[3].status = "unresolved".into();
+    let request = OperationArgs {
+        operation: Operation::Pipeline,
+        stages: vec![
+            Stage {
+                operation: Operation::CallSites,
+                selector: "caller".into(),
+                ..Default::default()
+            },
+            Stage {
+                operation: Operation::Dispatch,
+                ..Default::default()
+            },
+            Stage {
+                operation: Operation::Source,
+                endpoint: Endpoint::Target,
+                ..Default::default()
+            },
+        ],
+        ..Default::default()
+    };
+    let out = run(&reader, &request, &|_| panic!("no target")).unwrap();
+    assert!(
+        out.evidence
+            .reasons
+            .iter()
+            .any(|r| r.starts_with("coverage:b/"))
+    );
+    let [Record::SourceLink(link)] = out.records.as_slice() else {
+        panic!("{out:?}");
+    };
+    assert_eq!(link.call_site.as_deref(), Some("site1"));
+    assert_eq!(link.reason.as_deref(), Some("no_candidates"));
+    let site = link.site_evidence.as_ref().unwrap();
+    assert_eq!(site.reason, link.reason);
+    assert_eq!(
+        site.enumeration,
+        codeana_model::CandidateEnumeration::Partial
+    );
+    assert!(!site.binding_complete);
+}

@@ -35,14 +35,28 @@ class TypeScriptProduct(TypeScriptHarness):
             self.assertEqual({r['id'] for r in combined}, {r['id'] for r in reads + writes})
 
     def test_source_origins_and_scoped_reads(self):
-        self.b.write_text(self.b.read_text().replace('greet(1); greet(2);', 'greet(1); greet(2); greet(3); second(); missing();'))
+        padding = [f'  // 中文😀 {i}\r\n' for i in range(304)]
+        long_call = '  greet(\r\n    1);\r\n'
+        body = ''.join(padding[:152]) + long_call + ''.join(padding[152:])
+        self.b.write_text(self.b.read_text().replace(
+            'greet(1); greet(2);', '\r\n' + body + '  greet(2); greet(3); second(); missing();\r\n'))
         with self.b.open('a') as f:
             f.write('\nfunction second() { return 2; }\n')
         self.index('--prepare')
         sites = self.cli('call-sites','exercise')[0]
         self.assertEqual(len(sites),5)
-        site = next(s['id'] for s in sites if s.get('call_targets') and s['call_targets'][0].get('target'))
-        self.assertIn('function exercise', self.cli('source',site,'--owner',raw=True))
+        site = next(s['id'] for s in sites if s['attributes']['begin_line'] != s['attributes']['end_line'])
+        def read(*options):
+            rows, result = self.cli('source', site, *options, '--limit', '1')
+            while result.get('cursor'):
+                more, result = self.cli('source', '--cursor', result['cursor'])
+                rows.extend(more)
+            return ''.join(r['text'] for r in rows)
+        owner = read('--owner')
+        self.assertIn('function exercise', owner)
+        self.assertIn(body, owner)
+        window = read('--before', '100', '--after', '100')
+        self.assertEqual(window, ''.join(padding[52:152]) + long_call + ''.join(padding[152:252]))
         plan = self.root/'pipeline.txt'
         plan.write_text('call-sites exercise\ndispatch\nsource --from target\n')
         rendered = self.cli('query', 'pipeline', plan, raw=True, text=True)
