@@ -103,6 +103,8 @@ impl Plan {
                     Operation::Resolve
                         | Operation::Calls
                         | Operation::CallSites
+                        | Operation::References
+                        | Operation::Dispatch
                         | Operation::Source
                 ),
                 invalid("branch operation")
@@ -110,6 +112,18 @@ impl Plan {
             ensure!(
                 !entry.selector.is_empty() && entry.selector.len() <= 8192,
                 invalid("selector")
+            );
+            ensure!(
+                entry.relation.is_empty() || operation == Operation::References,
+                invalid("relation requires references")
+            );
+            ensure!(
+                entry.direction.is_empty()
+                    || matches!(
+                        operation,
+                        Operation::References | Operation::Calls | Operation::CallSites
+                    ),
+                invalid("direction requires a directional branch")
             );
             let req = TaskInput {
                 delivery: DeliveryOptions {
@@ -127,6 +141,12 @@ impl Plan {
                     world: input.world.clone(),
                     module: input.module.clone(),
                     direction: entry.direction,
+                    before: entry.before,
+                    after: entry.after,
+                    owner: entry.owner,
+                    algorithm: entry.algorithm,
+                    analysis_world: entry.analysis_world,
+                    relation: entry.relation.clone(),
                     source_mode: entry.source_mode,
                     unique: entry.unique,
                     depth: u32::from(operation == Operation::Calls),

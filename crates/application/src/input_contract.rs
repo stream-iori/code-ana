@@ -101,6 +101,9 @@ pub(crate) fn validate(request: &TaskInput) -> Result<()> {
     for (present, field) in [
         (!request.command.selector.is_empty(), "selector"),
         (request.command.source_mode.is_some(), "source_mode"),
+        (request.command.owner, "owner"),
+        (request.command.before.is_some(), "before"),
+        (request.command.after.is_some(), "after"),
         (request.full, "full"),
         (request.resume, "resume"),
         (request.activate, "activate"),
@@ -153,6 +156,9 @@ pub(crate) fn validate(request: &TaskInput) -> Result<()> {
                 && request.command.selector.is_empty()
                 && request.command.paths.is_empty()
                 && request.command.source_mode.is_none()
+                && !request.command.owner
+                && request.command.before.is_none()
+                && request.command.after.is_none()
                 && request.revision.is_empty()
                 && request.command.world.is_empty()
                 && request.command.module.is_empty()

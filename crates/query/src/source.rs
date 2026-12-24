@@ -210,6 +210,10 @@ pub(super) fn run(
 ) -> Result<Vec<Record>> {
     let files = || r.manifest().files.iter().filter(|s| s.path == req.selector);
     let sources = if files().next().is_some() {
+        ensure!(
+            options.window.is_none() && !options.owner,
+            DomainError::new(ErrorCode::InvalidArgument, "context requires a call site")
+        );
         let selected = || {
             files().filter(|s| {
                 (req.world.is_empty() || req.world == s.world)
@@ -225,7 +229,48 @@ pub(super) fn run(
     } else {
         resolve_scoped(r, req, false)?
             .into_iter()
-            .map(|f| fact_source(r, &f))
+            .map(|f| {
+                ensure!(
+                    (options.window.is_none() && !options.owner) || f.kind == FactKind::CallSite,
+                    DomainError::new(ErrorCode::InvalidArgument, "context requires a call site")
+                );
+                let (unit, range) = if options.owner {
+                    ensure!(
+                        !f.parent.is_empty(),
+                        DomainError::new(ErrorCode::SourceUnavailable, "missing caller")
+                    );
+                    let owners = select(
+                        r,
+                        FactFilter {
+                            kinds: vec![FactKind::Declaration],
+                            ids: vec![f.parent.clone()],
+                            ..Default::default()
+                        },
+                    )?;
+                    let [owner] = owners.as_slice() else {
+                        return Err(DomainError::new(
+                            ErrorCode::SourceUnavailable,
+                            "no unique caller",
+                        )
+                        .into());
+                    };
+                    ensure!(
+                        owner.source == f.source && owner.owner.world == f.owner.world,
+                        DomainError::new(ErrorCode::SourceUnavailable, "caller source mismatch")
+                    );
+                    fact_source(r, owner)?
+                } else {
+                    fact_source(r, &f)?
+                };
+                ensure!(
+                    !matches!(range, Range::Whole),
+                    DomainError::new(
+                        ErrorCode::SourceUnavailable,
+                        format!("missing exact range for {}", f.id)
+                    )
+                );
+                Ok((unit, range))
+            })
             .collect::<Result<Vec<_>>>()?
     };
     snippets(r, options, sources, session)
@@ -334,7 +379,36 @@ pub(super) fn snippets(
             }
             Err(error) => return Err(error),
         };
-        let range = selected.bytes(r, file)?;
+        let mut range = selected.bytes(r, file)?;
+        if let Some((before, after)) = options.window {
+            let admit = |w, p| r.charge(w, p);
+            let start = usize::try_from(range.start)?;
+            let end = usize::try_from(range.end)?;
+            let last = file
+                .text
+                .get(start..end)
+                .and_then(|s| s.char_indices().next_back())
+                .map(|(i, _)| start + i)
+                .ok_or_else(|| DomainError::new(ErrorCode::InvalidSourceSpan, "empty call"))?;
+            let first_line = file.positions.position(&file.text, start, &admit)?.0;
+            let last_line = file.positions.position(&file.text, last, &admit)?.0;
+            range.start = file.positions.offset(
+                &file.text,
+                first_line.saturating_sub(before).max(1),
+                1,
+                &admit,
+            )? as u64;
+            range.end = match file.positions.offset(
+                &file.text,
+                last_line.saturating_add(after + 1),
+                1,
+                &admit,
+            ) {
+                Ok(at) => at as u64,
+                Err(e) if e.code == ErrorCode::SourceRangeLine => file.text.len() as u64,
+                Err(e) => return Err(e.into()),
+            };
+        }
         let text = file
             .text
             .get(range.start as usize..range.end as usize)
@@ -520,6 +594,8 @@ mod tests {
             let first = snippets(
                 &reader,
                 SourceOptions {
+                    window: None,
+                    owner: false,
                     mode: request.source_mode.unwrap_or_default(),
                     page: QueryPageLimits::from(&request),
                 },
@@ -529,6 +605,8 @@ mod tests {
             let last = snippets(
                 &reader,
                 SourceOptions {
+                    window: None,
+                    owner: false,
                     mode: request.source_mode.unwrap_or_default(),
                     page: QueryPageLimits::from(&request),
                 },

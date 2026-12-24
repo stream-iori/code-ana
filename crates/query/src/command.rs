@@ -75,6 +75,8 @@ pub(super) struct TextPattern {
 
 #[derive(Clone, Copy)]
 pub(super) struct SourceOptions {
+    pub window: Option<(u32, u32)>,
+    pub owner: bool,
     pub mode: SourceMode,
     pub page: QueryPageLimits,
 }
@@ -158,6 +160,19 @@ impl CompiledQuery {
     pub(super) fn compile_with(mut req: OperationArgs, common: Option<&Filters>) -> Result<Self> {
         #[cfg(test)]
         COMPILES.with(|n| n.set(n.get() + 1));
+        let window = (req.before.is_some() || req.after.is_some()).then_some((
+            req.before.unwrap_or_default(),
+            req.after.unwrap_or_default(),
+        ));
+        ensure!(
+            (!req.owner && window.is_none())
+                || (req.operation == Operation::Source
+                    && window.is_none_or(|(b, a)| !req.owner && b <= 100 && a <= 100)),
+            DomainError::new(
+                ErrorCode::InvalidArgument,
+                "source takes either --owner or line windows of 0 to 100"
+            )
+        );
         let filters = preflight_query(&req, common)?;
         let page = QueryPageLimits::from(&req);
         let traversal = Traversal {
@@ -258,6 +273,8 @@ impl CompiledQuery {
         };
         Ok(Self {
             source: SourceOptions {
+                window,
+                owner: req.owner,
                 mode: req.source_mode.unwrap_or_default(),
                 page,
             },

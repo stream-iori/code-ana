@@ -49,7 +49,7 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
         Operation::Calls => &["direction", "depth", "unique"],
         Operation::CallSites => &["direction", "unique"],
         Operation::References => &["direction", "relation", "unique"],
-        Operation::Source => &["unique", "source_mode"],
+        Operation::Source => &["unique", "source_mode", "before", "after", "owner"],
         Operation::Annotations => &["meta", "unique"],
         Operation::TypeRelations | Operation::CallableRelations => {
             &["direction", "relation", "depth", "transitive", "unique"]

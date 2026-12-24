@@ -241,6 +241,9 @@ pub(super) fn compile(req: &mut OperationArgs, common: &Filters) -> Result<Vec<C
             s.operation = stage.operation;
             s.selector.clone_from(&stage.selector);
             s.source_mode = stage.source_mode;
+            s.before = stage.before;
+            s.after = stage.after;
+            s.owner = stage.owner;
             s.target.clone_from(&stage.target);
             s.search_in = if stage.operation == Operation::SearchCode {
                 req.search_in

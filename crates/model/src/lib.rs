@@ -68,7 +68,7 @@ pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 20;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 21;
 pub mod compare;
 mod query_protocol;
 pub use query_protocol::*;
@@ -715,6 +715,9 @@ impl Evidence {
 #[serde(default, deny_unknown_fields)]
 pub struct Stage {
     pub operation: Operation,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+    pub owner: bool,
     pub source_mode: Option<SourceMode>,
     pub target: String,
     pub selector: String,

@@ -18,6 +18,9 @@ const STAGE_FIELDS: &[&str] = &[
     "depth",
     "target",
     "source_mode",
+    "before",
+    "after",
+    "owner",
 ];
 
 fn stage_fields(operation: Operation) -> Option<Vec<&'static str>> {
@@ -167,6 +170,9 @@ fn parse_stage(line: &str, first: bool) -> Result<Stage> {
     };
     Ok(Stage {
         operation,
+        before: args.source.before,
+        after: args.source.after,
+        owner: args.source.owner,
         source_mode: args
             .source
             .source_mode

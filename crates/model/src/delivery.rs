@@ -2,7 +2,7 @@
 use serde::{Deserialize, Serialize};
 use std::{fmt, str::FromStr};
 
-pub const PUBLIC_PROJECTION_VERSION: u32 = 11;
+pub const PUBLIC_PROJECTION_VERSION: u32 = 12;
 pub const DEFAULT_MAX_RECORDS: u32 = 100;
 pub const DEFAULT_MAX_OUTPUT_BYTES: u64 = 32 * 1024;
 

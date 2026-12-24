@@ -98,11 +98,17 @@ pub struct BatchInput {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BatchBranch {
+    pub relation: String,
+    pub algorithm: crate::DispatchAlgorithm,
+    pub analysis_world: crate::AnalysisWorld,
     pub name: String,
     pub operation: Operation,
     pub selector: String,
     pub direction: crate::Direction,
     pub unique: bool,
+    pub before: Option<u32>,
+    pub after: Option<u32>,
+    pub owner: bool,
     pub source_mode: Option<SourceMode>,
 }
 

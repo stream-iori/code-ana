@@ -324,6 +324,12 @@ impl From<&m::BatchInput> for v1::QueryBatchRequest {
                     selector: branch.selector.clone(),
                     direction: branch.direction.to_string(),
                     unique: branch.unique,
+                    before: branch.before,
+                    after: branch.after,
+                    owner: branch.owner,
+                    relation: branch.relation.clone(),
+                    algorithm: branch.algorithm.to_string(),
+                    analysis_world: branch.analysis_world.to_string(),
                     source_mode: branch.source_mode.map(|mode| mode.to_string()),
                 })
                 .collect(),
@@ -360,6 +366,12 @@ impl TryFrom<&v1::QueryBatchRequest> for m::BatchInput {
                         selector: branch.selector.clone(),
                         direction: branch.direction.parse()?,
                         unique: branch.unique,
+                        before: branch.before,
+                        after: branch.after,
+                        owner: branch.owner,
+                        relation: branch.relation.clone(),
+                        algorithm: branch.algorithm.parse()?,
+                        analysis_world: branch.analysis_world.parse()?,
                         source_mode: branch.source_mode.as_deref().map(str::parse).transpose()?,
                     })
                 })
@@ -378,6 +390,9 @@ impl From<&m::Stage> for v1::Stage {
             operation: value.operation.to_string(),
             selector: value.selector.clone(),
             target: value.target.clone(),
+            before: value.before,
+            after: value.after,
+            owner: value.owner,
             source_mode: value.source_mode.map(|mode| mode.to_string()),
             direction: value.direction.to_string(),
             relation: value.relation.clone(),
@@ -400,6 +415,9 @@ impl TryFrom<&v1::Stage> for m::Stage {
             operation: value.operation.parse()?,
             selector: value.selector.clone(),
             target: value.target.clone(),
+            before: value.before,
+            after: value.after,
+            owner: value.owner,
             source_mode: value.source_mode.as_deref().map(str::parse).transpose()?,
             direction: value.direction.parse()?,
             relation: value.relation.clone(),
@@ -744,6 +762,9 @@ impl From<&m::TaskInput> for v1::ReadCommand {
             algorithm: value.command.algorithm.to_string(),
             analysis_world: value.command.analysis_world.to_string(),
             search_in: value.command.search_in.to_string(),
+            before: value.command.before,
+            after: value.command.after,
+            owner: value.command.owner,
             source_mode: value.command.source_mode.map(|mode| mode.to_string()),
             worktree_source: value
                 .worktree_source
@@ -807,6 +828,9 @@ impl TryFrom<&v1::ReadCommand> for m::TaskInput {
                 } else {
                     value.search_in.parse()?
                 },
+                before: value.before,
+                after: value.after,
+                owner: value.owner,
                 source_mode: value.source_mode.as_deref().map(str::parse).transpose()?,
                 ..Default::default()
             },

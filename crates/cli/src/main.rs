@@ -385,6 +385,9 @@ async fn run() -> Result<i32> {
         deadline_seconds: args.execution.deadline_seconds,
         expected_revision: args.build.expected_revision,
         command: codeana_model::OperationArgs {
+            before: args.source.before,
+            after: args.source.after,
+            owner: args.source.owner,
             source_mode: args
                 .source
                 .source_mode

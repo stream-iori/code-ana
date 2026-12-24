@@ -35,7 +35,7 @@ class Consumer {
             with contextlib.closing(sqlite3.connect(active_graph(self.home, rev))) as db:
                 rows = db.execute("SELECT relation,metadata FROM edges WHERE relation IN ('INJECTS','WIRES') AND source_file LIKE '%Consumer.java'").fetchall()
                 self.assertEqual([sum(r == k for r, _ in rows) for k in ('INJECTS','WIRES')], [4,8], rows)
-            results = self.cli('references','p.Consumer','--direction','out','--relation','config')[0]
+            results = self.cli('references','p.Consumer','--direction','out','--relation','config','--max-bytes','1048576')[0]
             wires = [r for r in results if r['relation']=='wires_possible']
             self.assertEqual(len({r['id'] for r in wires}), 8)
             return sorted((r['id'], r['target']) for r in wires)
@@ -65,6 +65,9 @@ class Evidence {
         method = self.cli_record('resolve', 'p.Evidence#create()')
         sites = self.cli('call-sites', method['id'])[0]
         self.assertEqual(len(sites), 1)
+        site = sites[0]['id']
+        self.assertIn('Object create()', self.cli('source', site, '--owner',raw=True))
+        self.assertIn('void unavailable()', self.cli('source', site, '--after','1',raw=True))
         self.assertTrue(sites[0]['attributes']['anonymous_implementation'])
         self.assertEqual(sites[0]['attributes']['delegated_constructor'],
                          'p.Base#<init>(Ljava/lang/String;)V')

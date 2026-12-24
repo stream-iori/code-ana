@@ -204,6 +204,12 @@ pub(super) struct FiltersArgs {
 
 #[derive(Args, Default)]
 pub(super) struct SourceArgs {
+    #[arg(long, value_parser=clap::value_parser!(u32).range(0..=100), help="Whole lines preceding a call site")]
+    pub(super) before: Option<u32>,
+    #[arg(long, value_parser=clap::value_parser!(u32).range(0..=100), help="Whole lines following a call site")]
+    pub(super) after: Option<u32>,
+    #[arg(long, conflicts_with_all=["before","after"], help="Read the enclosing declaration of a call site")]
+    pub(super) owner: bool,
     #[arg(long, value_name = "START:END", value_parser = parse_source_lines)]
     pub(super) lines: Option<(u32, u32)>,
     #[arg(long, value_parser = ["worktree", "archive"], help = "Select the source of checked text")]
