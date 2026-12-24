@@ -54,6 +54,9 @@ class TypeScriptProduct(TypeScriptHarness):
         self.assertEqual(len(bodies),2,rows)
         self.assertEqual({r['call_site'] for r in links},{s['id'] for s in sites})
         self.assertEqual(sum(bool(r.get('reason')) for r in links),1)
+        for row in links:
+            self.assertEqual(row['site_evidence']['enumeration'], 'partial' if row['reason'] else 'complete')
+        self.assertTrue(all(r['site_evidence']['enumeration']=='not_requested' for r in sites))
         self.assertEqual({r['fragment'] for r in links if r.get('fragment')},{r['fragment'] for r in bodies})
         plan.write_text(json.dumps({'branches':[
             {'name':'site','operation':'source','selector':site,'before':1},

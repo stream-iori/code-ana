@@ -85,6 +85,18 @@ fn relation_predicate(name: &str, values: &mut Vec<String>) -> &'static str {
     }
 }
 
+fn edge_predicate(relations: &[String], values: &mut Vec<String>) -> String {
+    if relations.is_empty() {
+        return String::new();
+    }
+    let alternatives = relations
+        .iter()
+        .map(|r| relation_predicate(r, values))
+        .collect::<Vec<_>>()
+        .join(" OR ");
+    format!(" AND ({alternatives})")
+}
+
 #[derive(Default)]
 pub(super) struct WorldSources {
     files: BTreeMap<String, String>,
@@ -438,6 +450,9 @@ impl ReadContext {
                 sql.push_str(&format!(" AND {column}=?"));
                 values.push(v.clone());
             }
+        }
+        if p.kind == FactKind::Relation {
+            sql.push_str(&edge_predicate(&f.edge_relations, &mut values));
         }
         if let Some(r) = &f.relation
             && p.kind != FactKind::Declaration
@@ -1569,15 +1584,7 @@ impl OverviewReader for ReadContext {
             .remove(0);
             let (predicate, mut values) = self.predicate(&projection, f, "", None)?;
             let sql = if section == "dependencies" {
-                let mut relation_sql = String::new();
-                if !relations.is_empty() {
-                    let alternatives = relations
-                        .iter()
-                        .map(|r| relation_predicate(r, &mut values))
-                        .collect::<Vec<_>>()
-                        .join(" OR ");
-                    relation_sql = format!(" AND ({alternatives})");
-                }
+                let relation_sql = edge_predicate(relations, &mut values);
                 let (near, far) = if direction == "in" {
                     ("e.target_id", "e.source_id")
                 } else {

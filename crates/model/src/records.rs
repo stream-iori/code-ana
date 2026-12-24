@@ -251,6 +251,7 @@ impl Record {
 impl From<Fact> for Record {
     fn from(fact: Fact) -> Self {
         Self::Fact(Box::new(FactRecord {
+            site_evidence: None,
             call_targets: Vec::new(),
             fact,
             depth: None,
@@ -261,7 +262,27 @@ impl From<Fact> for Record {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SiteEvidence {
+    pub binding: crate::FactStatus,
+    pub binding_complete: bool,
+    pub enumeration: CandidateEnumeration,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CandidateEnumeration {
+    NotRequested,
+    Complete,
+    Partial,
+    Limited,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FactRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_evidence: Option<SiteEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub call_targets: Vec<Fact>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -332,6 +353,8 @@ pub struct WiringEvidence {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DispatchCandidate {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_evidence: Option<SiteEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub wiring: Vec<WiringEvidence>,
     pub call_site: String,
@@ -365,6 +388,8 @@ pub struct ModeledBinding {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SourceLink {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub site_evidence: Option<SiteEvidence>,
     pub input_rows: Vec<u32>,
     pub call_site: Option<String>,
     pub target: String,

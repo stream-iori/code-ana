@@ -190,6 +190,35 @@ fn call_relation(from: String, to: String, links: CallLinks, depth: Option<u32>)
     }
 }
 
+pub(super) fn site_evidence(
+    site: &Fact,
+    targets: &[Fact],
+    limited: bool,
+) -> codeana_model::SiteEvidence {
+    let binding_complete = !limited
+        && site.evidence_complete
+        && site.status == "resolved"
+        && !targets.is_empty()
+        && targets.iter().all(|target| {
+            target.status == "resolved" && target.evidence_complete && target.declaration_resolved
+        });
+    let reason = if limited {
+        Some("computation_limit")
+    } else if targets.is_empty() {
+        Some("missing_binding")
+    } else if !binding_complete {
+        Some("partial_binding")
+    } else {
+        None
+    };
+    codeana_model::SiteEvidence {
+        binding: site.status.clone(),
+        binding_complete,
+        enumeration: codeana_model::CandidateEnumeration::NotRequested,
+        reason: reason.map(str::to_owned),
+    }
+}
+
 /// Call-site answers include existing binding facts; no dispatch inference is run.
 pub(super) fn bindings(r: &dyn GraphAccess, records: &mut [Record]) -> Result<()> {
     let ids: Vec<_> = records
@@ -226,6 +255,11 @@ pub(super) fn bindings(r: &dyn GraphAccess, records: &mut [Record]) -> Result<()
             row.call_targets = bindings
                 .remove(&(row.fact.owner.world.clone(), row.fact.id.to_string()))
                 .unwrap_or_default();
+            row.site_evidence = Some(site_evidence(
+                &row.fact,
+                &row.call_targets,
+                r.resource_exhausted(),
+            ));
         }
     }
     Ok(())

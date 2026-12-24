@@ -65,6 +65,8 @@ impl GraphAccess for MemoryReader {
                     && filter.world.as_ref().is_none_or(|v| v == &f.owner.world)
                     && filter.name.as_ref().is_none_or(|v| v == &f.name)
                     && filter.signature.as_ref().is_none_or(|v| v == &f.signature)
+                    && (filter.edge_relations.is_empty()
+                        || filter.edge_relations.contains(&f.relation))
                     && filter.relation.as_ref().is_none_or(|v| v == &f.relation)
                     && ((filter.module.is_none() && filter.scope.is_none())
                         || self.manifest().files.iter().any(|unit| {

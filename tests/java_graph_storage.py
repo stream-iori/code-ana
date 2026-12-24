@@ -21,10 +21,16 @@ class GraphStorage(JavaProductHarness):
         component = self.project/'src/org/springframework/stereotype/Component.java'
         component.parent.mkdir(parents=True, exist_ok=True)
         component.write_text('package org.springframework.stereotype; public @interface Component { String value(); }')
+        service = self.project/'src/com/alipay/sofa/runtime/api/annotation/SofaService.java'
+        service.parent.mkdir(parents=True)
+        service.write_text('package com.alipay.sofa.runtime.api.annotation; public @interface SofaService {'
+                           ' Class<?> interfaceType() default void.class; String uniqueId() default "";'
+                           ' String version() default ""; }')
         path = self.project/'src/p/Consumer.java'
         path.write_text("""package p;
 import org.springframework.beans.factory.annotation.*;
 interface Port { void run(); }
+@com.alipay.sofa.runtime.api.annotation.SofaService
 @org.springframework.stereotype.Component("left") class Left implements Port { public void run() {} }
 @org.springframework.stereotype.Component("right") class Right implements Port { public void run() {} }
 class Consumer {
@@ -57,6 +63,20 @@ class Consumer {
         changed = verify()
         self.assertNotEqual(original, changed)
         self.assertEqual(changed, verify('--full'))
+        combined = config.read_text()
+        for enabled in ('spring', 'sofa', 'both'):
+            text = combined
+            if enabled != 'both':
+                other = 'sofa' if enabled == 'spring' else 'spring'
+                section = f'[languages.java.extensions.{other}]'
+                text = text.replace(section+'\nenabled = true', section+'\nenabled = false')
+            config.write_text(text)
+            rev = self.cli('index', 'build', '--full', timeout=180)[1]['revision']
+            with contextlib.closing(sqlite3.connect(active_graph(self.home, rev))) as db:
+                wires, = db.execute("SELECT count(*) FROM edges WHERE relation='WIRES' AND source_file LIKE '%Consumer.java'").fetchone()
+                sofa, = db.execute("SELECT count(*) FROM nodes WHERE producer_id='sofa-annotations'").fetchone()
+            self.assertEqual(wires, 0 if enabled == 'sofa' else 8)
+            self.assertEqual(sofa > 0, enabled != 'spring', enabled)
 
     def test_javac_constants_and_invocation_evidence(self):
         (self.project/'src/p/Evidence.java').write_text('''package p;
@@ -66,7 +86,7 @@ class Base {
     static final long DYNAMIC = System.nanoTime();
 }
 class Evidence {
-    Object create(){ return new Base("x") {}; }
+    Object create(){ return new Base("x") { @Override public String toString() { return "anon"; } }; }
     void unavailable(){ noSuchCall(); }
 }
 ''')
@@ -82,6 +102,9 @@ class Evidence {
         self.assertIn('Object create()', self.cli('source', site, '--owner',raw=True))
         self.assertIn('void unavailable()', self.cli('source', site, '--after','1',raw=True))
         self.assertTrue(sites[0]['attributes']['anonymous_implementation'])
+        self.assertEqual(len(sites[0]['attributes']['anonymous_overrides']), 1)
+        override = sites[0]['attributes']['anonymous_overrides'][0]
+        self.assertIn('return "anon"', self.cli_record('source', override)['text'])
         self.assertEqual(sites[0]['attributes']['delegated_constructor'],
                          'p.Base#<init>(Ljava/lang/String;)V')
         missing = self.cli_record('resolve', 'p.Evidence#unavailable()')
@@ -459,7 +482,9 @@ enabled=false
         config.write_text(config.read_text().replace('[languages.java.extensions.spring]\nenabled = false','[languages.java.extensions.spring]\nenabled = true\nxml = true'))
         (self.project/'src/p/XmlChild.java').write_text('package p; class XmlBase { public void setName(String x){} public void setPeer(XmlChild x){} } class XmlChild extends XmlBase {}')
         xml=self.project/'beans.xml';xml.write_text('<beans><bean id="service" class="p.XmlChild"><property name="name" value="one"/></bean></beans>')
-        (self.project/'clients.xml').write_text('<beans><bean id="client" class="p.XmlChild"><property name="peer" ref="service"/></bean></beans>')
+        prop = '<property name="peer"\r\n ref="service"/>'
+        client = self.project/'clients.xml'
+        client.write_bytes(('<beans><!-- 中文😀 --><bean id="client" class="p.XmlChild">'+prop+'</bean></beans>').encode())
         _,first=self.cli('index', 'build','--full',timeout=180)
         original=self.canonical(first['revision'])
         with contextlib.closing(sqlite3.connect(active_graph(self.home, first['revision']))) as db:
@@ -470,6 +495,13 @@ enabled=false
                 WHERE e.source_file='clients.xml' AND e.relation='WIRES'
                   AND n.source_file='src/p/XmlChild.java'
             """).fetchone(), 'the client XML wiring must be retained in the public graph')
+        wires = self.cli('references', 'p.XmlChild', '--direction', 'out', '--relation', 'config')[0]
+        wire = next(r for r in wires if r['relation']=='wires_possible' and r['source']=='clients.xml')
+        self.assertEqual(self.cli_record('source', wire['id'])['text'], prop)
+        original_client = client.read_bytes()
+        client.write_bytes(original_client+b'\n')
+        self.assertIn('SOURCE_HASH_MISMATCH', self.cli('source', wire['id'], code=1, raw=True))
+        client.write_bytes(original_client)
         xml.write_text('<beans><bean id="other" class="p.XmlChild"><property name="name" value="two"/></bean></beans>')
         _,delta=self.cli('index', 'build',timeout=180);changed=self.canonical(delta['revision'])
         _,full=self.cli('index', 'build','--full',timeout=180)

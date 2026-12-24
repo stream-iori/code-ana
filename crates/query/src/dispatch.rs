@@ -54,10 +54,13 @@ pub(super) fn run(
                 ..Default::default()
             },
         )?;
+        let mut site = super::calls::site_evidence(&root, &targets, r.resource_exhausted());
+        let start = records.len();
+        let mut local = Evidence::complete();
         if let Some(policy) = language.static_dispatch() {
             if targets.is_empty() {
-                evidence.semantic = false;
-                evidence.reasons.push(format!(
+                local.semantic = false;
+                local.reasons.push(format!(
                     "{}_unresolved_call:{}",
                     policy.reason_prefix, root.id
                 ));
@@ -65,8 +68,8 @@ pub(super) fn run(
             for target in targets {
                 let exact = target.status == "resolved" && target.declaration_resolved;
                 if !exact {
-                    evidence.semantic = false;
-                    evidence.reasons.push(format!(
+                    local.semantic = false;
+                    local.reasons.push(format!(
                         "{}_partial_binding:{}",
                         policy.reason_prefix, target.id
                     ));
@@ -88,9 +91,32 @@ pub(super) fn run(
             }
         } else {
             records.extend(java_dispatch::dispatch(
-                r, selection, req, &root, targets, evidence,
+                r, selection, req, &root, targets, &mut local,
             )?);
         }
+        use codeana_model::CandidateEnumeration;
+        let candidates = &mut records[start..];
+        let empty=!candidates.iter().any(|row|matches!(row,Record::Dispatch(candidate) if candidate.target.is_some() && candidate.executable!=Some(false)));
+        if empty {
+            local.semantic = false;
+            local.reasons.push(format!("no_candidates:{}", root.id));
+        }
+        site.enumeration = if r.resource_exhausted() || !local.limits.is_empty() {
+            CandidateEnumeration::Limited
+        } else if !local.enumeration || !local.semantic {
+            CandidateEnumeration::Partial
+        } else {
+            CandidateEnumeration::Complete
+        };
+        if let Some(reason) = local.limits.first().or(local.reasons.first()) {
+            site.reason = Some(reason.clone());
+        }
+        for row in candidates {
+            if let Record::Dispatch(d) = row {
+                d.site_evidence = Some(site.clone());
+            }
+        }
+        evidence.merge(&local);
     }
     Ok(records)
 }

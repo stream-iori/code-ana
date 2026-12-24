@@ -463,7 +463,7 @@ public final class SpringBeanParser {
                 XmlConfigNode n = state.openNodes.pop();
                 if ("value".equals(n.kind)) { budget.text(n.text); n.finishTextValue(); }
                 n.endLine = locator != null ? locator.getLineNumber() : n.line;
-                n.endColumn = locator != null ? Math.max(1, locator.getColumnNumber() - 1) : n.column;
+                n.endColumn = locator != null ? locator.getColumnNumber() : n.column;
                 for (var child : n.children) {
                     if (child.endLine == 0 && child.line == n.line && child.column == n.column) {
                         child.endLine = n.endLine;

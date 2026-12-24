@@ -1173,7 +1173,7 @@
       "source": "anatomist-framework-spring/src/main/java/com/anatomist/core/SpringBeanParser.java",
       "destination": "framework-spring/src/main/java/com/anatomist/core/SpringBeanParser.java",
       "sha256": "d5fa4967aa93ab83138ba4cc3f7d938867c3ce4e3010aa3e30acd1fc37768f66",
-      "migrated_sha256": "c34745de12c7f1de7baa7751dc26e91208a8af9c7cf109ca737cdcacd4b0f886",
+      "migrated_sha256": "7b0673a1411a23924385a3cd8303ee75b5498ebacd6a492f906896c9b1060135",
       "adaptation": "; code-ana resource governance: Jackson streaming JSON, typed fatal resource propagation and bounded XML extraction.; Explicit task analysis context for cumulative admission, typed failure propagation and bounded semantic JSON/XML/model decoding.; Record the stricter Xerces depth rejection in the shared task receipt without raising platform limits. Keep factory signatures for cross-file inference and log XML recovery once across two passes. Preserve source locations and compiler-confirmed navigation identities for evidence queries."
     },
     {

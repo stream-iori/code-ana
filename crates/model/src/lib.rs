@@ -915,6 +915,8 @@ pub struct FactFilter {
     pub target: Option<String>,
     pub targets: Vec<String>,
     pub relation: Option<String>,
+    /// Alternatives for an edge scan. A single occurrence can match several roles.
+    pub edge_relations: Vec<String>,
     pub name: Option<String>,
     pub source: Option<String>,
     pub world: Option<String>,

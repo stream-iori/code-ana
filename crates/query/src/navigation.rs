@@ -91,23 +91,16 @@ pub(super) fn occurrences(
                 relation,
             } => {
                 let outgoing = *direction == codeana_model::Direction::Outgoing;
-                let base = FactFilter {
-                    kinds: vec![FactKind::Reference, FactKind::Relation],
-                    parent: outgoing.then(|| f.id.to_string()),
-                    target: (!outgoing).then(|| f.id.to_string()),
-                    ..Default::default()
-                };
-                let mut hits = Vec::new();
-                for relation in reference_relations(relation)? {
-                    hits.extend(select(
-                        r,
-                        FactFilter {
-                            relation: Some(relation),
-                            ..base.clone()
-                        },
-                    )?);
-                }
-                hits
+                select(
+                    r,
+                    FactFilter {
+                        kinds: vec![FactKind::Reference, FactKind::Relation],
+                        parent: outgoing.then(|| f.id.to_string()),
+                        target: (!outgoing).then(|| f.id.to_string()),
+                        edge_relations: reference_relations(relation)?,
+                        ..Default::default()
+                    },
+                )?
             }
             Occurrence::Annotations { meta } => {
                 ensure!(

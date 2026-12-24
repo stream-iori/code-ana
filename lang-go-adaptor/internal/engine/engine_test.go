@@ -220,3 +220,37 @@ func TestPartialAndClosures(t *testing.T) {
 		t.Fatal(facts)
 	}
 }
+
+func TestAssignmentRoles(t *testing.T) {
+	src := `package demo
+type Point struct { Value int }
+var P Point
+var Index int
+var Values []int
+func Change() {
+ P.Value += 2
+ (P.Value)--
+ Values[Index] = 5
+ for Index, P.Value = range Values {}
+}
+`
+	f, _ := fixture(t, src)
+	facts, err := Analyze(t.Context(), encode(t, f))
+	if err != nil {
+		t.Fatal(err)
+	}
+	counts := map[string]int{}
+	for _, fact := range facts {
+		if d := fact.GetDiagnostic(); d != nil {
+			t.Fatal(d)
+		}
+		if r := fact.GetRelation(); r != nil && r.Relation == "REFERENCES" {
+			counts[src[fact.Start:fact.End]+" "+r.Role]++
+		}
+	}
+	for key, expected := range map[string]int{"Value read_write": 2, "P read": 3, "Value write": 1, "Index read": 1, "Index write": 1, "Values read": 2, "Values write": 0, "P write": 0} {
+		if counts[key] != expected {
+			t.Errorf("%s expected %d, got %v", key, expected, counts)
+		}
+	}
+}

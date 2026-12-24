@@ -980,6 +980,7 @@ mod tests {
     #[test]
     fn graph_text_expands_within_each_path_and_world() -> Result<()> {
         let first = DispatchCandidate {
+            site_evidence: None,
             wiring: vec![],
             call_site: "call-site:fixture".into(),
             world: "world-a".into(),
@@ -1068,6 +1069,7 @@ mod tests {
             }))?;
             Ok(Record::Fact(Box::new(FactRecord {
                 fact,
+                site_evidence: None,
                 call_targets: Vec::new(),
                 comment_hits: Vec::new(),
                 depth: None,

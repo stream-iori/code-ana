@@ -338,7 +338,15 @@ pub(super) fn run(
                         }
                         let mut rows = origin.input_rows.clone();
                         rows.push((index + 1) as u32);
+                        let site_evidence = match record {
+                            Record::Fact(f) => f.site_evidence.as_ref(),
+                            Record::Dispatch(d) => d.site_evidence.as_ref(),
+                            _ => None,
+                        }
+                        .or(origin.site_evidence.as_ref())
+                        .cloned();
                         let mut link = SourceLink {
+                            site_evidence,
                             input_rows: rows,
                             call_site: site.map(str::to_owned),
                             target: id.to_owned(),
@@ -347,7 +355,11 @@ pub(super) fn run(
                             next: None,
                         };
                         if id.is_empty() {
-                            link.reason = Some("missing_endpoint".into());
+                            link.reason = link
+                                .site_evidence
+                                .as_ref()
+                                .and_then(|s| s.reason.clone())
+                                .or_else(|| Some("missing_endpoint".into()));
                             link.next = Some(QueryAction::RefineBranch);
                             links.push(Record::SourceLink(link));
                         } else {
@@ -378,6 +390,7 @@ pub(super) fn run(
         'selectors: for (selector, mut incoming) in selectors {
             if trace && i == 0 {
                 incoming.push(SourceLink {
+                    site_evidence: None,
                     input_rows: vec![],
                     call_site: None,
                     target: selector.clone(),
@@ -485,6 +498,14 @@ pub(super) fn run(
                                 .cloned()
                                 .unwrap_or_else(|| "no_candidates".into()),
                         );
+                        if let Some(site) = &mut link.site_evidence {
+                            site.enumeration = if r.resource_exhausted() {
+                                codeana_model::CandidateEnumeration::Limited
+                            } else {
+                                codeana_model::CandidateEnumeration::Partial
+                            };
+                            site.reason = link.reason.clone();
+                        }
                         link.next = Some(QueryAction::RefineBranch);
                         links.push(Record::SourceLink(link));
                     }

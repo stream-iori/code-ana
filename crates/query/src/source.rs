@@ -667,6 +667,37 @@ mod tests {
     }
 
     #[test]
+    fn multiline_call_window_clips_at_file_boundaries() -> Result<()> {
+        let text = "\u{feff}// 中文😀\r\n  greet(\r\n     1); // 😀\u{2028}next();";
+        let file = unit("call.ts", "typescript", text);
+        let reader = Budget(ResourceBudget::new(ResourceLimits::default()));
+        let load = |_: &SourceUnit| Ok(text.as_bytes().to_vec());
+        let mut session = SourceSession::new(Input::Raw(&load));
+        for (window, expected) in [
+            ((0, 0), "  greet(\r\n     1); // 😀\u{2028}"),
+            ((100, 100), text),
+            ((0, 1), "  greet(\r\n     1); // 😀\u{2028}next();"),
+        ] {
+            let rows = snippets(
+                &reader,
+                SourceOptions {
+                    mode: SourceMode::Worktree,
+                    owner: false,
+                    window: Some(window),
+                    page: QueryPageLimits::from(&OperationArgs::default()),
+                },
+                vec![(file.clone(), Range::Coordinates([2, 3, 3, 8]))],
+                &mut session,
+            )?;
+            assert!(
+                matches!(&rows[..],[Record::Source(value)] if value.text==expected),
+                "{rows:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
     fn source_authorization_and_bounds_apply_before_reading() -> Result<()> {
         let text = "😀\r\nsource";
         let first = unit("a.ts", "typescript", text);
