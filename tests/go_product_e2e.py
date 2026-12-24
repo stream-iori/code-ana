@@ -33,6 +33,21 @@ tags=["internal_tag"]
 '''
         self.write_config()
 
+    def test_reference_roles(self):
+        (self.project/'client/roles.go').write_text("""package client
+type Counter int
+var Total Counter
+func Bump() { Total += 2; Total++; Total = 0 }
+""")
+        self.cli('index', 'build', '--prepare', timeout=90)
+        def refs(name, group):
+            return self.cli('references', name, '--relation', group)[0]
+        with self.subTest('type'):
+            self.assertTrue(refs('Counter', 'type'))
+        for group, expected in [('reads', 2), ('writes', 3), ('reads,writes', 3), ('all', 3)]:
+            with self.subTest(group):
+                self.assertEqual(len(refs('Total', group)), expected)
+
     def test_go_program(self):
         self.config += '[scan]\nscopes=["MAIN","TEST"]\n'
         self.write_config()

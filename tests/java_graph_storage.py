@@ -11,6 +11,40 @@ from sdk_manifest import java
 from graph_product_support import read_graph_snapshot
 
 class GraphStorage(JavaProductHarness):
+    def test_wiring_occurrences(self):
+        config = self.project/'.code-ana/config.toml'
+        config.write_text(config.read_text().replace('enabled = false', 'enabled = true'))
+        annotation = self.project/'src/org/springframework/beans/factory/annotation'
+        annotation.mkdir(parents=True, exist_ok=True)
+        for name, body in [('Autowired', ''), ('Qualifier', 'String value();')]:
+            (annotation/(name+'.java')).write_text('package org.springframework.beans.factory.annotation; public @interface '+name+' {'+body+'}')
+        path = self.project/'src/p/Consumer.java'
+        path.write_text("""package p;
+import org.springframework.beans.factory.annotation.*;
+interface Port { void run(); }
+class Left implements Port { public void run() {} }
+class Right implements Port { public void run() {} }
+class Consumer {
+    @Autowired @Qualifier("left") Port a; @Autowired Port b;
+    @Autowired void init(Port c, Port d) {}
+    void execute() { a.run(); b.run(); }
+}
+""")
+        def verify(*args):
+            rev = self.cli('index', 'build', *args, timeout=180)[1]['revision']
+            with contextlib.closing(sqlite3.connect(active_graph(self.home, rev))) as db:
+                rows = db.execute("SELECT relation,metadata FROM edges WHERE relation IN ('INJECTS','WIRES') AND source_file LIKE '%Consumer.java'").fetchall()
+                self.assertEqual([sum(r == k for r, _ in rows) for k in ('INJECTS','WIRES')], [4,8], rows)
+            results = self.cli('references','p.Consumer','--direction','out','--relation','config')[0]
+            wires = [r for r in results if r['relation']=='wires_possible']
+            self.assertEqual(len({r['id'] for r in wires}), 8)
+            return sorted((r['id'], r['target']) for r in wires)
+        original = verify('--full')
+        path.write_text(path.read_text().replace('"left"', '"right"'))
+        changed = verify()
+        self.assertNotEqual(original, changed)
+        self.assertEqual(changed, verify('--full'))
+
     def test_javac_constants_and_invocation_evidence(self):
         (self.project/'src/p/Evidence.java').write_text('''package p;
 class Base {
