@@ -1,6 +1,6 @@
 # 多语言语义准确性与源码取证优化计划
 
-**S0–S5 已实现，五后端 PR 通过，综合门禁受本机工具链限制。** 见[本机验收记录](#本机验收记录)。
+**S0–S5 已实现，五后端 PR 通过，较新版 Apple 工具链已做兼容性验证。** 见[本机验收记录](#本机验收记录)。
 
 索引负责定位符号、调用和跨文件关系，`source` 按需返回可核验的源码片段，Agent 结合上下文判断局部业务逻辑。 六种语言共用 Rust 查询实现，仅在已有语义或坐标有误时修改对应适配器。
 
@@ -81,13 +81,13 @@ call-sites ─┬─ source                         调用表达式
 
 - [x] 固定自建输入、预算、工具链与产物，基线和候选各用独立空 home 测一轮。记录查询耗时、源码读取次数、交付字节、进程树峰值内存和索引耗时。按[性能计划](performance-optimization-plan.md)调查回退。
 - [x] 同步实际受影响的架构规则、用例登记、覆盖映射、[契约](../docs/contracts.md)和模块说明。定向测试后运行 `just check-style`、`just check-docs`、`just test-preflight EVIDENCE`、`just test-pr BASE EVIDENCE`。
-- [ ] 使用锁定工具链，按[实施与验收](../docs/delivery.md)重新运行 `just test-verify BASE EVIDENCE` 并核对结果。
+- [ ] 保留原锁，按[实施与验收](../docs/delivery.md)重新运行 `just test-verify BASE EVIDENCE` 并核对结果。
 - [x] 每批在 `target/multilang-semantic-evidence/<阶段>/<批次>/` 保留原始失败和复测回执，按实际结果勾选任务。六语言和混合工程分别登记，开发验证不代表正式放行。
 
 | 阶段与提交 | 输入与产物 | 预期与实际 | 回执与剩余风险 |
 |---|---|---|---|
 | S0 · `1f88fd3` | 合并基线 `4d64811` | 复现 Java 4/8 候选、Go 类型与读写漏查 | `S0/1`，追加旧版与新版对照见 `S0/2` |
-| S1 · `7309000`、`2c6d2ea` | Go、JS、TS 自建用例 | 复合读写在组合中只计一次，单次 SQL 取并集 | `S1/1`、`S5/1/product-current`，JS/TS 使用 worker 30 的既有 SDK，重建受本机 clang 版本限制 |
+| S1 · `7309000`、`2c6d2ea` | Go、JS、TS 自建用例 | 复合读写在组合中只计一次，单次 SQL 取并集 | `S1/1`、`S5/1/product-current`，JS/TS 使用 worker 30 的既有 SDK，当时重建受 clang 版本限制，12 月 25 日已完成重建和复测 |
 | S2 · `87892b7`、`6ae26bc`、`2c6d2ea` | Java Native G1 开发包 | 4 点 8 候选，全量与增量一致。限定符只标记匹配 Bean。检查三种扩展开关、匿名覆写、XML 范围和哈希 | `S2.1/1`、`S5/1/xml-product`，多行 XML 漏末字符的原始失败见 `S5/1/stage-matrix2` |
 | S3–S4 · `f050fb1`、`ba0add3`、`4fc266c`、`9401a0b` | Java、JS/TS、Rust 查询单测 | 5 个现场，2 份正文、4 份有效来源、1 份缺口。每页 1 行。哈希变化后仍返回未受影响的正文 | `S3/1`、`S4/1`、`S5/1/product-current` |
 | S5 · `e7a6cb8`、`2c6d2ea` | 独立 home，六语言及混合工程 | 检查同一版本、正文变化、目录新增、缺口保留与停机只读 | `S5/1/matrix`、`matrix2`、`matrix3`、`doctor`，各语言覆盖范围见下表 |
@@ -135,12 +135,13 @@ call-sites ─┬─ source                         调用表达式
 | 静态检查 | 格式、Clippy、文档、架构、DDL、用例登记通过 | `preflight/3`、`S5/1/final-reason` |
 | 五后端 PR，`4d64811` → `1d26a43` | **通过**。751 个 JVM 用例。产品用例实际执行 165 项，复用 2 项。改动行覆盖率 application 92.98%、query 93.59%、storage 97.14%，无未映射文件和产物漂移 | `pr/3/receipt.json`、`pr/3/coverage/changed.json` |
 | 早期尝试 | 保留缺 cargo-llvm-cov、已安装 TS SDK 不匹配、测试清单和改动行覆盖不达标等失败记录 | `pr/1`、`pr/2`、`verify/1`、`verify/2` |
-| 综合门禁，`8b2efe5` | **未通过**。PR 覆盖检查已通过，完整回归在 `coverage-go` 重建 TypeScript 适配器时因 `C_COMPILER_VERSION` 中止 | `verify/3/attempts/coverage-go/0001/command.log` |
+| 早期对照，2026-12-25 | 临时更新工具链锁后通过，随后已恢复原锁。43 个步骤全部通过，含 `coverage-go`。五后端产品用例 320 项，实际执行 299 项、复用 21 项，无产物漂移 | `verify/4/receipt.json` |
+| 早期综合门禁，`8b2efe5` | **未通过**。PR 覆盖检查已通过，完整回归在 `coverage-go` 重建 TypeScript 适配器时因 `C_COMPILER_VERSION` 中止 | `verify/3/attempts/coverage-go/0001/command.log` |
 | 独立产品回归，`8b2efe5` | 五后端 full 组 153 项通过。其后追加的现场原因与长函数测试单独复测 | `suite/1/full/receipt.json`、`S5/1/final-reason` |
 | 独立组件，`1d26a43` | 13 项通过，含三轮进程回收、Maven 导出、G1、Java Native 崩溃恢复和七项 TS 组件测试 | `components/1` |
 | TypeScript 适配器 Go 测试 | 使用本机编译器、已有生产构建准备的源码和 Go 绑定，核对 overlay、协议和源码摘要后，离线重跑 71 项通过。未生成 SDK | `components/ts-go/log` |
 
-锁定工具链要求 Apple clang `2100.4.1.1` 和 macOS SDK `27.2`，本机是 `2100.5.3.3` 和 `27.3`。保留原锁和失败回执。工具链匹配后，在新证据目录执行 `just test-verify 4d64811 EVIDENCE`。
+工具链要求为 Apple clang `21.0.0 (clang-2100.4.1.1)` 和 macOS SDK `27.2` 或更高版本，保留原锁文件及摘要。2026-12-25 本机使用 `2100.5.3.3` 和 `27.3` 的对照验证通过。现有脚本仍精确校验版本，不能据此认定所有更高版本都能直接通过门禁。见 [TypeScript worker](../docs/modules/typescript-worker.md)。
 
 ## 参考来源
 
