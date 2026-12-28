@@ -1,5 +1,7 @@
 """One cross-language oracle. No fixture source is executed."""
 import json
+import re
+import hashlib
 
 from graph_product_support import read_graph_snapshot
 
@@ -99,6 +101,16 @@ def verify(case):
                     case.assertTrue({c[0] for c in callers} <= {row['id'] for row in children})
                     case.assertIn('def outer',enclosing)
                     case.assertIn('😀',enclosing)
+    text = case.cli('search', 'code', 'leaf', text=True, raw=True)
+    references = re.findall(r'@([0-9a-f]{8,64})\b', text)
+    case.assertEqual(len(references), 9, text)
+    for ref in references:
+        entity = case.cli_record('resolve', '@'+ref, '--unique', '--revision', first)
+        case.assertTrue(hashlib.sha256(entity['id'].encode()).hexdigest().startswith(ref))
+        case.assertNotEqual(entity.get('signature'), entity['id'])
+    by_location = case.cli_record('resolve', 'python/stock.py:3:5', '--unique')
+    case.assertEqual(by_location['name'], 'outer')
+    case.assertEqual(case.cli_record('resolve', 'stock.outer', '--unique')['id'], by_location['id'])
     before = read_graph_snapshot(case.home, first)
     same = case.cli('index', 'build', timeout=180)[1]['revision']
     case.assertEqual(before, read_graph_snapshot(case.home, same))

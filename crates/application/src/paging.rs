@@ -560,6 +560,7 @@ mod tests {
         let call = |to: &str, size: usize| {
             let id = format!("site-{to}-{}", "a".repeat(size));
             Record::Call(CallRelation {
+                reference_width: 0,
                 from: "caller".into(),
                 to: to.into(),
                 sites: vec![id.clone()],

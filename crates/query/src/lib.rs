@@ -325,6 +325,8 @@ pub fn resolve(r: &dyn GraphAccess, selector: &str, unique: bool) -> Result<Vec<
         !selector.is_empty(),
         codeana_model::DomainError::new(codeana_model::ErrorCode::SelectorRequired, "")
     );
+    let expanded = navigation_id(r, selector)?;
+    let selector = expanded.as_str();
     let exact = select(
         r,
         FactFilter {
@@ -407,6 +409,77 @@ fn selector_filter(r: &dyn GraphAccess, req: &Selection) -> Result<FactFilter> {
     }
     Ok(filter)
 }
+fn position_candidates(
+    r: &dyn GraphAccess,
+    filter: &FactFilter,
+    selector: &str,
+) -> Result<Option<Vec<Fact>>> {
+    let Some((path, tail)) = selector.rsplit_once(':') else {
+        return Ok(None);
+    };
+    let Ok(n) = tail.parse::<i64>() else {
+        return Ok(None);
+    };
+    let (path, line, column) = match path.rsplit_once(':') {
+        Some((path, l)) if l.parse::<i64>().is_ok() => (path, l.parse::<i64>()?, Some(n)),
+        _ => (path, n, None),
+    };
+    if !r.manifest().files.iter().any(|f| f.path == path) {
+        return Ok(None);
+    }
+    let mut f = filter.clone();
+    f.ids.clear();
+    f.kinds = vec![FactKind::Declaration];
+    f.source = Some(path.into());
+    let mut found = vec![];
+    for fact in select(r, f)? {
+        let a = &fact.attributes;
+        let Some(range) = a
+            .region_range
+            .as_ref()
+            .or(a.declaration_range.as_ref())
+            .or(a.source_range.as_ref())
+        else {
+            continue;
+        };
+        let (Some(l), Some(c), Some(e), Some(d)) = (
+            range.begin_line,
+            range.begin_column,
+            range.end_line,
+            range.end_column,
+        ) else {
+            continue;
+        };
+        let start = (l, c);
+        let end = (e, d);
+        if column.map_or(line >= l && (line < e || line == e && d > 1), |col| {
+            col > 0 && start <= (line, col) && (line, col) < end
+        }) {
+            found.push((start, end, fact));
+        }
+    }
+    if column.is_some() {
+        found.sort_by_key(|(start, end, _)| (std::cmp::Reverse(*start), *end));
+        if let Some((s, e, _)) = found.first() {
+            let best = (*s, *e);
+            found.retain(|(s, e, _)| (*s, *e) == best);
+        }
+    }
+    Ok(Some(found.into_iter().map(|(_, _, f)| f).collect()))
+}
+
+fn navigation_id(r: &dyn GraphAccess, selector: &str) -> Result<String> {
+    if let Some(hex) = selector.strip_prefix('@')
+        && (8..=64).contains(&hex.len())
+        && hex
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    {
+        return Ok(r.reference_id(hex)?);
+    }
+    Ok(selector.to_string())
+}
+
 fn resolve_scoped(
     r: &dyn GraphAccess,
     req: &Selection,
@@ -421,6 +494,8 @@ fn resolve_scoped(
     } else {
         &req.selector
     };
+    let expanded = navigation_id(r, selector)?;
+    let selector = &expanded;
     let mut filter = selector_filter(r, req)?;
     filter.ids = vec![selector.clone()];
     let mut facts = select(r, filter.clone())?;
@@ -439,7 +514,14 @@ fn resolve_scoped(
         || selector.rsplit_once('_').is_some_and(|(_, digest)| {
             digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
         });
-    if facts.is_empty() && !public_id {
+    let positioned = if facts.is_empty() && !public_id {
+        position_candidates(r, &filter, selector)?
+    } else {
+        None
+    };
+    if let Some(candidates) = positioned {
+        facts = candidates;
+    } else if facts.is_empty() && !public_id {
         filter.ids.clear();
         filter.kinds = vec![
             FactKind::Declaration,
@@ -451,6 +533,13 @@ fn resolve_scoped(
             .into_iter()
             .filter(Fact::is_public_entity)
             .collect();
+        if facts.is_empty() && selector.contains('.') {
+            let mut qualified = filter.clone();
+            qualified.signature = None;
+            qualified.kinds = vec![FactKind::Declaration];
+            qualified.qualified_name = Some(selector.clone());
+            facts = select(r, qualified)?;
+        }
         if facts.is_empty() {
             filter.signature = (!req.signature.is_empty()).then(|| req.signature.clone());
             filter.name = Some(selector.clone());
@@ -700,6 +789,7 @@ fn stream_search_query(
     let evidence = coverage(r, req, false)?;
     let filter = selector_filter(r, req)?;
     let mut after = String::new();
+    let width = r.reference_width()?;
     let mut delivery = Ok(());
     r.visit_symbols(&req.selector, &filter, &mut |batch| {
         delivery = (|| {
@@ -724,7 +814,9 @@ fn stream_search_query(
                 after.clear();
                 after.push_str(fact.id.as_str());
             }
-            sink(values(batch))
+            let mut records = values(batch);
+            set_width(&mut records, width);
+            sink(records)
         })();
         delivery.is_ok()
     })?;
@@ -758,16 +850,29 @@ pub fn resource_output(r: &dyn SourceContext, result: Result<Output>) -> Result<
     }
     Ok(out)
 }
+fn set_width(records: &mut [Record], width: u8) {
+    for row in records {
+        match row {
+            Record::Fact(f) => f.reference_width = width,
+            Record::Call(c) => c.reference_width = width,
+            _ => {}
+        }
+    }
+}
 impl CompiledQuery {
     fn execute(
         &self,
         reader: &dyn GraphReader,
         mut source: source::SourceSession<'_>,
     ) -> Result<Output> {
-        resource_output(
+        let mut out = resource_output(
             reader,
             run_query_inner(reader, self, &self.selection, &mut source),
-        )
+        )?;
+        if !out.records.is_empty() {
+            set_width(&mut out.records, reader.reference_width()?);
+        }
+        Ok(out)
     }
     pub fn run_verified(
         &self,

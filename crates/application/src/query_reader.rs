@@ -51,6 +51,12 @@ impl SourceContext for CancelableReader<'_> {
     }
 }
 impl GraphAccess for CancelableReader<'_> {
+    fn reference_width(&self) -> std::result::Result<u8, DomainError> {
+        self.checked(|| self.inner.reference_width())
+    }
+    fn reference_id(&self, prefix: &str) -> Result<String, DomainError> {
+        self.checked(|| self.inner.reference_id(prefix))
+    }
     fn comment_reader(&self) -> Option<&dyn CommentReader> {
         self.inner
             .comment_reader()

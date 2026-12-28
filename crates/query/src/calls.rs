@@ -178,6 +178,7 @@ fn call_relation(from: String, to: String, links: CallLinks, depth: Option<u32>)
     let external =
         (!links.external.is_empty()).then(|| ExternalTargetEvidence::consensus(&links.external));
     CallRelation {
+        reference_width: 0,
         locations: links.locations,
         recursion: CallRelation::recursion_for(&from, &to),
         from,

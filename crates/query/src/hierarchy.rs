@@ -162,6 +162,7 @@ pub(super) fn runtime(
                     }
                     let id = fact.id.to_string();
                     let record = Record::Fact(Box::new(FactRecord {
+                        reference_width: 0,
                         site_evidence: None,
                         call_targets: Vec::new(),
                         comment_hits: Vec::new(),
@@ -265,6 +266,7 @@ pub(super) fn relations(
             }
             let id = edge.id.to_string();
             let record = Record::Fact(Box::new(FactRecord {
+                reference_width: 0,
                 site_evidence: None,
                 call_targets: Vec::new(),
                 comment_hits: Vec::new(),

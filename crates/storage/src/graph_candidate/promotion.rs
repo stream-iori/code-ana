@@ -56,6 +56,9 @@ pub(in crate::staged) fn promote_staged(
         })?;
     }
     measure("promotion_dependencies", || rebuild_dependencies(db, check))?;
+    measure("promotion_navigation", || {
+        crate::navigation::rebuild(db, check)
+    })?;
     measure("promotion_compact", || {
         crate::graph_compact::seal(db, check)
     })?;

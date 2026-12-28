@@ -151,3 +151,11 @@ CREATE TRIGGER comments_ad AFTER DELETE ON graph_comments BEGIN INSERT INTO comm
 CREATE TRIGGER comments_au AFTER UPDATE OF terms ON graph_comments BEGIN
  INSERT INTO comment_terms(comment_terms,rowid,terms) VALUES('delete',old.comment_pk,old.terms);
  INSERT INTO comment_terms(rowid,terms) VALUES(new.comment_pk,new.terms); END;
+
+-- Revision-local navigation. Only a digest and a compact locator are retained.
+CREATE TABLE navigation_refs(
+ digest BLOB NOT NULL CHECK(length(digest)=32),
+ kind INTEGER NOT NULL, locator INTEGER NOT NULL,
+ PRIMARY KEY(digest,kind,locator)
+) WITHOUT ROWID;
+CREATE TABLE navigation_config(width INTEGER NOT NULL);

@@ -98,6 +98,13 @@ pub(super) fn detail(fields: &mut Map<String, Value>, f: &Fact) {
         }
     }
     if let Some(attrs) = fields.get_mut("attributes").and_then(Value::as_object_mut) {
+        if attrs.get("source_range").is_some()
+            && ["declaration_range", "site_range", "region_range"]
+                .iter()
+                .any(|k| attrs.get(*k) == attrs.get("source_range"))
+        {
+            attrs.remove("source_range");
+        }
         for key in [
             "id",
             "label",

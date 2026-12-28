@@ -34,7 +34,7 @@
 | daemon | 22 |
 | worker | 31 |
 | graph model | 8 |
-| 图库物理 schema | 23 |
+| 图库物理 schema | 24 |
 | 图库逻辑 schema | 39 |
 | graph semantics | 33 |
 | catalog | 13 |

@@ -10,6 +10,7 @@ mod graph_query;
 mod graph_recovery;
 pub mod graph_store;
 mod index_checkpoint;
+mod navigation;
 pub use index_checkpoint::IndexCheckpoint;
 mod index_db;
 mod live;

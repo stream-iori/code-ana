@@ -36,7 +36,7 @@ pub(super) fn trace(out: &mut String, path: &TracePath) {
             .or_insert(Some(index + 1));
     }
     let endpoint = |node: &str| match nodes.get(node).copied().flatten() {
-        Some(position) => format!("@{position}"),
+        Some(position) => format!("[{position}]"),
         None => identity(node),
     };
     let _ = writeln!(out, "{} → {}", endpoint(&path.from), endpoint(&path.to));

@@ -18,6 +18,15 @@ pub(crate) mod recovery;
 mod text;
 use text::text_body;
 
+fn reference(id: &str, width: u8) -> String {
+    use sha2::{Digest, Sha256};
+    if !(8..=64).contains(&width) || id.is_empty() {
+        return scalar(id);
+    }
+    let hash = format!("{:x}", Sha256::digest(id.as_bytes()));
+    format!("@{}", &hash[..usize::from(width)])
+}
+
 pub fn scalar(value: &str) -> String {
     if value.is_empty()
         || value == "end"
@@ -289,6 +298,11 @@ pub fn public_record(record: &Record, detail: bool) -> Result<Value> {
         }
     }
     let mut value = public_value(record.wire()?, detail);
+    if matches!(record, Record::Fact(_) | Record::Call(_))
+        && let Some(map) = value.as_object_mut()
+    {
+        map.remove("reference_width");
+    }
     if let Value::Object(fields) = &mut value {
         if let Record::Fact(row) = record {
             fields.remove("metadata");
@@ -827,7 +841,7 @@ fn compact_call_site(
         "  {label}call_site {}{} {}",
         scalar(signature),
         position(f.attributes.source_range.as_ref()),
-        scalar(f.id.as_str())
+        reference(f.id.as_str(), row.reference_width)
     );
     if row.call_targets.is_empty() {
         out.push_str("    binding: unknown\n");
@@ -836,7 +850,7 @@ fn compact_call_site(
         let _ = writeln!(
             out,
             "    target: {} ({}){}",
-            scalar(&binding.target),
+            reference(&binding.target, row.reference_width),
             binding.status,
             external_note(binding.target_kind, binding.target_origin.as_ref())
         );
@@ -1028,6 +1042,7 @@ mod tests {
             ..second.clone()
         };
         let recursive = CallRelation {
+            reference_width: 0,
             from: "@1".into(),
             to: "@1".into(),
             sites: vec!["call-site:recursive".into(), "call-site:recursive".into()],
@@ -1085,6 +1100,7 @@ mod tests {
                 "evidence_complete": true,
             }))?;
             Ok(Record::Fact(Box::new(FactRecord {
+                reference_width: 0,
                 fact,
                 site_evidence: None,
                 call_targets: Vec::new(),
@@ -1168,6 +1184,7 @@ mod tests {
     fn call_groups_keep_site_order_and_restart_at_a_new_file_caller_or_page() {
         fn call(from: &str, to: &str, sites: &[(&str, &str)]) -> Record {
             Record::Call(CallRelation {
+                reference_width: 0,
                 from: from.into(),
                 to: to.into(),
                 kind: "resolved_call".into(),

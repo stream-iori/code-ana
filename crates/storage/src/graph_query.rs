@@ -557,7 +557,11 @@ impl ReadContext {
                     _ => sql.push_str(" AND 0"),
                 }
             }
-            for (column, value) in [("n.symbol_id", &f.signature), ("n.package", &f.package)] {
+            for (column, value) in [
+                ("n.qualified_name", &f.qualified_name),
+                ("n.symbol_id", &f.signature),
+                ("n.package", &f.package),
+            ] {
                 if let Some(v) = value {
                     sql.push_str(&format!(" AND {column}=?"));
                     values.push(v.clone());
@@ -1425,6 +1429,12 @@ impl SourceContext for ReadContext {
     }
 }
 impl GraphAccess for ReadContext {
+    fn reference_width(&self) -> std::result::Result<u8, DomainError> {
+        crate::navigation::width(&self.connection).map_err(codeana_contracts::read_error)
+    }
+    fn reference_id(&self, prefix: &str) -> std::result::Result<String, DomainError> {
+        crate::navigation::resolve(&self.connection, prefix).map_err(codeana_contracts::read_error)
+    }
     fn comment_reader(&self) -> Option<&dyn CommentReader> {
         Some(self)
     }

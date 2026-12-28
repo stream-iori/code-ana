@@ -48,6 +48,12 @@ pub struct BoundedRead<T> {
     pub resource_limit: Option<ResourceLimit>,
 }
 pub trait GraphAccess: SourceContext {
+    fn reference_width(&self) -> Result<u8, DomainError> {
+        Ok(0)
+    }
+    fn reference_id(&self, prefix: &str) -> Result<String, DomainError> {
+        Err(DomainError::new(crate::ErrorCode::SymbolNotFound, prefix))
+    }
     fn comment_reader(&self) -> Option<&dyn CommentReader> {
         None
     }

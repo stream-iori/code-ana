@@ -87,10 +87,15 @@ pub(super) fn text_body(
                 source(&mut out, s, &mut records);
             }
             Record::Call(call) => {
+                let width = if request.delivery.detail() {
+                    0
+                } else {
+                    call.reference_width
+                };
                 if caller_group != Some(call.from.as_str()) {
                     caller_group = Some(call.from.as_str());
                     caller_file = None;
-                    let _ = writeln!(out, "{}", scalar(&call.from));
+                    let _ = writeln!(out, "{}", super::reference(&call.from, width));
                 }
                 let path = group_calls.then(|| shared_call_path(call)).flatten();
                 if let Some(file) = path
@@ -104,7 +109,7 @@ pub(super) fn text_body(
                     out,
                     "{indent}{label}{} {}{}",
                     scalar(&call.kind),
-                    scalar(&call.to),
+                    super::reference(&call.to, width),
                     external_note(call.target_kind, call.target_origin.as_ref())
                 );
                 if call.recursion.is_some() {
@@ -115,7 +120,7 @@ pub(super) fn text_body(
                     references
                         .as_mut()
                         .and_then(|refs| refs.remove(id))
-                        .unwrap_or_else(|| scalar(id))
+                        .unwrap_or_else(|| super::reference(id, width))
                 });
             }
             Record::Trace(path) => compact::trace(&mut out, path),
@@ -258,7 +263,7 @@ impl<'a> FactGroups<'a> {
                 scalar(&kind),
                 scalar(signature),
                 position(loc),
-                scalar(f.id.as_str())
+                super::reference(f.id.as_str(), row.reference_width)
             );
             if !f.declaration_resolved {
                 out.push_str(" unresolved");
@@ -405,7 +410,11 @@ impl<'a> FactGroups<'a> {
             let _ = writeln!(out, "file: {}", scalar(group.1));
         }
         if self.site_group != Some(group) {
-            let _ = writeln!(out, "caller: {}", scalar(group.2));
+            let _ = writeln!(
+                out,
+                "caller: {}",
+                super::reference(group.2, row.reference_width)
+            );
         }
         let site = compact_site_fields(f)?;
         let fields = compact::shared_site_fields(f, &site);

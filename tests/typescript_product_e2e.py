@@ -45,7 +45,7 @@ class TypeScriptProduct(TypeScriptHarness):
         self.index('--prepare')
         sites = self.cli('call-sites','exercise')[0]
         self.assertEqual(len(sites),5)
-        site = next(s['id'] for s in sites if s['attributes']['begin_line'] != s['attributes']['end_line'])
+        site = next(s['id'] for s in sites if s['attributes']['site_range']['begin_line'] != s['attributes']['site_range']['end_line'])
         def read(*options):
             rows, result = self.cli('source', site, *options, '--limit', '1')
             while result.get('cursor'):

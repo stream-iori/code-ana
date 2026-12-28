@@ -252,6 +252,7 @@ impl Record {
 impl From<Fact> for Record {
     fn from(fact: Fact) -> Self {
         Self::Fact(Box::new(FactRecord {
+            reference_width: 0,
             site_evidence: None,
             call_targets: Vec::new(),
             fact,
@@ -282,6 +283,8 @@ pub enum CandidateEnumeration {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FactRecord {
+    #[serde(default)]
+    pub reference_width: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub site_evidence: Option<SiteEvidence>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -305,6 +308,8 @@ pub struct RuntimeImplementation {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallRelation {
+    #[serde(default)]
+    pub reference_width: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locations: Vec<CallSiteLocation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -506,6 +511,7 @@ mod tests {
         assert_eq!(names, vec!["Z", "A", "A"]);
         let mut calls = [
             Record::Call(CallRelation {
+                reference_width: 0,
                 locations: Vec::new(),
                 recursion: None,
                 from: "b".into(),
@@ -517,6 +523,7 @@ mod tests {
                 depth: None,
             }),
             Record::Call(CallRelation {
+                reference_width: 0,
                 locations: Vec::new(),
                 recursion: None,
                 from: "a".into(),
@@ -537,6 +544,7 @@ mod tests {
     #[test]
     fn endpoints_are_typed_and_display_records_cannot_enter_a_pipeline() {
         let record = Record::Call(CallRelation {
+            reference_width: 0,
             locations: Vec::new(),
             recursion: None,
             from: "a".into(),
