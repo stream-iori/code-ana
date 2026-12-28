@@ -86,8 +86,10 @@ class PythonLanguage(PythonHarness):
         self.assertEqual(delta_graph, self.canonical(full))
         declaration = self.cli_record('resolve', 'newline_probe', '--unique', '--revision', full)
         found = self.cli_record('source', declaration['id'], '--source-mode', 'archive', '--revision', full)
-        self.assertEqual(found['range']['begin_line'], 3)
-        self.assertEqual(found['text'], 'newline_probe')
+        self.assertEqual(declaration['attributes']['name_range'],
+                         dict(begin_line=3, begin_column=5, end_line=3, end_column=18))
+        self.assertEqual(found['range'], dict(begin_line=3, begin_column=1, end_line=4, end_column=20))
+        self.assertEqual(found['text'], 'def newline_probe():\n    return helper()')
 
 
     def test_nine_frozen_probes_and_python_dispatch(self):
