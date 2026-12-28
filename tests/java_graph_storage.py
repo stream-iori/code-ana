@@ -9,6 +9,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from sdk_manifest import java
 
 from graph_product_support import read_graph_snapshot
+from support.cli_commands import short_ref
 
 class GraphStorage(JavaProductHarness):
     def test_wiring_occurrences(self):
@@ -465,12 +466,12 @@ enabled=false
         page = self.cli(*args, '--limit', '1',
                         '--max-bytes', '2048', text=True, raw=True)
         for i, relation in enumerate(expected):
-            self.assertTrue(page.startswith(f'revision: {revision}\n{main["id"]}\n  file: src/p/App.java\n'))
-            self.assertIn(relation['to'], page)
+            self.assertTrue(page.startswith(f'revision: {revision}\nmain {short_ref(main["id"])}\n  file: src/p/App.java\n'))
+            self.assertIn(short_ref(relation['to']), page)
             for location in relation['locations']:
                 coordinates = location['range']
                 self.assertIn(f"@{coordinates['begin_line']}:{coordinates['begin_column']}–"
-                              f"{coordinates['end_line']}:{coordinates['end_column']} {location['id']}", page)
+                              f"{coordinates['end_line']}:{coordinates['end_column']} {short_ref(location['id'])}", page)
             self.assertLessEqual(len(page.encode()), 2048)
             self.assertTrue(page.endswith('end\n'))
             cursor = next((line.removeprefix('cursor: ') for line in page.splitlines()

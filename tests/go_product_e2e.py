@@ -101,7 +101,7 @@ func Bump() { Total += 2; Total++; Total = 0 }
         concrete = [s for s in sites if s['syntax_target'] == 'q.Send()']
         self.assertEqual({s['syntax_kind'] for s in concrete}, {'call','go','defer'})
         self.assertTrue(all(s['selection_path']=='[0 0]' and s['resolution_status']=='exact' for s in concrete))
-        self.assertIn((6, 14), [(s['begin_line'],s['begin_column']) for s in concrete])
+        self.assertIn((6, 14), [(s['site_range']['begin_line'],s['site_range']['begin_column']) for s in concrete])
         by_name = {s['syntax_target']:s for s in sites}
         self.assertEqual(by_name['l.Identity[int](1)']['type_arguments'], 'int')
         self.assertTrue(by_name['s.Send()']['selected_declaration'])

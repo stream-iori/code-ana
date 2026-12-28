@@ -65,6 +65,7 @@ impl GraphAccess for MemoryReader {
                     && filter.target.as_ref().is_none_or(|v| v == &f.target)
                     && filter.source.as_ref().is_none_or(|v| v == &f.source)
                     && filter.world.as_ref().is_none_or(|v| v == &f.owner.world)
+                    && filter.qualified_name.as_ref().is_none_or(|v| v == &f.name)
                     && filter.name.as_ref().is_none_or(|v| v == &f.name)
                     && filter.signature.as_ref().is_none_or(|v| v == &f.signature)
                     && (filter.edge_relations.is_empty()

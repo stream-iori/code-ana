@@ -970,6 +970,21 @@ mod tests {
         let wire = v1::TaskRequest::from(&request);
         let restored = m::TaskInput::try_from(&wire).unwrap();
         assert_eq!(restored.delivery, request.delivery);
+        for view in [m::QueryView::Count, m::QueryView::Ids, m::QueryView::Debug] {
+            let mut query = request.clone();
+            query.delivery.view = view;
+            let encoded = v1::TaskRequest::from(&query);
+            assert_eq!(
+                m::TaskInput::try_from(&encoded).unwrap().delivery.view,
+                view
+            );
+        }
+        let mut invalid = wire;
+        invalid.query_view = "unsupported".into();
+        assert_eq!(
+            m::TaskInput::try_from(&invalid).unwrap_err().code,
+            m::ErrorCode::InvalidArgument
+        );
         let absent = m::TaskInput::try_from(&v1::TaskRequest {
             command: Some(v1::task_request::Command::SearchCode(Default::default())),
             ..Default::default()

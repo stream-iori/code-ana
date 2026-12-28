@@ -69,6 +69,21 @@ fn streamed_search_rejects_invalid_batches_before_delivery() {
         ErrorCode::InvalidScanBatchResult
     );
 
+    let ids = CompiledQuery::compile(OperationArgs {
+        operation: Operation::SearchCode,
+        selector: "caller".into(),
+        ..Default::default()
+    })
+    .unwrap();
+    let invalid = |reader: &Batches| {
+        ids.stream_identities(reader, &mut |_| Ok(()))
+            .unwrap_err()
+            .downcast::<DomainError>()
+            .unwrap()
+            .code
+    };
+    assert_eq!(invalid(&reader), ErrorCode::InvalidScanBatchResult);
+
     reader.pages = vec![vec![], vec![fact.clone()], vec![fact]];
     let mut sizes = Vec::new();
     let err = stream_search_query(&reader, &req, &mut |rows| {
@@ -81,6 +96,7 @@ fn streamed_search_rejects_invalid_batches_before_delivery() {
         ErrorCode::UnorderedScanResult
     );
     assert_eq!(sizes, [1]);
+    assert_eq!(invalid(&reader), ErrorCode::UnorderedScanResult);
 
     let err = stream_search_query(&reader, &req, &mut |_| bail!("sink closed")).unwrap_err();
     assert_eq!(err.to_string(), "sink closed");
@@ -488,4 +504,61 @@ fn missing_public_ids_do_not_rebind_to_a_display_name() {
             ErrorCode::SymbolNotFound
         );
     }
+}
+
+#[test]
+fn identity_stream_works_without_a_persistent_navigation_index() -> Result<()> {
+    let graph = navigation_fixture();
+    let mut ids = Vec::new();
+    graph.visit_symbol_ids("call", &FactFilter::default(), &mut |batch| {
+        ids.extend(batch);
+        true
+    })?;
+    assert_eq!(ids, ["callee", "caller"]);
+    assert_eq!(graph.reference_width()?, 0);
+    assert!(graph.entity_names(&["caller"])?.is_empty());
+    assert_eq!(
+        graph.reference_id("abcdef01").unwrap_err().code,
+        ErrorCode::SymbolNotFound
+    );
+    Ok(())
+}
+
+#[test]
+fn location_candidates_keep_ties_and_exclude_the_end_column() -> Result<()> {
+    let mut graph = navigation_fixture();
+    for (row, (start, end)) in graph.facts[1..3].iter_mut().zip([(1, 12), (4, 9)]) {
+        row.attributes.declaration_range =
+            serde_json::from_value::<codeana_model::SourceRange>(json!({
+                "begin_line":1,"begin_column":start,"end_line":1,"end_column":end
+            }))?
+            .into();
+    }
+    let at = |graph: &MemoryReader, selector: &str| {
+        position_candidates(graph, &FactFilter::default(), selector)
+    };
+    assert!(at(&graph, "x.java:1")?.is_none());
+    assert!(at(&graph, "a/Api.java:1")?.unwrap().is_empty());
+    assert_eq!(at(&graph, "b/Api.java:1")?.unwrap().len(), 2);
+    assert_eq!(at(&graph, "b/Api.java:1:4")?.unwrap()[0].id.as_str(), "end");
+    assert_eq!(
+        at(&graph, "b/Api.java:1:9")?.unwrap()[0].id.as_str(),
+        "callee"
+    );
+    assert!(at(&graph, "b/Api.java:1:12")?.unwrap().is_empty());
+    let resolve = |selector: &str| {
+        resolve_scoped(
+            &graph,
+            &Selection {
+                selector: selector.into(),
+                ..Default::default()
+            },
+            false,
+        )
+    };
+    assert_eq!(resolve("b/Api.java:1:4")?[0].id.as_str(), "end");
+    assert!(resolve("missing.qualified").is_err());
+    graph.facts[1].attributes = graph.facts[2].attributes.clone();
+    assert_eq!(at(&graph, "b/Api.java:1:4")?.unwrap().len(), 2);
+    Ok(())
 }
