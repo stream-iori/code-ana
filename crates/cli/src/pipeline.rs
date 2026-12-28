@@ -52,14 +52,58 @@ pub fn stage_options(operation: Operation) -> Option<String> {
 
 pub fn read(path: &Path) -> Result<(Vec<Stage>, Vec<usize>)> {
     let mut bytes = Vec::new();
-    File::open(path)
-        .and_then(|file| file.take(MAX_SPEC_BYTES + 1).read_to_end(&mut bytes))
-        .with_context(|| format!("read pipeline file {}", path.display()))?;
+    if path == Path::new("-") {
+        std::io::stdin()
+            .lock()
+            .take(MAX_SPEC_BYTES + 1)
+            .read_to_end(&mut bytes)?;
+    } else {
+        File::open(path)
+            .and_then(|file| file.take(MAX_SPEC_BYTES + 1).read_to_end(&mut bytes))
+            .with_context(|| format!("read pipeline file {}", path.display()))?;
+    }
     ensure!(
         bytes.len() as u64 <= MAX_SPEC_BYTES,
         DomainError::new(ErrorCode::PipelineSpecBudget, "maximum 1 MiB")
     );
     parse(std::str::from_utf8(&bytes).context("pipeline file must be UTF-8")?)
+}
+
+pub fn inline(expression: &str) -> Result<(Vec<Stage>, Vec<usize>)> {
+    ensure!(
+        expression.len() as u64 <= MAX_SPEC_BYTES,
+        DomainError::new(ErrorCode::PipelineSpecBudget, "maximum 1 MiB")
+    );
+    let mut spec = String::with_capacity(expression.len());
+    let mut quote = None;
+    let mut escaped = false;
+    for c in expression.chars() {
+        if escaped {
+            escaped = false;
+        } else if c == '\\' && quote != Some('\'') {
+            escaped = true;
+        } else if quote == Some(c) {
+            quote = None;
+        } else if quote.is_none() {
+            if matches!(c, '\'' | '"') {
+                quote = Some(c);
+            }
+            if c == '|' {
+                spec.push('\n');
+                continue;
+            }
+        }
+        ensure!(
+            !matches!(c, '\r' | '\n'),
+            "inline query expects a single line"
+        );
+        spec.push(c);
+    }
+    ensure!(
+        !spec.split('\n').any(|s| s.trim().is_empty()),
+        "empty pipeline stage"
+    );
+    parse(&spec)
 }
 
 fn parse(text: &str) -> Result<(Vec<Stage>, Vec<usize>)> {
@@ -278,6 +322,14 @@ mod tests {
         assert!(parse("pipeline nested.txt").is_err());
         assert!(parse("source 'unterminated").is_err());
         assert!(parse("source --execute").is_err());
+    }
+    #[test]
+    fn inline_preserves_escaped_and_quoted_separators() {
+        let (stages, _) = inline(r#"resolve 'a|b' | source"#).unwrap();
+        assert_eq!(stages.len(), 2);
+        assert_eq!(stages[0].selector, "a|b");
+        assert_eq!(inline(r"resolve a\|b").unwrap().0[0].selector, "a|b");
+        assert!(inline("resolve a || source").is_err());
     }
     #[test]
     fn shell_substitutions_are_data_not_execution() {

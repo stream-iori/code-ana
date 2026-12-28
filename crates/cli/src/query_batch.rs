@@ -11,15 +11,47 @@ pub(super) async fn execute(
     compact_text: bool,
     strict: bool,
 ) -> Result<i32> {
-    let bytes = codeana_config::bounded_read(path, 128 << 10).with_context(|| {
-        format!(
-            "read query batch PLAN.json at {} (use a file with a branches array)",
-            path.display()
-        )
-    })?;
+    use std::io::Read;
+    const LIMIT: u64 = 128 << 10;
+    let bytes = if path == Path::new("-") {
+        let mut data = Vec::new();
+        std::io::stdin()
+            .lock()
+            .take(LIMIT + 1)
+            .read_to_end(&mut data)?;
+        ensure!(
+            data.len() as u64 <= LIMIT,
+            DomainError::new(ErrorCode::BatchInvalidPlan, "maximum 128 KiB")
+        );
+        data
+    } else {
+        codeana_config::bounded_read(path, 128 << 10).with_context(|| {
+            format!(
+                "read query batch PLAN.json at {} (use a file with a branches array)",
+                path.display()
+            )
+        })?
+    };
     let input = (|| -> Result<codeana_model::BatchInput> {
-        let mut input: codeana_model::BatchInput = serde_json::from_slice(&bytes)
+        #[derive(serde::Deserialize)]
+        struct Plan {
+            #[serde(default)]
+            selector: Option<String>,
+            #[serde(flatten)]
+            input: codeana_model::BatchInput,
+        }
+        let Plan {
+            selector,
+            mut input,
+        } = serde_json::from_slice(&bytes)
             .context(DomainError::new(ErrorCode::BatchInvalidPlan, "JSON plan"))?;
+        if let Some(selector) = selector {
+            for branch in &mut input.branches {
+                if branch.selector.is_empty() {
+                    branch.selector.clone_from(&selector);
+                }
+            }
+        }
         let project = if input.project.is_empty() {
             &cli.project
         } else {

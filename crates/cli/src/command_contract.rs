@@ -521,7 +521,9 @@ fn description(name: &str) -> &'static str {
         "search" => "Search code, text or comments",
         "relations" => "Explore types, callables or runtime candidates",
         "storage" => "Preview or apply storage maintenance",
-        "query" => "Run a pipeline or batch",
+        "query" => {
+            "Run 'resolve NAME | structure', pipeline FILE or batch PLAN.json (use - for stdin)"
+        }
         "index" => "Build and publish a project index",
         "compare" => "Compare Git refs and verify changed bindings",
         "overview" => "Summarize indexed packages, modules and dependencies",
@@ -561,6 +563,26 @@ where
     I: IntoIterator<Item = T>,
     T: Into<std::ffi::OsString> + Clone,
 {
+    // Only expand the root query command. Global option values and selectors can be named "query".
+    let mut args: Vec<std::ffi::OsString> = args.into_iter().map(Into::into).collect();
+    let mut i = 1;
+    while let Some(arg) = args.get(i).and_then(|s| s.to_str()) {
+        if matches!(arg, "--home" | "--project") {
+            i += 2;
+        } else if arg.starts_with("--home=") || arg.starts_with("--project=") {
+            i += 1;
+        } else {
+            break;
+        }
+    }
+    let inline = args.get(i).is_some_and(|v| v == "query")
+        && args
+            .get(i + 1)
+            .and_then(|s| s.to_str())
+            .is_some_and(|v| !v.starts_with('-') && v.contains(char::is_whitespace));
+    if inline {
+        args.insert(i + 1, "pipeline".into());
+    }
     let matches = command().try_get_matches_from(args)?;
     validate(&matches)?;
     let mut cli = Cli::from_arg_matches(&matches)?;
@@ -572,6 +594,7 @@ where
             .filter(|id| id != "markdown")
             .collect();
     }
+    cli.inline = inline;
     cli.project_explicit = matches.value_source("project") == Some(ValueSource::CommandLine);
     Ok(cli)
 }

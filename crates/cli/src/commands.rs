@@ -13,6 +13,8 @@ pub(super) struct Cli {
     pub(super) command: Command,
     #[arg(skip)]
     pub(super) project_explicit: bool,
+    #[arg(skip)]
+    pub(super) inline: bool,
 }
 #[derive(Subcommand)]
 pub(super) enum Command {

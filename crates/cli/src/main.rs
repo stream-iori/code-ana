@@ -314,7 +314,11 @@ async fn run() -> Result<i32> {
         Command::Storage(StorageAction::Recover(a)) => (Operation::Recover, a),
     };
     let (stages, stage_lines) = if operation == "pipeline" && args.delivery.cursor.is_empty() {
-        match pipeline::read(Path::new(&args.selector)) {
+        match if cli.inline {
+            pipeline::inline(&args.selector)
+        } else {
+            pipeline::read(Path::new(&args.selector))
+        } {
             Ok(specification) => specification,
             Err(error) if error.downcast_ref::<std::io::Error>().is_some() => return Err(error),
             Err(error) => {
