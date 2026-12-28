@@ -58,6 +58,9 @@ pub(crate) fn width(db: &Connection) -> Result<u8> {
 }
 
 pub(crate) fn resolve(db: &Connection, prefix: &str) -> Result<String> {
+    if !(8..=64).contains(&prefix.len()) || !prefix.is_ascii() {
+        return Err(DomainError::new(ErrorCode::SymbolNotFound, prefix).into());
+    }
     let mut low = [0u8; 32];
     let mut high = [255u8; 32];
     for (i, byte) in prefix.bytes().enumerate() {
@@ -107,6 +110,9 @@ mod tests {
             let mut digest = [0u8; 32];
             digest[4] = i << 4;
             db.execute("INSERT INTO navigation_refs VALUES(?,1,?)", (digest, i))?;
+        }
+        for bad in ["bad", "zzzzzzzz", "ffffffff", &"1".repeat(65)] {
+            assert!(resolve(&db, bad).is_err());
         }
         let error = resolve(&db, "00000000").unwrap_err();
         assert_eq!(

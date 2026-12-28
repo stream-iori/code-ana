@@ -1,5 +1,6 @@
 """Compare the real CLI outputs for fixed Agent tasks, then replay them in Codex."""
 from collections import Counter
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -88,16 +89,24 @@ def java_tasks(trial, project, endpoints, plan, verify):
     trial.run('sites', project, 'call-sites', '--help')
     sites = trial.run('sites', project, 'call-sites', *MAIN,
                       *([] if trial.compact else []))
+    def visible(identity, body):
+        if identity in body:
+            return True
+        digest = hashlib.sha256(identity.encode()).hexdigest()
+        return any(digest.startswith(ref) for ref in re.findall(r'@([0-9a-f]{8,64})\b', body))
+
     for row in legacy_sites:
         at = row['range']
-        position = f"@{at['begin_line']}:{at['begin_column']}–{at['end_line']}:{at['end_column']}"
-        assert row['id'] in sites and position in sites
-        assert all(target['target'] in sites for target in row['call_targets'])
+        if isinstance(at, dict):
+            at = [at[key] for key in ('begin_line', 'begin_column', 'end_line', 'end_column')]
+        position = f"@{at[0]}:{at[1]}–{at[2]}:{at[3]}"
+        assert visible(row['id'], sites) and position in sites
+        assert all(visible(target['target'], sites) for target in row['call_targets'])
     trial.run('batch', project, 'query', 'batch', '--help')
     batch = trial.run('batch', project, 'query', 'batch', str(plan), *args, project=True)
     if trial.compact:
         assert 'branch sites (call-sites): 5 / 5 complete' in batch
-        assert all(site['id'] in batch for site in legacy_sites)
+        assert all(visible(site['id'], batch) for site in legacy_sites)
         links = {(int(a), int(b)) for a, b in re.findall(r'link: calls\[(\d+)\] -> sites\[(\d+)\]', batch)}
     else:
         value = json.loads(batch)

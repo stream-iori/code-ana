@@ -51,6 +51,9 @@ impl SourceContext for CancelableReader<'_> {
     }
 }
 impl GraphAccess for CancelableReader<'_> {
+    fn entity_names(&self, ids: &[&str]) -> Result<BTreeMap<String, String>, DomainError> {
+        self.checked(|| self.inner.entity_names(ids))
+    }
     fn reference_width(&self) -> std::result::Result<u8, DomainError> {
         self.checked(|| self.inner.reference_width())
     }

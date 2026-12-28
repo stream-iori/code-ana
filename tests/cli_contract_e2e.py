@@ -266,6 +266,29 @@ class CliContract(MockProductHarness):
         self.assertEqual(ids, [dict(id=r['id']) for r in expected])
         self.assertEqual(self.invoke('search', 'code', '--ids', '--count').returncode, 2)
         self.assertEqual(self.invoke('source', 'greet', '--count').returncode, 2)
+        self.assertIn('diagnostics', run('resolve', 'greet', '--debug')['records'][0])
+        self.assertNotIn('diagnostics', run('resolve', 'greet', '--detail')['records'][0])
+        for op, name in [('resolve', 'greet'), ('call-sites', 'main'), ('structure', 'main')]:
+            with self.subTest(op=op):
+                records = run(op, name)['records']
+                self.assertEqual([r['id'] for r in records], [r['id'] for r in run(op, name, '--ids')['records']])
+                self.assertEqual(run(op, name, '--count')['records'][0]['count'], len(records))
+                self.assertIn('count:', self.invoke(op, name, '--count').stdout.decode())
+                for record in records:
+                    self.assertIn(short_ref(record['id']), self.invoke(op, name, '--ids').stdout.decode())
+        pattern = ('search', 'code', '--path', 'src/App.java', '--ids')
+        raw = self.invoke(*pattern, '--limit', '1').stdout.decode()
+        self.assertIn(short_ref(expected[0]['id']), raw)
+        cursor = re.search(r'^cursor: (\S+)', raw, re.M)[1]
+        page = self.invoke('search', 'code', '--cursor', cursor)
+        self.assertEqual(page.returncode, 0, page.stderr)
+        more = page.stdout.decode()
+        self.assertIn(short_ref(expected[1]['id']), more)
+        self.assertNotIn('src/App.java', more)
+        self.assertIn('count:', self.invoke('search', 'code', 'greet', '--count').stdout.decode())
+        self.assertEqual(self.invoke('query', 'batch', '-', stdin=b'x' * 131073).returncode, 1)
+        self.assertEqual(self.invoke('query', 'pipeline', '-', stdin=b'x' * 1048577).returncode, 2)
+        self.assertEqual(self.invoke('query', 'resolve main || source').returncode, 2)
 
     def test_search_code_filters_without_a_pattern(self):
         self.cli('index', 'build')

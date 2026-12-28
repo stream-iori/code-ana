@@ -818,7 +818,7 @@ fn compact_site_fields(f: &Fact) -> Result<Value> {
     let mut site = declaration_attributes(f)?;
     if let Some(fields) = site.as_object_mut() {
         fields.remove("site_range");
-        for key in ["dispatch_kind", "context", "receiver_static_type"] {
+        for key in ["dispatch_kind", "receiver_static_type"] {
             if fields.get(key).is_some_and(Value::is_null) {
                 fields.remove(key);
             }
@@ -844,7 +844,7 @@ fn compact_call_site(
 ) -> Result<()> {
     let f = &row.fact;
     let signature = site_signature(f);
-    let signature = if signature == f.id.as_str() {
+    let signature = if row.reference_width != 0 && signature == f.id.as_str() {
         "<unknown>"
     } else {
         signature
@@ -1061,6 +1061,8 @@ mod tests {
             ..second.clone()
         };
         let recursive = CallRelation {
+            from_name: None,
+            to_name: None,
             reference_width: 0,
             from: "@1".into(),
             to: "@1".into(),
@@ -1203,6 +1205,8 @@ mod tests {
     fn call_groups_keep_site_order_and_restart_at_a_new_file_caller_or_page() {
         fn call(from: &str, to: &str, sites: &[(&str, &str)]) -> Record {
             Record::Call(CallRelation {
+                from_name: None,
+                to_name: None,
                 reference_width: 0,
                 from: from.into(),
                 to: to.into(),

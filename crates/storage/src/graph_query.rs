@@ -1469,6 +1469,24 @@ impl SourceContext for ReadContext {
     }
 }
 impl GraphAccess for ReadContext {
+    fn entity_names(
+        &self,
+        ids: &[&str],
+    ) -> std::result::Result<BTreeMap<String, String>, DomainError> {
+        let fetch = || -> Result<_> {
+            let mut labels = BTreeMap::new();
+            let mut stmt=self.connection.prepare_cached("SELECT id,label FROM graph_nodes WHERE id IN (SELECT value FROM json_each(?)) AND label<>''")?;
+            for chunk in ids.chunks(500) {
+                let mut rows = stmt.query([serde_json::to_string(chunk)?])?;
+                while let Some(row) = rows.next()? {
+                    self.charge_row(row)?;
+                    labels.insert(row.get(0)?, row.get(1)?);
+                }
+            }
+            Ok(labels)
+        };
+        fetch().map_err(codeana_contracts::read_error)
+    }
     fn reference_width(&self) -> std::result::Result<u8, DomainError> {
         crate::navigation::width(&self.connection).map_err(codeana_contracts::read_error)
     }

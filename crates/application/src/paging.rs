@@ -439,6 +439,13 @@ impl PagingService {
                 "omit selector and file range when resuming"
             )
         );
+        ensure!(
+            incoming.delivery.view == codeana_model::QueryView::Ordinary,
+            DomainError::new(
+                ErrorCode::CursorOptionsMismatch,
+                "omit the delivery view when resuming"
+            )
+        );
         for supplied in &incoming.delivery.supplied {
             ensure!(
                 [
@@ -640,6 +647,8 @@ mod tests {
         let call = |to: &str, size: usize| {
             let id = format!("site-{to}-{}", "a".repeat(size));
             Record::Call(CallRelation {
+                from_name: None,
+                to_name: None,
                 reference_width: 0,
                 from: "caller".into(),
                 to: to.into(),

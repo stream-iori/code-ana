@@ -115,9 +115,7 @@ pub(crate) fn validate(request: &TaskInput) -> Result<()> {
         QueryView::Debug => fields.contains(&"debug") && request.delivery.detail(),
     };
     ensure!(
-        compatible
-            && (request.delivery.view == QueryView::Ordinary
-                || (!request.background && request.cursor.is_empty())),
+        compatible && (request.delivery.view == QueryView::Ordinary || !request.background),
         DomainError::new(ErrorCode::InvalidArgument, "incompatible delivery view")
     );
     for field in &request.delivery.supplied {

@@ -92,10 +92,20 @@ pub(super) fn text_body(
                 } else {
                     call.reference_width
                 };
+                let endpoint = |id: &str, name: Option<&str>| {
+                    let reference = super::reference(id, width);
+                    if let Some(name) = name
+                        && name != id
+                    {
+                        format!("{} {reference}", scalar(name))
+                    } else {
+                        reference
+                    }
+                };
                 if caller_group != Some(call.from.as_str()) {
                     caller_group = Some(call.from.as_str());
                     caller_file = None;
-                    let _ = writeln!(out, "{}", super::reference(&call.from, width));
+                    let _ = writeln!(out, "{}", endpoint(&call.from, call.from_name.as_deref()));
                 }
                 let path = group_calls.then(|| shared_call_path(call)).flatten();
                 if let Some(file) = path
@@ -109,7 +119,7 @@ pub(super) fn text_body(
                     out,
                     "{indent}{label}{} {}{}",
                     scalar(&call.kind),
-                    super::reference(&call.to, width),
+                    endpoint(&call.to, call.to_name.as_deref()),
                     external_note(call.target_kind, call.target_origin.as_ref())
                 );
                 if call.recursion.is_some() {

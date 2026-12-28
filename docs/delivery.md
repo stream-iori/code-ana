@@ -228,3 +228,14 @@ just test-cli-model-e2e space --codex --evidence "$EVIDENCE"
 C4 的单轮测量采用 fixtures/comment-indexing/acceptance.json：128 个类、每类 8 个方法，预期 3,328 条注释和五组路径限定查询。先用 comment-fixture-prepare 固定源码、预算、release 二进制、SDK 与 JDK 摘要；comment-fixture-functional 验证注释数量、方法定位和图完整性；同一目录通过后才能 comment-fixture-measure。测量使用独立空 home、同一源码/产物，不分冷热，不控制 OS page cache；现有监视器按同一时刻完整进程树采样，保留全部 stdout/stderr、采样及失败。排他 marker 防止重测。单轮本机 fixture 测量不代表容量、跨平台或完整 Native 迁移认证。
 
 A6 的 reactor 新增 framework-lombok，JVM/Native 包检查和正式构建的生产源码集合核对均包含该模块。Native 构建也先 clean，防止旧 analysis-core 输出目录残留已迁出的 Lombok 类；SOFA→Spring 依赖保留。源码 ledger 只更新迁移目标/本地 SHA，保留原始来源提交与 SHA；覆盖 inventory 的八处目标按相同原始 SHA 迁移，完整覆盖标记保持 false。新模块 SDK 的构建与产品验收需单独记录，不借 C4 原性能结果放行。
+
+### 投影 14 对照
+
+用 `PYTHONPATH=tests python3 -m e2e.cli_model.multilang NEW_DIR` 分别在基线和候选产物上采集同一六语言 fixture 的 7 条命令、4 种交付模式。对照脚本使用独立的 tiktoken 0.12.0 环境。
+
+```sh
+PYTHONPATH=tests python3 -m e2e.cli_model.projection_cost BASE_DIR HEAD_DIR
+PYTHONPATH=tests python3 -m e2e.cli_model.workflows --baseline BASE_BIN --stage-baseline --evidence NEW_DIR
+```
+
+第一条按命令和默认文本计算 token，另核对 JSON 字节、结果数和身份。第二条复用开发路径锁，按顺序执行旧版逐次查询和新版内联流水线，比较三个调查任务的源码片段或结构位置，保存管理与查询入口回执和帮助。两种路径的调用次数差异包含查询组合方式的变化。不要与综合门禁并发替换开发产物。

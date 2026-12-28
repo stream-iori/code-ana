@@ -48,6 +48,9 @@ pub struct BoundedRead<T> {
     pub resource_limit: Option<ResourceLimit>,
 }
 pub trait GraphAccess: SourceContext {
+    fn entity_names(&self, _ids: &[&str]) -> Result<BTreeMap<String, String>, DomainError> {
+        Ok(BTreeMap::new())
+    }
     fn reference_width(&self) -> Result<u8, DomainError> {
         Ok(0)
     }

@@ -317,6 +317,10 @@ pub struct RuntimeImplementation {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CallRelation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub to_name: Option<String>,
     #[serde(default)]
     pub reference_width: u8,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -520,6 +524,8 @@ mod tests {
         assert_eq!(names, vec!["Z", "A", "A"]);
         let mut calls = [
             Record::Call(CallRelation {
+                from_name: None,
+                to_name: None,
                 reference_width: 0,
                 locations: Vec::new(),
                 recursion: None,
@@ -532,6 +538,8 @@ mod tests {
                 depth: None,
             }),
             Record::Call(CallRelation {
+                from_name: None,
+                to_name: None,
                 reference_width: 0,
                 locations: Vec::new(),
                 recursion: None,
@@ -553,6 +561,8 @@ mod tests {
     #[test]
     fn endpoints_are_typed_and_display_records_cannot_enter_a_pipeline() {
         let record = Record::Call(CallRelation {
+            from_name: None,
+            to_name: None,
             reference_width: 0,
             locations: Vec::new(),
             recursion: None,

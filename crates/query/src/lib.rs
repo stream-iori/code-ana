@@ -870,7 +870,43 @@ impl CompiledQuery {
             run_query_inner(reader, self, &self.selection, &mut source),
         )?;
         if !out.records.is_empty() {
-            set_width(&mut out.records, reader.reference_width()?);
+            let width = reader.reference_width()?;
+            set_width(&mut out.records, width);
+            if width > 0 && !reader.resource_exhausted() {
+                let ids = out
+                    .records
+                    .iter()
+                    .filter_map(|row| {
+                        if let Record::Call(c) = row {
+                            Some([c.from.as_str(), c.to.as_str()])
+                        } else {
+                            None
+                        }
+                    })
+                    .flatten()
+                    .filter(|id| !id.starts_with("external:"))
+                    .collect::<std::collections::BTreeSet<_>>();
+                if !ids.is_empty() {
+                    match reader.entity_names(&ids.into_iter().collect::<Vec<_>>()) {
+                        Ok(names) => {
+                            for row in &mut out.records {
+                                if let Record::Call(call) = row {
+                                    call.from_name = names.get(&call.from).cloned();
+                                    call.to_name = names.get(&call.to).cloned().or_else(|| {
+                                        call.to.strip_prefix("external:").map(str::to_string)
+                                    });
+                                }
+                            }
+                        }
+                        Err(e) if e.code == ErrorCode::ComputationLimit => {
+                            if let Some(budget) = reader.resource_budget() {
+                                budget.apply(&mut out.evidence);
+                            }
+                        }
+                        Err(e) => return Err(e.into()),
+                    }
+                }
+            }
         }
         Ok(out)
     }

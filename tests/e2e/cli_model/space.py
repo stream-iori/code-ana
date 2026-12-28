@@ -110,7 +110,7 @@ def make_fixtures(root):
 
 def trace_lines(text):
     nodes = dict(re.findall(r'^  (\d+) (\S+)$', text, re.M))
-    return [re.sub(r'(?<!\S)@(\d+)(?=\s|$)', lambda m: nodes[m[1]], line)
+    return [re.sub(r'(?<!\S)(?:@(\d+)|\[(\d+)\])(?=\s|$)', lambda m: nodes[m[1] or m[2]], line)
             if ' → ' in line else line
             for line in text.splitlines() if not line.startswith('revision: ')]
 
@@ -154,7 +154,7 @@ def site_rows(text):
 
 def batch_rows(text):
     calls, sites = text.split('branch sites (call-sites):', 1)
-    definitions = dict(re.findall(r'^  \[(\d+)\] call_site .* (call-site:[a-f0-9]+)$',
+    definitions = dict(re.findall(r'^  \[(\d+)\] call_site .* (call-site:[a-f0-9]+|@[0-9a-f]{8,64})$',
                                   sites, re.M))
     links = re.findall(r'^link: (.+)$', sites, re.M)
     calls = re.sub(r'sites\[(\d+)\]', lambda match: definitions[match[1]], calls)
