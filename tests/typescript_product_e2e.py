@@ -230,7 +230,8 @@ root="other"
         self.a.write_bytes(body.encode())
         revision = self.index('--prepare', '--full')[1]['revision']
         record = self.cli('resolve', 'tail', '--revision', revision)[0][0]
-        self.assertIsNone(record['span'])
+        self.assertNotIn('span', record)
+        self.assertEqual(record['attributes']['declaration_range']['begin_line'], 3)
         with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
             db.execute('DELETE FROM checkpoints')
         rows, result = self.cli('source', record['id'], '--source-mode', 'archive', '--revision', revision)
