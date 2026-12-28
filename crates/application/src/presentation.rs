@@ -718,7 +718,7 @@ fn doctor_readiness(out: &mut String, fields: &mut Map<String, Value>) {
         value_text(out, &Value::Object(summary), 4);
     }
     if let Some(Value::Object(mut runtime)) = fields.remove("runtime") {
-        let mut summary = take_fields(&mut runtime, &["state", "error"]);
+        let mut summary = take_fields(&mut runtime, &["state", "error", "graph_issues"]);
         if let Some(state) = summary.remove("state") {
             summary.insert("daemon".into(), state);
         }
@@ -817,6 +817,12 @@ fn site_signature(f: &Fact) -> &str {
 fn compact_site_fields(f: &Fact) -> Result<Value> {
     let mut site = declaration_attributes(f)?;
     if let Some(fields) = site.as_object_mut() {
+        fields.remove("site_range");
+        for key in ["dispatch_kind", "context", "receiver_static_type"] {
+            if fields.get(key).is_some_and(Value::is_null) {
+                fields.remove(key);
+            }
+        }
         if fields.get("dispatch_kind").is_some()
             && fields.get("dispatch_kind") == fields.get("dispatch")
         {
@@ -838,6 +844,11 @@ fn compact_call_site(
 ) -> Result<()> {
     let f = &row.fact;
     let signature = site_signature(f);
+    let signature = if signature == f.id.as_str() {
+        "<unknown>"
+    } else {
+        signature
+    };
     let _ = writeln!(
         out,
         "  {label}call_site {}{} {}",
@@ -862,6 +873,12 @@ fn compact_call_site(
         }
         compact_attributes(&mut proof);
         if let Some(fields) = proof.as_object_mut() {
+            if binding.attributes.site_range == f.attributes.site_range {
+                fields.remove("site_range");
+            }
+            if fields.get("dispatch_kind").is_some_and(Value::is_null) {
+                fields.remove("dispatch_kind");
+            }
             if fields.get("dispatch_kind").is_some()
                 && fields.get("dispatch_kind") == fields.get("dispatch")
             {

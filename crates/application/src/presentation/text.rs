@@ -555,12 +555,22 @@ fn display(out: &mut String, request: &TaskInput, record: &Record) -> Result<()>
         && !request.delivery.detail()
         && let Value::Object(fields) = &mut value
     {
+        if !fields.get("facts").is_some_and(Value::is_number) {
+            fields.remove("facts");
+        }
+        if fields
+            .get("ack_warning")
+            .is_some_and(|v| v.is_null() || v.as_str() == Some(""))
+        {
+            fields.remove("ack_warning");
+        }
+        if let Some(Value::Object(archive)) = fields.get_mut("source_archive") {
+            archive.retain(|_, v| v.as_u64() != Some(0));
+        }
         for key in [
             "revision",
             "mode",
-            "facts",
             "statistics",
-            "ack_warning",
             "manifest",
             "profile",
             "producer",
@@ -574,9 +584,26 @@ fn display(out: &mut String, request: &TaskInput, record: &Record) -> Result<()>
         match request.command.operation {
             Operation::Doctor => {
                 doctor_readiness(out, fields);
-                for key in ["effective", "inspected_executable", "java_bundle"] {
+                // Readiness and failures were printed above. Keep actionable warnings, not SDK inventories.
+                for key in [
+                    "effective",
+                    "inspected_executable",
+                    "java_bundle",
+                    "go_worker",
+                    "typescript_worker",
+                    "python_worker",
+                ] {
                     fields.remove(key);
                 }
+                if let Some(Value::Object(caps)) = fields.get_mut("capabilities") {
+                    caps.retain(|key, _| matches!(key.as_str(), "java_index" | "auto_discovery"));
+                }
+                fields.retain(|_, value| {
+                    !value.is_null() && !value.as_object().is_some_and(|o| o.is_empty())
+                });
+            }
+            Operation::Gc | Operation::Recover => {
+                fields.retain(|_, v| !v.as_array().is_some_and(|values| values.is_empty()));
             }
             Operation::Report => {
                 for key in ["effective", "context", "schema_version", "level"] {

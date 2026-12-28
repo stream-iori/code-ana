@@ -69,7 +69,8 @@ const PIPELINE_EXAMPLE: &str = "Put these lines in query.txt, then run codeana-c
 const OVERVIEW_EXAMPLE: &str = "Count declarations by package\n  codeana-cli overview --section packages --package-prefix app\nA prefix includes that package and its descendants. Each row gives the declaration count for its package.";
 const REVISION_GUIDANCE: &str = "On stale evidence, check the worktree. Refresh for current graph relations and guard follow-up reads with the returned --revision.";
 const SITE_HANDOFF: &str = "Read call-site text with call-sites CALLER, then source SITE_ID.";
-const COMMAND_HELP: &str = "Use codeana-cli <command> --help for details.";
+const COMMAND_HELP: &str =
+    "Use codeana-cli <command> --help for details. Try: codeana-cli search code NAME";
 
 fn guidance(name: &str) -> String {
     let core = match name {
@@ -134,7 +135,7 @@ fn guidance(name: &str) -> String {
             "Up to 16 dependent stages at one revision. calls yields relations and needs --from site to read sites. call-sites already yields site IDs, so follow it with source alone. Set --target on the trace stage. Put scope, revision, filters and page limits on the outer command. search-text and overview run alone."
         }
         "query-batch" => {
-            r#"Run 1 to 8 independent branches with a shared scope and revision. Save this as PLAN.json and run codeana-cli query batch PLAN.json.
+            r#"Run 1 to 8 independent branches with a shared scope and revision. Run codeana-cli query batch PLAN.json or query batch - for stdin. A root selector supplies the default for branches.
   {"branches":[{"name":"sites","operation":"call-sites","selector":"main"},{"name":"body","operation":"source","selector":"main"}]}
 Use resolve, one-hop calls, call-sites, references, dispatch or source. Exit 0 can include failed branches. Check partial, then each result, evidence, delivery and next. --strict exits 3 for partial results. No cursor. Refine and rerun at the returned revision. On REVISION_CHANGED, rerun dependent reads."#
         }
@@ -294,7 +295,7 @@ fn configure_command(
     match name.as_str() {
         "pipeline" => {
             sub = sub
-                .after_help(PIPELINE_EXAMPLE)
+                .after_help(format!("{PIPELINE_EXAMPLE}\nUse - for stdin or codeana-cli query 'resolve main | structure'."))
                 .before_long_help(format!("{PIPELINE_EXAMPLE}\n\n{}", guidance(&name)))
         }
         "report" => sub = sub.after_help("Export Markdown with --markdown --export NEWPATH."),

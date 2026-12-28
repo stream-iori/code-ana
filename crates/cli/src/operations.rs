@@ -201,12 +201,16 @@ async fn status(
         !require_running || status.state == "running",
         DomainError::new(ErrorCode::DaemonDraining, "retry after exit")
     );
-    if !output.detail {
-        return local_response(operation, &status, output);
-    }
     let observed = runtime_details(&connection.endpoint, &status.state)?;
+    if !output.detail {
+        let mut summary = serde_json::to_value(&status)?;
+        summary["pid"] = observed.pid.into();
+        summary["daemon_protocol"] = codeana_model::DAEMON_PROTOCOL_VERSION.into();
+        return local_response(operation, &summary, output);
+    }
     let mut details = serde_json::to_value(observed)?;
     details["active_tasks"] = status.active_tasks.into();
+    details["graph_issues"] = serde_json::to_value(&status.graph_issues)?;
     for field in ["pid", "executable", "build_commit", "build_profile"] {
         if details[field].is_null() {
             details[field] = "unknown".into();
