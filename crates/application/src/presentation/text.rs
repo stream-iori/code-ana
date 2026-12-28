@@ -224,13 +224,54 @@ impl<'a> FactGroups<'a> {
                 let _ = writeln!(out, "{}", scalar(&f.source));
             }
         }
-        let signature = if !f.signature.is_empty() {
-            &f.signature
-        } else if !f.name.is_empty() {
-            &f.name
-        } else {
-            f.id.as_str()
-        };
+        let signature = super::projection::signature(f).unwrap_or_else(|| {
+            if f.name.is_empty() {
+                f.id.as_str()
+            } else {
+                &f.name
+            }
+        });
+        if f.kind == FactKind::Declaration
+            && !request.delivery.detail()
+            && matches!(
+                request.command.operation,
+                Operation::SearchCode
+                    | Operation::Structure
+                    | Operation::Resolve
+                    | Operation::Pipeline
+            )
+            && row.runtime_implementation.is_none()
+            && row.comment_hits.is_empty()
+        {
+            let loc = f
+                .attributes
+                .name_range
+                .as_ref()
+                .or(f.attributes.declaration_range.as_ref())
+                .or(f.attributes.source_range.as_ref());
+            let level = row.depth.unwrap_or(0).min(32) as usize;
+            let kind = f.attributes.element_kind().to_lowercase();
+            let _ = write!(
+                out,
+                "  {}{label}{} {}{} {}",
+                "  ".repeat(level),
+                scalar(&kind),
+                scalar(signature),
+                position(loc),
+                scalar(f.id.as_str())
+            );
+            if !f.declaration_resolved {
+                out.push_str(" unresolved");
+            }
+            if !f.evidence_complete {
+                out.push_str(" partial");
+            }
+            if let Some(issue) = f.attributes.owner_issue.as_ref() {
+                let _ = write!(out, " {}", scalar(issue));
+            }
+            out.push('\n');
+            return Ok(());
+        }
         let (owner, member) = signature.split_once('#').unwrap_or(("", signature));
         if !owner.is_empty() && owner != self.owner_group {
             self.owner_group = owner.to_owned();
@@ -562,11 +603,21 @@ fn append_footer(
                 "partial"
             }
         );
-        for reason in &evidence.reasons {
+        let mut seen = std::collections::BTreeSet::new();
+        for reason in evidence
+            .reasons
+            .iter()
+            .filter(|reason| seen.insert(*reason))
+        {
             let _ = writeln!(out, "  {}", scalar(reason));
         }
     } else if !evidence.reasons.is_empty() {
-        for reason in &evidence.reasons {
+        let mut seen = std::collections::BTreeSet::new();
+        for reason in evidence
+            .reasons
+            .iter()
+            .filter(|reason| seen.insert(*reason))
+        {
             let _ = writeln!(out, "reason: {}", scalar(reason));
         }
     }
