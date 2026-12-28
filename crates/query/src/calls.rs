@@ -243,7 +243,7 @@ pub(super) fn bindings(r: &dyn GraphAccess, records: &mut [Record]) -> Result<()
             },
         )? {
             bindings
-                .entry((fact.owner.world.clone(), fact.parent.clone()))
+                .entry((fact.owner.world.clone(), fact.call_site.clone()))
                 .or_default()
                 .push(fact);
         }

@@ -131,7 +131,7 @@ func (b *semanticBuilder) bindTree(c *checker.Checker, file *semanticFile, callE
 		if err := p.execution.Check(); err != nil {
 			return err
 		}
-		if index, ok := b.byNode[node]; ok && node.Kind != ast.KindSourceFile {
+		if index, ok := b.byNode[node]; ok && node.Kind != ast.KindSourceFile && b.facts.Declarations[index].Kind != "source_region" {
 			group, flags, err := b.symbolGroup(c, node)
 			if err != nil {
 				return err

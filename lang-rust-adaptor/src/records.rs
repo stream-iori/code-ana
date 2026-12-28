@@ -178,6 +178,19 @@ pub fn emit_with_context(
         let (bl, bc) = text.position(d.start)?;
         let (el, ec) = text.position(d.end)?;
         let location = format!("{}:{bl}:{bc}:{el}:{ec}", d.source);
+        let (ns, ne) = d.name_range.unwrap_or((d.start, d.end));
+        let (nl, nc) = text.position(ns)?;
+        let (zl, zc) = text.position(ne)?;
+        let member = d
+            .parent
+            .as_deref()
+            .and_then(|p| declarations.get(p))
+            .filter(|p| {
+                matches!(
+                    p.kind.as_str(),
+                    "struct" | "enum" | "union" | "impl" | "trait" | "variant"
+                )
+            });
         let metadata =
             json!({"rust_kind":d.kind,"signature_hash":d.signature_hash,"generated":d.synthetic})
                 .to_string();
@@ -196,11 +209,11 @@ pub fn emit_with_context(
                 package: None,
                 namespace: None,
                 source_file: Some((d.source).to_string()),
-                source_location: Some((location).to_string()),
-                begin_line: Some(bl),
-                begin_column: Some(bc),
-                end_line: Some(el),
-                end_column: Some(ec),
+                source_location: Some(format!("{}:{nl}:{nc}:{zl}:{zc}", d.source)),
+                begin_line: Some(nl),
+                begin_column: Some(nc),
+                end_line: Some(zl),
+                end_column: Some(zc),
                 source_ordinal: Some(0),
                 module: Some((d.module).to_string()),
                 scope: Some((d.scope).to_string()),
@@ -227,7 +240,7 @@ pub fn emit_with_context(
                 modifiers: Some(("[]").to_string()),
                 declared_modifiers: Some(("[]").to_string()),
                 implicit_modifiers: Some(("[]").to_string()),
-                declaring_type: d.parent.as_ref().map(|v| v.to_string()),
+                declaring_type: member.map(|p| p.id.clone()),
                 namespace: None,
                 source_file: Some((d.source).to_string()),
                 source_location: Some((location).to_string()),
@@ -238,7 +251,7 @@ pub fn emit_with_context(
                 module: Some((d.module).to_string()),
                 scope: Some((d.scope).to_string()),
                 nesting_depth: Some(0),
-                direct_member: Some(1),
+                direct_member: Some(i64::from(member.is_some())),
                 synthetic: Some(i64::from(d.synthetic)),
                 binding_resolved: Some(i64::from(d.resolved)),
                 producer_id: Some((PRODUCER).to_string()),

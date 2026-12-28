@@ -1093,14 +1093,32 @@ fn colliding_worlds_cannot_overwrite_nodes_or_publish_ambiguous_public_ids() -> 
                 );
             }
         }
-        let failure = store
-            .stage_graph_records(
-                revision,
-                &header,
-                rows.into_iter().map(Ok),
-                &first.id,
-                || Ok(()),
-            )
+        let staged = store.stage_graph_records(
+            revision,
+            &header,
+            rows.into_iter().map(Ok),
+            &first.id,
+            || Ok(()),
+        );
+        if fault == "call" {
+            // Identical coordinates in distinct worlds have distinct public IDs.
+            let next = store.publish_staged(staged?, "separate-sites")?;
+            let counts = store.read(&next.id)?.connection.query_row(
+                "SELECT count(*),count(DISTINCT stable_hash),count(DISTINCT world)
+                 FROM call_sites JOIN call_site_owners USING(owner_pk)",
+                [],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )?;
+            assert_eq!(counts, (2, 2, 2));
+            continue;
+        }
+        let failure = staged
             .and_then(|candidate| store.publish_staged(candidate, "invalid-identity"))
             .err()
             .context(format!("identity collision accepted: {fault}"))?;

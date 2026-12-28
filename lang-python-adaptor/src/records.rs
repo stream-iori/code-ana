@@ -82,10 +82,12 @@ mod source_text_tests {
     }
 }
 
+// Region starts may coincide with a name or another region (e.g. a lambda default).
+type Anchor<'a> = (&'a str, u32, &'a str);
 struct Rows<'a> {
     input: &'a WorldAnalysis,
     world: String,
-    declarations: BTreeMap<(&'a str, u32), (&'a Declaration, String)>,
+    declarations: BTreeMap<Anchor<'a>, (&'a Declaration, String)>,
     texts: BTreeMap<&'a str, SourceText<'a>>,
     hashes: BTreeMap<&'a str, &'a str>,
 }
@@ -106,9 +108,11 @@ impl Rows<'_> {
         } else {
             target.start
         };
-        match self.declarations.get(&(path, offset)) {
+        match self.declarations.get(&(path, offset, "")) {
             Some((_, id)) => Endpoint::Internal(id),
-            None if self.declarations.contains_key(&(path, u32::MAX)) => Endpoint::MissingInternal,
+            None if self.declarations.contains_key(&(path, u32::MAX, "")) => {
+                Endpoint::MissingInternal
+            }
             None => Endpoint::External(target),
         }
     }
@@ -120,14 +124,22 @@ impl Rows<'_> {
         end: u32,
     ) -> Option<(&'b Declaration, &'b str)> {
         self.declarations
-            .range((path, 0)..=(path, u32::MAX))
+            .range((path, 0, "")..=(path, u32::MAX, ""))
             .map(|(_, value)| value)
             .filter(|(d, _)| {
-                matches!(d.kind.as_str(), "module" | "class" | "function")
-                    && d.body_start <= start
+                matches!(
+                    d.kind.as_str(),
+                    "module" | "class" | "function" | "source_region"
+                ) && d.body_start <= start
                     && d.body_end >= end
             })
-            .min_by_key(|(d, _)| d.body_end - d.body_start)
+            .min_by_key(|(d, _)| {
+                (
+                    d.kind == "module",
+                    d.body_end - d.body_start,
+                    d.kind != "source_region",
+                )
+            })
             .map(|(d, id)| (*d, id.as_str()))
     }
 
@@ -280,6 +292,11 @@ pub fn emit_with_context(
                             u32::MAX
                         } else {
                             d.start
+                        },
+                        if d.kind == "source_region" {
+                            &d.name
+                        } else {
+                            ""
                         },
                     ),
                     (d, id(&world, d)),
@@ -448,7 +465,10 @@ fn emit_comments(
             budget.charge(1, 1, 4096)?;
             let declaration = evidence
                 .declaration
-                .and_then(|anchor| rows.declarations.get(&(observation.path.as_str(), anchor)))
+                .and_then(|anchor| {
+                    rows.declarations
+                        .get(&(observation.path.as_str(), anchor, ""))
+                })
                 .map(|(_, id)| id.clone().into());
             let link = CommentLink {
                 comment: fact.id.clone(),
@@ -587,6 +607,28 @@ fn emit_declarations(rows: &Rows<'_>, push: &mut impl FnMut(Row) -> Result<()>) 
         let (el, ec) = rows.texts[d.path.as_str()].position(d.end)?;
         let location = format!("{}:{bl}:{bc}:{el}:{ec}", d.path);
         let kind = d.kind.to_uppercase();
+        let region = d.kind == "source_region";
+        let lexical = if d.kind == "module" {
+            None
+        } else {
+            rows.declarations
+                .range(
+                    (declaration.path.as_str(), 0, "")..=(declaration.path.as_str(), u32::MAX, ""),
+                )
+                .map(|(_, value)| value)
+                .filter(|(p, _)| {
+                    p.kind == "module"
+                        || (matches!(p.kind.as_str(), "class" | "function" | "source_region")
+                            && (p.body_start < declaration.body_start
+                                || p.body_end > declaration.body_end)
+                            && p.body_start <= declaration.body_start
+                            && p.body_end >= declaration.body_end)
+                })
+                .min_by_key(|(p, _)| (p.kind == "module", p.body_end - p.body_start))
+        };
+        let member = lexical.filter(|(parent, _)| parent.kind == "class" && !region);
+        let (dl, dc) = rows.texts[d.path.as_str()].position(d.body_start)?;
+        let (zl, zc) = rows.texts[d.path.as_str()].position(d.body_end)?;
         push(
             NodeRow {
                 id: Some(id.clone()),
@@ -631,41 +673,25 @@ fn emit_declarations(rows: &Rows<'_>, push: &mut impl FnMut(Row) -> Result<()>) 
                 declared_modifiers: Some("[]".into()),
                 implicit_modifiers: Some("[]".into()),
                 source_file: Some(d.path.clone()),
-                source_location: Some(location),
-                begin_line: Some(i64::from(bl)),
-                begin_column: Some(i64::from(bc)),
-                end_line: Some(i64::from(el)),
-                end_column: Some(i64::from(ec)),
+                source_location: Some(format!("{}:{dl}:{dc}:{zl}:{zc}", d.path)),
+                begin_line: Some(dl.into()),
+                begin_column: Some(dc.into()),
+                end_line: Some(zl.into()),
+                end_column: Some(zc.into()),
                 module: Some(input.module(&d.path)),
                 scope: Some(input.context.scope.clone()),
                 nesting_depth: Some(0),
-                direct_member: Some(1),
-                synthetic: Some(0),
+                declaring_type: member.map(|(_, id)| id.clone()),
+                direct_member: Some(i64::from(member.is_some())),
+                synthetic: Some(i64::from(region)),
                 binding_resolved: Some(1),
                 producer_id: Some(PRODUCER.into()),
                 ..Default::default()
             }
             .into_row(world),
         )?;
-    }
-    for (declaration, child) in rows
-        .declarations
-        .values()
-        .filter(|(d, _)| d.kind != "module")
-    {
-        if let Some((_, parent)) = rows
-            .declarations
-            .range((declaration.path.as_str(), 0)..=(declaration.path.as_str(), u32::MAX))
-            .map(|(_, value)| value)
-            .filter(|(p, _)| {
-                p.kind == "module"
-                    || (matches!(p.kind.as_str(), "class" | "function")
-                        && p.start != declaration.start
-                        && p.body_start <= declaration.start
-                        && p.body_end >= declaration.end)
-            })
-            .min_by_key(|(p, _)| p.body_end - p.body_start)
-        {
+        if let Some((_, parent)) = lexical {
+            let child = id;
             push(
                 EdgeRow {
                     source_ref: Some(parent.clone()),

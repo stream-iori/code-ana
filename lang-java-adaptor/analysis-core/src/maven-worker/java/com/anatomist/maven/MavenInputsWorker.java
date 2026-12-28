@@ -52,7 +52,7 @@ public final class MavenInputsWorker extends AbstractMavenLifecycleParticipant {
             throw new IOException("Maven model input count exceeds budget");
         snapshots.put(path, hash(path));
         Model model;
-        try (Reader reader = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+        try (InputStream reader = Files.newInputStream(path)) {
             model = new org.apache.maven.model.io.xpp3.MavenXpp3Reader().read(reader);
         }
         List<String> modules = new ArrayList<String>(model.getModules());

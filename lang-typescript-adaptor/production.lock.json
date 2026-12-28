@@ -2,6 +2,15 @@
   "schema_version": 1,
   "upstream_lock": "upstream.lock.json",
   "upstream_lock_sha256": "14b5b73a9ff11ede2e7a9d08920dbb694e1c2086d5884186d6c6b1ee0527e7fa",
+  "additional_toolchains": [
+    {
+      "compiler": "Apple clang version 21.0.0 (clang-2100.5.3.3)\nTarget: arm64-apple-darwin27.2.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin",
+      "macos_sdk": {
+        "version": "27.3",
+        "settings_sha256": "b57cfc491bdb4fd38c1c044fa558b2578fb560d630219a82f76b9b181f45789c"
+      }
+    }
+  ],
   "dependencies": [
     {
       "module": "google.golang.org/protobuf",

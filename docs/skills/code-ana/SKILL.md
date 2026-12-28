@@ -57,3 +57,7 @@ Use `doctor --verify-inventory --verify-content` to check the published revision
 Retry graph reads after `INDEX_UPDATING`. If a refresh reports `publication=published` with an error, use the returned revision and check which step was interrupted. If a frozen query cursor expires, start a new query and check its revision before combining results.
 
 When `BUILD_INPUT_REQUIRED` appears, check the task message and `doctor` for the failing input. A standalone input manifest may need to be exported again. When a call relation exceeds the output budget, use `call-sites` to read individual occurrences.
+
+## 嵌套调用
+
+`calls` 和 `call-sites` 只列直接调用。用 `structure` 找嵌套区域 ID，再单独查该区域。`source SITE --owner` 返回直接执行区域。检查 `site_evidence` 的绑定和枚举状态，缺失证据时保留未知结论。

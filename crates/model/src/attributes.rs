@@ -77,6 +77,16 @@ pub struct FactAttributes {
     #[serde(default, skip_serializing_if = "Field::is_missing")]
     pub source_range: Field<SourceRange>,
     #[serde(default, skip_serializing_if = "Field::is_missing")]
+    pub owner_issue: Field<String>,
+    #[serde(default, skip_serializing_if = "Field::is_missing")]
+    pub name_range: Field<SourceRange>,
+    #[serde(default, skip_serializing_if = "Field::is_missing")]
+    pub declaration_range: Field<SourceRange>,
+    #[serde(default, skip_serializing_if = "Field::is_missing")]
+    pub site_range: Field<SourceRange>,
+    #[serde(default, skip_serializing_if = "Field::is_missing")]
+    pub region_range: Field<SourceRange>,
+    #[serde(default, skip_serializing_if = "Field::is_missing")]
     pub element_kind: Field<String>,
     #[serde(default, skip_serializing_if = "Field::is_missing")]
     pub entity_kind: Field<String>,

@@ -93,13 +93,18 @@ def main():
         if command('go-version', [go, 'version']).strip() != lock['go']['version']:
             raise ValueError('GO_TOOLCHAIN_VERSION')
         env['CC'] = command('clang-path', ['xcrun', '--find', 'clang']).strip()
-        if command('clang-version', [env['CC'], '--version']).strip() != lock['c_compiler']['version']:
+        compiler = command('clang-version', [env['CC'], '--version']).strip()
+        toolchains = {lock['c_compiler']['version']: lock['macos_sdk']}
+        toolchains.update({pair['compiler']: pair['macos_sdk'] for pair in production['additional_toolchains']})
+        if compiler not in toolchains:
             raise ValueError('C_COMPILER_VERSION')
+        sdk = toolchains[compiler]
         env['SDKROOT'] = command('sdk-path', ['xcrun', '--show-sdk-path']).strip()
-        if command('sdk-version', ['xcrun', '--show-sdk-version']).strip() != lock['macos_sdk']['version']:
+        if command('sdk-version', ['xcrun', '--show-sdk-version']).strip() != sdk['version']:
             raise ValueError('MACOS_SDK_VERSION')
-        if sha(Path(env['SDKROOT'])/'SDKSettings.json') != lock['macos_sdk']['settings_sha256']:
+        if sha(Path(env['SDKROOT'])/'SDKSettings.json') != sdk['settings_sha256']:
             raise ValueError('MACOS_SDK_DIGEST')
+        receipt.update(compiler=compiler, macos_sdk=sdk)
         protoc = Path(shutil.which('protoc')).resolve()
         if sha(protoc) != production['protoc']['sha256'] or command('protoc-version', [protoc, '--version']).strip() != production['protoc']['version']:
             raise ValueError('PROTOC_IDENTITY')

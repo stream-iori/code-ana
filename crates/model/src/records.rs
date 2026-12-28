@@ -124,7 +124,8 @@ impl Record {
         }
         let id: &str = match (self, endpoint) {
             (Self::Fact(v), Endpoint::Entity) => &v.fact.id,
-            (Self::Fact(v), Endpoint::Caller | Endpoint::Parent) => &v.fact.parent,
+            (Self::Fact(v), Endpoint::Caller) => &v.fact.caller,
+            (Self::Fact(v), Endpoint::Parent) => v.fact.input_id(),
             (Self::Fact(v), Endpoint::Callee | Endpoint::Target) => &v.fact.target,
             (Self::Call(v), Endpoint::Caller | Endpoint::Parent) => &v.from,
             (Self::Call(v), Endpoint::Callee | Endpoint::Target) => &v.to,

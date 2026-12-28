@@ -51,6 +51,26 @@ public final class AnatomistRows {
         }
     }
 
+    // javac includes the last UTF-16 unit. XML resource spans already end after it.
+    private static Integer exclusiveEnd(String file, Integer column) {
+        if (column == null || column == Integer.MAX_VALUE) return null;
+        return file != null && file.endsWith(".java") ? column + 1 : column;
+    }
+
+    private static int bindRange(
+            Values statement, int i, String file, Integer bl, Integer bc, Integer el, Integer ec)
+            throws IOException {
+        Integer end = exclusiveEnd(file, ec);
+        // FrameworkRegistration only supplies line numbers. Preserve its line hint in
+        // sourceLocation, without publishing a fabricated column or a partial interval.
+        boolean known = bl != null && bc != null && el != null && end != null;
+        setNullableInt(statement, i++, known ? bl : null);
+        setNullableInt(statement, i++, known ? bc : null);
+        setNullableInt(statement, i++, known ? el : null);
+        setNullableInt(statement, i++, known ? end : null);
+        return i;
+    }
+
     private final class Values {
         final GraphRecords.Row.Builder row;
 
@@ -254,7 +274,7 @@ public final class AnatomistRows {
                         site.beginLine(),
                         site.beginColumn(),
                         site.endLine(),
-                        site.endColumn(),
+                        exclusiveEnd(site.sourceFile(), site.endColumn()),
                         site.ordinal(),
                         site.syntaxTarget(),
                         site.receiverStaticType(),
@@ -430,10 +450,9 @@ public final class AnatomistRows {
         statement.setString(i++, node.namespace);
         statement.setString(i++, node.sourceFile == null ? "" : node.sourceFile);
         statement.setString(i++, node.sourceLocation);
-        setNullableInt(statement, i++, node.beginLine);
-        setNullableInt(statement, i++, node.beginColumn);
-        setNullableInt(statement, i++, node.endLine);
-        setNullableInt(statement, i++, node.endColumn);
+        i = bindRange(
+                statement, i, node.sourceFile, node.beginLine, node.beginColumn,
+                node.endLine, node.endColumn);
         setNullableInt(statement, i++, node.sourceOrdinal);
         statement.setString(i++, identity.module());
         statement.setString(i++, identity.scope().name());
@@ -485,10 +504,9 @@ public final class AnatomistRows {
         statement.setInt(i++, external ? 1 : 0);
         statement.setString(i++, edge.sourceFile);
         statement.setString(i++, edge.sourceLocation);
-        setNullableInt(statement, i++, edge.beginLine);
-        setNullableInt(statement, i++, edge.beginColumn);
-        setNullableInt(statement, i++, edge.endLine);
-        setNullableInt(statement, i++, edge.endColumn);
+        i = bindRange(
+                statement, i, edge.sourceFile, edge.beginLine, edge.beginColumn,
+                edge.endLine, edge.endColumn);
         setNullableInt(statement, i++, edge.sourceOrdinal);
         statement.setString(i++, edge.syntaxTarget);
         statement.setString(i++, edge.receiverStaticType);
@@ -525,10 +543,9 @@ public final class AnatomistRows {
                 i++, annotation.resolutionStatus == null ? "exact" : annotation.resolutionStatus);
         statement.setString(i++, annotation.sourceFile);
         statement.setString(i++, annotation.sourceLocation);
-        setNullableInt(statement, i++, annotation.beginLine);
-        setNullableInt(statement, i++, annotation.beginColumn);
-        setNullableInt(statement, i++, annotation.endLine);
-        setNullableInt(statement, i++, annotation.endColumn);
+        i = bindRange(
+                statement, i, annotation.sourceFile, annotation.beginLine, annotation.beginColumn,
+                annotation.endLine, annotation.endColumn);
         statement.setString(i++, identity.module());
         statement.setString(i++, identity.scope().name());
         statement.setInt(i++, key ? 1 : 0);
@@ -580,10 +597,9 @@ public final class AnatomistRows {
         statement.setString(i++, declaration.namespace);
         statement.setString(i++, declaration.sourceFile);
         statement.setString(i++, declaration.sourceLocation);
-        setNullableInt(statement, i++, declaration.beginLine);
-        setNullableInt(statement, i++, declaration.beginColumn);
-        setNullableInt(statement, i++, declaration.endLine);
-        setNullableInt(statement, i++, declaration.endColumn);
+        i = bindRange(
+                statement, i, declaration.sourceFile, declaration.beginLine, declaration.beginColumn,
+                declaration.endLine, declaration.endColumn);
         statement.setString(i++, identity.module());
         statement.setString(i++, identity.scope().name());
         statement.setInt(i++, declaration.nestingDepth);

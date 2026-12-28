@@ -18,6 +18,15 @@ pub(in crate::staged) fn verify_candidate(
         !db.prepare("PRAGMA foreign_key_check")?.exists([])?,
         codeana_model::DomainError::new(codeana_model::ErrorCode::GraphForeignKeyCheck, "")
     );
+    ensure!(
+        !db.prepare(
+            "SELECT 1 FROM graph_call_site_owners o JOIN graph_nodes n ON n.node_pk=o.caller_id
+            WHERE o.world<>n.world OR o.source_file<>n.source_file OR NOT EXISTS
+            (SELECT 1 FROM node_units u WHERE u.node_pk=n.node_pk AND u.unit_pk=o.unit_pk) LIMIT 1"
+        )?
+        .exists([])?,
+        DomainError::new(ErrorCode::GraphWorldOwnershipConflict, "call_site_owner")
+    );
     db.execute(
         "INSERT INTO node_names(node_names) VALUES('integrity-check')",
         [],

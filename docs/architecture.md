@@ -140,7 +140,7 @@ NoCode 签名缓存已经接入：公共 derived-cache crate 管理持久目录�
 | 提交点 | `facts.db` 提交新 revision、输入、归档引用与任务回执。catalog 保存任务路由、过期观测和留存对象 |
 | 重启 | SQLite 先恢复回滚日志，再用图库回执修复未完成任务 |
 
-物理 schema 22 通过逻辑 schema 38 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
+物理 schema 23 通过逻辑 schema 39 视图提供查询。内部整数主键留在存储层。旧 home 从空目录建库。详见 [存储](modules/storage.md)。
 
 批次和 pipeline 在开始时固定同一 revision。落盘期间提交方排空项目的图读者，淘汰该版本的空闲读连接。新图查询返回 `INDEX_UPDATING`。其他项目查询、默认 `search text`、Git 对比的文件部分和独立冻结页继续服务。
 
@@ -210,3 +210,15 @@ TypeScript 后端在 `crates/typescript-worker` 装载独立 Go SDK，Go runtime
 ## JS/TS 位置与质量
 
 Go 适配器输出 TSF1 语义事实，Rust 计算坐标与覆盖率、组装图行，再通过公共 graph-io/storage/query。五类能力质量按 Program、诊断和未解析事实单独判定。Rust 统一的位置正反转换、注释校验和高亮按源语言选择换行策略；Java/Rust/Python 与 JS/TS 的 Unicode 分隔符规则独立，位置缓存含策略。任务故障和实际分发的验证记录见当前实现。
+
+## 调用点与执行区域
+
+```text
+语言前端  ──声明和范围──▶  GRA1  ──来源检查──▶  SQLite
+                             │                  │
+            CONTAINS ────────┘                  ├─ structure   词法树
+            声明类型 / DECLARES ────────────────┼─ dispatch    声明所属类型
+            caller ──▶ site ──▶ targets ────────┴─ calls       直接调用
+```
+
+前端在解析时确定最近的执行区域，公共层负责核验、索引和查询。每次嵌套只产生一份调用证据。源码查询沿 caller 读取冻结范围，类型派发使用成员关系。详见[公共字段](contracts.md#直接调用归属)。

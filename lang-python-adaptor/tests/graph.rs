@@ -269,3 +269,54 @@ fn inferred_graph_survives_storage_and_unknowns_keep_python_identity() -> anyhow
     }
     Ok(())
 }
+
+#[test]
+fn decorators_defaults_and_nested_lambdas_keep_their_own_calls() -> anyhow::Result<()> {
+    use codeana_contracts::graph_rows::{EdgeView, NodeView};
+
+    let source = "def leaf(x: int) -> int: return x
+def wrap(n): return lambda fn: fn
+@wrap(leaf(1))
+def outer(n: int = leaf(2)):
+    later = lambda: leaf(3)
+    return leaf(4)
+";
+    let (module, context, manifest) = frozen_source(source);
+    let analysis = analyze(std::slice::from_ref(&module), "3.12", "darwin")?;
+    let mut rows = vec![];
+    records::emit(
+        &[WorldAnalysis {
+            world: context.world(&[]),
+            owners: Default::default(),
+            context,
+            modules: vec![module],
+            analysis,
+        }],
+        &manifest,
+        "profile",
+        |row| {
+            rows.push(row);
+            Ok(())
+        },
+    )?;
+    let names = rows
+        .iter()
+        .filter_map(NodeView::read)
+        .map(|d| (d.id.unwrap(), d.label.unwrap()))
+        .collect::<BTreeMap<_, _>>();
+    let calls = rows
+        .iter()
+        .filter_map(EdgeView::read)
+        .filter(|e| {
+            e.relation == Some("CALLS")
+                && e.resolved_target.and_then(|id| names.get(id).copied()) == Some("leaf")
+        })
+        .map(|e| (e.begin_line.unwrap(), names[e.resolved_source.unwrap()]))
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(calls.len(), 4, "{calls:?}");
+    assert!(calls[&3].starts_with("<decorator@"));
+    assert!(calls[&4].starts_with("<default@"));
+    assert!(calls[&5].starts_with("<lambda@"));
+    assert_eq!(calls[&6], "outer");
+    Ok(())
+}

@@ -254,3 +254,40 @@ func Change() {
 		}
 	}
 }
+
+func TestInitializerOwnership(t *testing.T) {
+	src := `package demo
+func f() int { return 1 }
+func g() int { return 2 }
+func pair() (int, int) { return 1, 2 }
+var a,b = f(),g()
+var c,d = pair()
+var _ = g()
+var e,h = f(),f()
+func init() { f() }
+func init() { g() }
+var run = func(){ f() }
+`
+	frozen, _ := fixture(t, src)
+	facts, err := Analyze(t.Context(), encode(t, frozen))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var owners []string
+	for _, v := range facts {
+		if d := v.GetDiagnostic(); d != nil {
+			t.Fatal(d)
+		}
+		if r := v.GetRelation(); r != nil && r.Relation == "CALLS" {
+			owners = append(owners, r.Owner)
+			t.Logf("%s -> %s", src[v.Start:v.End], r.Owner)
+		}
+	}
+	if len(owners) != 9 || owners[0] != "project.a" || owners[1] != "project.b" ||
+		!strings.HasPrefix(owners[2], "project.#initializer@") ||
+		!strings.HasPrefix(owners[3], "project.#initializer@") || owners[2] == owners[3] ||
+		owners[4] != "project.e" || owners[5] != "project.h" || owners[6] == owners[7] ||
+		!strings.HasPrefix(owners[8], "project.func@") {
+		t.Fatalf("wrong owners: %v", owners)
+	}
+}

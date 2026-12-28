@@ -299,10 +299,10 @@ fn source_scopes_reject_unsafe_expansions_before_loading_text() {
     request.after = None;
     request.owner = true;
     for parent in ["", "missing", "callee"] {
-        reader.facts[3].parent = parent.into();
+        reader.facts[3].caller = parent.into();
         reject(&reader, &request);
     }
-    reader.facts[3].parent = "caller".into();
+    reader.facts[3].caller = "caller".into();
     reader.facts[0].span = None;
     reject(&reader, &request);
     request.owner = false;
@@ -420,7 +420,7 @@ fn unbound_site_does_not_inherit_unrelated_file_coverage() {
         panic!("{out:?}");
     };
     assert_eq!(link.call_site.as_deref(), Some("site1"));
-    assert_eq!(link.reason.as_deref(), Some("no_candidates"));
+    assert_eq!(link.reason.as_deref(), Some("missing_binding"));
     let site = link.site_evidence.as_ref().unwrap();
     assert_eq!(site.reason, link.reason);
     assert_eq!(

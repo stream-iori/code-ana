@@ -1214,15 +1214,20 @@ mod tests {
                 auxiliary: false,
             });
         }
-        let make =
-            |id: &str, kind: &str, path: &str, world: &str, parent: &str, target: &str| -> Fact {
-                serde_json::from_value(
+        let make = |id: &str,
+                    kind: &str,
+                    path: &str,
+                    world: &str,
+                    parent: &str,
+                    target: &str|
+         -> Fact {
+            serde_json::from_value(
                     serde_json::json!({"id":id,"signature":id,"kind":kind,"source":path,
                 "owner":{"world":world,"producer":"mock","kind":"source","id":path},
-                "parent":parent,"target":target,"relation":"type_reference","origin":"mock"}),
+                (match kind {"call_site"=>"caller","call_target"=>"call_site","declaration"=>"lexical_parent","facet"=>"subject",_=>"source_id"}):parent,"target":target,"relation":"type_reference","origin":"mock"}),
                 )
                 .unwrap()
-            };
+        };
         let a = make("a", "declaration", "A.java", "main", "", "");
         let b = make("b", "declaration", "B.java", "main", "", "");
         let test = make("test", "declaration", "Test.java", "test", "", "");
@@ -1250,12 +1255,16 @@ mod tests {
             .unwrap();
         assert_eq!(incoming.len(), 2);
         assert_ne!(incoming[0].id, incoming[1].id);
-        assert!(incoming.iter().all(|f| f.parent == "a" && f.target == "b"));
+        assert!(
+            incoming
+                .iter()
+                .all(|f| f.source_id == "a" && f.target == "b")
+        );
         assert_eq!(
             baseline
                 .reverse_dependencies(&["a".into()], &scoped, "", 1024)
                 .unwrap()[0]
-                .parent,
+                .source_id,
             "b"
         );
         let mut missing = make("missing", "call_site", "B.java", "main", "b", "");
@@ -1295,7 +1304,7 @@ mod tests {
             .unresolved_consumers(&["A.read".into()], &scoped, "", 1024)
             .unwrap();
         assert_eq!(unresolved.len(), 1);
-        assert_eq!(unresolved[0].parent, "b");
+        assert_eq!(unresolved[0].caller, "b");
         assert!(
             current
                 .unresolved_consumers(

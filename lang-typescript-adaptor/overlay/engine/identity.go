@@ -17,13 +17,13 @@ var (
 	StandardLibraryDigest string
 	AnalysisProtoSHA256   string
 	GraphProtoSHA256      string
-	WorkerProtocol        = "27"
-	GraphModel            = "7"
-	GraphSchema           = "38"
+	WorkerProtocol        = "31"
+	GraphModel            = "8"
+	GraphSchema           = "39"
 )
 
 const ABIVersion uint32 = 1
-const RequestVersion uint32 = 7
+const RequestVersion uint32 = 8
 
 func RuntimeIdentity() *pb.RuntimeIdentity {
 	number := func(value string) uint32 {

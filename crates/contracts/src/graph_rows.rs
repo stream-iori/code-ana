@@ -195,7 +195,7 @@ graph_row!(
         synthetic: Option<i64>,
         binding_resolved: Option<i64>,
         producer_id: Option<String>,
-    }
+    }, DeclarationView, DeclarationColumn
 );
 graph_row!(
     AnnotationRow, Annotation, {

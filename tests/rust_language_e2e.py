@@ -15,6 +15,7 @@ import time
 import unittest
 from product_support import ProductHarness, ROOT, BIN, FIX
 
+from graph_product_support import assert_graph_integrity
 from support.rust import RustHarness, exporter
 
 class RustExport(unittest.TestCase):
@@ -147,7 +148,7 @@ class RustLanguage(RustHarness):
             self.assertGreater(catalog.execute("SELECT count(*) FROM events WHERE body LIKE '%unit_update rust reuse%'").fetchone()[0],0)
         first=unchanged['revision']
         with self.db(first) as db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 22)
+            assert_graph_integrity(db)
             self.assertEqual(db.execute("SELECT count(*) FROM rust_source_states WHERE json_type(state,'$.dependencies') IS NOT NULL").fetchone()[0],0)
             self.assertGreater(db.execute('SELECT count(*) FROM graph_rust_analysis_dependencies').fetchone()[0],0)
         with self.db(first) as db:

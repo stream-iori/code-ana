@@ -1332,7 +1332,8 @@
       "source": "anatomist-core/src/maven-worker/java/com/anatomist/maven/MavenInputsWorker.java",
       "destination": "analysis-core/src/maven-worker/java/com/anatomist/maven/MavenInputsWorker.java",
       "sha256": "407b32d276bd6fdeed13747cb718de47dbfb0cf415908b52801076382b5120fe",
-      "migrated_sha256": "407b32d276bd6fdeed13747cb718de47dbfb0cf415908b52801076382b5120fe"
+      "migrated_sha256": "557e0a3d30d4c1d65f1d11defac1165b3fe954da26cfa45690315570b7a013af",
+      "adaptation": "Align code-ana execution ownership, half-open coordinates and input decoding."
     },
     {
       "source": "anatomist-core/src/maven-worker/resources/META-INF/plexus/components.xml",
@@ -1574,7 +1575,7 @@
       "source": "anatomist-core/src/main/java/com/anatomist/core/GraphSemantics.java",
       "destination": "analysis-core/src/main/java/com/anatomist/core/GraphSemantics.java",
       "sha256": "e937ab52314c15dbcf0e7e6b3bfb6578bf286fdc3ef32632142ab37a6ffb5205",
-      "migrated_sha256": "fc8c0e75c004f6a62bd697e2d2580442185e4a82aae7ed5cf9fd8bec36e178e7",
+      "migrated_sha256": "e555aaaa618d708f1b1595db240e36a03dc2a7cfcc13e573e2bcdb66757646f0",
       "adaptation": "Advance persisted graph semantics to 26 for schema 33 metadata definition/source/ownership observations (compact storage upgrade 9b0008e). C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation and v51 exchange. C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery.; frozen Java 8/17 compiler selection and symbol-only comment associations Shared graph semantics 29 adds explicit JS/TS declaration vocabulary and conservative static query policy; existing Java identities and ABI remain unchanged. Graph semantics 30 adds Go declarations and static dispatch."
     },
     {
@@ -3634,13 +3635,13 @@
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnalysisSession.java",
-      "migrated_sha256": "ad918e33e6eeca2a06697d23461103c3525ff52e2141018d46a7c1ab09c41e13",
+      "migrated_sha256": "bc16bebd6efe3a116608aef9117c0d2587f0c9446da3298cd8be0936e05c31fa",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery. A6 budget/module boundary. Advance adapter identity to graph7 for shared graph model 7 / logical schema 37; Java analysis 13 and ABI 4 unchanged. Order resource-resolution inputs by source identity across parallel javac completions. Java analysis 16 delivers typed external target evidence. Pass the task checkpoint directory into the captured javac run."
     },
     {
       "destination": "java-bridge/src/main/java/dev/codeana/adapter/AnatomistRows.java",
-      "migrated_sha256": "001a038daad891d7d9826dc4c5c748e206b97890b77631ee58d367836ecfc118",
+      "migrated_sha256": "8795a04ed393c8ad85d9475fe9a9878fe7ec24de80953abfef3fa34f6fa03d05",
       "origin": "codeana",
       "reason": "C1 detached comment extraction, original ranges, javac token ownership and same-scope associations; prepaid lexical reservation, v51 exchange and graph5/analysis12/schema35 independent GRA1 comment delivery."
     },

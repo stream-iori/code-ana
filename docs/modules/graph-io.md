@@ -44,3 +44,7 @@ SDK 装载、IPC 会话状态、进程监督和数据库发布不属于本 crate
 worker 的分析请求使用逐单元 semantic_profile，项目候选使用汇总 profile；交付策略 6 同时进入两者，避免复用旧请求 profile 绑定的 provider 观察。
 
 原样交付共用一份验证摘要。主机首次为行补隐式 world 时复制已验证前缀，分别计算原始流和投影流的终态。之后仍一致的行共享单次编码与 wire 准入，第二份摘要只计哈希工作量；改写行独立应用投影上限。原 End 核对通过才认证投影。
+
+## 直接调用归属
+
+DeclarationView 读取声明范围。source_region 和 Java SOURCE_REGION 需有归属文件与非空、正序、左闭右开的位置，缺失或倒置时在单元交付前拒绝。调用点继续复用 Edge 和 UnresolvedCall。

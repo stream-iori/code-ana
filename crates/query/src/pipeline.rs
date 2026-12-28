@@ -498,7 +498,10 @@ pub(super) fn run(
                         link.reason = Some(if limited {
                             "computation_limit".into()
                         } else {
-                            "no_candidates".into()
+                            link.site_evidence
+                                .as_ref()
+                                .and_then(|site| site.reason.clone())
+                                .unwrap_or_else(|| "no_candidates".into())
                         });
                         if let Some(site) = &mut link.site_evidence {
                             site.enumeration = if limited {

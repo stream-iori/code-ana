@@ -73,6 +73,7 @@ func (s *session) relations(u unit) error {
 	}
 	fileID := s.ids[u.file.Pos()]
 	stack := []frame{{fileID, nil}}
+	initializers := map[ast.Node]string{}
 	calls := map[*ast.Ident]bool{}
 	writes := map[*ast.Ident]string{}
 	mark := func(x ast.Expr, role string) {
@@ -95,6 +96,9 @@ func (s *session) relations(u unit) error {
 		}
 		parent := stack[len(stack)-1]
 		owner := parent.owner
+		if key := initializers[n]; key != "" {
+			owner = key
+		}
 		emit := func(r *pb.Relation) {
 			if r.Owner == "" {
 				r.Owner = owner
@@ -130,7 +134,17 @@ func (s *session) relations(u unit) error {
 			if key := s.ids[v.Pos()]; key != "" {
 				docs[v.Doc] = key
 				if owner == fileID {
-					owner = key
+					for i, expr := range v.Values {
+						id, shared := initializerOwner(s, u, v, i)
+						initializers[expr] = id
+						if shared && len(v.Values) == 1 {
+							for _, name := range v.Names {
+								if name.Name != "_" {
+									emit(&pb.Relation{Relation: "INITIALIZES", Owner: id, Target: s.ids[name.Pos()], Role: "initializer"})
+								}
+							}
+						}
+					}
 				}
 			}
 		case *ast.Field:

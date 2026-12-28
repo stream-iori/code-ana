@@ -25,9 +25,10 @@ pub enum DeclarationKind {
     CallSignature,
     ConstructSignature,
     IndexSignature,
+    SourceRegion,
 }
 impl DeclarationKind {
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 22] = [
         Self::Module,
         Self::Class,
         Self::Interface,
@@ -49,6 +50,7 @@ impl DeclarationKind {
         Self::CallSignature,
         Self::ConstructSignature,
         Self::IndexSignature,
+        Self::SourceRegion,
     ];
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -73,6 +75,7 @@ impl DeclarationKind {
             Self::CallSignature => "call_signature",
             Self::ConstructSignature => "construct_signature",
             Self::IndexSignature => "index_signature",
+            Self::SourceRegion => "source_region",
         }
     }
     pub const fn type_kind(self) -> Option<&'static str> {

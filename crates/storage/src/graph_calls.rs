@@ -3,11 +3,11 @@ use anyhow::Result;
 use rusqlite::{Connection, params};
 use sha2::{Digest, Sha256};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Site {
     unit: i64,
     caller: String,
-    symbol: String,
+    unit_id: String,
     module: String,
     scope: String,
     source: String,
@@ -149,16 +149,22 @@ impl Group {
             s.module.clone(),
             s.scope.clone(),
             s.source.clone(),
-            s.symbol.clone(),
+            s.unit_id.clone(),
+            s.world.clone(),
+            s.caller.clone(),
             s.begin_line.to_string(),
             s.begin_column.to_string(),
             s.end_line.to_string(),
             s.end_column.to_string(),
             s.ordinal.to_string(),
             s.producer.clone().unwrap_or_default(),
-        ]
-        .join("\n");
-        Sha256::digest(canonical.as_bytes()).to_vec()
+        ];
+        let mut digest = Sha256::new();
+        for field in canonical {
+            digest.update((field.len() as u64).to_be_bytes());
+            digest.update(field.as_bytes());
+        }
+        digest.finalize().to_vec()
     }
     fn write(&self, writer: &mut Writer<'_>, pk: i64) -> Result<()> {
         let s = &self.site;
@@ -216,13 +222,13 @@ pub fn rebuild(
             "DELETE FROM call_site_targets;DELETE FROM call_sites;DELETE FROM call_site_owners;",
         )?;
     }
-    let sql="SELECT e.resolved_source,src.symbol_id,src.module,src.scope,e.source_file,
+    let sql="SELECT e.resolved_source,u.unit_id,src.module,src.scope,e.source_file,
       e.begin_line,e.begin_column,e.end_line,e.end_column,coalesce(e.source_ordinal,0),
       e.context,e.syntax_target,e.receiver_static_type,e.call_kind,e.metadata,e.producer_id,
       e.resolved_target,e.external_target_fqn,e.confidence,e.language,e.provider_id,
       e.external_target_symbol,e.external_target_language,e.external_target_provider_id,e.world,e.unit_pk,e.external_evidence
       FROM (SELECT * FROM staged.stage_edges UNION ALL SELECT * FROM staged.stage_call_sites) e
-      JOIN nodes src ON src.id=e.resolved_source WHERE e.relation='CALLS' AND e.resolved_source IS NOT NULL
+      JOIN unit_catalog u ON u.unit_pk=e.unit_pk JOIN nodes src ON src.id=e.resolved_source WHERE e.relation='CALLS' AND e.resolved_source IS NOT NULL
       AND e.source_file IS NOT NULL AND e.begin_line IS NOT NULL AND e.begin_column IS NOT NULL
       AND e.end_line IS NOT NULL AND e.end_column IS NOT NULL
       ORDER BY e.source_file,e.begin_line,e.begin_column,e.end_line,e.end_column,e.resolved_source,
@@ -245,7 +251,7 @@ pub fn rebuild(
         let site = Site {
             unit: row.get(25)?,
             caller: row.get(0)?,
-            symbol: row.get(1)?,
+            unit_id: row.get(1)?,
             module: row.get(2)?,
             scope: row.get(3)?,
             source: row.get(4)?,
@@ -323,4 +329,61 @@ pub fn rebuild(
     }
     check()?;
     Ok(())
+}
+
+#[test]
+fn site_identity_is_scoped_and_independent_of_delivery() {
+    let mut group = Group {
+        site: Site {
+            caller: "outer".into(),
+            world: "main".into(),
+            unit_id: "unit".into(),
+            source: "src/one".into(),
+            begin_line: 1,
+            begin_column: 2,
+            end_line: 1,
+            end_column: 8,
+            ..Default::default()
+        },
+        context: None,
+        syntax: None,
+        receiver: None,
+        dispatch: None,
+        metadata: None,
+        targets: vec![],
+    };
+    let expected = group.hash();
+    group.site.unit = 12;
+    group.context = Some("additional evidence".into());
+    assert_eq!(group.hash(), expected);
+    let original = group.site.clone();
+    for other in [
+        Site {
+            caller: "nested".into(),
+            ..original.clone()
+        },
+        Site {
+            unit_id: "other".into(),
+            ..original.clone()
+        },
+        Site {
+            world: "test".into(),
+            ..original.clone()
+        },
+        Site {
+            ordinal: 1,
+            ..original.clone()
+        },
+        Site {
+            source: "src/two".into(),
+            ..original.clone()
+        },
+        Site {
+            end_column: 9,
+            ..original.clone()
+        },
+    ] {
+        group.site = other;
+        assert_ne!(group.hash(), expected);
+    }
 }

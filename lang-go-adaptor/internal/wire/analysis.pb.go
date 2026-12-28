@@ -170,6 +170,8 @@ type Declaration struct {
 	Visibility    string                 `protobuf:"bytes,6,opt,name=visibility,proto3" json:"visibility,omitempty"`
 	Parent        string                 `protobuf:"bytes,7,opt,name=parent,proto3" json:"parent,omitempty"`
 	Signature     string                 `protobuf:"bytes,8,opt,name=signature,proto3" json:"signature,omitempty"`
+	NameStart     uint32                 `protobuf:"varint,9,opt,name=name_start,json=nameStart,proto3" json:"name_start,omitempty"`
+	NameEnd       uint32                 `protobuf:"varint,10,opt,name=name_end,json=nameEnd,proto3" json:"name_end,omitempty"` // Both zero for unnamed declarations.
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -258,6 +260,20 @@ func (x *Declaration) GetSignature() string {
 		return x.Signature
 	}
 	return ""
+}
+
+func (x *Declaration) GetNameStart() uint32 {
+	if x != nil {
+		return x.NameStart
+	}
+	return 0
+}
+
+func (x *Declaration) GetNameEnd() uint32 {
+	if x != nil {
+		return x.NameEnd
+	}
+	return 0
 }
 
 type Relation struct {
@@ -503,7 +519,7 @@ const file_codeana_go_v1_analysis_proto_rawDesc = "" +
 	"\n" +
 	"diagnostic\x18\a \x01(\v2\x19.codeana.go.v1.DiagnosticH\x00R\n" +
 	"diagnosticB\b\n" +
-	"\x06record\"\xd5\x01\n" +
+	"\x06record\"\x8f\x02\n" +
 	"\vDeclaration\x12\x10\n" +
 	"\x03key\x18\x01 \x01(\tR\x03key\x12\x12\n" +
 	"\x04name\x18\x02 \x01(\tR\x04name\x12\x1c\n" +
@@ -514,7 +530,11 @@ const file_codeana_go_v1_analysis_proto_rawDesc = "" +
 	"visibility\x18\x06 \x01(\tR\n" +
 	"visibility\x12\x16\n" +
 	"\x06parent\x18\a \x01(\tR\x06parent\x12\x1c\n" +
-	"\tsignature\x18\b \x01(\tR\tsignature\"\xb1\x02\n" +
+	"\tsignature\x18\b \x01(\tR\tsignature\x12\x1d\n" +
+	"\n" +
+	"name_start\x18\t \x01(\rR\tnameStart\x12\x19\n" +
+	"\bname_end\x18\n" +
+	" \x01(\rR\anameEnd\"\xb1\x02\n" +
 	"\bRelation\x12\x14\n" +
 	"\x05owner\x18\x01 \x01(\tR\x05owner\x12\x1a\n" +
 	"\brelation\x18\x02 \x01(\tR\brelation\x12\x12\n" +

@@ -60,7 +60,7 @@ pub(super) fn structure(
             },
         )?;
         for child in children.into_iter().filter(Fact::is_public_entity) {
-            let depth = *depth_by_id.get(&child.parent).unwrap_or(&0);
+            let depth = *depth_by_id.get(child.input_id()).unwrap_or(&0);
             if seen.contains(child.id.as_str()) {
                 continue;
             }
@@ -141,7 +141,7 @@ pub(super) fn occurrences(
                             r,
                             FactFilter {
                                 kinds: vec![FactKind::CallSite],
-                                ids: chunk.iter().map(|t| t.parent.clone()).collect(),
+                                ids: chunk.iter().map(|t| t.call_site.clone()).collect(),
                                 ..Default::default()
                             },
                         )?);

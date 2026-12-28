@@ -4,7 +4,7 @@
 
 > 现行协议见 [公共契约](../contracts.md#现行版本)，本机验收见 [当前实现](../current-state.md)。
 
-现行 adapter 为 `pyrefly-1.4.0-codeana-v7-comments`：统一 `index build --prepare` 默认静态检查各入口 pyproject，支持隔离/共享环境与显式模块依赖，输出并仅接受 schema 3。独立导出器同样输出 schema 3、必须显式 --pyproject 才读取元数据。配置与行为见 [统一输入准备](inputs.md)；下文独立导出示例继续有效。
+现行 adapter 为 `pyrefly-1.4.0-codeana-v8-regions`：统一 `index build --prepare` 默认静态检查各入口 pyproject，支持隔离/共享环境与显式模块依赖，输出并仅接受 schema 3。独立导出器同样输出 schema 3、必须显式 --pyproject 才读取元数据。配置与行为见 [统一输入准备](inputs.md)；下文独立导出示例继续有效。
 
 
 Python 通过独立 Rust worker 接入固定的 Pyrefly 内核。验收范围及回执见 [当前实现](../current-state.md)；历史失败证据保留在 `lang-python-adaptor/validation/2026-10-16/`。
@@ -118,3 +118,7 @@ INDENT/DEDENT 和 AST suite 共同确定作用域，行首缩进校验排除已�
 注释候选按词法字符做保守预检；没有 # 或引号的文件不创建注释 token/scope 集合。存在候选时，每文件只建立一次 token/物理行边界、AST suite 身份及平衡范围索引；查找按实际区间计费，避免每个函数重复扫描或重复预付整文件。1,000 个带注释函数和 10,000 个无注释函数有固定工作预算回归；这不代替整体容量认证。
 
 公共 BuildContext 已使用稳定 unit、显式 source_languages、modules/worlds、semantic_digest 与类型化 Python 详情。工具链/目标及 adapter 身份不再伪装成公共 source_version/classpath 或图能力字符串；daemon 在创建和会话绑定时核对实例、后端、producer、world 与摘要。报告 schema 4 的 contexts 保留各实例；旧单一 context 不回填。
+
+## 直接调用归属
+
+默认值、装饰器、lambda 按 AST 区域单独记录。调用选取包含完整表达式的最小执行区域。名称用于定位，声明全文用于 source，合成区域不伪造名称范围。

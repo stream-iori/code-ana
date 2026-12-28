@@ -5,7 +5,7 @@ from product_support import debug_fault_test, active_graph
 import contextlib,hashlib,json,os,sqlite3,subprocess,time,unittest
 from product_support import BIN,FIX
 import product_support
-from graph_product_support import read_graph_snapshot
+from graph_product_support import assert_graph_integrity, read_graph_snapshot
 
 class GraphProduct(product_support.MockProductHarness):
     def canonical(self, revision):
@@ -41,7 +41,7 @@ class GraphProduct(product_support.MockProductHarness):
         revision = self.cli('index', 'build')[1]['revision']
         self.assertFalse((self.home / 'annotations.db').exists())
         with contextlib.closing(sqlite3.connect(active_graph(self.home, revision))) as db, db:
-            self.assertEqual(db.execute('PRAGMA user_version').fetchone()[0], 22)
+            assert_graph_integrity(db)
             self.assertEqual(db.execute("SELECT name FROM sqlite_schema WHERE name LIKE '%semantic_annotations%'").fetchall(), [])
         self.assertTrue(self.cli('annotations', 'app')[0])
 

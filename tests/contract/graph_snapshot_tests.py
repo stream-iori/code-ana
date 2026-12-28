@@ -21,8 +21,8 @@ class GraphSnapshot(unittest.TestCase):
         for name in ('compact-schema.sql', 'live-index.sql'):
             self.db.executescript((ROOT / 'crates/storage/src' / name).read_text())
         self.db.executescript("""
-          PRAGMA user_version=22;
-          INSERT INTO project_meta(key,value) VALUES ('schema_version','38');
+          PRAGMA user_version=23;
+          INSERT INTO project_meta(key,value) VALUES ('schema_version','39');
           INSERT INTO live_index VALUES(1,'sample','{}','{}','{}');
           INSERT INTO source_files VALUES(1,'Foo.java');
           INSERT INTO worlds VALUES(1,'main'),(2,'other');

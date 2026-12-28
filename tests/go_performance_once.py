@@ -18,7 +18,7 @@ def main():
     args = parser.parse_args()
     package, output = args.package.resolve(), args.evidence.resolve()
     manifest = json.loads((package/'manifest.json').read_text())['go']
-    if manifest['backend']['kind'] != 'go' or manifest['backend']['analysis_request'] != 2:
+    if manifest['backend']['kind'] != 'go' or manifest['backend']['analysis_request'] != 3:
         parser.error('Go analysis 2 package required')
     if output.exists():
         parser.error('new evidence directory required')

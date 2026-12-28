@@ -41,6 +41,16 @@ func kind(obj types.Object) string {
 	}
 	return ""
 }
+
+// Only package initializers introduce a new execution owner. A tuple result
+// has one evaluation site even when several bindings consume it.
+func initializerOwner(s *session, u unit, v *ast.ValueSpec, i int) (string, bool) {
+	if len(v.Names) == len(v.Values) && v.Names[i].Name != "_" {
+		return s.ids[v.Names[i].Pos()], false
+	}
+	return u.pkg.Path + ".#initializer@" + s.key(v.Values[i].Pos()), true
+}
+
 func (s *session) declarations(u unit) error {
 	fileID := u.pkg.Path + "#" + u.path
 	s.ids[u.file.Pos()] = fileID
@@ -89,7 +99,14 @@ func (s *session) declarations(u unit) error {
 			}
 			s.ids[id.Pos()] = key
 			s.canonical[s.key(id.Pos())] = key
-			s.fact(u.path, node).Record = &pb.Fact_Declaration{Declaration: &pb.Declaration{Key: key, Name: name, Qualified: qualified, Package: u.pkg.Path, Kind: typ, Visibility: visibility, Parent: owner, Signature: signature}}
+			d := &pb.Declaration{Key: key, Name: name, Qualified: qualified, Package: u.pkg.Path, Kind: typ, Visibility: visibility, Parent: owner, Signature: signature}
+			imp, isImport := node.(*ast.ImportSpec)
+			_, literal := node.(*ast.FuncLit)
+			if !literal && (!isImport || imp.Name != nil) {
+				d.NameStart = uint32(s.fs.PositionFor(id.Pos(), false).Offset)
+				d.NameEnd = uint32(s.fs.PositionFor(id.End(), false).Offset)
+			}
+			s.fact(u.path, node).Record = &pb.Fact_Declaration{Declaration: d}
 			return key
 		}
 		switch v := n.(type) {
@@ -119,6 +136,15 @@ func (s *session) declarations(u unit) error {
 				k := declare(id, obj, n, kind(obj), parent != fileID)
 				if id == v.Names[0] {
 					s.ids[v.Pos()] = k
+				}
+			}
+			if parent == fileID {
+				for i, expr := range v.Values {
+					if key, shared := initializerOwner(s, u, v, i); shared {
+						s.fact(u.path, expr).Record = &pb.Fact_Declaration{Declaration: &pb.Declaration{
+							Key: key, Name: "<initializer>", Qualified: key, Package: u.pkg.Path, Kind: "source_region", Visibility: "local", Parent: fileID,
+						}}
+					}
 				}
 			}
 		case *ast.ImportSpec:

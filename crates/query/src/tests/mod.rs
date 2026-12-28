@@ -57,9 +57,11 @@ impl GraphAccess for MemoryReader {
             .filter(|f| {
                 (filter.ids.is_empty() || filter.ids.iter().any(|id| id == f.id.as_str()))
                     && (filter.targets.is_empty() || filter.targets.contains(&f.target))
-                    && (filter.parents.is_empty() || filter.parents.contains(&f.parent))
+                    && (filter.declaring_owners.is_empty()
+                        || filter.declaring_owners.contains(&f.declaring_owner))
+                    && (filter.parents.is_empty() || filter.parents.contains(f.input_id()))
                     && (filter.kinds.is_empty() || filter.kinds.contains(&f.kind))
-                    && filter.parent.as_ref().is_none_or(|v| v == &f.parent)
+                    && filter.parent.as_ref().is_none_or(|v| v == f.input_id())
                     && filter.target.as_ref().is_none_or(|v| v == &f.target)
                     && filter.source.as_ref().is_none_or(|v| v == &f.source)
                     && filter.world.as_ref().is_none_or(|v| v == &f.owner.world)
@@ -95,7 +97,7 @@ fn navigation_fixture() -> MemoryReader {
         auxiliary: false,
     });
     let fact = |id: &str, kind: &str, module: usize, parent: &str, target: &str| {
-        serde_json::from_value(json!({"id":id,"kind":kind,"attributes":{"language":"java"},"name":id,"signature":id,"parent":parent,"target":target,"source":units[module].path,"owner":{"world":units[module].world,"producer":"mock","kind":"source","id":units[module].path},"status":"resolved","evidence_complete":true,"declaration_resolved":true,"span":{"start":0,"end":12}})).unwrap()
+        serde_json::from_value(json!({"id":id,"kind":kind,"attributes":{"language":"java"},"name":id,"signature":id,(match kind {"call_site"=>"caller","call_target"=>"call_site","declaration"=>"lexical_parent","facet"=>"subject",_=>"source_id"}):parent,"target":target,"source":units[module].path,"owner":{"world":units[module].world,"producer":"mock","kind":"source","id":units[module].path},"status":"resolved","evidence_complete":true,"declaration_resolved":true,"span":{"start":0,"end":12}})).unwrap()
     };
     MemoryReader {
         revision: Revision {
@@ -158,7 +160,7 @@ fn hierarchy_fixture() -> MemoryReader {
         let mut fact = reader.facts.iter().find(|f| f.id == child).unwrap().clone();
         fact.id = id.into();
         fact.kind = FactKind::Relation;
-        fact.parent = child.into();
+        fact.source_id = child.into();
         fact.target = parent.into();
         fact.relation = kind.into();
         reader.facts.push(fact);

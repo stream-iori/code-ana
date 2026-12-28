@@ -109,11 +109,7 @@ impl Range {
                 .offset(&file.text, line, column, &|w, p| r.charge(w, p))?)
         };
         let start = offset(bl, bc)?;
-        let mut end = offset(el, ec)?;
-        // Legacy Java coordinates name the final character; output spans are half-open.
-        if file.unit.language == "java" {
-            end += file.text[end..].chars().next().map_or(0, char::len_utf8);
-        }
+        let end = offset(el, ec)?;
         ensure!(
             start <= end,
             DomainError::new(ErrorCode::SourceRangeInvalid, "")
@@ -245,14 +241,14 @@ pub(super) fn run(
                 );
                 let (unit, range) = if options.owner {
                     ensure!(
-                        !f.parent.is_empty(),
+                        !f.caller.is_empty(),
                         DomainError::new(ErrorCode::SourceUnavailable, "missing caller")
                     );
                     let owners = select(
                         r,
                         FactFilter {
                             kinds: vec![FactKind::Declaration],
-                            ids: vec![f.parent.clone()],
+                            ids: vec![f.caller.clone()],
                             ..Default::default()
                         },
                     )?;
@@ -291,8 +287,7 @@ fn fact_source(r: &dyn GraphAccess, f: &Fact) -> Result<(SourceUnit, Range)> {
             .manifest()
             .files
             .iter()
-            .filter(|s| s.path == f.source)
-            .min_by_key(|s| s.world != f.owner.world)
+            .find(|s| s.path == f.source && s.world == f.owner.world)
             .cloned()
             .map(|s| (s, Range::for_fact(f)))
             .ok_or_else(|| {
@@ -727,11 +722,11 @@ mod tests {
             let file = session.prepare(
                 &reader,
                 &java,
-                &Range::Coordinates([1, 1, 1, 1]),
+                &Range::Coordinates([1, 1, 1, 3]),
                 SourceMode::Archive,
             )?;
             assert_eq!(
-                Range::Coordinates([1, 1, 1, 1]).bytes(&reader, file)?.end,
+                Range::Coordinates([1, 1, 1, 3]).bytes(&reader, file)?.end,
                 4
             );
             allowed.set(false);

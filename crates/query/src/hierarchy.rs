@@ -123,14 +123,14 @@ pub(super) fn runtime(
             }
             let mut next = BTreeMap::new();
             for edge in edges {
-                if visited.contains(&edge.parent) {
+                if visited.contains(&edge.source_id) {
                     continue;
                 }
                 if visited.len() > 10000 {
                     limit(evidence, "work");
                     return Ok(output.into_values().collect());
                 }
-                visited.insert(edge.parent.clone());
+                visited.insert(edge.source_id.clone());
                 if reader
                     .charge(
                         1,
@@ -142,7 +142,7 @@ pub(super) fn runtime(
                 }
                 let mut proof = frontier[&edge.target].clone();
                 proof.push(edge.id.to_string());
-                next.insert(edge.parent, proof);
+                next.insert(edge.source_id, proof);
             }
             let children = next.keys().cloned().collect::<Vec<_>>();
             for batch in children.chunks(500) {
@@ -184,7 +184,7 @@ pub(super) fn runtime(
             let ids = frontier.keys().cloned().collect::<Vec<_>>();
             if adjacent(reader, &ids, true, &["extends", "implements"])?
                 .iter()
-                .any(|edge| !visited.contains(&edge.parent))
+                .any(|edge| !visited.contains(&edge.source_id))
             {
                 limit(evidence, "depth");
             }
@@ -238,7 +238,11 @@ pub(super) fn relations(
                 limit(evidence, "work");
                 return Ok(output.into_values().collect());
             }
-            let endpoint = if incoming { &edge.parent } else { &edge.target };
+            let endpoint = if incoming {
+                &edge.source_id
+            } else {
+                &edge.target
+            };
             if visited.insert(endpoint.clone()) {
                 next.insert(endpoint.clone());
             }

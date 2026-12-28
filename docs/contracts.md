@@ -1,6 +1,6 @@
 # 公共契约：身份、图记录与协议
 
-> 当前 worker 30 使用带期限的任务协议。Java analysis 20、Go analysis 2 和 TypeScript analysis 7 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
+> 当前 worker 31 使用带期限的任务协议。Java analysis 21、Go analysis 3 和 TypeScript analysis 8 需要成套的本地 SDK。对应验证见 [当前实现](current-state.md)。
 
 本页定义现行契约。已执行的验收与产物见 [当前实现](current-state.md)。
 
@@ -16,37 +16,48 @@
 | profile / 输入 digest | 包含实际工具链、依赖顺序、adapter/模型/规则及语义配置 |
 | replacement owners | 源文件/资源/producer 的替换范围包含删除和零输出，避免留下旧事实 |
 
+### 直接调用归属
+
+| 记录 | 公开字段 | 约束 |
+|---|---|---|
+| 声明 | `lexical_parent`、`declaring_owner` | 前者用于结构，后者指直接声明该成员的类型。缺失或歧义时不猜测 |
+| 调用点 / 绑定 | `caller` / `call_site` | 每个调用点只归一个直接执行区域。绑定指向调用点 |
+| 关系 / 注解 | `source_id` / `subject` | 分别指关系源、被标注实体。资源归属仍使用 `owner` |
+| 源码 | `name_range`、`declaration_range`、`region_range`、`site_range` | 一基 UTF-16 行列，左闭右开。仅交付有证据的范围。源码读取默认选声明或调用表达式 |
+
+调用点身份按 provider、语言、模块、scope、相对路径、稳定单元 ID、world、caller、起止行列、ordinal、producer 顺序，对各字段的 UTF-8 字节加 8 字节大端长度后计算 SHA-256。内部整数键、候选目标和插入顺序不参与。单元、world、文件必须与 caller 的实际来源一致。
+
 ### 现行版本
 
 | 接口 | 版本 |
 |---|---|
-| daemon | 21 |
-| worker | 30 |
-| graph model | 7 |
-| 图库物理 schema | 22 |
-| 图库逻辑 schema | 38 |
-| graph semantics | 32 |
+| daemon | 22 |
+| worker | 31 |
+| graph model | 8 |
+| 图库物理 schema | 23 |
+| 图库逻辑 schema | 39 |
+| graph semantics | 33 |
 | catalog | 13 |
 | SDK manifest | 6 |
-| 公开投影 | 12 |
+| 公开投影 | 13 |
 | 索引报告 | 7 |
-| Java analysis | 20 |
+| Java analysis | 21 |
 | Java C ABI | 4 |
 | javac model | javac-model-v52 |
 | compiler batch | 4 |
 | Go C ABI | 1 |
-| Go analysis | 2 |
+| Go analysis | 3 |
 | Go Inputs | 1 |
 | Go FrozenInputs | 1 |
-| TypeScript adapter | inputs8 |
+| TypeScript adapter | inputs9 |
 | TypeScript C ABI | 1 |
-| TypeScript analysis | 7 |
+| TypeScript analysis | 8 |
 | TypeScript Inputs | 1 |
 | TypeScript FrozenInputs | 2 |
 
-Java adapter 身份为 `anatomist-4a903272-codeana-graph7-analysis20`。protobuf 的 graph 枚举号 6 和 Delivery 字段号 11、13 保留为 reserved。
+Java adapter 身份为 `anatomist-4a903272-codeana-graph8-analysis21`。protobuf 的 graph 枚举号 6 和 Delivery 字段号 11、13 保留为 reserved。
 
-catalog 13 使用空应用 home 重建。任务登记只保留操作、项目路径及规范化请求的摘要用于查询和幂等，不保存整份请求。daemon 21 在管理回执中返回 `graph_issues`。任务状态 `recovery_pending` 表示发布结果待核实，保留原请求 ID、事件和检查点，`result` 和 `finished` 仍为空。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影保留稳定符号 ID、正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 38。
+catalog 13 使用空应用 home 重建。任务登记只保留操作、项目路径及规范化请求的摘要用于查询和幂等，不保存整份请求。daemon 22 在管理回执中返回 `graph_issues`。任务状态 `recovery_pending` 表示发布结果待核实，保留原请求 ID、事件和检查点，`result` 和 `finished` 仍为空。保留旧 home，回退时使用旧版 CLI 和 daemon 与该 home 配对。图库事务保存 revision、活动 checkout、Git 输入证明、完整输入 manifest、正文归档范围及任务回执。公开投影保留稳定符号 ID、正文来源、阶段证据、类型化比较记录和核验引用。索引报告 7 记录归档统计。GRA1 沿用逻辑 schema 39。
 
 旧 SDK manifest 要求重建。公共字段为 `version/worker_protocol/graph_model_version/adapter/graph_schema/graph_encoding/os/arch/files`，`backend` 为类型化对象：
 
@@ -62,7 +73,7 @@ catalog 13 使用空应用 home 重建。任务登记只保留操作、项目路
 
 声明提取通过 `Hello.extract_declarations` 协商。请求 `ExtractDeclarations` 只在同一 attempt 的 Hello 后接受。每批 1–128 份源码，ID 唯一。每份结果回传 ID、解析器、版本、错误原因或声明列表，最后一份标记 `last`。未知、重复、缺失 ID 或无效范围使整批证据不可用。声明包含作用域、种类、名称、规范化声明头及其摘要、一基起始行、UTF-8 字节半开范围。该操作不发布图。
 
-公开投影 12 的 `declarations` 保留 `state`、`changes`，增加可选 `before_parser`、`after_parser`、`reason`、`endpoint` 和 `component`。分组和失败处理见[版本对比](modules/versioning.md#对比两个提交)。
+公开投影 13 的 `declarations` 保留 `state`、`changes`，增加可选 `before_parser`、`after_parser`、`reason`、`endpoint` 和 `component`。分组和失败处理见[版本对比](modules/versioning.md#对比两个提交)。
 
 SDK 使用 `graph_model_version` 记录模型版本。混装 bundle/worker/ABI 在分析前拒绝。
 
@@ -256,7 +267,7 @@ pipeline 固定一个 ReadContext。`pipeline --cursor CURSOR` 读取原请求�
 
 导出 XML `maven-inputs-v3` 和 manifest schema 5。旧清单需重新显式导出。模块的 `classpath_status` 按 MAIN / TEST 记录依赖状态，`dependency_failures` 记录缺失坐标、模块、作用域、POM、原因和轮次。清单的 `resolved_classpath` 只在依赖完整时为真。输入摘要始终指向本轮最终 inputs。缺口证明同时绑定 nonce、轮次、metadata、扩展、控制文件和有序模块内容。
 
-worker 30 的 JavaConfig 与 analysis request/result 19 携带冻结的依赖状态及类型化失败信息，旧 bundle 在分析前拒绝。C ABI 4、graph model 7、compiler batch 4。现行图库版本见本页版本表。模块拓扑已捕获与外部 classpath 可用性分别表达；不以缺 jar 否定 reactor 源码上下文。
+worker 31 的 JavaConfig 与 analysis request/result 19 携带冻结的依赖状态及类型化失败信息，旧 bundle 在分析前拒绝。C ABI 4、graph model 8、compiler batch 4。现行图库版本见本页版本表。模块拓扑已捕获与外部 classpath 可用性分别表达；不以缺 jar 否定 reactor 源码上下文。
 
 全局 coverage 使用 `*` 来源；模块级缺口同样影响 semantic evidence，不计作真实源码文件。SQL NULL 来源仍受现有图库 NOT NULL 约束拒绝。增量替换全局降级覆盖与诊断，不随任务次数重复累加；模式切换全量重建。报告新增可选 `analysis_mode/classpath_status`，当前报告必须提供其必需字段。
 
@@ -279,7 +290,7 @@ Rust 单语言由 blocking 记录生成器直接送入 IPC，daemon 复用 `anal
 
 只有独立校验过的 End 才产生内部 `VerifiedEnd`；断流、错序、摘要错误或取消均不可封存候选。队列等待和终态发送可取消；worker 独立读半帧保留的控制流，写阻塞不阻止取消。混合 Java/Rust 使用已验证归档合并，全部成功后进入同一个图库事务。
 
-物理 schema 17 沿用 schema 9 引入的 Rust 路径/world/key 内部整数引用，依赖只存在类型化表中；状态 JSON 不再包含 dependencies。baseline 批量关联重建完整 SourceState，公开 ID、worker 30 和 graph model 7 保持。
+物理 schema 17 沿用 schema 9 引入的 Rust 路径/world/key 内部整数引用，依赖只存在类型化表中；状态 JSON 不再包含 dependencies。baseline 批量关联重建完整 SourceState，公开 ID、worker 31 和 graph model 8 保持。
 
 ## 10. 取消与提交的裁决
 
@@ -289,7 +300,7 @@ Rust 单语言由 blocking 记录生成器直接送入 IPC，daemon 复用 `anal
 
 ## Python 输入与版本
 
-worker 30 的 `Discover.python` 与 Java/Rust 描述符互斥，携带冻结配置文件的路径、SHA-256 和长度。PythonConfig 不改变 Java ABI 或请求版本。Python world 包含显式上下文和根身份顺序；公共位置是一基 UTF-16 列，偏移来自原始 UTF-8 字节。
+worker 31 的 `Discover.python` 与 Java/Rust 描述符互斥，携带冻结配置文件的路径、SHA-256 和长度。PythonConfig 不改变 Java ABI 或请求版本。Python world 包含显式上下文和根身份顺序；公共位置是一基 UTF-16 列，偏移来自原始 UTF-8 字节。
 
 Python 当前输入 schema 3，仅接受 3；新增根 module、模块元数据和上下文发布范围/缺口。独立导出器仍可用 --pyproject 读取可选静态配置，统一准备默认检查入口根；没有 pyproject 不构成前置条件。adapter v7-comments 与固定后端提交严格核对，旧 worker 拒绝；新 profile 不复用旧结果。诊断仍按实际反向依赖归因，辅助/后端来源和未知影响保留。公共准备清单 schema 3、报告 schema 5 独立版本化，不升级 worker/daemon/GRA1/图库协议。详见 [统一输入准备](modules/inputs.md)。
 
@@ -319,7 +330,7 @@ JavaConfig 必填 target_java（8/17/25），附带 actual_java_version 与 tool
 
 prepared 输入清单当前为 schema 3。单元配置 artifact 仅接受 discovery/languages/modules，不包含根 schema/kind、扫描、资源或报告策略；任务公共策略从项目 TOML 一次归一，由原生单元共享。schema 1/2 明确拒绝并要求 index build --prepare，不提供旧配置视图转换。完整性仍以根配置原始 SHA 和各 artifact 原始字节校验。
 
-worker 30 的 BuildContext 使用必需 unit、source_languages、modules/worlds、semantic_digest、producer 和图能力；后端由 details oneof 的 Java/Rust/Python/TypeScript 变体确定。Java 的目标版本/classpath/JDK/桥、Rust toolchain/adapter、Python 目标/adapter/后端提交与 TS 编译器/提交均进入各自类型化详情，不能由开放元数据选择后端。Discover 必须显式给出 unit 和发布源码语言；daemon 在启动和池复用时核对实例、后端、语言、worlds 及摘要。旧通用 source_version/classpath、缺失/重复详情和重复 unit 在 wire 解码前拒绝。上下文摘要包括稳定实例/语言/模块/world/后端详情，排除源码正文；规范化 SDK 定位等完整 profile 稳定性继续由公共捕获阶段处理。
+worker 31 的 BuildContext 使用必需 unit、source_languages、modules/worlds、semantic_digest、producer 和图能力；后端由 details oneof 的 Java/Rust/Python/TypeScript 变体确定。Java 的目标版本/classpath/JDK/桥、Rust toolchain/adapter、Python 目标/adapter/后端提交与 TS 编译器/提交均进入各自类型化详情，不能由开放元数据选择后端。Discover 必须显式给出 unit 和发布源码语言；daemon 在启动和池复用时核对实例、后端、语言、worlds 及摘要。旧通用 source_version/classpath、缺失/重复详情和重复 unit 在 wire 解码前拒绝。上下文摘要包括稳定实例/语言/模块/world/后端详情，排除源码正文；规范化 SDK 定位等完整 profile 稳定性继续由公共捕获阶段处理。
 
 报告 schema 5 的 contexts 数组保存每个已发现实例的上下文；失败在未发现上下文时为显式空数组。移除单一 context 和伪 multi 后端，schema 3/4 不转换、不补默认值。全局准备状态仍覆盖 FilesOnly 单元；有上下文不等于语义结果已经发布。
 
@@ -342,7 +353,7 @@ revision 的主机元数据新增 `unit_ownership.version=2`：稳定实例、�
 PlannedUnit 包含 Ready、FilesOnly 和 Removed。Removed 取自旧清单。执行器仅为 Ready 单元启动相应 worker。禁用全部语言可在已有基线上清除旧归属，首次语义索引要求显式启用语言。普通和 prepared 索引使用相同的逐单元执行器，将所有单元更新合并到一个事务。
 
 
-主机 LaunchSpec 必须携带任务 InputLease。Process 在启动协议前取得文件/spool/scratch 所有权，回收失败或任务 future/runtime 退出时由独立回收登记继续保有。停止确认包含所属进程组全部非僵尸成员退出及 leader 回收，不能仅以发送 SIGKILL 当作完成。有效 Acked 允许健康进程解除任务租约；错误 ACK 不解除。此为主机生命周期实现，不改变 worker 30 / Java ABI 4 或图 schema。现行三语言的 LaunchSpec 装配和 Java rediscover 已集中到 WorkerService 工厂，只能由公共单元 owner 调用；三语言任意单元合并由公共执行器驱动；TypeScript 执行也通过该工厂。
+主机 LaunchSpec 必须携带任务 InputLease。Process 在启动协议前取得文件/spool/scratch 所有权，回收失败或任务 future/runtime 退出时由独立回收登记继续保有。停止确认包含所属进程组全部非僵尸成员退出及 leader 回收，不能仅以发送 SIGKILL 当作完成。有效 Acked 允许健康进程解除任务租约；错误 ACK 不解除。此为主机生命周期实现，不改变 worker 31 / Java ABI 4 或图 schema。现行三语言的 LaunchSpec 装配和 Java rediscover 已集中到 WorkerService 工厂，只能由公共单元 owner 调用；三语言任意单元合并由公共执行器驱动；TypeScript 执行也通过该工厂。
 
 主机按任务固定一次 baseline，暂存用的基线读连接在提交前释放。Receiver 绑定单元冻结 manifest 和 v2 的历史输入：替换 owner 的 kind、producer、world/path 必须匹配，图行的 source、world、module/scope 和语言必须落在当前单元范围内。越界返回 `ANALYSIS_UNIT_SCOPE`，接收状态粘性失败，不能获得 VerifiedEnd；原始传输 SHA 先按原行验证；主机随后只将唯一绑定的隐式 world 显式化，投影另算 SHA，只有原始 End 校验成功且投影计数一致才给出投影的 VerifiedEnd。旧 v1 缺少完整历史输入，必须全量重建，不能推测缺失的辅助来源。
 

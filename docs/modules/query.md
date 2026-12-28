@@ -279,3 +279,7 @@ JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/
 `search code --visibility` 和允许声明过滤的 pipeline 按已入库字段精确匹配。`package-private` 等价于 `package`。通用值包括 `public`、`protected`、`private`。Rust 支持 `crate`、`restricted`，JS/TS 支持 `module`、`namespace`、`local`。后五个值需要 daemon 声明 `visibility-rust-js-ts-v1` 能力。
 
 范围内无匹配声明时返回空记录并保留覆盖证据，例如仅含 Java 的图按 `crate` 过滤。未知值返回 `INVALID_VISIBILITY`，不接受声明过滤的操作仍拒绝该参数。
+
+## 直接调用归属
+
+`call-sites`、`calls` 和 trace 只走直接调用。先用 `structure` 找到闭包、初始化块或参数，再按它的 ID 查询。`source SITE --owner` 返回该区域，单查、批量和流水线共用定位逻辑。批量查询必须选定 world。Java 虚调用保留已解析绑定，声明所属类型不明时停止扩展并报告 `owner_unresolved` 或 `owner_ambiguous`。空分支保留调用点的 `missing_binding`、`partial_binding` 或资源限制。

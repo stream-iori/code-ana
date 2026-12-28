@@ -269,8 +269,8 @@ impl<'a> FactGroups<'a> {
             let _ = writeln!(out, "{indent}  id: {}", scalar(f.id.as_str()));
         }
         if f.kind == FactKind::CallSite {
-            if !f.parent.is_empty() {
-                let _ = writeln!(out, "{indent}  caller: {}", scalar(&f.parent));
+            if !f.caller.is_empty() {
+                let _ = writeln!(out, "{indent}  caller: {}", scalar(&f.caller));
             }
             if row.call_targets.is_empty() {
                 let _ = writeln!(out, "{indent}  binding: unknown");
@@ -351,7 +351,7 @@ impl<'a> FactGroups<'a> {
         batch_world: Option<&str>,
     ) -> Result<()> {
         let f = &row.fact;
-        let group = (f.owner.world.as_str(), f.source.as_str(), f.parent.as_str());
+        let group = (f.owner.world.as_str(), f.source.as_str(), f.caller.as_str());
         if batch_world != Some(group.0)
             && self.site_group.is_none_or(|(world, _, _)| world != group.0)
         {
@@ -602,6 +602,8 @@ fn append_footer(
     for issue in &evidence.stages {
         let state = if issue.skipped {
             "skipped"
+        } else if !issue.enumeration && issue.limits.is_empty() {
+            "unknown"
         } else if !issue.enumeration {
             "limited"
         } else {
@@ -712,6 +714,33 @@ mod tests {
         assert_eq!(body.matches("p.rs").count(), 2);
         assert!(body.contains("@1:1–1:3") && body.contains("\nxy\n"));
         assert!(body.contains("@1:3–1:4") && body.contains("\nz\n"));
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_stage_without_a_budget_limit_is_unknown() -> Result<()> {
+        let mut evidence = Evidence::complete();
+        evidence.enumeration = false;
+        evidence.stages.push(StageEvidence {
+            stage: 1,
+            operation: Operation::Dispatch,
+            skipped: false,
+            enumeration: false,
+            semantic: false,
+            limits: vec![],
+            reasons: vec!["owner_unresolved".into()],
+            next: None,
+        });
+        let result = TaskResult::success(Output {
+            evidence,
+            ..Default::default()
+        });
+        let text = String::from_utf8(encode(&TaskInput::default(), &result)?)?;
+        assert!(
+            text.contains("stage 1 dispatch: unknown owner_unresolved"),
+            "{text}"
+        );
+        assert!(!text.contains("limited"));
         Ok(())
     }
 

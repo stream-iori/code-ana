@@ -62,4 +62,11 @@ with tempfile.TemporaryDirectory(prefix='codeana-maven-fixture-') as tmp:
     assert selected['selected_profiles']==['fixture']
     assert selected['active_profiles_sha256']!=value['active_profiles_sha256']
     assert not list(root.rglob('*.class'))
+    original_pom = pom.read_text()
+    for encoding in ('UTF-8', 'GBK', 'UTF-16'):
+        xml = f'<?xml version="1.0" encoding="{encoding}"?>' + original_pom.replace('</project>', '<name>中文</name></project>')
+        pom.write_bytes(xml.encode(encoding))
+        encoded = root/'.code-ana'/f'{encoding}.json'
+        subprocess.run([*args, '--output', str(encoded)], check=True, timeout=180)
+        assert json.loads(encoded.read_text())['controls']['pom.xml'] == hashlib.sha256(pom.read_bytes()).hexdigest()
     print('explicit real Maven effective model and ordered classpath export: passed')

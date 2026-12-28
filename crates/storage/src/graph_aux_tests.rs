@@ -662,7 +662,7 @@ fn meta_annotation_lookup_rejects_forged_occurrence_identity_and_uses_the_query_
             "ordinal" => {
                 forged.id = format!("{}:00", direct.id.as_str().rsplit_once(':').unwrap().0).into()
             }
-            "parent" => forged.parent = "right".into(),
+            "parent" => forged.subject = "right".into(),
             "source" => forged.source = "right.java".into(),
             "producer" => forged.owner.producer = "peer".into(),
             "world" => forged.owner.world = "foreign-world".into(),

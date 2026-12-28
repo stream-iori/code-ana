@@ -5,7 +5,7 @@ fn outgoing_references_filter_relations_and_preserve_occurrences() {
     let mut reader = navigation_fixture();
     let mut reference = reader.facts[3].clone();
     reference.kind = FactKind::Reference;
-    reference.parent = "caller".into();
+    reference.source_id = "caller".into();
     reference.target = "callee".into();
     for (id, relation) in [
         ("read-one", "reads"),

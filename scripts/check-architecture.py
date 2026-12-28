@@ -133,6 +133,9 @@ INPUT_MODULES = {'java': 'java', 'rust_inputs': 'rust', 'python_inputs': 'python
 def rust_violations(path, source):
     code = scrub(production(source))
     failures = runtime_boundaries(path, source, code)
+    if str(path).startswith('crates/query/src/java_dispatch') and re.search(
+            r"\.r?split_once\(\s*'#'\s*\)", code):
+        failures.append('dispatch must follow the declaring owner, never split a symbol ID')
     filename = pathlib.Path(path).name
     factory = pathlib.Path(path).as_posix() == 'crates/application/src/worker_service.rs'
     owner = pathlib.Path(path).as_posix() == 'crates/application/src/analysis_unit.rs'
@@ -303,6 +306,9 @@ def storage_rust_violations(path, source):
                ('lib.rs', 'live.rs', 'pages.rs', 'text_search.rs', 'index_db.rs')}
     code = scrub(production(source))
     failures = runtime_boundaries(path, source, code)
+    if str(path).startswith('crates/query/src/java_dispatch') and re.search(
+            r"\.r?split_once\(\s*'#'\s*\)", code):
+        failures.append('dispatch must follow the declaring owner, never split a symbol ID')
     if path in allowed or path.endswith('_tests.rs'):
         return failures
     aliases = ['Connection']

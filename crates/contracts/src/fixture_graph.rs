@@ -40,7 +40,7 @@ pub fn rows(manifest: &Manifest, facts: &[Fact]) -> Vec<Row> {
         matches!(
             f.kind,
             FactKind::Relation | FactKind::Reference | FactKind::Dependency
-        ) && f.parent.is_empty()
+        ) && f.input_id().is_empty()
     }) {
         if !source_owners.contains_key(&f.source) {
             let id = format!("fixture-source:{}", f.source);
@@ -126,10 +126,32 @@ pub fn rows(manifest: &Manifest, facts: &[Fact]) -> Vec<Row> {
                     }
                     .into_row(""),
                 );
-                if !f.parent.is_empty() && f.kind == FactKind::Declaration {
+                if !f.declaring_owner.is_empty() && f.kind == FactKind::Declaration {
                     output.push(
-                        edge(f, &f.parent, &f.id, "CONTAINS", module, scope, Value::Null)
-                            .into_row(""),
+                        edge(
+                            f,
+                            &f.declaring_owner,
+                            &f.id,
+                            "DECLARES",
+                            module,
+                            scope,
+                            Value::Null,
+                        )
+                        .into_row(""),
+                    );
+                }
+                if !f.lexical_parent.is_empty() && f.kind == FactKind::Declaration {
+                    output.push(
+                        edge(
+                            f,
+                            f.input_id(),
+                            &f.id,
+                            "CONTAINS",
+                            module,
+                            scope,
+                            Value::Null,
+                        )
+                        .into_row(""),
                     );
                 }
             }
@@ -142,13 +164,13 @@ pub fn rows(manifest: &Manifest, facts: &[Fact]) -> Vec<Row> {
                     "config" => "CONFIGURES",
                     other => return_relation(other),
                 };
-                let parent = if f.parent.is_empty() {
+                let parent = if f.input_id().is_empty() {
                     source_owners
                         .get(&f.source)
                         .map(String::as_str)
                         .unwrap_or("")
                 } else {
-                    &f.parent
+                    f.input_id()
                 };
                 output.push(
                     edge(f, parent, &f.target, relation, module, scope, Value::Null).into_row(""),
@@ -161,7 +183,7 @@ pub fn rows(manifest: &Manifest, facts: &[Fact]) -> Vec<Row> {
                 }
                 output.push(
                     UnresolvedCallRow {
-                        source_ref: Some((f.parent).to_string()),
+                        source_ref: Some(f.input_id().clone()),
                         source_file: Some((f.source).to_string()),
                         begin_line: Some(1),
                         begin_column: Some(1),
@@ -180,18 +202,18 @@ pub fn rows(manifest: &Manifest, facts: &[Fact]) -> Vec<Row> {
                         producer_id: Some(("java-core").to_string()),
                         source_module: Some((module).to_string()),
                         source_scope: Some((scope).to_string()),
-                        resolved_source: Some((f.parent).to_string()),
+                        resolved_source: Some(f.input_id().clone()),
                     }
                     .into_row(""),
                 );
             }
             FactKind::CallTarget => {
                 if let Some((position, site)) =
-                    facts.iter().enumerate().find(|(_, s)| s.id == f.parent)
+                    facts.iter().enumerate().find(|(_, s)| s.id == f.call_site)
                 {
                     let mut target = edge(
                         f,
-                        &site.parent,
+                        &site.caller,
                         &f.target,
                         "CALLS",
                         module,
@@ -212,7 +234,7 @@ pub fn rows(manifest: &Manifest, facts: &[Fact]) -> Vec<Row> {
                 let name = attr(f, "annotation", attr(f, "name", json!(f.name)));
                 output.push(
                     AnnotationRow {
-                        node_ref: Some((f.parent).to_string()),
+                        node_ref: Some(f.input_id().clone()),
                         annotation_fqn: text_value(name.clone()),
                         raw_name: text_value(name),
                         attributes: Some(
@@ -234,7 +256,7 @@ pub fn rows(manifest: &Manifest, facts: &[Fact]) -> Vec<Row> {
                         source_module: Some((module).to_string()),
                         source_scope: Some((scope).to_string()),
                         node_is_key: Some(1),
-                        resolved_node: Some((f.parent).to_string()),
+                        resolved_node: Some(f.input_id().clone()),
                         producer_id: Some(("java-core").to_string()),
                     }
                     .into_row(""),

@@ -17,6 +17,25 @@ fn kind(fact: &Fact) -> &str {
         .map(String::as_str)
         .unwrap_or("")
 }
+fn is_type(fact: &Fact) -> bool {
+    fact.kind == FactKind::Declaration
+        && matches!(
+            kind(fact),
+            "CLASS" | "INTERFACE" | "ENUM" | "RECORD" | "ANNOTATION_TYPE" | "ANONYMOUS_CLASS"
+        )
+}
+
+fn slot<'a>(method: &'a Fact, declarations: &BTreeMap<String, Fact>) -> Option<&'a str> {
+    let owner = declarations.get(&method.declaring_owner)?;
+    if !is_type(owner) || owner.signature.is_empty() || owner.owner.world != method.owner.world {
+        return None;
+    }
+    method
+        .signature
+        .strip_prefix(&owner.signature)?
+        .strip_prefix('#')
+}
+
 fn modifier(fact: &Fact, name: &str) -> bool {
     fact.attributes.has_modifier(name)
 }
@@ -88,7 +107,7 @@ fn adjacent_cached(
         let anchor = if traversal.incoming {
             &edge.target
         } else {
-            &edge.parent
+            &edge.source_id
         };
         graph
             .get_mut(&(traversal.incoming, traversal.callable, anchor.clone()))
@@ -139,7 +158,7 @@ fn walk(
             .iter()
             .map(|edge| {
                 if incoming {
-                    edge.parent.clone()
+                    edge.source_id.clone()
                 } else {
                     edge.target.clone()
                 }
@@ -149,9 +168,9 @@ fn walk(
         let mut next_frontier = BTreeSet::new();
         for edge in edges {
             let (current, next) = if incoming {
-                (&edge.target, &edge.parent)
+                (&edge.target, &edge.source_id)
             } else {
-                (&edge.parent, &edge.target)
+                (&edge.source_id, &edge.target)
             };
             if paths.contains_key(next) {
                 continue;
@@ -205,25 +224,26 @@ pub(super) fn candidates(
     let Some(target) = target.filter(|fact| fact.kind == FactKind::Declaration) else {
         return Ok(vec![]);
     };
-    if target.parent.is_empty() {
+    if target.declaring_owner.is_empty() {
         return Ok(vec![]);
     }
     let mut cache = BTreeMap::from([(target.id.to_string(), target.clone())]);
-    load(reader, std::slice::from_ref(&target.parent), &mut cache)?;
+    load(
+        reader,
+        std::slice::from_ref(&target.declaring_owner),
+        &mut cache,
+    )?;
     let receiver_name = site
         .attributes
         .receiver_static_type
         .as_ref()
         .or(binding.attributes.receiver_static_type.as_ref())
         .map(String::as_str);
-    let mut receiver = target.parent.clone();
+    let mut receiver = target.declaring_owner.clone();
     if let Some(name) = receiver_name.filter(|name| !name.is_empty()) {
         let name = name.split('<').next().unwrap();
         load(reader, &[name.to_owned()], &mut cache)?;
-        if cache
-            .get(name)
-            .is_some_and(|fact| fact.kind == FactKind::Declaration)
-        {
+        if cache.get(name).is_some_and(is_type) {
             receiver = name.into();
         } else {
             let matches = select(
@@ -231,16 +251,28 @@ pub(super) fn candidates(
                 FactFilter {
                     kinds: vec![FactKind::Declaration],
                     signature: Some(name.into()),
+                    world: Some(site.owner.world.to_string()),
                     ..Default::default()
                 },
-            )?;
+            )?
+            .into_iter()
+            .filter(is_type)
+            .collect::<Vec<_>>();
             if matches.len() == 1 {
                 java_policy::require(&matches[0])?;
                 receiver = matches[0].id.to_string();
                 cache.insert(receiver.clone(), matches[0].clone());
             } else {
                 evidence.semantic = false;
-                evidence.reasons.push("dispatch_receiver_unresolved".into());
+                evidence.reasons.push(
+                    if matches.is_empty() {
+                        "dispatch_receiver_unresolved"
+                    } else {
+                        "dispatch_receiver_ambiguous"
+                    }
+                    .into(),
+                );
+                return Ok(vec![]);
             }
         }
     }
@@ -312,7 +344,7 @@ pub(super) fn candidates(
             reader,
             FactFilter {
                 kinds: vec![FactKind::Declaration],
-                parents: batch.to_vec(),
+                declaring_owners: batch.to_vec(),
                 ..Default::default()
             },
         )?;
@@ -369,7 +401,7 @@ pub(super) fn candidates(
                 reader,
                 FactFilter {
                     kinds: vec![FactKind::Declaration],
-                    parents: batch.to_vec(),
+                    declaring_owners: batch.to_vec(),
                     ..Default::default()
                 },
             )?;
@@ -391,17 +423,16 @@ pub(super) fn candidates(
                 )
             );
         }
-        let slot = target.signature.rsplit_once('#').map(|(_, slot)| slot);
+        let target_slot = slot(target, &cache);
         let matching = cache
             .values()
             .filter(|method| {
                 kind(method) == "METHOD"
-                    && ancestry.contains_key(&method.parent)
+                    && ancestry.contains_key(&method.declaring_owner)
                     && !modifier(method, "static")
                     && !modifier(method, "private")
                     && (callable.contains_key(method.id.as_str())
-                        || (slot.is_some()
-                            && method.signature.rsplit_once('#').map(|(_, slot)| slot) == slot))
+                        || (target_slot.is_some() && slot(method, &cache) == target_slot))
             })
             .cloned()
             .collect::<Vec<_>>();
@@ -409,11 +440,11 @@ pub(super) fn candidates(
             .iter()
             .filter(|method| {
                 cache
-                    .get(&method.parent)
+                    .get(&method.declaring_owner)
                     .is_some_and(|parent| kind(parent) != "INTERFACE")
             })
             .collect::<Vec<_>>();
-        classes.sort_by_key(|method| (ancestry[&method.parent].len(), &method.id));
+        classes.sort_by_key(|method| (ancestry[&method.declaring_owner].len(), &method.id));
         let implementations = if let Some(nearest) = classes.first() {
             if modifier(nearest, "abstract") {
                 vec![]
@@ -430,7 +461,7 @@ pub(super) fn candidates(
                     }
                     if walk(
                         reader,
-                        &other.parent,
+                        &other.declaring_owner,
                         Traversal {
                             incoming: false,
                             callable: false,
@@ -441,7 +472,7 @@ pub(super) fn candidates(
                         &mut cache,
                         &mut graph,
                     )?
-                    .contains_key(&candidate.parent)
+                    .contains_key(&candidate.declaring_owner)
                     {
                         shadowed = true;
                         break;
@@ -470,7 +501,7 @@ pub(super) fn candidates(
                     .cloned(),
             );
             let mut type_proof = runtime_proof.clone();
-            type_proof.extend(ancestry[&implementation.parent].clone());
+            type_proof.extend(ancestry[&implementation.declaring_owner].clone());
             let mut unique = BTreeSet::new();
             type_proof.retain(|edge| unique.insert(edge.clone()));
             let record = output
@@ -593,28 +624,36 @@ pub(super) fn dispatch(
             .and_then(|fact| fact.attributes.modifiers.as_ref());
         let has_modifier =
             |name: &str| modifiers.is_some_and(|items| items.iter().any(|item| item == name));
-        let class_final =
-            if let Some(parent) = declaration.as_ref().filter(|fact| !fact.parent.is_empty()) {
-                let owner = select(
-                    r,
-                    FactFilter {
-                        ids: vec![parent.parent.clone()],
-                        ..Default::default()
-                    },
-                )?
-                .into_iter()
-                .next();
-                if let Some(owner) = &owner {
-                    java_policy::require(owner)?;
-                }
-                owner.is_some_and(|owner| owner.attributes.has_modifier("final"))
+        let mut owner_valid = false;
+        let class_final = if let Some(parent) = declaration
+            .as_ref()
+            .filter(|fact| !fact.declaring_owner.is_empty())
+        {
+            let owner = select(
+                r,
+                FactFilter {
+                    kinds: vec![FactKind::Declaration],
+                    ids: vec![parent.declaring_owner.clone()],
+                    world: Some(parent.owner.world.to_string()),
+                    ..Default::default()
+                },
+            )?;
+            if let [owner] = owner.as_slice()
+                && is_type(owner)
+            {
+                java_policy::require(owner)?;
+                owner_valid = true;
+                owner.attributes.has_modifier("final")
             } else {
-                declaration
-                    .as_ref()
-                    .and_then(|fact| fact.attributes.binary_class.as_ref())
-                    .and_then(|class| class.access)
-                    .is_some_and(|access| access & 0x0010 != 0)
-            };
+                false
+            }
+        } else {
+            declaration
+                .as_ref()
+                .and_then(|fact| fact.attributes.binary_class.as_ref())
+                .and_then(|class| class.access)
+                .is_some_and(|access| access & 0x0010 != 0)
+        };
         let mechanism = root
             .attributes
             .mechanism
@@ -650,6 +689,16 @@ pub(super) fn dispatch(
             ..Default::default()
         }));
         if exact {
+            continue;
+        }
+        if !owner_valid {
+            evidence.semantic = false;
+            let reason = declaration
+                .as_ref()
+                .and_then(|d| d.attributes.owner_issue.as_ref())
+                .map(String::as_str)
+                .unwrap_or("owner_unresolved");
+            evidence.reasons.push(reason.into());
             continue;
         }
         records.extend(candidates(

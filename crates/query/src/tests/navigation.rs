@@ -134,7 +134,7 @@ fn configuration_names_and_structure_exclude_helper_facets() {
             format!("config:{id}")
         };
         node.kind = FactKind::Facet;
-        node.parent = parent.into();
+        node.subject = parent.into();
         node.relation = relation.into();
         reader.facts.push(node);
     }
@@ -465,6 +465,27 @@ fn upstream_search_selection_owns_paths_and_rejects_invalid_patterns() {
             })
             .is_err(),
             "{invalid}"
+        );
+    }
+}
+
+#[test]
+fn missing_public_ids_do_not_rebind_to_a_display_name() {
+    for selector in [
+        format!("call-site:{}", "a".repeat(64)),
+        format!("rust_{}", "b".repeat(64)),
+    ] {
+        let mut reader = navigation_fixture();
+        reader.facts[0].name = selector.clone();
+        let request = OperationArgs {
+            operation: Operation::Resolve,
+            selector,
+            ..Default::default()
+        };
+        let error = run(&reader, &request, &|_| panic!("no source")).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<DomainError>().unwrap().code,
+            ErrorCode::SymbolNotFound
         );
     }
 }

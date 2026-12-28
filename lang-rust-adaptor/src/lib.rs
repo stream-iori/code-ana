@@ -1,5 +1,5 @@
 //! Rust source analysis over frozen inputs. No Cargo or target-code execution.
-pub const ADAPTER_VERSION: &str = "rust-analyzer-0.0.349-codeana-6-comments";
+pub const ADAPTER_VERSION: &str = "rust-analyzer-0.0.349-codeana-7-regions";
 mod comments;
 pub mod declarations;
 mod extract;

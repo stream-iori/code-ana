@@ -9,6 +9,11 @@ spec=importlib.util.spec_from_file_location('architecture', pathlib.Path(__file_
 architecture=importlib.util.module_from_spec(spec);spec.loader.exec_module(architecture)
 
 class Boundaries(unittest.TestCase):
+    def test_dispatch_requires_explicit_membership(self):
+        for path in ['crates/query/src/java_dispatch.rs', 'crates/query/src/java_dispatch/wiring.rs']:
+            self.assertTrue(architecture.rust_violations(path, "let owner = signature.rsplit_once('#');"))
+            self.assertFalse(architecture.rust_violations(path, "let owner = member.declaring_owner;"))
+
     def test_panic_and_poison_rules(self):
         for snippet in ('m.lock().unwrap_or_else(|err| err.into_inner())',
                         'm.lock().unwrap_or_else(PoisonError::into_inner)',

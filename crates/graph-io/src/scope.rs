@@ -1,7 +1,10 @@
 //! Source/publication fencing before a provisional batch reaches a candidate.
 use anyhow::Result;
 use codeana_contracts::graph::{Row, Table, cell};
-use codeana_contracts::graph_rows::{CoverageColumn, EdgeColumn, NodeColumn, UnresolvedCallColumn};
+use codeana_contracts::graph_rows::{
+    CoverageColumn, DeclarationColumn, DeclarationView, EdgeColumn, NodeColumn,
+    UnresolvedCallColumn,
+};
 use codeana_model::{
     AnalysisContext, DomainError, ErrorCode, Manifest, Owner, SourceLanguage, SourceUnit, safe_path,
 };
@@ -23,7 +26,14 @@ pub fn source_columns(table: Table) -> Option<SourceColumns> {
             Some((NodeColumn::module as usize, NodeColumn::scope as usize)),
             Some(NodeColumn::language as usize),
         ),
-        Table::Declaration => (17, Some((23, 24)), Some(2)),
+        Table::Declaration => (
+            DeclarationColumn::source_file as usize,
+            Some((
+                DeclarationColumn::module as usize,
+                DeclarationColumn::scope as usize,
+            )),
+            Some(DeclarationColumn::language as usize),
+        ),
         Table::Edge => (
             EdgeColumn::source_file as usize,
             Some((
@@ -180,6 +190,16 @@ impl<'a> Scope<'a> {
             .transpose()?
             .flatten()
             .unwrap_or("");
+        if let Some(d) = DeclarationView::read(row)
+            && (d.declaration_kind == Some("source_region") || d.kind == Some("SOURCE_REGION"))
+        {
+            check!(
+                !path.is_empty()
+                    && matches!((d.begin_line,d.begin_column,d.end_line,d.end_column),
+                (Some(bl),Some(bc),Some(el),Some(ec)) if bl > 0 && bc > 0 && ec > 0 && (bl,bc)<(el,ec)),
+                "UNIT_REGION_RANGE"
+            );
+        }
         let administrative = matches!(table, Table::Coverage | Table::Diagnostic);
         if let Some(language) = columns
             .and_then(|c| c.language)
@@ -350,6 +370,38 @@ mod tests {
         )
         .unwrap()
     }
+    #[test]
+    fn source_regions_require_a_nonempty_half_open_range() {
+        let manifest = Manifest {
+            files: vec![source("A.java", "own", false)],
+        };
+        let scope = compiler(&manifest);
+        let region = codeana_contracts::graph_rows::DeclarationRow {
+            declaration_kind: Some("source_region".into()),
+            source_file: Some("A.java".into()),
+            language: Some("java".into()),
+            module: Some("app".into()),
+            scope: Some("MAIN".into()),
+            begin_line: Some(1),
+            begin_column: Some(2),
+            end_line: Some(1),
+            end_column: Some(3),
+            ..Default::default()
+        };
+        scope.row(&region.clone().into_row("own")).unwrap();
+        for end in [None, Some(0), Some(1), Some(2)] {
+            let mut invalid = region.clone();
+            invalid.end_column = end;
+            assert!(
+                scope
+                    .row(&invalid.into_row("own"))
+                    .unwrap_err()
+                    .to_string()
+                    .contains("UNIT_REGION_RANGE")
+            );
+        }
+    }
+
     #[test]
     fn source_world_module_scope_and_language_are_bound_to_the_unit() {
         let manifest = Manifest {

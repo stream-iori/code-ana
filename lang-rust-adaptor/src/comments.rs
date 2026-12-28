@@ -259,7 +259,11 @@ impl Collector<'_> {
         let declaration = self
             .ids
             .get(node)
-            .filter(|id| self.published.contains(*id))
+            // Execution regions own calls. Anonymous comment scopes retain their
+            // ranges without becoming named declarations in comment searches.
+            .filter(|id| {
+                self.published.contains(*id) && crate::extract::region_kind(node).is_none()
+            })
             .cloned()
             .map(Into::into);
         observation.links.push(CommentLink {
@@ -312,11 +316,7 @@ impl Collector<'_> {
                 }
                 break;
             }
-            if let Some(b) = ast::BlockExpr::cast(node.clone())
-                && (b.async_token().is_some()
-                    || b.const_token().is_some()
-                    || b.gen_token().is_some())
-            {
+            if crate::extract::region_kind(&node).is_some() {
                 self.link(
                     positions,
                     observation,
@@ -400,7 +400,9 @@ mod tests {
         let ids: HashMap<_, _> = tree
             .syntax()
             .descendants()
-            .filter(|n| super::super::extract::item(n).is_some())
+            .filter(|n| {
+                crate::extract::item(n).is_some() || crate::extract::region_kind(n).is_some()
+            })
             .enumerate()
             .map(|(n, node)| (node, format!("decl-{n}")))
             .collect();

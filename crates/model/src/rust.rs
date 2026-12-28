@@ -273,6 +273,7 @@ rust_choice!(
     Field = "field",
     Variant = "variant",
     Macro = "macro",
+    SourceRegion = "source_region",
     Impl = "impl"
 );
 rust_choice!(

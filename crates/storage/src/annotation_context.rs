@@ -47,7 +47,7 @@ impl ReadContext {
         let mut rows = query.query(params![
             hash.as_slice(),
             ordinal,
-            direct.parent,
+            direct.subject,
             direct.source,
             direct.owner.producer,
             direct.owner.world.as_str()

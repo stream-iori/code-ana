@@ -234,6 +234,7 @@ fn definition_kind(kind: Option<SymbolKind>) -> ExternalTargetKind {
 }
 
 struct AstFacts<'a> {
+    regions: Vec<(&'static str, ruff_text_size::TextRange)>,
     statements: Vec<&'a Stmt>,
     expressions: Vec<&'a Expr>,
     bindings: Vec<(&'a str, &'a str, ruff_text_size::TextRange)>,
@@ -280,7 +281,27 @@ impl<'a> SourceOrderVisitor<'a> for AstQueue<'a, '_> {
             self.facts.statements.push(stmt);
         }
     }
+    fn visit_decorator(&mut self, decorator: &'a ruff_python_ast::Decorator) {
+        if self.reserve(1, 64) {
+            self.facts.regions.push(("decorator", decorator.range()));
+        }
+        source_order::walk_decorator(self, decorator);
+    }
+    fn visit_parameter_with_default(
+        &mut self,
+        parameter: &'a ruff_python_ast::ParameterWithDefault,
+    ) {
+        if let Some(default) = &parameter.default
+            && self.reserve(1, 64)
+        {
+            self.facts.regions.push(("default", default.range()));
+        }
+        source_order::walk_parameter_with_default(self, parameter);
+    }
     fn visit_expr(&mut self, expr: &'a Expr) {
+        if matches!(expr, Expr::Lambda(_)) && self.reserve(1, 64) {
+            self.facts.regions.push(("lambda", expr.range()));
+        }
         source_order::walk_expr(self, expr);
         if self.reserve(1, std::mem::size_of::<&Expr>() as u64) {
             self.facts.expressions.push(expr);
@@ -329,6 +350,7 @@ fn ast_facts<'a>(body: &'a [Stmt], budget: &AnalysisContext) -> Result<AstFacts<
     let mut queue = AstQueue {
         pending: vec![],
         facts: AstFacts {
+            regions: vec![],
             statements: vec![],
             expressions: vec![],
             bindings: vec![],
@@ -659,6 +681,38 @@ fn collect_facts(
                 end: range.end().into(),
                 body_start: range.start().into(),
                 body_end: range.end().into(),
+            });
+        }
+        for (role, range) in facts.regions {
+            budget.charge(
+                declarations.len() as u64,
+                1,
+                (module.path.len() + 512) as u64,
+            )?;
+            let start = u32::from(range.start());
+            let end = u32::from(range.end());
+            let name = format!("<{role}@{start}>");
+            let parent = declarations
+                .iter()
+                .filter(|d| {
+                    matches!(
+                        d.kind.as_str(),
+                        "class" | "function" | "module" | "source_region"
+                    ) && d.body_start <= start
+                        && end <= d.body_end
+                })
+                .min_by_key(|d| (d.kind == "module", d.body_end - d.body_start))
+                .context("PYTHON_REGION_OUTSIDE_MODULE")?;
+            budget.charge(0, 0, parent.qualified_name.len() as u64)?;
+            declarations.push(Declaration {
+                qualified_name: format!("{}.{name}", parent.qualified_name),
+                name,
+                kind: "source_region".into(),
+                path: module.path.clone(),
+                start,
+                end: start,
+                body_start: start,
+                body_end: end,
             });
         }
         output.declarations.extend(declarations);

@@ -601,6 +601,13 @@ selector = "multilang_analysis_e2e.PreparedGoMatrix.test_all_backends_share_prep
 backends = ["java", "rust", "python", "typescript", "go"]
 
 [[scenario]]
+id = "execution-regions"
+group = "full"
+level = "e2e"
+selector = "multilang_analysis_e2e.PreparedGoMatrix.test_execution_regions"
+backends = ["java", "rust", "python", "typescript", "go"]
+
+[[scenario]]
 id = "go-real-cancel"
 group = "full"
 level = "e2e"

@@ -14,11 +14,37 @@ import (
 	"github.com/microsoft/typescript-go/internal/scanner"
 )
 
+func moduleVariable(node *ast.Node, file *semanticFile) bool {
+	if node.Kind != ast.KindVariableDeclaration || node.Parent == nil || node.Parent.Parent == nil {
+		return false
+	}
+	statement := node.Parent.Parent
+	return statement.Kind == ast.KindVariableStatement && (statement.Parent == file.source.AsNode() ||
+		statement.Parent != nil && statement.Parent.Kind == ast.KindModuleBlock)
+}
+
 func (b *semanticBuilder) caller(node *ast.Node, file *semanticFile) string {
 	for owner := node.Parent; owner != nil; owner = owner.Parent {
-		if callable(owner) {
-			if index, ok := b.byNode[owner]; ok {
-				return b.facts.Declarations[index].ID
+		index, ok := b.byNode[owner]
+		if !ok {
+			continue
+		}
+		d := &b.facts.Declarations[index]
+		switch d.Kind {
+		case "function", "method", "constructor", "get_accessor", "set_accessor", "source_region", "namespace", "enum_member":
+			return d.ID
+		case "property":
+			if owner.Kind == ast.KindPropertyDeclaration {
+				return d.ID
+			}
+		case "parameter":
+			if owner.Kind == ast.KindParameter && owner.AsParameterDeclaration().Initializer != nil {
+				return d.ID
+			}
+		case "variable":
+			// Local assignments stay with the enclosing executable.
+			if moduleVariable(owner, file) {
+				return d.ID
 			}
 		}
 	}

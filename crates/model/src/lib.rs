@@ -58,17 +58,17 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-pub const GRAPH_MODEL_VERSION: u32 = 7;
-pub const GRAPH_SCHEMA_VERSION: u32 = 38;
-pub const GRAPH_SEMANTICS_VERSION: u32 = 32;
-pub const WORKER_PROTOCOL_VERSION: u32 = 30;
-pub const JAVA_ANALYSIS_VERSION: u32 = 20;
+pub const GRAPH_MODEL_VERSION: u32 = 8;
+pub const GRAPH_SCHEMA_VERSION: u32 = 39;
+pub const GRAPH_SEMANTICS_VERSION: u32 = 33;
+pub const WORKER_PROTOCOL_VERSION: u32 = 31;
+pub const JAVA_ANALYSIS_VERSION: u32 = 21;
 pub const JAVA_COMPILER_BRIDGES: [(u32, &str); 3] = [
     (8, "compiler-bridge.jar"),
     (17, "compiler-bridge17.jar"),
     (25, "compiler-bridge25.jar"),
 ];
-pub const DAEMON_PROTOCOL_VERSION: u32 = 21;
+pub const DAEMON_PROTOCOL_VERSION: u32 = 22;
 pub mod compare;
 mod query_protocol;
 pub use query_protocol::*;
@@ -199,8 +199,18 @@ pub struct Fact {
     pub name: String,
     #[serde(default)]
     pub signature: String,
-    #[serde(default)]
-    pub parent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub lexical_parent: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub declaring_owner: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub caller: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub call_site: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub source_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub subject: String,
     #[serde(default)]
     pub target: String,
     #[serde(default)]
@@ -221,6 +231,17 @@ pub struct Fact {
     pub attributes: FactAttributes,
 }
 impl Fact {
+    /// Endpoint used by common adjacency filters. Member lookup is separate.
+    pub fn input_id(&self) -> &String {
+        match self.kind {
+            FactKind::Declaration => &self.lexical_parent,
+            FactKind::CallSite => &self.caller,
+            FactKind::CallTarget => &self.call_site,
+            FactKind::Facet => &self.subject,
+            _ => &self.source_id,
+        }
+    }
+
     pub fn external_target_evidence(&self) -> ExternalTargetEvidence {
         ExternalTargetEvidence {
             target_kind: self.target_kind.unwrap_or_default(),
@@ -373,9 +394,9 @@ impl<'a> FactValidator<'a> {
         }
         if f.kind == FactKind::CallTarget
             && attributes.contains_key("binding_evidence")
-            && (f.parent.is_empty()
+            && (f.input_id().is_empty()
                 || attributes.get("binding_evidence").and_then(|v| v.as_str())
-                    != Some(f.parent.as_str()))
+                    != Some(f.input_id().as_str()))
         {
             return Err("INVALID_BINDING_EVIDENCE".into());
         }
@@ -425,9 +446,9 @@ impl<'a> FactValidator<'a> {
             }
             if f.relation == "java.binding"
                 && matches!(schema, Some(3 | 4))
-                && (f.parent.is_empty()
+                && (f.input_id().is_empty()
                     || attributes.get("evidence_owner").and_then(|v| v.as_str())
-                        != Some(f.parent.as_str())
+                        != Some(f.input_id().as_str())
                     || !attributes
                         .get("resolved")
                         .is_some_and(serde_json::Value::is_boolean)
@@ -588,7 +609,7 @@ impl AnalysisResult {
                         || f.relation == "java.binding"
                             && attributes.get("schema_version") == Some(&serde_json::json!(4))),
             )?;
-            if !f.parent.is_empty() && !merged.contains_key(f.parent.as_str()) {
+            if !f.input_id().is_empty() && !merged.contains_key(f.input_id().as_str()) {
                 return Err(format!("DANGLING_PARENT: {}", f.id));
             }
             if !f.target.is_empty() && !merged.contains_key(f.target.as_str()) {
@@ -596,12 +617,12 @@ impl AnalysisResult {
             }
             if f.kind == FactKind::CallTarget
                 && attributes.contains_key("binding_evidence")
-                && (merged.get(f.parent.as_str()).is_none_or(|site| {
+                && (merged.get(f.input_id().as_str()).is_none_or(|site| {
                     site.kind != FactKind::CallSite
                         || site.owner != f.owner
                         || site.source != f.source
                 }) || attributes.get("binding_evidence").and_then(|v| v.as_str())
-                    != Some(f.parent.as_str()))
+                    != Some(f.input_id().as_str()))
             {
                 return Err("INVALID_BINDING_EVIDENCE".into());
             }
@@ -613,12 +634,12 @@ impl AnalysisResult {
                         .and_then(serde_json::Value::as_u64),
                     Some(3 | 4)
                 )
-                && (merged.get(f.parent.as_str()).is_none_or(|site| {
+                && (merged.get(f.input_id().as_str()).is_none_or(|site| {
                     site.kind != FactKind::CallSite
                         || site.owner != f.owner
                         || site.source != f.source
                 }) || attributes.get("evidence_owner").and_then(|v| v.as_str())
-                    != Some(f.parent.as_str())
+                    != Some(f.input_id().as_str())
                     || !attributes
                         .get("resolved")
                         .is_some_and(serde_json::Value::is_boolean)
@@ -910,7 +931,10 @@ pub struct FactFilter {
     pub incomplete_coverage_only: bool,
     pub kinds: Vec<FactKind>,
     pub ids: Vec<String>,
+    /// Direct input endpoints. For declarations this means lexical containment.
     pub parents: Vec<String>,
+    /// Type membership is independent of the lexical tree.
+    pub declaring_owners: Vec<String>,
     pub parent: Option<String>,
     pub target: Option<String>,
     pub targets: Vec<String>,
@@ -993,7 +1017,7 @@ mod tests {
             }))
             .unwrap();
             let binding: Fact = serde_json::from_value(serde_json::json!({
-            "id":"binding", "kind":"facet", "parent":"site", "owner":owner,
+            "id":"binding", "kind":"facet", "subject":"site", "owner":owner,
             "origin":"javac", "relation":"java.binding",
             "attributes":{"schema_version":version,"evidence_owner":"site","resolved":true,"complete":true}
         })).unwrap();
@@ -1027,7 +1051,7 @@ mod tests {
                 "INVALID_BINDING_EVIDENCE"
             );
             let target: Fact = serde_json::from_value(serde_json::json!({
-                "id":"target", "kind":"call_target", "parent":"site", "owner":owner,
+                "id":"target", "kind":"call_target", "call_site":"site", "owner":owner,
                 "origin":"javac", "attributes":{"binding_evidence":"site"}
             }))
             .unwrap();

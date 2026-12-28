@@ -135,3 +135,7 @@ blocking 行生成 → 有界队列 → async IPC → 有界 GraphStream → blo
 注释与现有 Rust facts 共用替换集、GRA1 流和单次 candidate 发布；同路径多 world 的替换边界保持。`tests/rust_comment_e2e.py` 验证真实公开查询、world 隔离、声明投影、增量清空和历史读取；各组合由 `tests/comment_mixed_e2e.py` 验证。当前阶段结果以 current-state 与 C3 回执为准，分发属于 C4。
 
 公共 BuildContext 已使用稳定 unit、显式 source_languages、modules/worlds、semantic_digest 与类型化 Rust 详情。工具链/目标及 adapter 身份不再伪装成公共 source_version/classpath 或图能力字符串；daemon 在创建和会话绑定时核对实例、后端、producer、world 与摘要。报告 schema 4 的 contexts 保留各实例；旧单一 context 不回填。
+
+## 直接调用归属
+
+适配器 `rust-analyzer-0.0.349-codeana-7-regions` 为闭包、async、const 和 gen 块按语法范围建立独立的 source_region。注释仍保留匿名作用域范围，不投影到外层函数。保留外层声明作为词法父级，区域不注册为新的 HIR 定义。声明的名称和全文分别按语法节点取范围。

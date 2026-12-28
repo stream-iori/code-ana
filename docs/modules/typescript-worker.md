@@ -77,3 +77,7 @@ Go 分析执行检查 context 取消与期限。TSF1 验证单条记录长度、
 | `tests/typescript_release_e2e.py` | 实际包 35 条 CLI 命令，隐藏开发路径、空 PATH、恢复与 SHA 核对 |
 | `tests/typescript_package_matrix.py` | 实际包组合/资源/故障共 26 项；Java SDK 独立安装 |
 | `tests/typescript_performance_once.py` | 固定输入、空状态、全进程同快照 RSS；排他 sentinel 防止重复挑选轮次；原失败保留 |
+
+## 直接调用归属
+
+JS 和 TS 共用最近执行区域规则。函数、箭头函数、类字段、静态块、装饰器、默认参数、枚举项和模块变量各自接收直接调用。解构初始化值只求值一次。生产锁文件额外登记 Apple clang 2100.5.3.3 与 macOS SDK 27.3 配对及 SDK 摘要，构建回执记录实测工具链。

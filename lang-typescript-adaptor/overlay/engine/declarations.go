@@ -19,6 +19,8 @@ func languageName(language pb.SourceLanguage) string {
 }
 func declarationKind(node *ast.Node) string {
 	switch node.Kind {
+	case ast.KindClassStaticBlockDeclaration, ast.KindDecorator:
+		return "source_region"
 	case ast.KindClassDeclaration, ast.KindClassExpression:
 		return "class"
 	case ast.KindInterfaceDeclaration:
@@ -111,10 +113,13 @@ func (b *semanticBuilder) declaration(file *semanticFile, node *ast.Node, parent
 		return parent, nil
 	}
 	nameNode := node.Name()
-	// Binding patterns get individual BindingElement declarations; the pattern
-	// itself is neither a local name nor a fabricated callable declaration.
-	if nameNode != nil && ast.IsBindingPattern(nameNode) {
-		return parent, nil
+	// A shared initializer executes once. Its bindings still have separate declarations.
+	pattern := nameNode != nil && ast.IsBindingPattern(nameNode)
+	if pattern {
+		if !moduleVariable(node, file) && node.Kind != ast.KindParameter {
+			return parent, nil
+		}
+		kind, nameNode = "source_region", nil
 	}
 	start, end := scanner.SkipTrivia(file.source.Text(), node.Pos()), node.End()
 	if err := b.program.execution.Check(); err != nil {
@@ -142,6 +147,15 @@ func (b *semanticBuilder) declaration(file *semanticFile, node *ast.Node, parent
 			return parent, nil
 		} // `import {x}` has no default binding.
 		name = "<" + kind + ">"
+		if kind == "source_region" {
+			name = "<static-block>"
+			if pattern {
+				name = "<initializer>"
+			}
+			if node.Kind == ast.KindDecorator {
+				name = "<decorator>"
+			}
+		}
 		if ast.GetCombinedModifierFlags(node)&ast.ModifierFlagsDefault != 0 {
 			name = "default"
 		}

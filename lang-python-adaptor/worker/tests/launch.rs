@@ -9,7 +9,12 @@ fn standard_streams_cannot_be_adopted_as_worker_sockets() {
             .output()
             .unwrap();
         assert!(!reply.status.success());
-        assert!(String::from_utf8_lossy(&reply.stderr).contains("DEDICATED_FD_REQUIRED"));
+        let stderr = String::from_utf8_lossy(&reply.stderr);
+        assert!(
+            stderr.contains("DEDICATED_FD_REQUIRED"),
+            "fd={fd} status={} stderr={stderr:?}",
+            reply.status
+        );
         assert!(reply.stdout.is_empty());
     }
 }

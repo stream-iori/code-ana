@@ -52,6 +52,8 @@ fn relation(raw: &str) -> String {
         "IMPLEMENTS" => "implements",
         "OVERRIDES" => "overrides",
         "CONTAINS" => "contains",
+        "DECLARES" => "declares",
+        "INITIALIZES" => "initializes",
         "CALLS" => "calls",
         "INJECTS" => "injects_possible",
         "WIRES" => "wires_possible",
@@ -191,7 +193,7 @@ fn projections(filter: &FactFilter) -> Vec<Projection> {
             producer: "n.producer_id",
             from: "nodes n",
             id: "n.id",
-            parent: "coalesce((SELECT source_id FROM edges WHERE relation='CONTAINS' AND target_id=n.id ORDER BY id LIMIT 1),'')",
+            parent: "coalesce((SELECT CASE WHEN min(source_id)=max(source_id) THEN min(source_id) END FROM edges WHERE relation='CONTAINS' AND target_id=n.id),'')",
             target: "''",
             source: "n.source_file",
             module: "n.module",
@@ -469,7 +471,12 @@ impl ReadContext {
                 });
             }
         }
+        if !f.declaring_owners.is_empty() && p.kind != FactKind::Declaration {
+            sql.push_str(" AND 0");
+            return Ok((sql, values));
+        }
         for (column, ids) in [
+            ("display_declaring_owner", &f.declaring_owners),
             (p.id, &f.ids),
             (p.parent, &f.parents),
             (p.target_column(&f.targets), &f.targets),
@@ -481,6 +488,14 @@ impl ReadContext {
                     codeana_model::DomainError::new(codeana_model::ErrorCode::SelectorBudget, "")
                 );
                 self.charge(ids.len() as u64, ids.iter().map(|s| s.len() as u64).sum())?;
+                // Bound the correlated membership check to children of this batch.
+                if column == "display_declaring_owner" {
+                    sql.push_str(&format!(
+                        " AND n.id IN (SELECT target_id FROM edges WHERE relation IN ('CONTAINS','DECLARES') AND source_id IN ({}))",
+                        vec!["?";ids.len()].join(",")
+                    ));
+                    values.extend(ids.clone());
+                }
                 if ((p.kind == FactKind::CallSite && column == p.id)
                     || (p.kind == FactKind::CallTarget && column == p.parent))
                     && let Some(hashes) = ids
@@ -769,23 +784,63 @@ impl ReadContext {
             external = Some(decode_external(row.get("external_evidence")?)?);
         }
         attrs.remove("external_evidence");
-        let prefix = if p.kind == FactKind::Declaration {
-            "declaration_"
-        } else {
-            ""
+        // A span is a single piece of evidence. Never combine coordinates from different spans.
+        let range = |prefix: &str| {
+            let mut range = serde_json::Map::new();
+            for key in ["begin_line", "begin_column", "end_line", "end_column"] {
+                let v = attrs.get(&format!("{prefix}{key}"))?.as_i64()?;
+                if v <= 0 {
+                    return None;
+                }
+                range.insert(key.into(), json!(v));
+            }
+            Some(JsonValue::Object(range))
         };
-        let coordinate = |field: &str| {
-            attrs
-                .get(&format!("{prefix}{field}"))
-                .filter(|v| !v.is_null())
-                .or_else(|| attrs.get(field))
-                .cloned()
-                .unwrap_or(JsonValue::Null)
-        };
-        attrs.insert("source_range".into(),json!({"begin_line":coordinate("begin_line"),"begin_column":coordinate("begin_column"),"end_line":coordinate("end_line"),"end_column":coordinate("end_column")}));
+        let node = range("");
+        let declaration = range("declaration_");
+        if p.kind == FactKind::Declaration {
+            let region = text(row, "declaration_kind")? == "source_region"
+                || text(row, "kind")? == "SOURCE_REGION";
+            if let Some(body) = declaration {
+                if region {
+                    attrs.insert("region_range".into(), body.clone());
+                } else if let Some(name) = node
+                    && name != body
+                    && (name["begin_line"] != name["end_line"]
+                        || name["begin_column"] != name["end_column"])
+                {
+                    attrs.insert("name_range".into(), name);
+                }
+                attrs.insert("declaration_range".into(), body.clone());
+                attrs.insert("source_range".into(), body);
+            } else if let Some(node) = node {
+                attrs.insert("source_range".into(), node);
+            }
+        } else if let Some(site) = node {
+            if matches!(p.kind, FactKind::CallSite | FactKind::CallTarget) {
+                attrs.insert("site_range".into(), site.clone());
+            }
+            attrs.insert("source_range".into(), site);
+        }
         let span = attrs
             .get("fixture_span")
             .and_then(|v| serde_json::from_value(v.clone()).ok());
+        let endpoint = text(row, "display_parent")?;
+        let link = |role| {
+            if kind == role {
+                endpoint.clone()
+            } else {
+                String::new()
+            }
+        };
+        let declaring_owner = match attrs.remove("display_declaring_owner") {
+            Some(JsonValue::String(id)) if id.is_empty() => {
+                attrs.insert("owner_issue".into(), json!("owner_ambiguous"));
+                String::new()
+            }
+            Some(JsonValue::String(id)) => id,
+            _ => String::new(),
+        };
         Ok(Fact {
             id: id.into(),
             kind,
@@ -805,7 +860,12 @@ impl ReadContext {
             span,
             name,
             signature,
-            parent: text(row, "display_parent")?,
+            lexical_parent: link(FactKind::Declaration),
+            declaring_owner,
+            caller: link(FactKind::CallSite),
+            call_site: link(FactKind::CallTarget),
+            subject: link(FactKind::Facet),
+            source_id: link(FactKind::Relation),
             target: text(row, "display_target")?,
             relation: relation_name,
             status: status.into(),
@@ -917,7 +977,13 @@ impl ReadContext {
         if self.resource_exhausted() {
             return Ok(result);
         }
-        for ids in [&f.ids, &f.parents, &f.targets, &f.sources] {
+        for ids in [
+            &f.ids,
+            &f.parents,
+            &f.declaring_owners,
+            &f.targets,
+            &f.sources,
+        ] {
             ensure!(
                 ids.len() <= 1000,
                 DomainError::new(ErrorCode::SelectorBudget, "")
@@ -941,7 +1007,14 @@ impl ReadContext {
                 Err(e) => return Err(e),
             };
             let columns = match p.kind {
-                FactKind::Declaration => "n.*",
+                FactKind::Declaration => "n.*,
+                    (SELECT CASE WHEN count(*)=0 THEN NULL WHEN min(e.source_id)=max(e.source_id) THEN min(e.source_id) ELSE '' END
+                     FROM edges e JOIN nodes t ON t.id=e.source_id
+                     WHERE e.target_id=n.id AND t.world=n.world AND t.language=n.language
+                       AND (e.relation='DECLARES' OR (e.relation='CONTAINS'
+                         AND (n.declaring_type IN (t.id,t.symbol_id)
+                           OR (n.direct_member=1 AND t.kind IN ('CLASS','INTERFACE','ANNOTATION','ANNOTATION_TYPE','ENUM','RECORD','ANONYMOUS_CLASS','class','interface','struct','enum','union','impl','trait','type'))))))
+                    AS display_declaring_owner",
                 FactKind::ExternalSymbol => "x.*",
                 FactKind::Relation => "e.*",
                 FactKind::CallSite => "c.*",

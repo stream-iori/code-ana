@@ -297,6 +297,10 @@ class PreparedTypeScriptMatrix(PreparedMixedHarness):
 class PreparedGoMatrix(PreparedTypeScriptMatrix):
     required_backends = PreparedTypeScriptMatrix.required_backends | {'go'}
 
+    def test_execution_regions(self):
+        from support.execution_regions import verify
+        verify(self)
+
     def prepare_fixture(self):
         js = super().prepare_fixture()
         (self.project/'go').mkdir()

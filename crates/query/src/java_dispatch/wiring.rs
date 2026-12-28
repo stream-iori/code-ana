@@ -11,16 +11,28 @@ pub(crate) fn lookup(
     let Some(field) = site.attributes.receiver_field.as_ref() else {
         return Ok(support);
     };
-    let Some((owner, _)) = field.rsplit_once('#') else {
-        return Ok(support);
-    };
     let world = Some(site.owner.world.to_string());
-    let owners = select(
+    let fields = select(
         reader,
         FactFilter {
             kinds: vec![FactKind::Declaration],
             world: world.clone(),
-            signature: Some(owner.into()),
+            signature: Some(field.clone()),
+            ..Default::default()
+        },
+    )?;
+    let [member] = fields.as_slice() else {
+        return Ok(support);
+    };
+    if member.declaring_owner.is_empty() || member.attributes.element_kind() != "FIELD" {
+        return Ok(support);
+    }
+    let owners = select(
+        reader,
+        FactFilter {
+            kinds: vec![FactKind::Declaration],
+            ids: vec![member.declaring_owner.clone()],
+            world: world.clone(),
             ..Default::default()
         },
     )?;
@@ -81,7 +93,7 @@ pub(crate) fn lookup(
                     reader,
                     FactFilter {
                         kinds: vec![FactKind::Declaration],
-                        ids: vec![edge.parent],
+                        ids: vec![edge.source_id],
                         world: world.clone(),
                         ..Default::default()
                     },

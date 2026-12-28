@@ -6,7 +6,7 @@ fn meta_annotation_depth_and_duplicate_producer_pairs_are_explicit() {
     let mut direct = reader.facts[0].clone();
     direct.id = "annotation".into();
     direct.kind = FactKind::Facet;
-    direct.parent = "caller".into();
+    direct.subject = "caller".into();
     direct.relation = "java.annotation".into();
     direct
         .attributes
@@ -59,7 +59,7 @@ fn meta_annotation_uncertain_path_never_recovers_exactness_at_a_later_edge() {
     ] {
         let mut fact = reader.facts[0].clone();
         fact.id = id.into();
-        fact.parent = parent.into();
+        fact.subject = parent.into();
         fact.kind = FactKind::Facet;
         fact.relation = relation.into();
         fact.attributes.annotation = annotation.to_owned().into();
@@ -104,7 +104,7 @@ fn meta_annotations_preserve_paths_occurrences_and_stop_cycles() {
         let mut fact = reader.facts[0].clone();
         fact.id = id.into();
         fact.kind = FactKind::Facet;
-        fact.parent = parent.into();
+        fact.subject = parent.into();
         fact.relation = relation.into();
         fact.attributes
             .set_wire_field("annotation".into(), json!(annotation));

@@ -1063,7 +1063,7 @@ mod tests {
                 "kind": "call_site",
                 "owner": {"id":"A.java", "kind":"file", "producer":"java", "world":"world"},
                 "source": "A.java",
-                "parent": "caller",
+                "caller": "caller",
                 "attributes": attributes,
                 "evidence_complete": true,
             }))?;
@@ -1344,7 +1344,7 @@ mod tests {
     fn compact_sites_keep_unknown_bindings_and_differing_worlds_and_proof() {
         let site = |world: &str, id: &str| {
             serde_json::from_value::<Fact>(serde_json::json!({
-                "id": id, "kind": "call_site", "source": "A.java", "parent": "caller",
+                "id": id, "kind": "call_site", "source": "A.java", "caller": "caller",
                 "name": "service.run", "owner": {"world": world, "producer": "p", "kind": "source", "id": "A.java"},
                 "attributes": {
                     "dispatch": "INSTANCE", "dispatch_kind": "INSTANCE", "syntax_target": "service.run",

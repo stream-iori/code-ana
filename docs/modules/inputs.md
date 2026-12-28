@@ -92,7 +92,7 @@ source_roots = [{path = "src", scope = "MAIN"}]
 
 相同 entry.python.environment 表示共享环境，成员按配置顺序组织，各文件保留实际 module。目标和有序外部依赖根必须一致；冲突拒绝。只有显式共享或依赖才会互相可见。
 
-Python schema 3 增加根 module、模块元数据、上下文 publish_roots/gaps，只接受 schema 3。adapter 为 pyrefly-1.4.0-codeana-v7-comments，后端提交不变。不提供旧格式默认值或迁移；归属进入 world/profile。
+Python schema 3 增加根 module、模块元数据、上下文 publish_roots/gaps，只接受 schema 3。adapter 为 pyrefly-1.4.0-codeana-v8-regions，后端提交不变。不提供旧格式默认值或迁移；归属进入 world/profile。
 
 ### JS / TS
 

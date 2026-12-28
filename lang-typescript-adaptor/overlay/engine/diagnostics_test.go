@@ -55,3 +55,28 @@ func TestSyntaxRecoveryAtCallEndNeverBecomesAnExactImplementation(t *testing.T) 
 		t.Fatal(facts.Diagnostics, facts.Calls)
 	}
 }
+
+func TestCallsUseInnermostExecutionRegion(t *testing.T) {
+	source := "function leaf(n: number){return [n]}; const [a,b] = leaf(1); class Box { static { leaf(2) } x = leaf(3); } function outer(x=leaf(4)){const y=leaf(5);return ()=>leaf(6)}"
+	program, _ := semanticFixture(t, map[string]string{"entry.ts": source}, nil)
+	facts, err := program.Semantics(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := map[string]string{}
+	for _, d := range facts.Declarations {
+		owners[d.ID] = d.Name
+	}
+	calls := callsIn(facts, "entry.ts")
+	want := []string{"<initializer>", "<static-block>", "x", "x", "outer", "<function>"}
+	if len(calls) != len(want) {
+		t.Fatal(calls)
+	}
+	seen := map[string]bool{}
+	for i, call := range calls {
+		if seen[call.Caller] || owners[call.Caller] != want[i] {
+			t.Fatalf("call %d owner %q, expected %q", i, owners[call.Caller], want[i])
+		}
+		seen[call.Caller] = true
+	}
+}

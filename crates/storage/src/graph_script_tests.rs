@@ -86,7 +86,7 @@ fn script_vocabulary_round_trips_through_compact_views_without_widening_java() -
             [],
             |r| r.get::<_, String>(0)
         )?,
-        "38"
+        "39"
     );
     Ok(())
 }

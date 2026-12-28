@@ -166,3 +166,7 @@ JS/TS 支持 21 种声明和 6 种可见性，Java 使用独立约束。真实 G
 `BlobInstallPolicy` 只绑定单次冻结输入安装。并行暂存安装和发布前安装共用同一策略。共享 Store 不持有修复权限。
 
 普通查询继续校验内容，`unchanged` 只说明输入未变。`storage recover --apply` 不改正文。显式 `index build --full` 可修复本次冻结输入包含的损坏副本，包括原文和 zstd。按摘要串行安装并固定 GC 引用，校验临时文件解码后的长度与 SHA-256，落盘后原子替换并同步目录。摘要不符时保留旧副本。日志 `blob_repaired` 记录项目和摘要，`blob_repair_summary` 记录数量。
+
+## 直接调用归属
+
+调用点身份与[公共字段](../contracts.md#直接调用归属)一致。发布前核对 call_site_owners 与 graph_nodes 的文件、world 及 node_units 的单元归属。相同位置的不同 world 可独立查询。增量替换删除旧 caller 的调用点和绑定，包含新版本零调用的情况。

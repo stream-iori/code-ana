@@ -27,6 +27,7 @@ pub struct Declaration {
     pub scope: String,
     pub start: usize,
     pub end: usize,
+    pub name_range: Option<(usize, usize)>,
     pub parent: Option<String>,
     pub synthetic: bool,
     pub resolved: bool,
@@ -101,6 +102,22 @@ pub struct Analysis {
 type Anchor = (FileId, u32, u32);
 fn anchor(file: FileId, range: TextRange) -> Anchor {
     (file, range.start().into(), range.end().into())
+}
+
+pub(crate) fn region_kind(node: &SyntaxNode) -> Option<&'static str> {
+    if ast::ClosureExpr::can_cast(node.kind()) {
+        return Some("closure");
+    }
+    let block = ast::BlockExpr::cast(node.clone())?;
+    if block.async_token().is_some() {
+        Some("async")
+    } else if block.const_token().is_some() {
+        Some("const")
+    } else if block.gen_token().is_some() {
+        Some("gen")
+    } else {
+        None
+    }
 }
 
 pub(crate) fn item(node: &SyntaxNode) -> Option<(String, DeclarationKind, RustVisibility)> {
@@ -686,6 +703,71 @@ impl Extraction<'_> {
             }
             for node in tree.descendants() {
                 cancelled()?;
+                // Region identity is local to the published parent, never a HIR definition.
+                if let Some(role) = region_kind(&node) {
+                    let Some(parent) = node
+                        .ancestors()
+                        .skip(1)
+                        .find_map(|n| {
+                            if item(&n).is_some() || region_kind(&n).is_some() {
+                                Some(syntax_ids.get(&n).cloned())
+                            } else {
+                                None
+                            }
+                        })
+                        .flatten()
+                    else {
+                        continue;
+                    };
+                    budget.charge(
+                        1,
+                        1,
+                        (4096 + source.path.len() * 8 + input.world.len() * 8) as u64,
+                    )?;
+                    let range = if *synthetic {
+                        sema.original_range(&node).range
+                    } else {
+                        node.text_range()
+                    };
+                    let start = u32::from(range.start()) as usize;
+                    let end = u32::from(range.end()) as usize;
+                    let anchor = u32::from(node.text_range().start()).to_string();
+                    let id = key(
+                        "rust-region",
+                        &[
+                            &input.world,
+                            &input.module,
+                            &input.scope,
+                            &source.path,
+                            &parent,
+                            role,
+                            &anchor,
+                        ],
+                    );
+                    syntax_ids.insert(node.clone(), id.clone());
+                    if published.contains(&parent) && published.insert(id.clone()) {
+                        let name = format!("<{role}@{start}>");
+                        output.declarations.push(Declaration {
+                            qualified_name: format!("{parent}::{name}"),
+                            id,
+                            name,
+                            kind: DeclarationKind::SourceRegion,
+                            visibility: RustVisibility::Private,
+                            source: source.path.clone(),
+                            world: input.world.clone(),
+                            module: input.module.clone(),
+                            scope: input.scope.clone(),
+                            start,
+                            end,
+                            name_range: None,
+                            parent: Some(parent),
+                            synthetic: true,
+                            resolved: false,
+                            signature_hash: codeana_model::hash(role.as_bytes()),
+                        });
+                    }
+                    continue;
+                }
                 let declaration = ast::Fn::can_cast(node.kind())
                     || ast::Struct::can_cast(node.kind())
                     || ast::Enum::can_cast(node.kind())
@@ -782,6 +864,13 @@ impl Extraction<'_> {
                         scope: input.scope.clone(),
                         start: u32::from(range.start()) as usize,
                         end: u32::from(range.end()) as usize,
+                        name_range: node.children().find_map(ast::Name::cast).map(|name| {
+                            let span = name.syntax().text_range();
+                            (
+                                u32::from(span.start()) as usize,
+                                u32::from(span.end()) as usize,
+                            )
+                        }),
                         parent,
                         synthetic: *synthetic,
                         resolved,

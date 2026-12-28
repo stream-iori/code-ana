@@ -39,6 +39,7 @@ fn wide_dispatch_uses_batched_adjacency_and_method_reads() {
             assert!(
                 filter.ids.len() <= 500
                     && filter.parents.len() <= 500
+                    && filter.declaring_owners.len() <= 500
                     && filter.targets.len() <= 500
             );
             self.reads.set(self.reads.get() + 1);
@@ -54,7 +55,7 @@ fn wide_dispatch_uses_batched_adjacency_and_method_reads() {
     let mut root_method = template.clone();
     root_method.id = "api#run()".into();
     root_method.signature = root_method.id.to_string();
-    root_method.parent = "api".into();
+    root_method.declaring_owner = "api".into();
     root_method.attributes = serde_json::from_value(
         json!({"language":"java","element_kind":"METHOD","modifiers":["abstract"]}),
     )
@@ -71,19 +72,20 @@ fn wide_dispatch_uses_batched_adjacency_and_method_reads() {
         let mut method = root_method.clone();
         method.id = format!("{}#run()", class.id).into();
         method.signature = method.id.to_string();
-        method.parent = class.id.to_string();
+        method.lexical_parent = class.id.to_string();
+        method.declaring_owner = class.id.to_string();
         method
             .attributes
             .set_wire_field("modifiers".into(), json!([]));
         let mut type_edge = class.clone();
         type_edge.id = format!("type{number}").into();
         type_edge.kind = FactKind::Relation;
-        type_edge.parent = class.id.to_string();
+        type_edge.source_id = class.id.to_string();
         type_edge.target = "api".into();
         type_edge.relation = "implements".into();
         let mut override_edge = type_edge.clone();
         override_edge.id = format!("override{number}").into();
-        override_edge.parent = method.id.to_string();
+        override_edge.source_id = method.id.to_string();
         override_edge.target = "api#run()".into();
         override_edge.relation = "overrides".into();
         inner
@@ -98,7 +100,7 @@ fn wide_dispatch_uses_batched_adjacency_and_method_reads() {
     let mut binding = site.clone();
     binding.id = "binding".into();
     binding.kind = FactKind::CallTarget;
-    binding.parent = "site".into();
+    binding.call_site = "site".into();
     binding.target = "api#run()".into();
     inner.facts.extend([site, binding]);
     let reader = Counted {
@@ -137,7 +139,8 @@ fn dispatch_respects_receiver_types_and_skips_abstract_override_candidates() {
             .clone();
         method.id = format!("{owner}#run()").into();
         method.signature = method.id.to_string();
-        method.parent = owner.into();
+        method.lexical_parent = owner.into();
+        method.declaring_owner = owner.into();
         method
             .attributes
             .set_wire_field("element_kind".into(), json!("METHOD"));
@@ -162,7 +165,7 @@ fn dispatch_respects_receiver_types_and_skips_abstract_override_candidates() {
         let mut edge = reader.facts[0].clone();
         edge.id = format!("override:{child}").into();
         edge.kind = FactKind::Relation;
-        edge.parent = format!("{child}#run()");
+        edge.source_id = format!("{child}#run()");
         edge.target = format!("{parent}#run()");
         edge.relation = "overrides".into();
         reader.facts.push(edge);
@@ -177,7 +180,7 @@ fn dispatch_respects_receiver_types_and_skips_abstract_override_candidates() {
     reader.facts.push(site.clone());
     site.id = "runtime-binding".into();
     site.kind = FactKind::CallTarget;
-    site.parent = "runtime-site".into();
+    site.call_site = "runtime-site".into();
     site.target = "api#run()".into();
     reader.facts.push(site);
     let result = run(
@@ -388,7 +391,7 @@ fn static_dispatch_keeps_partial_binding_evidence_and_exact_filter() {
 fn unresolved_call_is_not_a_confirmed_candidate() {
     let owner = json!({"world":"world","producer":"mock","kind":"source","id":"x"});
     let fact = |id: &str, kind: &str, parent: &str, status: &str| {
-        serde_json::from_value::<Fact>(json!({"id":id,"kind":kind,"attributes":{"language":"java"},"owner":owner,"origin":"mock","parent":parent,"status":status})).unwrap()
+        serde_json::from_value::<Fact>(json!({"id":id,"kind":kind,"attributes":{"language":"java"},"owner":owner,"origin":"mock",(match kind {"call_site"=>"caller","call_target"=>"call_site","declaration"=>"lexical_parent","facet"=>"subject",_=>"source_id"}):parent,"status":status})).unwrap()
     };
     let reader = MemoryReader {
         revision: Revision {
@@ -460,9 +463,9 @@ fn possible_candidates_are_explained_and_excluded_from_confirmed_calls() {
             make(
                 json!({"id":"reflected","kind":"declaration","owner":owner,"signature":"Target#work()"}),
             ),
-            make(json!({"id":"site","kind":"call_site","owner":owner,"parent":"caller"})),
+            make(json!({"id":"site","kind":"call_site","owner":owner,"caller":"caller"})),
             make(
-                json!({"id":"possible","kind":"call_target","owner":owner,"parent":"site","target":"reflected",
+                json!({"id":"possible","kind":"call_target","owner":owner,"call_site":"site","target":"reflected",
                 "status":"possible","origin":"reflection_model","declaration_resolved":false,"evidence_complete":false,
                 "attributes":{"via":"reflection","call_kind":"REFLECTION","operation":"METHOD_INVOKE"}}),
             ),
@@ -575,25 +578,25 @@ fn dispatch_distinguishes_exact_and_open_world_targets() {
             json!({"id":"site","kind":"call_site","owner":owner,"origin":"javac","status":"resolved","attributes":{"language":"java","mechanism":"invoke"}}),
         ),
         make(
-            json!({"id":"binding","kind":"call_target","owner":owner,"origin":"javac","parent":"site","target":"method","status":"resolved","declaration_resolved":true,"evidence_complete":true}),
+            json!({"id":"binding","kind":"call_target","owner":owner,"origin":"javac","call_site":"site","target":"method","status":"resolved","declaration_resolved":true,"evidence_complete":true}),
         ),
         make(
-            json!({"id":"method","kind":"declaration","owner":owner,"origin":"javac","parent":"class","signature":"Class#run()","attributes":{"language":"java","element_kind":"METHOD","modifiers":["static"]}}),
+            json!({"id":"method","kind":"declaration","owner":owner,"origin":"javac","declaring_owner":"class","signature":"Class#run()","attributes":{"language":"java","element_kind":"METHOD","modifiers":["static"]}}),
         ),
         make(
             json!({"id":"class","kind":"declaration","owner":owner,"origin":"javac","attributes":{"language":"java","element_kind":"CLASS","modifiers":[]}}),
         ),
         make(
-            json!({"id":"child","kind":"declaration","owner":owner,"origin":"javac","parent":"child-class","signature":"Child#run()","attributes":{"language":"java","element_kind":"METHOD","modifiers":[]}}),
+            json!({"id":"child","kind":"declaration","owner":owner,"origin":"javac","declaring_owner":"child-class","signature":"Child#run()","attributes":{"language":"java","element_kind":"METHOD","modifiers":[]}}),
         ),
         make(
-            json!({"id":"edge","kind":"relation","owner":owner,"origin":"javac","parent":"child","target":"method","relation":"overrides"}),
+            json!({"id":"edge","kind":"relation","owner":owner,"origin":"javac","source_id":"child","target":"method","relation":"overrides"}),
         ),
         make(
             json!({"id":"child-class","kind":"declaration","owner":owner,"attributes":{"language":"java","element_kind":"CLASS","modifiers":[]}}),
         ),
         make(
-            json!({"id":"type-edge","kind":"relation","owner":owner,"parent":"child-class","target":"class","relation":"extends","evidence_complete":true,"declaration_resolved":true}),
+            json!({"id":"type-edge","kind":"relation","owner":owner,"source_id":"child-class","target":"class","relation":"extends","evidence_complete":true,"declaration_resolved":true}),
         ),
     ];
     let request = OperationArgs {
@@ -616,6 +619,65 @@ fn dispatch_distinguishes_exact_and_open_world_targets() {
     facts[2]
         .attributes
         .set_wire_field("modifiers".into(), json!([]));
+    // A receiver spelling may be missing or shared by two declarations in this world.
+    // Neither case authorizes falling back to the bound method's entire subtype tree.
+    for (name, reason) in [
+        ("Missing", "dispatch_receiver_unresolved"),
+        ("Duplicate", "dispatch_receiver_ambiguous"),
+    ] {
+        let mut scoped = facts.clone();
+        scoped[0].attributes.receiver_static_type = Field::Value(name.into());
+        scoped[3].signature = "Duplicate".into();
+        scoped[6].signature = "Duplicate".into();
+        let out = run(
+            &MemoryReader {
+                revision: revision.clone(),
+                facts: scoped,
+            },
+            &request,
+            &|_| bail!("no source"),
+        )
+        .unwrap();
+        let [Record::Dispatch(binding)] = out.records.as_slice() else {
+            panic!("{out:?}")
+        };
+        assert_eq!(binding.target.as_deref(), Some("method"));
+        assert_eq!(
+            binding.site_evidence.as_ref().unwrap().reason.as_deref(),
+            Some(reason)
+        );
+        assert!(!out.evidence.semantic);
+    }
+    for issue in ["owner_unresolved", "owner_ambiguous"] {
+        let mut broken = facts.clone();
+        broken[2].declaring_owner = if issue == "owner_unresolved" {
+            "method".into()
+        } else {
+            String::new()
+        };
+        broken[2].lexical_parent = "class".into();
+        if issue == "owner_ambiguous" {
+            broken[2].attributes.owner_issue = Field::Value(issue.into());
+        }
+        let out = run(
+            &MemoryReader {
+                revision: revision.clone(),
+                facts: broken,
+            },
+            &request,
+            &|_| bail!("no source"),
+        )
+        .unwrap();
+        assert!(!out.evidence.semantic);
+        let [Record::Dispatch(binding)] = out.records.as_slice() else {
+            panic!("{out:?}")
+        };
+        assert_eq!(binding.target.as_deref(), Some("method"));
+        assert_eq!(
+            binding.site_evidence.as_ref().unwrap().reason.as_deref(),
+            Some(issue)
+        );
+    }
     let virtual_call = run(&MemoryReader { revision, facts }, &request, &|_| {
         bail!("no source")
     })
@@ -642,16 +704,23 @@ fn wiring_requires_matching_field_and_bean_in_the_same_world() {
     site.attributes.receiver_field = Field::Value("owner#field".into());
     assert!(lookup(&reader, &site).is_empty());
     reader.facts[0].signature = "owner".into();
+    let mut member = reader.facts[0].clone();
+    member.id = "opaque-member".into();
+    member.signature = "owner#field".into();
+    member.attributes.element_kind = Field::Value("FIELD".into());
+    reader.facts.push(member);
+    assert!(lookup(&reader, &site).is_empty());
+    reader.facts.last_mut().unwrap().declaring_owner = "caller".into();
     let mut wire = reader.facts[0].clone();
     wire.kind = FactKind::Relation;
     wire.id = "wire".into();
-    wire.parent = "caller".into();
+    wire.source_id = "caller".into();
     wire.target = "implementation".into();
     wire.relation = "wires_possible".into();
     wire.attributes.injection_point = Field::Value("owner#field".into());
     wire.attributes.qualifier = Field::Value("preferred".into());
     let mut definition = wire.clone();
-    definition.parent = "bean".into();
+    definition.source_id = "bean".into();
     definition.id = "definition".into();
     definition.relation = "defined_by".into();
     let mut bean = reader.facts[1].clone();

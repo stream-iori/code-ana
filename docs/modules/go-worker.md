@@ -83,3 +83,7 @@ just test-go-release /absolute/new/go-package
 ```
 
 混合测试还需要本协议的 Java、Rust、Python 和 JS/TS 后端。单轮测量使用 `just test-go-performance-once PACKAGE EVIDENCE`，固定输入和空 home，成功或失败均保留回执。不能据此推断稳定容量或其他平台的表现。
+
+## 直接调用归属
+
+包级一一对应的 RHS 归各变量。多返回值和空标识符使用独立执行区域，INITIALIZES 指向非空变量。函数文字和多个 init 各有自己的 ID。分析协议 3 单独传输标识符字节范围，Rust 核验文本后换算位置。方法的 DECLARES 与文件的 CONTAINS 分开。

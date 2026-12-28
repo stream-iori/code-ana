@@ -424,7 +424,22 @@ fn resolve_scoped(
     let mut filter = selector_filter(r, req)?;
     filter.ids = vec![selector.clone()];
     let mut facts = select(r, filter.clone())?;
-    if facts.is_empty() {
+    let public_id = [
+        "call-site:",
+        "call-target:",
+        "edge:",
+        "annotation:",
+        "external:",
+        "diagnostic:",
+        "coverage:",
+        "java-core::java::",
+    ]
+    .iter()
+    .any(|prefix| selector.starts_with(prefix))
+        || selector.rsplit_once('_').is_some_and(|(_, digest)| {
+            digest.len() == 64 && digest.bytes().all(|c| c.is_ascii_hexdigit())
+        });
+    if facts.is_empty() && !public_id {
         filter.ids.clear();
         filter.kinds = vec![
             FactKind::Declaration,
@@ -594,7 +609,7 @@ fn call_edges_many(
                 r,
                 FactFilter {
                     kinds: vec![FactKind::CallSite],
-                    ids: chunk.iter().map(|t| t.parent.clone()).collect(),
+                    ids: chunk.iter().map(|t| t.call_site.clone()).collect(),
                     ..Default::default()
                 },
             )?;
@@ -611,16 +626,16 @@ fn call_edges_many(
                     evidence.semantic = false;
                     evidence.reasons.push(format!("binding:{}", t.id));
                 }
-                if let Some(s) = by_id.get(&t.parent) {
+                if let Some(s) = by_id.get(&t.call_site) {
                     edges
-                        .entry((s.parent.clone(), t.target.clone()))
+                        .entry((s.caller.clone(), t.target.clone()))
                         .or_default()
                         .add(s, t);
                 } else {
                     evidence.semantic = false;
                     evidence
                         .reasons
-                        .push(format!("missing_call_site:{}", t.parent));
+                        .push(format!("missing_call_site:{}", t.call_site));
                 }
             }
         }
@@ -656,10 +671,10 @@ fn call_edges_many(
                     evidence.semantic = false;
                     evidence.reasons.push(format!("binding:{}", t.id));
                 }
-                if let Some(s) = by_id.get(t.parent.as_str()) {
+                if let Some(s) = by_id.get(t.call_site.as_str()) {
                     resolved_sites.insert(s.id.as_str());
                     edges
-                        .entry((s.parent.clone(), t.target.clone()))
+                        .entry((s.caller.clone(), t.target.clone()))
                         .or_default()
                         .add(s, &t);
                 }

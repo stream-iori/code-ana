@@ -298,4 +298,5 @@ full | normal | isolated-home | go_product_e2e.GoProduct.test_strict_and_corrupt
 full | normal | isolated-home | go_product_e2e.GoProduct.test_reject_unsupported_inputs
 full | exclusive | process-lifecycle | index_checkpoint_e2e.BackendBatchCheckpoint.test_go_unit
 full | heavy | worker-memory | multilang_analysis_e2e.PreparedGoMatrix.test_all_backends_share_prepared_units_and_one_publication
+full | heavy | worker-memory | multilang_analysis_e2e.PreparedGoMatrix.test_execution_regions
 full | exclusive | process-lifecycle | go_product_e2e.GoProduct.test_cancel_worker_preserves_head

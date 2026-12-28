@@ -133,6 +133,18 @@ impl Source<'_> {
             d.qualified
         );
         let loc = location(f, r);
+        let name = if (d.name_start, d.name_end) == (0, 0) {
+            r.clone()
+        } else {
+            let name = self.range(d.name_start, d.name_end)?;
+            ensure!(
+                name.byte_start >= r.byte_start
+                    && name.byte_end <= r.byte_end
+                    && self.text[d.name_start as usize..d.name_end as usize] == d.name,
+                "GO_NAME_RANGE"
+            );
+            name
+        };
         let data = json!({"signature":d.signature,"byte_start":r.byte_start,"byte_end":r.byte_end});
         push(
             NodeRow {
@@ -148,11 +160,11 @@ impl Source<'_> {
                 qualified_name: val(&d.qualified),
                 package: val(&d.package),
                 source_file: val(&f.path),
-                source_location: val(&loc),
-                begin_line: Some(r.begin_line.into()),
-                begin_column: Some(r.begin_column.into()),
-                end_line: Some(r.end_line.into()),
-                end_column: Some(r.end_column.into()),
+                source_location: val(&location(f, &name)),
+                begin_line: Some(name.begin_line.into()),
+                begin_column: Some(name.begin_column.into()),
+                end_line: Some(name.end_line.into()),
+                end_column: Some(name.end_column.into()),
                 source_ordinal: Some(0),
                 module: val(&f.module),
                 scope: val(&f.scope),
@@ -189,7 +201,7 @@ impl Source<'_> {
                 scope: val(&f.scope),
                 nesting_depth: Some(i64::from(!d.parent.is_empty())),
                 direct_member: Some(i64::from(d.kind == "field" || d.kind == "method")),
-                synthetic: Some(0),
+                synthetic: Some(i64::from(d.kind == "source_region")),
                 binding_resolved: Some(1),
                 producer_id: val(ID),
                 ..Default::default()
@@ -223,7 +235,8 @@ impl Source<'_> {
         let selected = resolve(&v.selected)?;
         let relation = match (v.relation.as_str(), v.role.as_str()) {
             ("CALLS", "go" | "defer" | "call") => "CALLS",
-            ("CONTAINS", "method") => "CONTAINS",
+            ("CONTAINS", "method") => "DECLARES",
+            ("INITIALIZES", "initializer") => "INITIALIZES",
             ("REFERENCES", "read_write") => "READS_WRITES",
             ("REFERENCES", "write") => "WRITES",
             ("REFERENCES", "read") => "READS",
@@ -512,6 +525,68 @@ pub(super) fn emit(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shared_initializer_is_a_relation_and_name_ranges_are_verified() -> Result<()> {
+        let file = SourceUnit {
+            path: "p.go".into(),
+            hash: String::new(),
+            size: 0,
+            module: "m".into(),
+            world: "main".into(),
+            scope: "MAIN".into(),
+            language: "go".into(),
+            auxiliary: false,
+        };
+        let text = String::from("var A, B = pair()");
+        let positions = SourcePositions::new(&text, SourceLineBreaks::Lf, &|_, _| Ok(()))?;
+        let mut source = Source {
+            file: &file,
+            text,
+            positions,
+            issues: BTreeMap::new(),
+            package: false,
+        };
+        let span = source.range(4, 17)?;
+        let mut ids = Ids::from([
+            ("region".into(), "initializer".into()),
+            ("a".into(), "first".into()),
+        ]);
+        let invalid = p::Declaration {
+            key: "b".into(),
+            name: "B".into(),
+            qualified: "p.B".into(),
+            visibility: "public".into(),
+            kind: "variable".into(),
+            name_start: 4,
+            name_end: 5,
+            ..Default::default()
+        };
+        let error = source
+            .declaration(invalid, &span, &mut ids, &mut |_| {
+                panic!("invalid declaration")
+            })
+            .unwrap_err();
+        assert!(error.to_string().contains("GO_NAME_RANGE"));
+        let relation = p::Relation {
+            owner: "region".into(),
+            target: "a".into(),
+            relation: "INITIALIZES".into(),
+            role: "initializer".into(),
+            ..Default::default()
+        };
+        let mut rows = Vec::new();
+        source.relation(relation, &span, &ids, "", &mut |row| {
+            rows.push(row);
+            Ok(())
+        })?;
+        assert_eq!(rows.len(), 1);
+        let edge = codeana_contracts::graph_rows::EdgeView::read(&rows[0]).unwrap();
+        assert_eq!(edge.relation, Some("INITIALIZES"));
+        assert_eq!(edge.resolved_source, Some("initializer"));
+        assert_eq!(edge.resolved_target, Some("first"));
+        Ok(())
+    }
 
     #[test]
     fn verify_sealed_facts_before_acknowledgement() -> Result<()> {
