@@ -33,23 +33,12 @@ pub(super) async fn execute(
         })?
     };
     let input = (|| -> Result<codeana_model::BatchInput> {
-        #[derive(serde::Deserialize)]
-        struct Plan {
-            #[serde(default)]
-            selector: Option<String>,
-            #[serde(flatten)]
-            input: codeana_model::BatchInput,
-        }
-        let Plan {
-            selector,
-            mut input,
-        } = serde_json::from_slice(&bytes)
+        let mut input: codeana_model::BatchInput = serde_json::from_slice(&bytes)
             .context(DomainError::new(ErrorCode::BatchInvalidPlan, "JSON plan"))?;
-        if let Some(selector) = selector {
-            for branch in &mut input.branches {
-                if branch.selector.is_empty() {
-                    branch.selector.clone_from(&selector);
-                }
+        let selector = std::mem::take(&mut input.selector);
+        for branch in &mut input.branches {
+            if branch.selector.is_empty() {
+                branch.selector.clone_from(&selector);
             }
         }
         let project = if input.project.is_empty() {

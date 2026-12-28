@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
 """Agent CLI contract: real processes, explicit codecs, delivery and durable effects."""
 import fcntl
-import hashlib
 import json
 import os
 import pathlib
@@ -16,7 +15,7 @@ import unittest
 from unittest.mock import patch
 from product_support import debug_fault_test, MockProductHarness, BIN, ROOT
 
-from support.cli_commands import COMMANDS
+from support.cli_commands import COMMANDS, short_ref
 
 
 class LocalCli(unittest.TestCase):
@@ -229,10 +228,6 @@ class LocalCli(unittest.TestCase):
         self.assertIn(b'read pipeline file', missing.stderr)
         self.assertIn(b'invalid-pipeline.txt', missing.stderr)
         self.assertFalse(unused_home.exists(), 'local rejection must leave the home absent')
-
-
-def short_ref(entity):
-    return '@' + hashlib.sha256(entity.encode()).hexdigest()[:8]
 
 
 class CliContract(MockProductHarness):

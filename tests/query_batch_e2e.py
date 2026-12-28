@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Read-only batch behavior through the normal CLI and authenticated gRPC service."""
 from product_support import debug_fault_test, active_graph
+from support.cli_commands import short_ref
 import json
 import os
 import re
@@ -60,7 +61,7 @@ class QueryBatch(MockProductHarness):
         self.assertIn('branch places (call-sites): 2 / 2 complete', text)
         self.assertIn('[2] call_site', text)
         calls, sites = text.split('branch places (call-sites):', 1)
-        underlying = [row['id'] for row in legacy['data']['branches'][1]['data']['records']]
+        underlying = [short_ref(row['id']) for row in legacy['data']['branches'][1]['data']['records']]
         for number, site in enumerate(underlying, 1):
             self.assertRegex(calls, rf'@[^\n]+ places\[{number}\]\n')
             self.assertIn(site, sites)

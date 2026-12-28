@@ -345,6 +345,7 @@ impl TryFrom<&v1::QueryBatchRequest> for m::BatchInput {
     type Error = m::DomainError;
     fn try_from(value: &v1::QueryBatchRequest) -> Result<Self, Self::Error> {
         Ok(Self {
+            selector: String::new(),
             project: value.project.clone(),
             revision: value.revision.clone(),
             scope: value.scope.clone(),

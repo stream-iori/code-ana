@@ -78,6 +78,9 @@ pub enum QueryAction {
 #[derive(Debug, Default, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct BatchInput {
+    /// CLI plan shorthand, expanded before admission and transmission.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub selector: String,
     pub project: String,
     pub revision: String,
     pub scope: String,
