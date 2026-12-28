@@ -13,6 +13,7 @@ use serde_json::{Map, Value};
 use std::{collections::BTreeMap, fmt::Write};
 
 mod compact;
+mod projection;
 pub(crate) mod recovery;
 mod text;
 use text::text_body;
@@ -274,6 +275,19 @@ fn declaration_attributes_for(
 }
 
 pub fn public_record(record: &Record, detail: bool) -> Result<Value> {
+    if let Record::Fact(row) = record
+        && !detail
+    {
+        match row.fact.kind {
+            FactKind::Declaration
+                if row.runtime_implementation.is_none() && row.comment_hits.is_empty() =>
+            {
+                return projection::summary(row);
+            }
+            FactKind::CallSite => return Ok(projection::site(row)),
+            _ => {}
+        }
+    }
     let mut value = public_value(record.wire()?, detail);
     if let Value::Object(fields) = &mut value {
         if let Record::Fact(row) = record {
@@ -282,6 +296,9 @@ pub fn public_record(record: &Record, detail: bool) -> Result<Value> {
                 "attributes".into(),
                 public_value(serde_json::to_value(&row.fact.attributes)?, detail),
             );
+            if detail {
+                projection::detail(fields, &row.fact);
+            }
             if !row.call_targets.is_empty() {
                 fields.insert(
                     "call_targets".into(),
@@ -1423,9 +1440,11 @@ mod tests {
         assert!(body.contains("display_custom: meaningful"));
         assert!(body.contains("empty: \"\""));
         let projected = public_record(&Record::from(fact.clone()), false).unwrap();
-        assert!(projected.get("name").is_none());
+        assert_eq!(projected["name"], "greet");
         assert!(projected["attributes"].get("signature").is_none());
-        assert_eq!(projected["attributes"]["vendor"]["unknown"], Value::Null);
+        let full = public_record(&Record::from(fact.clone()), true).unwrap();
+        assert!(full["attributes"]["vendor"]["unknown"].is_null());
+        assert_eq!(full["attributes"]["vendor"]["enabled"], false);
         let mut generic = fact;
         generic.signature = "p.A#greet(java.lang.Object)".into();
         let body =

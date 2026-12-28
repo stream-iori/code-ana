@@ -39,7 +39,7 @@
 | graph semantics | 33 |
 | catalog | 13 |
 | SDK manifest | 6 |
-| 公开投影 | 13 |
+| 公开投影 | 14 |
 | 索引报告 | 7 |
 | Java analysis | 21 |
 | Java C ABI | 4 |
@@ -73,7 +73,7 @@ catalog 13 使用空应用 home 重建。任务登记只保留操作、项目路
 
 声明提取通过 `Hello.extract_declarations` 协商。请求 `ExtractDeclarations` 只在同一 attempt 的 Hello 后接受。每批 1–128 份源码，ID 唯一。每份结果回传 ID、解析器、版本、错误原因或声明列表，最后一份标记 `last`。未知、重复、缺失 ID 或无效范围使整批证据不可用。声明包含作用域、种类、名称、规范化声明头及其摘要、一基起始行、UTF-8 字节半开范围。该操作不发布图。
 
-公开投影 13 的 `declarations` 保留 `state`、`changes`，增加可选 `before_parser`、`after_parser`、`reason`、`endpoint` 和 `component`。分组和失败处理见[版本对比](modules/versioning.md#对比两个提交)。
+公开投影 14 的 `declarations` 保留 `state`、`changes`，增加可选 `before_parser`、`after_parser`、`reason`、`endpoint` 和 `component`。分组和失败处理见[版本对比](modules/versioning.md#对比两个提交)。
 
 SDK 使用 `graph_model_version` 记录模型版本。混装 bundle/worker/ABI 在分析前拒绝。
 
@@ -179,7 +179,7 @@ G1 的 heap 不是 RSS 上限。目标 Java 8 编译器仍是 JVM 子进程。�
 
 页容量为 `--limit`，编码字节上限为 `--max-bytes`，执行期限为 `--timeout` 秒。流水线文件的阶段名和批量计划的 operation 仍使用领域操作标识，例如 `search-code` 与 `call-sites`。
 
-| 投影 9 字段 | 含义 |
+| 投影 14 字段 | 含义 |
 |---|---|
 | `version`、`operation` | 投影版本与操作标识 |
 | `status` | execution、exit_code、assessment、gate、publication、report |
