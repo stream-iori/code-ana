@@ -283,3 +283,23 @@ JS/TS 使用静态 LanguagePolicy，支持声明/引用、导入导出、继承/
 ## 直接调用归属
 
 `call-sites`、`calls` 和 trace 只走直接调用。先用 `structure` 找到闭包、初始化块或参数，再按它的 ID 查询。`source SITE --owner` 返回该区域，单查、批量和流水线共用定位逻辑。批量查询必须选定 world。Java 虚调用保留已解析绑定，声明所属类型不明时停止扩展并报告 `owner_unresolved` 或 `owner_ambiguous`。空分支保留调用点的 `missing_binding`、`partial_binding` 或资源限制。
+
+## CLI 投影 14
+
+默认文本用于定位和下一步查询。声明行按文件及 world 分组，展示名称或真实签名、范围、可复用的引用。摘要 JSON 的声明和调用现场使用项目相对 `path`、完整 `id`、`world` 和 `range`。结构查询保留直接父节点。调用现场保留直接调用方、现场证据和目标绑定。端点缺失、partial、stale 和分页状态始终需要核验。
+
+| 输入 | 用途 |
+|---|---|
+| `search code Stock --ids` | 只看身份和证据。适用 search code、resolve、structure、call-sites |
+| `search code Stock --count` | 统计分页前的逻辑记录。证据不完整时文本带 >=，JSON 给出 exact=false。source、overview、pipeline 和 search text 不提供计数 |
+| `resolve @51683cea --revision REV` | 按当前项目固定图的短引用查完整身份。示例引用仅演示格式 |
+| `resolve src/Stock.java:42:8 --unique` | 一基 UTF-16 位置，优先最内层声明。省略列时列出该行候选 |
+| `query 'resolve main --unique \| structure'` | 引号外的管道符分段，遵循文件版阶段规则，不运行 shell |
+| `query pipeline -` / `query batch -` | 标准输入，分别限 1 MiB 和 128 KiB |
+| `--detail` / `--debug` | 完整业务视图 / 前台查询诊断视图。显式脚本可叠加 --json |
+
+批次根级 `selector` 为缺少选择器的分支提供默认值，分支显式值优先。仍使用同一个 revision，分支数量、合并和失败语义不变。内联查询在一个命令行参数中写完整阶段，续页仍用 `query pipeline --cursor CURSOR`。
+
+短引用由 @ 加至少八位小写十六进制组成。它与 trace 的局部行号 [1] 分开。不同 revision 的公开身份和可用前缀长度可能变化，跨命令调查传递完整 revision。若前缀冲突，使用更长引用或完整 ID。未建立导航索引的记录保留全称。
+
+输出视图由初始查询固定，续页省略视图选项。计数、仅身份和诊断模式只用于前台，计数与仅身份不能叠加 detail。search code 在要求计数或仅身份时按相同过滤器有序读取 ID，预算仍逐行计入。其余视图沿用类型化语义结果，流水线中间阶段不会因最终展示省略字段。

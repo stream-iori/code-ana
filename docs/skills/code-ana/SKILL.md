@@ -61,3 +61,5 @@ When `BUILD_INPUT_REQUIRED` appears, check the task message and `doctor` for the
 ## 嵌套调用
 
 `calls` 和 `call-sites` 只列直接调用。用 `structure` 找嵌套区域 ID，再单独查该区域。`source SITE --owner` 返回直接执行区域。检查 `site_evidence` 的绑定和枚举状态，缺失证据时保留未知结论。
+
+Reuse an @hex reference from a declaration, a call or a call site with the same --revision. Trace labels [1] are local. Use --count to assess size (>= is incomplete), --ids for navigation, and --detail for proof. Run dependent stages with `query 'resolve main --unique | structure'`. Both `query pipeline -` and `query batch -` read stdin. A batch can share one root selector.
