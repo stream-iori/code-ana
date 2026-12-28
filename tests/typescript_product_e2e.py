@@ -172,7 +172,7 @@ root="other"
             self.assertEqual(result['context']['world'], app_world)
             records = result['data']['branches'][0]['data']['records']
             self.assertTrue(records)
-            self.assertEqual({record['owner']['world'] for record in records}, {app_world})
+            self.assertEqual({record['world'] for record in records}, {app_world})
 
     def test_frozen_large_source_uses_checkpoints_and_detects_corruption(self):
         tail = 'export function tail() { return "😀"; }'
