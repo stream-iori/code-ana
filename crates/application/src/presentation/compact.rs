@@ -193,7 +193,7 @@ mod tests {
             hops: Vec::new(),
         };
         trace(&mut text, &path);
-        assert_eq!(text, "a → @3\n  1 a\n  2 a\n  3 b\n");
+        assert_eq!(text, "a → [3]\n  1 a\n  2 a\n  3 b\n");
         assert_eq!(hit_ranges(&[1, 2, 3, 5, 5, 6, 8, 9]), "1-3,5,5-6,8-9");
         Ok(())
     }

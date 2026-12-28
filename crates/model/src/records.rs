@@ -67,8 +67,17 @@ impl Record {
     /// The public text contract stays independent of the persisted enum layout.
     pub fn wire(&self) -> Result<serde_json::Value, serde_json::Error> {
         match self {
-            Self::Fact(v) => serde_json::to_value(v),
-            Self::Call(v) => serde_json::to_value(v),
+            Self::Fact(_) | Self::Call(_) => {
+                let mut row = match self {
+                    Self::Fact(v) => serde_json::to_value(v)?,
+                    Self::Call(v) => serde_json::to_value(v)?,
+                    _ => unreachable!(),
+                };
+                if let Some(fields) = row.as_object_mut() {
+                    fields.remove("reference_width");
+                }
+                Ok(row)
+            }
             Self::Trace(v) => serde_json::to_value(v),
             Self::Dispatch(v) => {
                 let mut value = serde_json::to_value(v)?;

@@ -884,6 +884,51 @@ impl CompiledQuery {
             source::SourceSession::new(source::Input::Verified(source)),
         )
     }
+    pub fn stream_identities(
+        &self,
+        reader: &dyn GraphReader,
+        sink: &mut dyn FnMut(Vec<String>) -> Result<()>,
+    ) -> Result<Output> {
+        ensure!(
+            matches!(self.action, QueryExecution::SearchCode(_)),
+            DomainError::new(ErrorCode::StreamSearchOperationRequired, "")
+        );
+        resource_output(
+            reader,
+            (|| {
+                let req = &self.selection;
+                let evidence = coverage(reader, req, false)?;
+                let filter = selector_filter(reader, req)?;
+                let mut delivery = Ok(());
+                let mut last = String::new();
+                reader.visit_symbol_ids(&req.selector, &filter, &mut |ids| {
+                    delivery = (|| {
+                        ensure!(
+                            ids.len() <= 512,
+                            DomainError::new(ErrorCode::InvalidScanBatchResult, "")
+                        );
+                        for id in &ids {
+                            ensure!(
+                                id > &last,
+                                DomainError::new(ErrorCode::UnorderedScanResult, "")
+                            );
+                            last.clone_from(id);
+                        }
+                        sink(ids)
+                    })();
+                    delivery.is_ok()
+                })?;
+                delivery?;
+                Ok(Output {
+                    revision: reader.revision().id.to_string(),
+                    producer: reader.revision().producer.clone(),
+                    evidence,
+                    ..Default::default()
+                })
+            })(),
+        )
+    }
+
     pub fn stream_search(
         &self,
         reader: &dyn GraphReader,

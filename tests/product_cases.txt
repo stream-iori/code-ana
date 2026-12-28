@@ -23,6 +23,7 @@ fast | exclusive | shared-runtime | cli_contract_e2e.CliContract.test_idle_exit_
 fast | exclusive | timing | cli_contract_e2e.CliContract.test_limited_computation_does_not_publish_an_invented_total
 fast | exclusive | shared-runtime | cli_contract_e2e.CliContract.test_query_trace_links_direct_execution_and_worker_reports_without_selector
 fast | exclusive | shared-runtime | cli_contract_e2e.CliContract.test_removed_history_commands_are_rejected_locally
+fast | normal | isolated-home | cli_contract_e2e.CliContract.test_compact_inputs
 fast | normal | isolated-home | cli_contract_e2e.CliContract.test_search_code_filters_without_a_pattern
 fast | normal | isolated-home | cli_contract_e2e.CliContract.test_source_chunks_preserve_bytes_at_the_minimum_json_budget
 fast | exclusive | timing | cli_contract_e2e.CliContract.test_stop_timeout_does_not_claim_exit

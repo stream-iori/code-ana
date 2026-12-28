@@ -52,6 +52,7 @@ message TaskRequest {
   bool project_explicit = 11;
   string revision = 12;
   string cursor = 13;
+  string query_view = 14;
   oneof command {
     IndexCommand index = 20;
     CompareCommand compare = 21;

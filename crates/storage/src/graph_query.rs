@@ -886,6 +886,46 @@ impl ReadContext {
             attributes: FactAttributes::from_wire_map(attrs)?,
         })
     }
+    // Keep search predicates and row budgets identical. Identity-only scans never decode metadata.
+    fn stream_ids(
+        &self,
+        text: &str,
+        f: &FactFilter,
+        emit: &mut dyn FnMut(Vec<String>) -> bool,
+    ) -> Result<()> {
+        ensure!(
+            f.sources.len() <= 1000,
+            DomainError::new(ErrorCode::SelectorBudget, "")
+        );
+        let mut f = f.clone();
+        f.kinds = vec![FactKind::Declaration];
+        let p = projections(&f)
+            .into_iter()
+            .find(|p| p.kind == FactKind::Declaration)
+            .context("declaration projection")?;
+        let (predicate, values) =
+            self.predicate(&p, &f, "", (!text.trim().is_empty()).then_some(text))?;
+        let sql = format!("SELECT n.id FROM nodes n WHERE {predicate} ORDER BY n.id");
+        let mut stmt = self.connection.prepare_cached(&sql)?;
+        let mut rows = stmt.query(rusqlite::params_from_iter(values))?;
+        let mut batch = Vec::with_capacity(500);
+        while let Some(row) = rows.next()? {
+            if let Err(error) = self.charge_row(row) {
+                if self.resource_exhausted() {
+                    break;
+                }
+                return Err(error);
+            }
+            batch.push(row.get(0)?);
+            if batch.len() == 500 && !emit(std::mem::take(&mut batch)) {
+                return Ok(());
+            }
+        }
+        if !batch.is_empty() {
+            emit(batch);
+        }
+        Ok(())
+    }
     fn graph_scan(
         &self,
         f: &FactFilter,
@@ -1474,6 +1514,15 @@ impl GraphAccess for ReadContext {
         limit: usize,
     ) -> std::result::Result<Vec<Fact>, DomainError> {
         self.graph_scan(f, after, limit, None)
+            .map_err(codeana_contracts::read_error)
+    }
+    fn visit_symbol_ids(
+        &self,
+        text: &str,
+        filter: &FactFilter,
+        emit: &mut dyn FnMut(Vec<String>) -> bool,
+    ) -> std::result::Result<(), DomainError> {
+        self.stream_ids(text, filter, emit)
             .map_err(codeana_contracts::read_error)
     }
     fn visit_symbols(

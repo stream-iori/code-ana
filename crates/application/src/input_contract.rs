@@ -69,7 +69,22 @@ pub fn input_fields(operation: Operation) -> Option<Vec<&'static str>> {
         "export",
     ]);
     if codeana_query::input_contract::input_fields(operation).is_some() {
-        fields.push("cursor");
+        fields.extend(["cursor", "debug"]);
+        if matches!(
+            operation,
+            Operation::SearchCode
+                | Operation::Resolve
+                | Operation::Structure
+                | Operation::CallSites
+        ) {
+            fields.push("ids");
+        }
+        if !matches!(
+            operation,
+            Operation::Overview | Operation::Source | Operation::Pipeline | Operation::SearchText
+        ) {
+            fields.push("count");
+        }
     }
     if operation == Operation::Source {
         fields.extend(["paths", "lines"]);
@@ -91,6 +106,19 @@ pub(crate) fn validate(request: &TaskInput) -> Result<()> {
             ErrorCode::InvalidArgument,
             "index resume requires a full build and excludes activation"
         )
+    );
+    use codeana_model::QueryView;
+    let compatible = match request.delivery.view {
+        QueryView::Ordinary => true,
+        QueryView::Ids => fields.contains(&"ids") && !request.delivery.detail(),
+        QueryView::Count => fields.contains(&"count") && !request.delivery.detail(),
+        QueryView::Debug => fields.contains(&"debug") && request.delivery.detail(),
+    };
+    ensure!(
+        compatible
+            && (request.delivery.view == QueryView::Ordinary
+                || (!request.background && request.cursor.is_empty())),
+        DomainError::new(ErrorCode::InvalidArgument, "incompatible delivery view")
     );
     for field in &request.delivery.supplied {
         ensure!(

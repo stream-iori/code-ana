@@ -65,6 +65,39 @@ impl PageRecords {
     }
 }
 
+fn identities(records: &mut [Record], json: bool) -> Result<()> {
+    for row in records {
+        let Record::Fact(f) = row else {
+            anyhow::bail!(DomainError::new(
+                ErrorCode::InvalidArgument,
+                "result has no navigable ID"
+            ))
+        };
+        let id = f.fact.id.as_str();
+        let reference = if json
+            || !matches!(
+                f.fact.kind,
+                codeana_model::FactKind::Declaration
+                    | codeana_model::FactKind::CallSite
+                    | codeana_model::FactKind::ExternalSymbol
+            ) {
+            id.to_owned()
+        } else {
+            crate::presentation::reference(id, f.reference_width)
+        };
+        *row = Record::display(&serde_json::json!({"id":reference}))?;
+    }
+    Ok(())
+}
+
+fn count_record(output: &mut Output, n: usize) -> Result<()> {
+    let exact = output.evidence.meets_strict_quality() && output.evidence.limits.is_empty();
+    output.records = vec![Record::display(
+        &serde_json::json!({"count":n,"exact":exact}),
+    )?];
+    Ok(())
+}
+
 fn option_request(req: &TaskInput) -> TaskInput {
     let mut r = req.clone();
     r.request_id.clear();
@@ -114,8 +147,21 @@ impl PagingService {
         &self,
         req: &TaskInput,
         project: &str,
-        output: Output,
+        mut output: Output,
     ) -> Result<TaskResult> {
+        if req.command.operation != Operation::SearchCode {
+            match req.delivery.view {
+                codeana_model::QueryView::Count => {
+                    let n = output.records.len();
+                    count_record(&mut output, n)?;
+                }
+                codeana_model::QueryView::Ids => identities(
+                    &mut output.records,
+                    req.delivery.format() == OutputFormat::Json,
+                )?,
+                _ => {}
+            }
+        }
         let limit = QueryPageLimits::from(req).records()?;
         let bytes_limit = QueryPageLimits::from(req).bytes()?;
         let mut result = TaskResult::success(output);
@@ -169,18 +215,52 @@ impl PagingService {
     ) -> Result<TaskResult> {
         let mut records = PageRecords::default();
         let limit = QueryPageLimits::from(req).records()?;
-        let mut output = query.stream_search(reader, &mut |batch| {
-            ensure!(
-                !cancel.is_cancelled(),
-                codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
-            );
-            records.append(self.store.as_ref(), limit, batch)
-        })?;
+        let mut count = 0;
+        let mut output = if matches!(
+            req.delivery.view,
+            codeana_model::QueryView::Count | codeana_model::QueryView::Ids
+        ) {
+            let width = reader.reference_width()?;
+            query.stream_identities(reader, &mut |ids| {
+                ensure!(
+                    !cancel.is_cancelled(),
+                    DomainError::new(ErrorCode::Cancelled, "")
+                );
+                if req.delivery.view == codeana_model::QueryView::Count {
+                    count += ids.len();
+                    return Ok(());
+                }
+                let batch = ids
+                    .into_iter()
+                    .map(|id| {
+                        let id = if req.delivery.format() == OutputFormat::Json {
+                            id
+                        } else {
+                            crate::presentation::reference(&id, width)
+                        };
+                        Record::display(&serde_json::json!({"id":id}))
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                records.append(self.store.as_ref(), limit, batch)
+            })?
+        } else {
+            query.stream_search(reader, &mut |batch| {
+                ensure!(
+                    !cancel.is_cancelled(),
+                    DomainError::new(ErrorCode::Cancelled, "")
+                );
+                records.append(self.store.as_ref(), limit, batch)
+            })?
+        };
         ensure!(
             !cancel.is_cancelled(),
             codeana_model::DomainError::new(codeana_model::ErrorCode::Cancelled, "")
         );
         output.delivery.context.stale = stale;
+        if req.delivery.view == codeana_model::QueryView::Count {
+            count_record(&mut output, count)?;
+            return self.page(req, project, output);
+        }
         self.stream_page(req, project, output, records)
     }
     pub(crate) fn text_page(

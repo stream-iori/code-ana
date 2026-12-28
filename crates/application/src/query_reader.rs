@@ -70,6 +70,18 @@ impl GraphAccess for CancelableReader<'_> {
     ) -> std::result::Result<Vec<Fact>, DomainError> {
         self.checked(|| self.inner.scan(filter, after, limit))
     }
+    fn visit_symbol_ids(
+        &self,
+        text: &str,
+        filter: &FactFilter,
+        emit: &mut dyn FnMut(Vec<String>) -> bool,
+    ) -> std::result::Result<(), DomainError> {
+        self.checked(|| {
+            self.inner.visit_symbol_ids(text, filter, &mut |ids| {
+                !self.cancel.is_cancelled() && emit(ids)
+            })
+        })
+    }
     fn visit_symbols(
         &self,
         text: &str,

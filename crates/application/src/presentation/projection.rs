@@ -1,5 +1,5 @@
 //! Public fact views. Storage aliases never determine the ordinary declaration shape.
-use super::*;
+use super::{Fact, FactKind, FactRecord, Map, Result, Serialize, SourceRange, Value};
 use serde_json::json;
 
 pub(super) fn signature(f: &Fact) -> Option<&str> {

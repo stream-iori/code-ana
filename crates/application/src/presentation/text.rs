@@ -538,6 +538,19 @@ fn comment(out: &mut String, row: &CommentMatch) {
 
 fn display(out: &mut String, request: &TaskInput, record: &Record) -> Result<()> {
     let mut value = public_operation_record(request, record)?;
+    if request.delivery.view == codeana_model::QueryView::Ids
+        && let Some(id) = value["id"].as_str()
+    {
+        let _ = writeln!(out, "{}", scalar(id));
+        return Ok(());
+    }
+    if request.delivery.view == codeana_model::QueryView::Count
+        && let Some(n) = value["count"].as_u64()
+    {
+        let bound = if value["exact"] == true { "" } else { ">= " };
+        let _ = writeln!(out, "count: {bound}{n}");
+        return Ok(());
+    }
     if request.command.operation == Operation::Index
         && !request.delivery.detail()
         && let Value::Object(fields) = &mut value

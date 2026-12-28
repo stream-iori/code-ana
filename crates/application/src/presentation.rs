@@ -18,7 +18,7 @@ pub(crate) mod recovery;
 mod text;
 use text::text_body;
 
-fn reference(id: &str, width: u8) -> String {
+pub(crate) fn reference(id: &str, width: u8) -> String {
     use sha2::{Digest, Sha256};
     if !(8..=64).contains(&width) || id.is_empty() {
         return scalar(id);
@@ -298,11 +298,6 @@ pub fn public_record(record: &Record, detail: bool) -> Result<Value> {
         }
     }
     let mut value = public_value(record.wire()?, detail);
-    if matches!(record, Record::Fact(_) | Record::Call(_))
-        && let Some(map) = value.as_object_mut()
-    {
-        map.remove("reference_width");
-    }
     if let Value::Object(fields) = &mut value {
         if let Record::Fact(row) = record {
             fields.remove("metadata");
@@ -361,6 +356,13 @@ pub fn public_record(record: &Record, detail: bool) -> Result<Value> {
 }
 
 pub fn public_operation_record(request: &TaskInput, record: &Record) -> Result<Value> {
+    if request.delivery.view == codeana_model::QueryView::Debug
+        && let Record::Fact(row) = record
+    {
+        let mut value = public_record(record, true)?;
+        value["diagnostics"] = public_value(serde_json::to_value(&row.fact.attributes)?, true);
+        return Ok(value);
+    }
     let mut value = public_record(record, request.delivery.detail())?;
     if request.command.operation == Operation::Report
         && let Some(Value::Array(diagnostics)) = value.get_mut("diagnostics")
@@ -1081,7 +1083,7 @@ mod tests {
         assert!(a.contains("binding: resolved\n    possible: symbol-a"));
         assert!(b.contains("target: symbol-b\n    proof: call-target:fixture"));
         assert!(!b.contains("@p"));
-        assert!(b.contains("\"@1\" → @3"));
+        assert!(b.contains("\"@1\" → [3]"));
         assert!(b.contains("resolved_call \"@1\" → \"@1\""));
         assert_eq!(b.matches("call-site:recursive").count(), 2);
         Ok(())

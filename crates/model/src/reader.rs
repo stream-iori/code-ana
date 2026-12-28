@@ -73,6 +73,16 @@ pub trait GraphAccess: SourceContext {
         })
     }
     /// Visit ordered, bounded batches. Returning false stops before fetching more rows.
+    fn visit_symbol_ids(
+        &self,
+        text: &str,
+        filter: &FactFilter,
+        emit: &mut dyn FnMut(Vec<String>) -> bool,
+    ) -> std::result::Result<(), DomainError> {
+        self.visit_symbols(text, filter, &mut |facts| {
+            emit(facts.into_iter().map(|f| f.id.to_string()).collect())
+        })
+    }
     fn visit_symbols(
         &self,
         text: &str,

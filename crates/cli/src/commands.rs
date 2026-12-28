@@ -162,6 +162,17 @@ pub(super) struct QueryArgs {
 
 #[derive(Args, Default)]
 pub(super) struct DeliveryArgs {
+    #[arg(long, conflicts_with_all=["ids","detail","debug","background"],help="Count logical matches before pagination and mark incomplete counts")]
+    pub(super) count: bool,
+    #[arg(long, conflicts_with_all=["detail","debug","background"],help="Return navigable IDs with evidence")]
+    pub(super) ids: bool,
+    #[arg(
+        long,
+        hide_short_help = true,
+        conflicts_with = "background",
+        help = "Include diagnostic producer fields"
+    )]
+    pub(super) debug: bool,
     #[arg(id = "format", long = "json")]
     pub(super) json: bool,
     #[arg(long)]

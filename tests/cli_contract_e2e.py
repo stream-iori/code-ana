@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Agent CLI contract: real processes, explicit codecs, delivery and durable effects."""
 import fcntl
+import hashlib
 import json
 import os
 import pathlib
@@ -27,11 +28,11 @@ class LocalCli(unittest.TestCase):
         self.home = self.root / 'unused-home'
         self.addCleanup(lambda: self.assertFalse(self.home.exists()))
 
-    def invoke(self, *args, project=True, cwd=None, timeout=30):
+    def invoke(self, *args, project=True, cwd=None, timeout=30, stdin=None):
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home)]
         if project:
             command += ['--project', str(self.project)]
-        return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout)
+        return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout, input=stdin)
 
     def test_help_surface_and_streams(self):
         helps = {}
@@ -230,12 +231,41 @@ class LocalCli(unittest.TestCase):
         self.assertFalse(unused_home.exists(), 'local rejection must leave the home absent')
 
 
+def short_ref(entity):
+    return '@' + hashlib.sha256(entity.encode()).hexdigest()[:8]
+
+
 class CliContract(MockProductHarness):
-    def invoke(self, *args, project=True, cwd=None, timeout=30):
+    def invoke(self, *args, project=True, cwd=None, timeout=30, stdin=None):
         command = [str(BIN / 'codeana-cli'), '--home', str(self.home)]
         if project:
             command += ['--project', str(self.project)]
-        return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout)
+        return subprocess.run(command + list(map(str, args)), capture_output=True, cwd=cwd, timeout=timeout, input=stdin)
+
+    def test_compact_inputs(self):
+        self.cli('index', 'build')
+        def run(*args, **kw):
+            proc = self.invoke(*args, '--json', **kw)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            return json.loads(proc.stdout)['data']
+
+        a = run('query', 'resolve greet --unique | source')
+        b = run('query', 'pipeline', '-', stdin=b'resolve greet --unique\nsource\n')
+        self.assertEqual(a, b)
+        self.assertIn('hello', a['records'][0]['text'])
+        plan = dict(selector='main', branches=[dict(name='sites', operation='call-sites'),
+                                               dict(name='single', operation='resolve', selector='greet')])
+        batch = run('query', 'batch', '-', stdin=json.dumps(plan).encode())
+        sites, resolved = batch['branches']
+        self.assertEqual(len(sites['data']['records']), 2)
+        self.assertEqual(resolved['data']['records'][0]['id'], 'greet')
+        expected = run('search', 'code', '--path', 'src/App.java')['records']
+        count = run('search', 'code', '--path', 'src/App.java', '--count', '--limit', '1')['records']
+        self.assertEqual(count[0]['count'], len(expected))
+        ids = run('search', 'code', '--path', 'src/App.java', '--ids')['records']
+        self.assertEqual(ids, [dict(id=r['id']) for r in expected])
+        self.assertEqual(self.invoke('search', 'code', '--ids', '--count').returncode, 2)
+        self.assertEqual(self.invoke('source', 'greet', '--count').returncode, 2)
 
     def test_search_code_filters_without_a_pattern(self):
         self.cli('index', 'build')
@@ -331,11 +361,11 @@ class CliContract(MockProductHarness):
         self.assertNotIn('display_name', rendered)
         self.assertNotIn('package: \"\"', rendered)
         resolved = self.invoke('resolve', 'greet', '--unique').stdout.decode()
-        id_lines = re.findall(r'^\s+id: (\S+)$', resolved, re.M)
-        self.assertEqual(id_lines, [rows[0]['id']])
+        id_lines = re.findall(r'@[a-f0-9]{8,64}\b', resolved)
+        self.assertEqual(id_lines, [short_ref(rows[0]['id'])])
         self.assertEqual(self.invoke('source', id_lines[0]).stdout, source.stdout)
         sites = self.invoke('call-sites', 'main').stdout.decode()
-        self.assertIn('target: greet', sites)
+        self.assertIn('target: ' + short_ref('greet'), sites)
         self.assertNotIn('stable_hash:', sites)
         self.assertEqual(len(re.findall(r'^  call_site ', sites, re.M)), 2)
         structured = json.loads(self.invoke('source', rows[0]['id'], '--json').stdout)
@@ -472,12 +502,12 @@ class CliContract(MockProductHarness):
         self.assertEqual(self.invoke(*args, '--compact').returncode, 2)
         self.assertGreater(len(self.invoke(*args, '--detail').stdout), len(full.stdout))
         for record in records:
-            self.assertIn(record['id'].encode(), full.stdout)
+            self.assertIn(short_ref(record['id']).encode(), full.stdout)
             at = record['range']
-            position = f"@{at['begin_line']}:{at['begin_column']}–{at['end_line']}:{at['end_column']}"
+            position = f"@{at[0]}:{at[1]}–{at[2]}:{at[3]}"
             self.assertIn(position.encode(), full.stdout)
             for target in record.get('call_targets', []):
-                self.assertIn(target['target'].encode(), full.stdout)
+                self.assertIn(short_ref(target['target']).encode(), full.stdout)
 
         first = self.invoke(*args, '--limit', '1')
         cursor = re.search(rb'^cursor: (\S+)', first.stdout, re.M).group(1).decode()
@@ -490,8 +520,8 @@ class CliContract(MockProductHarness):
         self.assertIn(b'exported:', rest.stdout)
         next_page = export.read_text()
         self.assertTrue(next_page.endswith('end\n'))
-        self.assertNotIn(records[0]['id'], next_page)
-        self.assertTrue(all(record['id'] in next_page for record in records[1:]))
+        self.assertNotIn(short_ref(records[0]['id']), next_page)
+        self.assertTrue(all(short_ref(record['id']) in next_page for record in records[1:]))
 
         for flags in (('--detail',), ('--background',), ('--json',)):
             invalid = self.invoke(*args, '--compact', *flags)

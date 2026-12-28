@@ -544,6 +544,13 @@ impl From<&m::TaskInput> for v1::TaskRequest {
             max_output_bytes: value.command.max_output_bytes,
             deadline_seconds: value.deadline_seconds,
             output_format: value.delivery.format.map(|v| v.to_string()),
+            query_view: match value.delivery.view {
+                m::QueryView::Ordinary => "",
+                m::QueryView::Ids => "ids",
+                m::QueryView::Count => "count",
+                m::QueryView::Debug => "debug",
+            }
+            .into(),
             detail: value.delivery.detail,
             explicit_options: value.delivery.supplied.clone(),
             project_explicit: value.delivery.project_explicit,
@@ -596,6 +603,18 @@ impl TryFrom<&v1::TaskRequest> for m::TaskInput {
             deadline_seconds: value.deadline_seconds,
             delivery: m::DeliveryOptions {
                 format: value.output_format.as_deref().map(str::parse).transpose()?,
+                view: match value.query_view.as_str() {
+                    "" => m::QueryView::Ordinary,
+                    "count" => m::QueryView::Count,
+                    "ids" => m::QueryView::Ids,
+                    "debug" => m::QueryView::Debug,
+                    _ => {
+                        return Err(m::DomainError::new(
+                            m::ErrorCode::InvalidArgument,
+                            "query view",
+                        ));
+                    }
+                },
                 detail: value.detail,
                 supplied: value.explicit_options.clone(),
                 project_explicit: value.project_explicit,
@@ -935,6 +954,7 @@ mod tests {
     fn delivery_presence_and_terminal_dimensions_survive_the_wire() {
         let request = m::TaskInput {
             delivery: m::DeliveryOptions {
+                view: Default::default(),
                 format: Some(m::OutputFormat::Json),
                 detail: Some(false),
                 supplied: vec!["format".into()],

@@ -344,11 +344,23 @@ async fn run() -> Result<i32> {
     let compact_sites = operation == "call-sites"
         && args.delivery.cursor.is_empty()
         && !args.delivery.detail
+        && !args.delivery.debug
+        && !args.delivery.ids
+        && !args.delivery.count
         && !args.execution.background
         && !args.delivery.json;
     let mut req = TaskInput {
         worktree_source,
         delivery: codeana_model::DeliveryOptions {
+            view: if args.delivery.count {
+                codeana_model::QueryView::Count
+            } else if args.delivery.ids {
+                codeana_model::QueryView::Ids
+            } else if args.delivery.debug {
+                codeana_model::QueryView::Debug
+            } else {
+                Default::default()
+            },
             format: if compact_sites {
                 Some(codeana_model::OutputFormat::CompactText)
             } else {
@@ -359,8 +371,8 @@ async fn run() -> Result<i32> {
             detail: args
                 .supplied
                 .iter()
-                .any(|s| s == "detail")
-                .then_some(args.delivery.detail),
+                .any(|s| s == "detail" || s == "debug")
+                .then_some(args.delivery.detail || args.delivery.debug),
             supplied: args.supplied.clone(),
             project_explicit: cli.project_explicit,
         },

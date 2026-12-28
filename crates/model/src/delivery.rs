@@ -87,9 +87,20 @@ impl FromStr for OutputFormat {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum QueryView {
+    #[default]
+    Ordinary,
+    Count,
+    Ids,
+    Debug,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DeliveryOptions {
+    pub view: QueryView,
     pub format: Option<OutputFormat>,
     pub detail: Option<bool>,
     /// Explicit CLI fields, used only to validate restoration of a frozen request.
