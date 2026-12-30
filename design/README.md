@@ -6,6 +6,7 @@
 
 | 文档 | 负责什么 |
 |---|---|
+| [六语言分析结果、证据与交付架构](multilang-result-contract.md) | 2026-12-30 草案。近期上游取舍、本仓复现、输入与执行身份、源码分片、结果校验和切换边界。见[总计划](../todo/multilang-result-refactor-plan.md) |
 | [五后端重构方案](refactoring.md) | 基于 `c2077eb` 的项目诊断、职责与依赖调整、命名、测试分层及破坏性切换顺序 |
 | [Go 解析](go-integration.md) | 包选择、语义分析与进程边界 |
 | [CLI 完整重构目标与方案](cli-refactor-plan.md) | 最终输入/help/输出/分页/错误/运行/导出契约，完整命令范围、目标样例及 S0–S7 阶段 |

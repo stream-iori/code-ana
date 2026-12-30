@@ -4,6 +4,8 @@
 
 | 任务清单 | 工作范围 |
 |---|---|
+| [六语言分析结果与交付重构总计划](multilang-result-refactor-plan.md) | 待实施。G0–G8 贯通查询、索引、比较、任务、报告和分发。先验证 source 的计算结论不受页预算影响 |
+| [查询证据专项](query-evidence-refactor-plan.md) | 纳入总计划。Q01–Q11、T01–T28 负责主体、调用点、来源、读图和分页，随总计划一次切换 |
 | [六语言直接调用归属](execution-regions.md) | S0–S3 的实现、版本与验证边界 |
 | [多语言语义准确性与源码取证](multilang-semantic-evidence-plan.md) | S0–S5 已实现，五后端 PR 通过，较新版 Apple 工具链已做兼容性验证。引用、装配、局部源码、来源追踪和只读核验见[验收记录](multilang-semantic-evidence-plan.md#本机验收记录) |
 | [compare 声明对比与 tree-sitter 移除](compare-declaration-refactor-plan.md) | 五后端已接入，macOS arm64 分发及混装通过。六文件耗时单独跟踪 |
